@@ -1,21 +1,21 @@
-import { foldInbox, threadKey, purpose, PURPOSE, ruleSuggestions } from "./inboxView";
-import { RuleExplanation, RulePreview } from "./InboxRules";
+import ChatZoneLogin from "./ChatZoneLogin";
+import InboxAutomation from "./InboxAutomation";
+import { foldInbox, threadKey, purpose, PURPOSE } from "./inboxView";
+import { RuleExplanation } from "./InboxRules";
 /** Входящие. Загружаем снимок для выбранной области, фильтруем локально.
  * Список и область чтения независимы. Тред запрашивается только при открытии. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   InboxCollectorSettings,
   InboxItem,
   InboxLinkSuggestion,
-  InboxRule,
   InboxSource,
   getInboxItems,
   getInboxLinks,
   getInboxSettings,
   getInboxSources,
   inboxAction,
-  addInboxRule,
-  deleteInboxRule,
+  applyInboxRules,
   saveInboxSettings,
   bulkInbox,
   inboxEmailSeen,
@@ -29,7 +29,7 @@ import { fmtMskShort, parseTs, todayMskIso } from "../utils";
 import { Button, EmptyState } from "../ui/primitives";
 import { Filters, InboxIcon, InboxList, PickBox } from "./InboxList";
 import {
-  CLASS_LABEL, DEFAULT_FILTERS, SOURCE_LABEL, STATUS, indexInbox, inboxView,
+  CLASS_LABEL, DEFAULT_FILTERS, SOURCE_LABEL, STATUS, indexInbox, inboxView, newInboxCount,
   itemTitle, senderLabel, unescapeCz, type InboxFilters,
 } from "./inboxView";
 
@@ -49,7 +49,7 @@ const CHATZONE_PERMALINK = "https://chatzone.o3t.ru/ozon/pl/";
 
 const czThreadUrl = (it: InboxItem): string | null =>
   it.source === "chatzone" && it.thread_ref
-    ? CHATZONE_PERMALINK + it.thread_ref
+    ? CHATZONE_PERMALINK + encodeURIComponent(it.channel_type && it.external_id || it.thread_ref)
     : null;
 
 /** Человекопонятные подписи истории (вместо сырых action-кодов). */
@@ -65,18 +65,6 @@ const HISTORY_LABEL: Record<string, string> = {
   undo: "↩ Отмена действия",
   snoozed: "⏰ Отложено",
   unsnoozed: "▶ Возвращено",
-};
-
-const RULE_ACTION_LABEL: Record<string, string> = {
-  seen: "Пометить прочитанным",
-  archive: "В архив (скрыть)",
-  seen_archive: "Прочитанным и в архив",
-};
-
-const RULE_FIELD_LABEL: Record<string, string> = {
-  sender: "Отправитель",
-  subject: "Тема/текст",
-  channel: "Канал",
 };
 
 const snoozeIsoIn = (minutes: number): string =>
@@ -174,7 +162,7 @@ const withSourceCleaning = (source: string, text: string): string =>
 /** Тред чатзона в карточке: корневой пост + ответы с именами авторов,
  *  автозагрузка при рендере, «Подгрузить ещё» — более старые страницы
  *  (уточнение владельца 03.12 19:33: по одному сообщению непонятно, что к чему). */
-function ChatzoneThread({ itemId, body }: { itemId: string; body?: string }) {
+function ChatzoneThread({ itemId, body, mentionId }: { itemId: string; body?: string; mentionId?: string }) {
   const root = useRef(false);
   const [msgs, setMsgs] = useState<InboxThreadMessage[] | null>(null);
   const [next, setNext] = useState("");
@@ -228,14 +216,23 @@ function ChatzoneThread({ itemId, body }: { itemId: string; body?: string }) {
 
   return (
     <div className="mt-1.5 rounded-lg border border-edge bg-panel-2 p-3 text-[13px]">
+      {mentionId && !!msgs?.length && !msgs.some(m => m.id === mentionId) && body && (
+        <div className="mb-3 rounded-lg border-l-2 border-accent bg-accent/10 p-2">
+          <div className="mb-1 text-xs font-medium text-accent-2">Вас упомянули</div>
+          <p className="whitespace-pre-wrap"><TextWithLinks text={cleanCzText(body)} /></p>
+        </div>
+      )}
       {!msgs?.length ? (
         <p className="whitespace-pre-wrap"><TextWithLinks text={cleanCzText(body || "")} /></p>
       ) : (
         <ol className="space-y-2.5">
           {msgs.map((m, i) => (
-            <li key={m.id || i} className={i > 0 ? "border-t border-edge/40 pt-2.5" : ""}>
+            <li key={m.id || i} className={mentionId && m.id === mentionId
+              ? "rounded-lg border-l-2 border-accent bg-accent/10 p-2"
+              : i > 0 ? "border-t border-edge/40 pt-2.5" : ""}>
               <div className="flex flex-wrap items-baseline gap-2 text-xs text-muted">
                 <span className="font-medium text-text">{m.author || "неизвестный"}</span>
+                {mentionId && m.id === mentionId && <span className="text-accent-2">Вас упомянули</span>}
                 {m.at && <span>{fmtMskShort(m.at)}</span>}
               </div>
               <p className="mt-0.5 whitespace-pre-wrap"><TextWithLinks text={cleanCzText(m.text)} /></p>
@@ -261,6 +258,54 @@ function ChatzoneThread({ itemId, body }: { itemId: string; body?: string }) {
   );
 }
 
+function DirectMessages({ messages, current, select, resolve, readOnly }: {
+  messages: InboxItem[];
+  current: InboxItem;
+  select: (id: string) => void;
+  resolve: () => void;
+  readOnly: boolean;
+}) {
+  const list = useRef<HTMLOListElement>(null);
+  useLayoutEffect(() => {
+    const panel = list.current;
+    const row = panel?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (panel && row) panel.scrollTop = row.offsetTop - Math.max(0, panel.clientHeight - row.offsetHeight);
+  }, [current.item_id, messages]);
+  return (
+    <section aria-label="Новые сообщения в директе" className="border-b border-edge px-4 py-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">{messages[0].author_name || messages[0].channel || "Директ"} · {messages.length}</h3>
+        <button className={BTN_PRIMARY + " text-xs"} disabled={readOnly} onClick={resolve}>
+          Решить все ({messages.length})
+        </button>
+      </div>
+      <ol ref={list} className="relative max-h-64 space-y-1 overflow-y-auto overscroll-contain">
+        {[...messages].reverse().map(message => {
+          const selected = current.item_id === message.item_id;
+          const url = czThreadUrl(message);
+          const text = cleanCzText(message.body || message.preview || message.title);
+          return (
+            <li key={message.item_id} className={`flex items-start gap-1 rounded-lg border-l-2 ${selected
+              ? "border-accent bg-accent/10" : "border-transparent bg-panel-2 hover:border-edge"}`}>
+              <button className="min-w-0 flex-1 px-3 py-2 text-left" aria-pressed={selected}
+                onClick={() => select(message.item_id)}>
+                <span className="block text-xs text-muted">
+                  <time>{fmtMskShort(message.received_at)}</time>{message.is_mention && " · Упоминание"}
+                </span>
+                <span className="block whitespace-pre-wrap">{/^https?:\/\/\S+$/.test(text) ? itemTitle(message) : text}</span>
+              </button>
+              {url && <a href={url} target="_blank" rel="noreferrer" className="shrink-0 p-2 text-xs text-accent-2 hover:underline">
+                Тред ↗
+              </a>}
+            </li>
+          );
+        })}
+      </ol>
+      <p className="mt-2 text-xs text-muted">Выберите сообщение, чтобы открыть его тред, ответить или создать задачу.</p>
+    </section>
+  );
+}
+
 export type InboxSnapshot = { items: InboxItem[]; at: number };
 
 export default function InboxPage({ onClose, onCount, snapshot }: {
@@ -273,10 +318,14 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
   const linked = useRef(new URLSearchParams(location.search).get("item"));
   const [activeId, setActiveId] = useState(linked.current || "");
   const [position, setPosition] = useState(0);
-  const [filters, setFilters] = useState<InboxFilters>(() => linked.current ? {...DEFAULT_FILTERS, status:"all", scope:"work"} : DEFAULT_FILTERS);
+  const [filters, setFilters] = useState<InboxFilters>(() => linked.current ? {
+    ...DEFAULT_FILTERS, status: "all",
+    scope: new URLSearchParams(location.search).get("scope") === "personal" ? "personal" : "work",
+  } : DEFAULT_FILTERS);
   const [items, setItems] = useState<InboxItem[] | null>(null);
   const [now, setNow] = useState(Date.now);
   const [revision, setRevision] = useState(0);
+  const [arrival, setArrival] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [progress, setProgress] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -292,12 +341,14 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
   const [replyText, setReplyText] = useState("");
   const [snoozeFor, setSnoozeFor] = useState<string | null>(null);
   const [snoozeCustom, setSnoozeCustom] = useState("");
-  const [showSettings, setShowSettings] = useState(false);
+  const [showSettings, setShowSettings] = useState<false | "collection" | "rules">(() =>
+    new URLSearchParams(location.search).has("post") ||
+    ["rules","chatzone"].includes(new URLSearchParams(location.search).get("settings")??"") ? "rules" : false);
   const [settings, setSettings] = useState<InboxCollectorSettings | null>(null);
-  const [rules, setRules] = useState<InboxRule[]>([]);
-  const [draft, setDraft] = useState<{ channels: string; mention: string; owner_handle: string; jit_jql: string; jit_limit: number; jit: boolean; calendar: boolean } | null>(null);
-  const [newRule, setNewRule] = useState({ source: "email", field: "sender", op: "contains", value: "", action: "seen_archive" });
-
+  const [draft, setDraft] = useState<{
+    channels: string; mention: string; direct_messages: boolean; mentions: boolean;
+    owner_handle: string; jit_jql: string; jit_limit: number; jit: boolean; calendar: boolean;
+  } | null>(null);
   useEffect(() => {
     if (!container.current || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => setCompact(entry.contentRect.width < 780));
@@ -329,10 +380,21 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
       if (current) setLoadError("Не удалось загрузить очередь. " + errorText(e));
     }).finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [filters.scope, revision, snapshot]);
+  }, [filters.scope, revision, arrival, snapshot]);
 
-  // Статус сбора может измениться, пока владелец читает письмо.
-  // Обновляем только лёгкий реестр, без перечитывания архива и треда.
+  // Новое поколение появляется только при добавлении карточек. При открытом
+  // редакторе откладываем обновление списка, чтобы сохранить черновик.
+  const editing = !!(replyFor || snoozeFor || busy || picked.size || showSettings);
+  const lastGeneration = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (editing || !sources.length) return;
+    const latest = sources.find(s => s.source === "chatzone")?.generation ?? 0;
+    if (lastGeneration.current !== undefined && lastGeneration.current !== latest) {
+      setArrival(n => n + 1);
+    }
+    lastGeneration.current = latest;
+  }, [editing, sources]);
+
   useEffect(() => {
     let current = true;
     const check = () => {
@@ -364,23 +426,26 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
     if (target) {
       setExpanded(new Set([threadKey(target)]));
       setActiveId(target.item_id);
-    } else setNotice("Сообщения больше нет в рабочей области.");
+    } else setNotice("Сообщения больше нет в выбранной области.");
   }, [items, loading]);
   const view = useMemo(() => foldInbox(inboxView(index, filters, now), expanded), [index, filters, now, expanded]);
-  const suggestions = useMemo(() => ruleSuggestions(items || []).filter(([sender]) =>
-    !rules.some(rule => rule.field === "sender" && rule.value.toLowerCase() === sender.toLowerCase())), [items, rules]);
   const visible = useMemo(() => view.groups.flatMap(g => collapsed.has(g.source) ? [] : g.items), [view, collapsed]);
+  const visibleMessages = useMemo(() => visible.flatMap(item => view.directGroups.get(item.item_id) ?? item),
+    [visible, view.directGroups]);
   useEffect(() => {
     setPicked(prev => {
       if (!prev.size) return prev;
-      const next = new Set(visible.filter(i => prev.has(i.item_id)).map(i => i.item_id));
+      const next = new Set(visibleMessages.filter(i => prev.has(i.item_id)).map(i => i.item_id));
       return next.size === prev.size ? prev : next;
     });
-  }, [visible]);
-  const selected = visible.filter(i => picked.has(i.item_id));
+  }, [visibleMessages]);
+  const selected = visibleMessages.filter(i => picked.has(i.item_id));
   const pickedEmails = selected.filter(i => i.source === "email");
-  const active = visible.find(i => i.item_id === activeId)
+  const activeRow = visible.find(i => i.item_id === activeId ||
+    view.directGroups.get(i.item_id)?.some(message => message.item_id === activeId))
     || (compact ? undefined : visible[Math.min(position, visible.length - 1)]);
+  const direct = activeRow && view.directGroups.get(activeRow.item_id);
+  const active = direct?.find(message => message.item_id === activeId) ?? activeRow;
   const reading = compact && !!active;
   const degraded = sources.filter(s => !s.ok);
   const rateLimited = degraded.every(s => /HTTP (?:Error )?429\b/i.test(s.error));
@@ -388,14 +453,17 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
 
   useEffect(() => {
     if (items && filters.scope === "all" && !loading && !loadError) {
-      onCount?.(index.filter(({ item, until }) => item.processing_status === "new" && until <= now).length);
+      onCount?.(newInboxCount(index, now));
     }
   }, [filters.scope, index, items, now, onCount, loading, loadError]);
 
   function changeFilters(patch: Partial<InboxFilters>) {
     linked.current = null;
-    if (patch.scope && patch.scope !== filters.scope) setItems(null);
-    setFilters(prev => ({ ...prev, ...patch }));
+    if (patch.scope && patch.scope !== filters.scope) {
+      if (snapshot) snapshot.current = null;
+      setItems(null);
+    }
+    setFilters(prev => ({ ...prev, ...(patch.source && patch.source !== prev.source ? { chat: "all" as const } : {}), ...patch }));
     setPosition(0);
     setActiveId("");
     setCollapsed(new Set());
@@ -418,6 +486,23 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
       setNotice(ok);
       setLinksFor(null);
       setLinks(null);
+      reload();
+    } catch (e) {
+      setError("Действие не удалось: " + errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  /** Принудительный прогон правил (дизайн 21.12): те же правила, что при
+   *  сборе; скил-правила — с обходом since по явному решению владельца. */
+  const applyRules = async (it: InboxItem) => {
+    setBusy(it.item_id + "apply-rules");
+    setError("");
+    setNotice("");
+    try {
+      const res = await applyInboxRules(it.item_id);
+      setNotice(`Применено правил: ${res.applied.length}, скилов в очереди: ${res.queued.length}`);
       reload();
     } catch (e) {
       setError("Действие не удалось: " + errorText(e));
@@ -511,18 +596,18 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
   };
 
   const openSettings = async () => {
-    const next = !showSettings;
-    setShowSettings(next);
+    setShowSettings("collection");
     setError("");
     setNotice("");
-    if (next && !settings) {
+    if (!settings) {
       try {
         const r = await getInboxSettings();
         setSettings(r.settings);
-        setRules(r.rules);
         setDraft({
           channels: (r.settings.chatzone?.channels || []).join(", "),
           mention: (r.settings.chatzone?.mention_only_in || []).join(", "),
+          direct_messages: r.settings.chatzone?.direct_messages !== false,
+          mentions: r.settings.chatzone?.mentions !== false,
           owner_handle: r.settings.owner_handle || "",
           jit_jql: r.settings.jit_jql || "",
           jit_limit: r.settings.jit_limit || 50,
@@ -550,6 +635,8 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
         calendar: draft.calendar,
         chatzone: {
           enabled: settings?.chatzone?.enabled !== false,
+          direct_messages: draft.direct_messages,
+          mentions: draft.mentions,
           channels: draft.channels.split(",").map((s) => s.trim().replace(/^~/, "")).filter(Boolean),
           mention_only_in: draft.mention.split(",").map((s) => s.trim().replace(/^~/, "")).filter(Boolean),
           poll_s: settings?.chatzone?.poll_s || 300,
@@ -559,36 +646,6 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
       setNotice("Настройки сохранены. Они вступят в силу при следующем сборе.");
     } catch (e) {
       setError("Настройки не сохранены: " + errorText(e));
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const addRule = async () => {
-    if (!newRule.value.trim()) return;
-    setBusy("rule-add");
-    setError("");
-    setNotice("");
-    try {
-      const r = await addInboxRule({ ...newRule, enabled: true });
-      setRules((prev) => [...prev, r.rule]);
-      setNewRule({ ...newRule, value: "" });
-      setNotice("Правило добавлено: применяется при сборе новых писем и постов.");
-    } catch (e) {
-      setError("Правило не добавлено: " + errorText(e));
-    } finally {
-      setBusy("");
-    }
-  };
-
-  const removeRule = async (id: string) => {
-    setBusy("rule-" + id);
-    setError("");
-    try {
-      await deleteInboxRule(id);
-      setRules((prev) => prev.filter((r) => r.id !== id));
-    } catch (e) {
-      setError("Правило не удалено: " + errorText(e));
     } finally {
       setBusy("");
     }
@@ -613,8 +670,8 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
     setCollapsed(next);
   }
 
-  async function doBulk(action: "archive" | "classify" | "email-seen", value = "") {
-    const ids = (action === "email-seen" ? pickedEmails : selected).map(i => i.item_id);
+  async function doBulk(action: "archive" | "classify" | "email-seen", value = "", targets = selected) {
+    const ids = (action === "email-seen" ? pickedEmails : targets).map(i => i.item_id);
     if (!ids.length || readOnly) return;
     setBusy("bulk");
     setError("");
@@ -664,6 +721,8 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
       <article key={it.item_id} aria-label="Просмотр сообщения"
         className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-panel [overflow-wrap:anywhere]">
         <div className="mx-auto max-w-[58rem]">
+          {direct && <DirectMessages messages={direct} current={it} select={setActiveId}
+            readOnly={readOnly} resolve={() => void doBulk("archive", "", direct)} />}
           <div className={compact ? "p-4" : "px-6 py-5"}>
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
               <span className="flex items-center gap-1.5 font-medium text-accent-2">
@@ -694,7 +753,8 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
               {isNew && (
                 <>
                   <button onClick={() => void doAction(it, "archive", {}, "Решено — в архиве")}
-                    title="Убрать в архив. Письмо будет отмечено прочитанным." className={BTN_PRIMARY}>Решено</button>
+                    title={it.source === "email" ? "Убрать в архив и отметить письмо прочитанным" : "Убрать сообщение в архив"}
+                    className={BTN_PRIMARY}>{direct ? "Решить одно" : "Решено"}</button>
                   {it.source === "email" && (
                     <button disabled={alreadyRead} onClick={() => void markSeen(it)} className={BTN_PLAIN}
                       title="Отметить в почтовом ящике и оставить во входящих">Прочитано</button>
@@ -710,6 +770,9 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
                     <button onClick={() => void doAction(it, "create-task", {}, "Задача создана со ссылкой на источник")}
                       className={BTN_PLAIN}>Создать задачу</button>
                   )}
+                  <button onClick={() => void applyRules(it)} disabled={busy === it.item_id + "apply-rules"}
+                    title="Прогнать правила срабатывания по этому сообщению"
+                    className={BTN_PLAIN}>Обработать по правилам</button>
                   <button onClick={() => { setSnoozeFor(snoozeFor === it.item_id ? null : it.item_id); setSnoozeCustom(""); }}
                     aria-expanded={snoozeFor === it.item_id} className={BTN_PLAIN}>Отложить ▾</button>
                   {snoozedUntil && <button onClick={() => void doSnooze(it, "")} className={BTN_ACCENT}>Вернуть сейчас</button>}
@@ -775,7 +838,8 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
           </fieldset>
           <div className={compact ? "p-4" : "px-6 py-5"}>
             {it.source === "chatzone" ? (
-              <ChatzoneThread key={revision} itemId={it.item_id} body={it.body || it.preview} />
+              <ChatzoneThread key={revision} itemId={it.item_id} body={it.body || it.preview}
+                mentionId={it.is_mention ? it.external_id : undefined} />
             ) : (
               <div className="whitespace-pre-wrap text-sm leading-6">
                 <TextWithLinks text={withSourceCleaning(it.source, it.body || it.preview || "")} />
@@ -890,7 +954,10 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
               className="h-9 w-full text-sm" style={{ padding: 0, background: "transparent", border: 0 }} />
           </label>
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {!reading && !showSettings && (
+            <Button variant="ghost" size="sm" onClick={() => setShowSettings("rules")}>Правила входящих</Button>
+          )}
           {!reading && !showSettings && (
             <Button variant="ghost" aria-label="Настройки сбора" title="Настройки сбора" onClick={() => void openSettings()}>
               <InboxIcon name="settings" />{!compact && "Настройки сбора"}
@@ -911,6 +978,8 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
             } Показаны сохранённые сообщения.
           </summary>
           {degraded.map(s => <p key={s.source} className="mt-1 break-words">{SOURCE_LABEL[s.source] || s.source} — {s.error}</p>)}
+          {!showSettings && degraded.some(s => s.source === "chatzone" && s.error?.includes("401")) &&
+            <ChatZoneLogin readOnly={readOnly} onVerified={reload}/>}
         </details>
       )}
       {(loadError || error) && (
@@ -926,14 +995,35 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
           {!progress && <button aria-label="Скрыть уведомление" onClick={() => setNotice("")}>✕</button>}
         </div>
       )}
-      {showSettings ? (
+      {showSettings === "rules" ? (
+        <div className="inbox-settings min-h-0 flex-1 overflow-auto px-4 pb-4 text-xs">
+          <InboxAutomation items={items || []} readOnly={readOnly} scope={filters.scope} reload={reload}/>
+        </div>
+      ) : showSettings ? (
         <div className="inbox-settings min-h-0 flex-1 overflow-auto p-4">
           {!draft && <p role="status">Загружаю настройки…</p>}
           {settings && draft && (
             <section aria-label="Настройки сбора" className="mt-2 rounded-xl border border-edge bg-panel-2 p-3 text-xs">
               <h3 className="text-sm font-semibold">Настройки сбора</h3>
-              <p className="mt-1 text-muted">
-                Перечислите каналы Чатзона через запятую. Для каналов с фильтром упоминаний сохраняются сообщения с вашим ником и ваши треды.
+              <fieldset className="mt-3 space-y-2">
+                <legend className="font-medium">Чатзон</legend>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={draft.direct_messages}
+                    onChange={e => setDraft({ ...draft, direct_messages: e.target.checked })} />
+                  Входящие сообщения в директе
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={draft.mentions}
+                    onChange={e => setDraft({ ...draft, mentions: e.target.checked })} />
+                  Мои @упоминания в чатах и тредах
+                </label>
+              </fieldset>
+              <p className="mt-2 text-muted">
+                Оба источника работают и при пустом списке каналов. Чатзон ищет упоминания в личных и групповых чатах
+                и во всех каналах, где вы состоите. Сообщения из чатов попадают в «Личное», из каналов — в «Работу».
+              </p>
+              <p className="mt-2 text-muted">
+                Укажите через запятую каналы для регулярного сбора. В каналах с фильтром сохраняются ваши посты и сообщения с вашим ником.
               </p>
               <div className="mt-2 grid gap-2 md:grid-cols-2">
                 <label className="block">
@@ -949,7 +1039,7 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
                     className="mt-1 w-full resize-y rounded-lg border border-edge bg-panel p-2" />
                 </label>
                 <label className="block">
-                  <span className="text-muted">Ник владельца (для упоминаний)</span>
+                  <span className="text-muted">Запасной ник для фильтра каналов</span>
                   <input value={draft.owner_handle}
                     onChange={(e) => setDraft({ ...draft, owner_handle: e.target.value })}
                     className="mt-1 w-full rounded-lg border border-edge bg-panel p-2" />
@@ -985,88 +1075,7 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
                 </button>
               </div>
 
-              <h3 className="mt-5 border-t border-edge pt-4 text-sm font-semibold">Правила входящих</h3>
-              <p className="mt-1 text-muted">
-                Правила действуют при сборе во всех областях. Проверка на истории учитывает выбранную область и ничего не меняет.
-              </p>
-              {rules.length === 0 ? (
-                <p className="mt-1.5 text-muted">Правил пока нет.</p>
-              ) : (
-                <table className="inbox-rules mt-3 w-full text-xs" aria-label="Правила входящих">
-                  <thead>
-                    <tr className="border-b border-edge text-left text-muted">
-                      <th className="py-1 pr-2 font-medium">Источник</th>
-                      <th className="py-1 pr-2 font-medium">Поле</th>
-                      <th className="py-1 pr-2 font-medium">Условие</th>
-                      <th className="py-1 pr-2 font-medium">Действие</th>
-                      <th className="py-1"><span className="sr-only">Управление</span></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rules.map((r) => (
-                      <tr key={r.id} className="border-b border-edge/50">
-                        <td className="py-1 pr-2">{SOURCE_LABEL[r.source] || r.source}</td>
-                        <td className="py-1 pr-2">{RULE_FIELD_LABEL[r.field] || r.field}</td>
-                        <td className="py-1 pr-2">
-                          {r.op === "equals" ? "=" : r.op === "starts" ? "начинается с" : "содержит"} «{r.value}»
-                        </td>
-                        <td className="py-1 pr-2">{RULE_ACTION_LABEL[r.action] || r.action}
-                          {r.enabled === false && <span className="block text-warn">Отключено</span>}
-                        </td>
-                        <td className="inbox-rule-actions">
-                          <RulePreview key={JSON.stringify([r,filters.scope])} rule={r} scope={filters.scope} reload={reload} readOnly={readOnly} />
-                          <button disabled={busy === "rule-" + r.id}
-                            onClick={() => { if (window.confirm("Удалить правило «" + r.value + "»?")) void removeRule(r.id); }}
-                            className="text-bad hover:underline">
-                            Удалить
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-              <h4 className="mt-4 font-semibold">Новое правило</h4>
-              <div className="inbox-new-rule mt-2 flex flex-wrap items-center gap-2">
-                <select aria-label="Источник правила" value={newRule.source} onChange={(e) => setNewRule({ ...newRule, source: e.target.value })}
-                  className="rounded-lg border border-edge bg-panel px-2 py-1">
-                  <option value="email">Почта</option>
-                  <option value="chatzone">Чатзон</option>
-                  <option value="any">Любой источник</option>
-                </select>
-                <select aria-label="Поле правила" value={newRule.field} onChange={(e) => setNewRule({ ...newRule, field: e.target.value })}
-                  className="rounded-lg border border-edge bg-panel px-2 py-1">
-                  <option value="sender">Отправитель</option>
-                  <option value="subject">Тема/текст</option>
-                  <option value="channel">Канал</option>
-                </select>
-                <select aria-label="Условие правила" value={newRule.op} onChange={(e) => setNewRule({ ...newRule, op: e.target.value })}
-                  className="rounded-lg border border-edge bg-panel px-2 py-1">
-                  <option value="contains">содержит</option>
-                  <option value="equals">=</option>
-                  <option value="starts">начинается с</option>
-                </select>
-                <input aria-label="Значение правила" value={newRule.value} placeholder="Введите значение"
-                  onChange={(e) => setNewRule({ ...newRule, value: e.target.value })}
-                  className="w-56 rounded-lg border border-edge bg-panel px-2 py-1" />
-                <select aria-label="Действие правила" value={newRule.action} onChange={(e) => setNewRule({ ...newRule, action: e.target.value })}
-                  className="rounded-lg border border-edge bg-panel px-2 py-1">
-                  <option value="seen_archive">Прочитанным и в архив</option>
-                  <option value="seen">Пометить прочитанным</option>
-                  <option value="archive">В архив (скрыть)</option>
-                </select>
-                <button disabled={busy === "rule-add" || !newRule.value.trim()}
-                  onClick={() => void addRule()} className={BTN_PRIMARY}>
-                  + Добавить правило
-                </button>
-                <RulePreview key={JSON.stringify([newRule,filters.scope])} rule={{...newRule, enabled:true}} scope={filters.scope} reload={reload} readOnly={readOnly} />
-              </div>
-              {suggestions.map(([sender, n]) => <div key={sender} className="mt-3 text-xs">
-                Вы вручную отправили в архив {n} писем от {sender}.{" "}
-                <button className="text-accent-2" onClick={() => setNewRule({source:"email", field:"sender", op:"equals", value:sender, action:"archive"})}>
-                  Подставить отправителя в правило
-                </button>
-              </div>)}
+              <button className="mt-4 text-accent-2 hover:underline" onClick={()=>setShowSettings("rules")}>Настроить правила входящих →</button>
             </section>
           )}
 
@@ -1074,6 +1083,7 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
             <summary className="cursor-pointer">Как пользоваться входящими</summary>
             <ul className="mt-2 list-disc space-y-2 pl-5 text-muted">
               <li>Выберите сообщение, чтобы прочитать его целиком. На компьютере для перехода между сообщениями работают стрелки ↑ и ↓.</li>
+              <li>Новые сообщения в директе собраны по собеседнику. «Решить все» отправит в архив только сообщения, показанные в этой группе.</li>
               <li>«Решено» отправит сообщение в архив. «Отклонить» ещё и присвоит категорию «Игнор».</li>
               <li>«Прочитано» отмечает письмо в ящике. Массовая отметка также отправляет выбранные письма в архив.</li>
               <li>«Отложить» скроет сообщение до указанного срока. Письмо при этом будет отмечено прочитанным.</li>
@@ -1103,7 +1113,7 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
               {view.groups.length > 0 && (
                 <div className="flex items-center gap-2 px-4 py-2 text-xs text-muted">
                   <label className="flex cursor-pointer items-center gap-3">
-                    <PickBox label="Выделить все" items={visible} picked={picked} toggle={toggle} />
+                    <PickBox label="Выделить все" items={visibleMessages} picked={picked} toggle={toggle} />
                     Выделить все
                   </label>
                   <span className="ml-auto tabular-nums" aria-live="polite">Показано {visible.length}</span>
@@ -1113,7 +1123,7 @@ export default function InboxPage({ onClose, onCount, snapshot }: {
                 const next = new Set(prev);
                 if (next.has(key)) next.delete(key); else next.add(key);
                 return next;
-              })} key={JSON.stringify(filters)} view={view} picked={picked} activeId={active?.item_id}
+              })} key={JSON.stringify(filters)} view={view} picked={picked} activeId={activeRow?.item_id}
                 collapsed={collapsed} toggle={toggle} onCollapse={toggleGroup} onOpen={item => {
                   setPosition(visible.indexOf(item));
                   setActiveId(item.item_id);

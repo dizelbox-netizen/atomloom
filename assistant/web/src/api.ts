@@ -64,7 +64,10 @@ async function api<T>(
     // в этой вкладке, T467)
     return (cached?.data ?? null) as T;
   }
-  if (!res.ok) throw new Error((await res.text()) || res.statusText);
+  if (!res.ok) {
+    if (res.status === 404 || res.status === 403) etagCache.delete(path);
+    throw Object.assign(new Error((await res.text()) || res.statusText), { status: res.status });
+  }
   if (!isGet) return res.json() as Promise<T>;
   const etag = res.headers.get("ETag");
   const body = await res.json();
@@ -274,6 +277,10 @@ export const goalResearch = (id: string, offset = 0) =>
   api<{ items: GoalResearch[]; total: number }>(`/api/goals/${id}/research?offset=${offset}`);
 export type GoalRun = {
   waiting_until?: string;
+  stage_since?: string;
+  step_started_at?: string;
+  pending?: { evaluation?: { task_id: string; note?: string; report?: { finding?: string; hypothesis?: string } } };
+  unconfirmed?: { task_id: string; reason: string; note?: string }[];
   run_id: string;
   goal_id: string;
   stage: string; // planned | executing | verifying | needs_owner | achieved | not_achieved
@@ -284,6 +291,16 @@ export type GoalRun = {
   started_at?: string;
 };
 export type GoalSearch = {
+  recorded_count?: number;
+  review?: { id: string; status: string; assignee?: string } | null;
+  assignee?: string;
+  verification?: string;
+  review_reason?: string;
+  unfinished?: string;
+  next_research?: string;
+  research_reason?: string;
+  task_updated?: string | null;
+  plan?: PlanItem[];
   global_remaining?: number;
   pilot?: { start: string; end: string; days: number; counts: number[]; empty: boolean;
     source: string; suggestion: string;
@@ -1008,6 +1025,7 @@ export type SkillDoc = {
   enabled?: boolean;
   run_mode?: "manual" | "schedule";
   schedule_text?: string;
+  schedule_next?: string | null;
   /** сколько должен выполняться скил (минут от создания) */
   duration_min?: number;
   /** «до скольки времени» — дата/время окончания работы скила */
@@ -1057,7 +1075,12 @@ export type SkillPack = {
   sha256: Record<string, string>;
 };
 
-export const listSkills = () => api<SkillDoc[]>("/api/skills");
+export type SkillSummary = Pick<SkillDoc,"name"|"title"|"enabled"|"settings"|"run_mode">;
+export function listSkills(): Promise<SkillDoc[]>;
+export function listSkills(brief:true): Promise<SkillSummary[]>;
+export function listSkills(brief=false) {
+  return api<SkillDoc[]>(brief?"/api/skills?brief=1":"/api/skills");
+}
 
 export const getSkill = (name: string) =>
   api<SkillDoc>(`/api/skills/${encodeURIComponent(name)}`);
@@ -1468,7 +1491,9 @@ export type Health = {
   llm_metrics?: LlmMetrics;
 };
 
-export const getHealth = () => api<Health>("/api/health");
+let pendingHealth: Promise<Health> | undefined;
+export const getHealth = () => pendingHealth ??= api<Health>("/api/health")
+  .finally(() => { pendingHealth = undefined; });
 
 export type LlmMetrics = {
   recent?: Record<string, unknown>[];
@@ -1986,7 +2011,8 @@ export const getSkillWorkflow = async (name: string) => {
   try {
     return await api<{ workflow: Record<string, unknown>; errors: string[] }>(
       `/api/skills/${encodeURIComponent(name)}/workflow`);
-  } catch {
+  } catch (error) {
+    if ((error as {status?:number}).status !== 404) throw error;
     return null; // 404 — workflow не задан, запускается одиночной задачей
   }
 };
@@ -3106,6 +3132,10 @@ export interface InboxItem {
   created_task_id?: string | null;
   account?: string;
   channel?: string;
+  channel_type?: "open" | "private" | "direct" | "group";
+  channel_id?: string;
+  author_name?: string;
+  is_mention?: boolean;
   created: string;
   updated: string;
   version: number;
@@ -3134,6 +3164,7 @@ export interface InboxPage {
 
 export interface InboxSource {
   source: string;
+  generation?: number;
   ok: boolean;
   error: string;
   at: string;
@@ -3151,7 +3182,8 @@ export const getInboxItems = (
   scope: "all" | "personal" | "work" = "all",
 ) =>
   api<InboxPage>(
-    `/api/inbox/items?filter=${encodeURIComponent(filter)}&scope=${encodeURIComponent(scope)}`,
+    // Поиск и отложенные сообщения меняют состав диалога без повторной загрузки.
+    `/api/inbox/items?filter=${encodeURIComponent(filter)}&scope=${encodeURIComponent(scope)}&group_direct=false`,
   );
 
 export const getInboxCount = () => api<{ new: number; unclassified: number; total: number }>("/api/inbox/count");
@@ -3280,6 +3312,8 @@ export interface InboxCollectorSettings {
     enabled: boolean;
     channels: string[];
     mention_only_in: string[];
+    direct_messages?: boolean;
+    mentions?: boolean;
     poll_s: number;
   };
 }
@@ -3618,12 +3652,16 @@ export type InboxPreview = { matches: number; targets: InboxTarget[]; examples: 
 const ownerPost = <T,>(url: string, body: unknown) => api<T>(url, {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
-export const previewRule = (rule: Omit<InboxRule, "id">, scope: string) =>
+export const previewRule = (rule: Omit<InboxRule, "id"> | InboxTrigger, scope: string) =>
   ownerPost<InboxPreview>("/api/inbox/rules/preview", { rule, scope });
-export const applyRule = (rule: InboxRule, scope: string, targets: InboxTarget[]) =>
+export const applyRule = (rule: InboxRule | InboxTrigger, scope: string, targets: InboxTarget[]) =>
   ownerPost<{applied: number; skipped: number; read_failed: number; reversible: InboxTarget[]}>("/api/inbox/rules/apply", {rule, scope, targets});
 export const explainInbox = (id: string, scope: string) =>
   api<{rows: {id: string; value: string; reason: string}[]}>("/api/inbox/" + encodeURIComponent(id) + "/rules?scope=" + scope);
+
+export const applyInboxRules = (id: string) =>
+  ownerPost<{ applied: string[]; queued: string[]; skipped: { id: string; reason: string }[] }>(
+    "/api/inbox/" + encodeURIComponent(id) + "/apply-rules", {});
 
 export const savePreference = (text: string, tags: string[]) => ownerPost("/api/learning/rules", {text,tags});
 export const removePreference = (id: string) => ownerPost("/api/learning/rules/" + encodeURIComponent(id) + "/delete", {});
@@ -3635,3 +3673,56 @@ export type DailyOverview = {
 };
 export const getDayOverview = () => api<DailyOverview>("/api/overview/day");
 export const getDutyThreads = () => api<{threads: import("./components/ThreadRegistry").DutyThread[]; updated_at?:string}>("/api/duty/threads");
+
+// Uses the same authentication and transport as the rest of the assistant.
+export function loomApi<T>(path = "", body?: unknown) {
+  return api<T>("/api/atomloom" + path, body === undefined ? undefined : {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+}
+
+export type LoginStatus = "idle" | "waiting" | "verified" | "unverified" | "expired" | "failed" | "unavailable";
+export const chatZoneLogin = (start: boolean) => {
+  const path = "/api/inbox/chatzone/login";
+  return start ? ownerPost<{status: LoginStatus}>(path, {}) : api<{status: LoginStatus}>(path);
+};
+
+export type TriggerCondition = Pick<InboxRule,"field"|"op"|"value">;
+export type InboxTrigger = Pick<InboxRule,"source"|"action"|"enabled"> & {
+  id?:string;rev:number;name:string;skill:string;groups:TriggerCondition[][];
+  group_refs?:(number|null)[];configured?:boolean;
+};
+export type TriggerList = {schema:number;installed?:boolean;rules:InboxTrigger[];skills:{name:string;title:string;external:boolean;browser?:boolean;source?:string;consent?:string;
+    operations?:{id:string;title:string}[]}[];
+  observations?:Record<string,{since?:string|null;pending:number;last?:string}>;
+  approval?:{source:string;checked_at?:string;engine:string;
+    rules:Record<string,{binding:string;since?:string;pending:number;last?:string;
+      outcome?:{status:string;reason?:string;task?:string}|null}>};
+  recent:{rule:string;rule_rev?:number;updated?:string;item_id:string;status:string;task?:string;reason?:string}[]};
+export type TriggerResult = {source:boolean;matched:boolean;checks:(boolean|null)[][]};
+export const submitTrigger = <T,>(body:unknown) => ownerPost<T>("/api/inbox/triggers",body);
+
+// The routing editor omits policy predicates. The read-only overview needs every condition.
+export const getSkillTriggers = (name:string) => api<TriggerList>("/api/inbox/triggers?skill="+encodeURIComponent(name));
+
+// Older processes can only provide a read-only view. Never send a compound predicate to them.
+export async function getInboxTriggers():Promise<TriggerList>{
+  try{return await api<TriggerList>("/api/inbox/triggers?view=routes");}
+  catch(e){if(!/not found|404/i.test(String(e)))throw e;}
+  type Legacy = Pick<InboxTrigger,"id"|"rev"|"skill"|"enabled"> & {team:string;direct:boolean;channels:string[];repositories:string[]};
+  const [d,local]=await Promise.all([loomApi<{skills:string[];rules:Legacy[];recent:TriggerList["recent"]}>("/inbox"),getInboxSettings()]);
+  const rules:InboxTrigger[]=d.rules.map(r=>{
+    const common=[{field:"member_of",op:"equals",value:r.team}];
+    if(r.repositories.length)common.push({field:"repository",op:"in",value:r.repositories.join(", ")},{field:"review",op:"equals",value:"true"});
+    const groups=[];
+    if(r.direct)groups.push([{field:"channel_type",op:"equals",value:"direct"},...common]);
+    if(r.channels.length)groups.push([{field:"channel",op:"in",value:r.channels.join(", ")},...common]);
+    return {id:r.id,rev:r.rev,name:r.skill==="oms-mr-approve"?"Апрув MR команды OMS":r.skill,
+      enabled:r.enabled,source:"chatzone",action:"skill",skill:r.skill,groups};
+  });
+  const skills=[...new Set([...rules.map(r=>r.skill),...d.skills])].map(name=>({
+    name,title:rules.find(r=>r.skill===name)?.name??name,external:name==="oms-mr-approve"}));
+  for(const {id,enabled,source,action,field,op,value} of local.rules)
+    rules.push({id,name:value,source,action,enabled,rev:1,skill:"",groups:[[{field,op,value}]]});
+  return {schema:1,skills,rules,recent:d.recent};
+}
