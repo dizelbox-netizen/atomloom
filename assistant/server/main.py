@@ -19,11 +19,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from server import chief_api, chief_of_staff, board_cache, runtime_control
+from server import loom_api, chief_api, chief_of_staff, board_cache, runtime_control
 from server import (actions_api, agent, test_factory_api, bug_reproducer_api, digests, agents, audit, backup, checkpoints, clarify, cost, flow, workflow, goals, goals_api, knowledge as knowledge_engine, quality_dash, bridge, compute_api, cache, config, harness, profiles, quality, evals, improve, context as context_search, leases,
                     decisions,
                     contacts as contacts_mod,
@@ -673,6 +673,20 @@ async def _digest_loop() -> None:
 
 @asynccontextmanager
 async def _lifespan(_app):
+    from server.loom_runtime import managed_host
+    from server.inbox_automation import migrate_rules
+    with managed_host():
+        if not config.EVAL_REPLAY:
+            try:
+                migrate_rules()
+            except (OSError, ValueError, loom_api.LoomError):
+                logging.getLogger("uvicorn").exception("Migration of saved inbox triggers failed")
+        async with _assistant_lifespan(_app):
+            yield
+
+
+@asynccontextmanager
+async def _assistant_lifespan(_app):
     global _MAIN_LOOP
     from server import data_layout, goal_learning
     data_layout.ensure_directories(config.STATE)
@@ -713,6 +727,8 @@ async def _lifespan(_app):
     self_probe = asyncio.create_task(_self_probe_loop())
     probe_storm_watcher = asyncio.create_task(_probe_storm_alert_loop()) \
         if config.PROBE_STORM_CHECK_INTERVAL_S > 0 else None
+    disk_watcher = asyncio.create_task(_disk_alert_loop()) \
+        if config.DISK_ALERT_CHECK_INTERVAL_S > 0 else None
     llm_prober = asyncio.create_task(_llm_probe_loop()) \
         if config.LLM_PROBE_INTERVAL_S > 0 else None
     # retention голосовых запросов (T1512): раз в час чистит state/voice
@@ -742,7 +758,10 @@ async def _lifespan(_app):
     stop_watcher = threading.Event()
     watcher = watch.start(lambda ev: _post_event(loop, ev), stop=stop_watcher)
     # фаза 7 (T2594): значимые переходы целей — в Telegram (events.on_event)
-    events_mod.on_event(notify.on_goal_event)
+    if notify.on_goal_event not in events_mod._HANDLERS:
+        events_mod.on_event(notify.on_goal_event)
+    if _loom_update not in events_mod._HANDLERS:
+        events_mod.on_event(_loom_update)
     # Поисковые данные восстанавливаются после открытия порта. Запись
     # блокируется только на время публикации одной актуальной карточки.
     async def prepare_search():
@@ -776,6 +795,8 @@ async def _lifespan(_app):
         self_probe.cancel()
         if probe_storm_watcher:
             probe_storm_watcher.cancel()
+        if disk_watcher:
+            disk_watcher.cancel()
         if llm_prober:
             llm_prober.cancel()
         if digest_loop:
@@ -863,6 +884,34 @@ async def _probe_storm_alert_loop() -> None:
         await asyncio.sleep(max(60, config.PROBE_STORM_CHECK_INTERVAL_S))
 
 
+async def _disk_alert_loop() -> None:
+    """Разовый алерт о дисковом давлении (system.disk_pressure_alert): раз в
+    DISK_ALERT_CHECK_INTERVAL_S проверяет свободное место на томе состояния
+    и шлёт владельцу одно уведомление — не чаще раза в кулдаун. Забитый том
+    (21.11, 18.12) роняет sqlite и ручки 500-м, а бэкапы и health ломаются
+    молча — увидим до инцидента, а не по окну Errno 28 в логе."""
+    await asyncio.sleep(120)
+    while True:
+        try:
+            text = await asyncio.to_thread(system.disk_pressure_alert)
+            if text:
+                await notify.notify_all(text)
+            # T4150: гигиена — по факту давления, независимо от кулдауна
+            # уведомления (F001 кросс-ревью T4155): кулдаун глушит только
+            # текст алерта. Скрипт идемпотентен, живые аренды пропускает;
+            # повторные запуски гасит свой маркер в run_disk_hygiene.
+            if await asyncio.to_thread(system.disk_pressure):
+                cleaned = await asyncio.to_thread(system.run_disk_hygiene)
+                if cleaned:
+                    print(f"[disk_alert] гигиена: {cleaned}")
+            observability.record_ok("disk_alert")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            observability.record_fail("disk_alert", e)
+        await asyncio.sleep(max(60, config.DISK_ALERT_CHECK_INTERVAL_S))
+
+
 async def _backup_loop() -> None:
     # Первый тик — через 10 мин, не сразу при старте (T687): 11.11 каждый из
     # 10 рестартов порождал полный бэкап 752 МБ, а промежуточный сервер
@@ -901,6 +950,7 @@ async def _log_rotation_loop() -> None:
 
 
 app = FastAPI(title="Личный ИИ-ассистент", lifespan=_lifespan)
+app.include_router(loom_api.router)
 app.include_router(bridge.router)
 app.include_router(email_mod.router)
 app.include_router(settings.router)
@@ -1024,6 +1074,17 @@ def _with_card(event: dict) -> dict:
     if card is not None:
         event["task"] = card
     return event
+
+
+def _loom_update(event: dict) -> None:
+    if not event["type"].startswith("ATOMLOOM.") or not event.get("task_id"):
+        return
+    loop = _event_loop()
+    if loop is not None:
+        # Never do transport work under a queue or version lock.
+        loop.call_soon_threadsafe(_post_event, loop, {
+            "type": "task:status", "task_id": event["task_id"],
+            "loom_run": event["correlation_id"]})
 
 
 def _post_event(loop: asyncio.AbstractEventLoop | None, event: dict) -> None:
@@ -1411,26 +1472,35 @@ def _health_heavy(open_count: int, *, idle: bool = False) -> tuple[dict, dict]:
             stuck = {"total": 0, "expired_lease": [], "no_lease": [], "backoff": [],
                      "starved": [], "error": True}
         orch_status = orchestrator.status(open_count, snapshot=snapshot)
-        c["ts"], c["stuck"], c["orchestrator"], c["open_count"] = now_ts, stuck, orch_status, open_count
+        c["ts"], c["stuck"], c["orchestrator"], c["open_count"] = time.time(), stuck, orch_status, open_count
         return stuck, orch_status
 
 
 _index_state = {"status": "ready"}
 _health_detail = {}
+_health_detail_locks = [threading.RLock() for _ in range(32)]
+_quality_report_lock = threading.Lock()
 
 
 def _detail(name, load, ttl=10):
     # Статистика меняется медленнее операций очереди. Аренды, счётчики
     # запущенных задач и признаки готовности всегда получаем заново.
     key = (config.STATE, name)
-    now = time.monotonic()
-    row = _health_detail.get(key)
-    if config.EVAL_REPLAY or not row or now - row[0] >= ttl:
-        row = (now, load())
-        if len(_health_detail) >= 64:
-            _health_detail.clear()
-        _health_detail[key] = row
-    return row[1]
+    if config.EVAL_REPLAY:
+        return load()
+    # Quality reports can touch thousands of records. Never share their lock
+    # with liveness probes, even in case of a hash collision.
+    lock = (_quality_report_lock if isinstance(name, tuple) and name[0] == "quality-report"
+            else _health_detail_locks[hash(key) % len(_health_detail_locks)])
+    with lock:
+        row = _health_detail.get(key)
+        if not row or time.monotonic() - row[0] >= ttl:
+            value = load()
+            if len(_health_detail) >= 64:
+                _health_detail.clear()
+            row = (time.monotonic(), value)
+            _health_detail[key] = row
+        return row[1]
 
 
 def _newest_server_code():
@@ -1456,6 +1526,14 @@ def _newest_server_code():
 
 
 @app.get("/api/health")
+async def health_http(live: bool = False):
+    """A liveness poll needs only a responsive event loop. Preserve full diagnostics by default."""
+    if live:
+        return {"ok": True}
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(health)
+
+
 def health():
     """Живой честный статус: не «сервер отвечает», а реально ли ассистент
     может и работает. engine_ready=false — решающие LLM выключены, решение
@@ -1574,7 +1652,8 @@ def health():
 def quality_dashboard(window_days: int = 14):
     """Метрики качества очереди (T427/P4-17): reopen-rate, доля blocked,
     медианное время решения, тренд done по дням. Данные — из history задач."""
-    return quality_dash.dashboard(window_days=max(1, min(window_days, 60)))
+    days = max(1, min(window_days, 60))
+    return _detail(("quality-report", config.TASKS, days), lambda: quality_dash.dashboard(window_days=days), ttl=30)
 
 
 @app.post("/api/notify")
@@ -1702,10 +1781,10 @@ def list_tasks(response: Response, status: str | None = None, tag: str | None = 
     if if_none_match == etag:
         return Response(status_code=304, headers=headers)
     if not board:
-        response.headers["ETag"] = etag
         if brief:
             out = [_list_brief(t, verification_normalized=True) for t in out]
-        return _finite_of(out)
+        # Сериализация всей истории в event loop задерживает даже /health.
+        return _list_response(out, accept_encoding, headers)
 
     cache_key = (str(config.STATE), etag, "gzip" in [enc.strip().lower() for enc in accept_encoding.split(",")])
     cached = _board_wire.get(cache_key) if not if_none_match else None
@@ -2175,13 +2254,13 @@ def _caps(payload_or_param) -> set[str]:
     return set()
 
 
-def _recall_to_log(task_id: str, text: str, run_id: str | None = None) -> None:
+def _recall_to_log(task_id: str, card: dict, run_id: str | None = None) -> None:
     """Авто-recall знаний при взятии задачи (T427/P2-11): top-3 релевантных
     записей из state/knowledge (структурированные + markdown) — прямо в живой
     лог, чтобы агент решал с опытом, а не с чистого листа. Ошибки глушатся:
     recall не должен ломать claim."""
     try:
-        hits = knowledge_engine.recall(text, limit=3)
+        hits = knowledge_engine.recall(context_search.task_query(card), limit=3)
     except Exception:
         return
     if not hits:
@@ -2207,9 +2286,9 @@ def _recall_to_log(task_id: str, text: str, run_id: str | None = None) -> None:
 
 
 @app.get("/api/tasks/next")
-async def next_task(agent: str, caps: str = "", lease_s: int | None = None,
+async def next_task(request: Request, agent: str, caps: str = "", lease_s: int | None = None,
                     exclude: str = "", pid: int | None = None, peek: int = 0,
-                    wait_s: int = 0):
+                    wait_s: int = 0, id_only: bool = False):
     """Взять задачу в работу (для ИИ-агентов: claude/opencode/codex).
 
     Атомарно: берёт самую приоритетную открытую задачу, подходящую агенту по
@@ -2221,6 +2300,7 @@ async def next_task(agent: str, caps: str = "", lease_s: int | None = None,
     повторами).
     `peek=1` — сухой прогон: вернуть задачу БЕЗ захвата аренды (циклы
     агентов: peek → проверка работоспособности → claim конкретной задачи).
+    С `peek=1&id_only=1` передаём только id для последующего claim.
     `wait_s` — long-poll (реальное время, 25.10): если задач сейчас нет,
     запрос держится открытым до wait_s секунд и отвечает сразу, как только
     задача появится (задержка взятия ≈ 0.5 с вместо периода опроса).
@@ -2247,23 +2327,27 @@ async def next_task(agent: str, caps: str = "", lease_s: int | None = None,
         # это незаметно. Первый тик остаётся 1 с — короткие ожидания не меняются.
         poll = 1.0
         while time.time() < deadline and not task:
-            if (config.RUNTIME / "service-restart.pending").exists():
+            if leases.restart_waiting():
                 raise HTTPException(404, "Обновление сервера. Повторите опрос после запуска.")
             await asyncio.sleep(poll)
+            if await request.is_disconnected():
+                return Response(status_code=204)
             poll = min(3.0, poll + 1.0)
             task = await asyncio.to_thread(
                 queue_service.next_for, agent, caps_set, lease_s=lease_s,
                 exclude=skip, pid=pid, peek=bool(peek))
     if task:
         if peek:
+            if id_only:
+                return {"id": task["id"]}
             return _finite_of(task)   # карточка без lease — аренда не захватывалась
         card = queue_service.read_card(task["id"])
         lease = task["lease"]
-        _spawn_bg(asyncio.to_thread(_recall_to_log, task["id"], str(card.get("text") or ""), lease.get("run_id")))
+        _spawn_bg(asyncio.to_thread(_recall_to_log, task["id"], card, lease.get("run_id")))
         loop = _event_loop()
         _post_event(loop, {"type": "task:status", "task_id": task["id"],
                            "status": "in_progress"})
-        return _finite_of({**card, "lease": lease, "resume": checkpoints.claimed_context(task["id"])})
+        return _finite_of({**card, "lease": lease, "resume": await asyncio.to_thread(checkpoints.claimed_context, task["id"])})
     # Диагностика вместо немого 404: отличаем «действительно пусто» от «задачи
     # открыты, но скрыты cooldown-ом/бэкоффом/капсами» (инцидент 23.10: health
     # показывал open>0, а next отвечал «нет задач» — выглядело как ложь).
@@ -2272,7 +2356,7 @@ async def next_task(agent: str, caps: str = "", lease_s: int | None = None,
     # агент, опрашивающий очередь, видит полную картину и может её доложить.
     parts: list[str] = []
     busy = []
-    all_t = await asyncio.to_thread(store.list_tasks, queue_order=False)
+    all_t = await asyncio.to_thread(store.list_tasks, queue_order=False, use_snapshot=True)
     for t in all_t:
         if t.get("status") == "in_progress":
             lu = t.get("lease_until") or ""
@@ -2305,9 +2389,12 @@ async def claim_task(task_id: str, payload: dict):
                                  "задачи не берёт (включить: POST /api/agents/"
                                  f"{agents._norm(agent_name)}/enabled)")
     caps = _caps(payload["caps"]) if "caps" in payload else orchestrator.caps_for(agent_name)
+    deadline = payload.get("claim_before")
+    if deadline is not None and type(deadline) is not int:
+        raise HTTPException(400, "invalid claim_before")
     try:
         lease = await asyncio.to_thread(
-            leases.claim, task_id, agent_name, caps=caps,
+            leases.claim, task_id, agent_name, caps=caps, claim_before=deadline,
             lease_s=payload.get("lease_s"), pid=payload.get("pid"),
             managed_loop=payload.get("managed_loop") is True)
     except KeyError:
@@ -2319,7 +2406,7 @@ async def claim_task(task_id: str, payload: dict):
     store.append_log(task_id, f"▶ Задачу взял агент «{agent_name}» (lease до "
                               f"{lease.get('lease_until')})")
     old = store.read_task(task_id) or {}
-    _spawn_bg(asyncio.to_thread(_recall_to_log, task_id, str(old.get("text") or ""), lease.get("run_id")))
+    _spawn_bg(asyncio.to_thread(_recall_to_log, task_id, old, lease.get("run_id")))
     # Прежний статус берём из lease (leases.claim фиксирует его под локом ДО
     # перезаписи): чтение после claim всегда видело «in_progress» (T639).
     await asyncio.to_thread(queue_service.append_history, task_id,
@@ -2333,7 +2420,7 @@ async def claim_task(task_id: str, payload: dict):
     return {"ok": True, "task_id": task_id,
             "lease": {k: lease[k] for k in
                       ("agent", "started", "lease_until", "run_id")},
-            "resume": checkpoints.claimed_context(task_id)}
+            "resume": await asyncio.to_thread(checkpoints.claimed_context, task_id)}
 
 
 @app.post("/api/tasks/{task_id}/heartbeat")
@@ -2913,9 +3000,9 @@ def skill_opportunity_dismiss(cluster_id: str):
 # --- Типизированные задачи (навыки): сводки и накопление опыта ---
 
 @app.get("/api/skills")
-def list_skills():
-    """Все навыки (сводки: имя, число запусков, последняя задача)."""
-    return store.list_skills()
+def list_skills(brief: bool = False):
+    """The navigation only needs names and launch modes, never full histories."""
+    return store.skill_catalog() if brief else store.list_skills()
 
 
 @app.get("/api/skills/{name}")
@@ -3169,7 +3256,10 @@ def create_skill(payload: dict):
         raise HTTPException(400, "text required")
     name = str(payload.get("name") or "").strip() or store.skill_slug_from_text(text)
     try:
-        sk = store.ensure_skill(name, context=text)
+        with store._WRITE_LOCK:
+            if payload.get("create_only") and store.read_skill(store._safe_slug(name)):
+                raise HTTPException(409, "Скил с таким именем уже существует.")
+            sk = store.ensure_skill(name, context=text)
     except ValueError as e:
         raise HTTPException(400, str(e))
     if not sk:
@@ -3418,13 +3508,26 @@ def preview_skill(name: str, payload: dict | None = None):
 
 
 # debounce ручных запусков (T427/P0-4): 4 дубля oms-service-audit за сутки —
-# дребезг кнопки в UI. Повторный /run того же навыка раньше 60 c — 429.
+# дребезг кнопки в UI. У формул разные входы создают разные задания.
 _SKILL_RUN_AT: dict = {}
+_SKILL_RUN_LOCK = threading.Lock()
 SKILL_RUN_DEBOUNCE_S = 60
 
 
+def _manual_run_key(name, skill, supplied):
+    from server import loom, loom_repo
+    binding = loom_repo.get("skills", loom_repo.key(name), optional=True)
+    if not binding:
+        return name
+    if "inbox_link" in binding:
+        raise ValueError("Эту формулу запускает только правило входящих. Для проверки используйте пример ссылки.")
+    version = loom_repo.version_of(loom_repo.get("definitions", binding["name"]), binding["version"])
+    args = loom._resolve_inputs(binding, version, store._validated_skill_inputs(skill, supplied))
+    return (name, loom_repo.key(binding["name"], binding["version"], binding["hash"], args))
+
+
 @app.post("/api/skills/{name}/run")
-def run_skill(name: str, payload: dict | None = None):
+def run_skill(name: str, request: Request, payload: dict | None = None):
     """Запустить навык вручную: создать экземпляр задачи из шаблона (T030)."""
     sk = store.read_skill(name)
     if not sk:
@@ -3432,22 +3535,46 @@ def run_skill(name: str, payload: dict | None = None):
     if sk.get("enabled") is False:
         raise HTTPException(400, "навык выключен")
     force = bool((payload or {}).get("force"))
-    now = time.time()
-    last = _SKILL_RUN_AT.get(name, 0.0)
-    if not force and now - last < SKILL_RUN_DEBOUNCE_S:
-        raise HTTPException(
-            429, f"навык «{name}» запущен {int(now - last)} с назад — debounce "
-                 f"{SKILL_RUN_DEBOUNCE_S} с (дубль не создан; повторите позже "
-                 "или передайте force=true)")
-    _SKILL_RUN_AT[name] = now
     try:
-        t = store.run_skill(name, inputs=(payload or {}).get("inputs"))
-    except ValueError as e:
+        key = _manual_run_key(name, sk, (payload or {}).get("inputs"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except loom_api.LoomError as exc:
+        raise loom_api.http_error(exc)
+    with _SKILL_RUN_LOCK:
+        now = time.monotonic()
+        while _SKILL_RUN_AT:
+            oldest = next(iter(_SKILL_RUN_AT))
+            if now - _SKILL_RUN_AT[oldest] < SKILL_RUN_DEBOUNCE_S:
+                break
+            _SKILL_RUN_AT.pop(oldest)
+        if not force and key in _SKILL_RUN_AT:
+            raise HTTPException(
+                429, f"навык «{name}» запущен {int(now - _SKILL_RUN_AT[key])} с назад — debounce "
+                     f"{SKILL_RUN_DEBOUNCE_S} с (дубль не создан; повторите позже "
+                     "или передайте force=true)")
+        _SKILL_RUN_AT.pop(key, None)
+        _SKILL_RUN_AT[key] = now
+    try:
+        from server.loom_http_skill import OwnerLaunch
+        t = store.run_skill(name, inputs=(payload or {}).get("inputs"), http_launch=OwnerLaunch(request))
+    except (ValueError, HTTPException) as e:
+        with _SKILL_RUN_LOCK:
+            if _SKILL_RUN_AT.get(key) == now:
+                _SKILL_RUN_AT.pop(key, None)
+        if isinstance(e, HTTPException):
+            raise
         raise HTTPException(400, str(e))
     if not t:
         raise HTTPException(400, "не удалось создать задачу из шаблона")
     loop = _event_loop()
     _post_event(loop, {"type": "task:created", "task": t})
+    if t.get("loom_run") and t["status"] == "done" and t.get("formula_pin"):
+        from server import loom
+        run = loom.committed_run(t)
+        if run and run["status"] == "succeeded":
+            return dict(t, formula_output=run["outputs"])
+        return dict(t, formula_result_pending=True)
     return t
 
 
@@ -5152,17 +5279,70 @@ def attention_snooze(attention_id: str, payload: dict, request: Request):
 # Элементы triage — state/inbox_items/.
 
 
+@app.get("/api/inbox/triggers")
+def inbox_triggers_get(request: Request, response: Response, view: str = "legacy", skill: str | None = None):
+    from server import inbox_automation
+    loom_api.owner(request, response)
+    if view not in ("routes", "legacy"):
+        raise HTTPException(422, "invalid_input")
+    if skill is not None:
+        if view != "legacy":
+            raise HTTPException(422, "invalid_input")
+        return loom_api.checked(inbox_automation.skill_overview, skill)
+    return loom_api.checked(inbox_automation.overview, view)
+
+
+@app.get("/api/inbox/chatzone/login")
+def chatzone_login_status(request: Request, response: Response):
+    from server import gateway_auth
+    loom_api.owner(request, response)
+    return {"status": gateway_auth.status() if gateway_auth.available() else "unavailable"}
+
+
+@app.post("/api/inbox/chatzone/login")
+async def chatzone_login(request: Request, response: Response):
+    from server import gateway_auth
+    loom_api.owner(request, response)
+    if await loom_api.request_body(request):
+        raise HTTPException(422, "invalid_input")
+    return {"status": await asyncio.to_thread(gateway_auth.start)}
+
+
+@app.post("/api/inbox/triggers")
+async def inbox_triggers_change(request: Request, response: Response):
+    from server import inbox_automation
+    loom_api.owner(request, response)
+    body = await loom_api.request_body(request)
+    op = body.pop("command", "save")
+    if op not in ("save", "preview", "route"):
+        raise HTTPException(422, "Неизвестная команда")
+    fn = {"preview": inbox_automation.test_trigger, "route": inbox_automation.save_route,
+          "save": inbox_automation.save_trigger}[op]
+    try:
+        return await asyncio.to_thread(fn, body)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (KeyError, TypeError, RecursionError):
+        raise HTTPException(422, "Проверьте поля правила") from None
+    except loom_api.LoomError as exc:
+        raise loom_api.http_error(exc) from exc
+    except OSError as exc:
+        raise HTTPException(503, "Не удалось прочитать или сохранить правила") from exc
+
+
 @app.get("/api/inbox/items")
 def inbox_items(filter: str = "new", scope: str = "all",
+                group_direct: bool = True,
                 if_none_match: str | None = Header(default=None),
                 accept_encoding: str = Header(default="")):
     """Очередь triage: filter — new|triaged|archived|snoozed|all; scope —
-    all|personal|work (рабочая выборка не видит личные элементы)."""
+    all|personal|work. Новые личные сообщения сгруппированы по отправителю.
+    group_direct=false возвращает исходные сообщения для фильтрации и правил."""
     from server import inbox
     if not inbox.enabled():
         raise HTTPException(404, "универсальный inbox выключен")
     try:
-        page = inbox.list_items(filter, scope)
+        page = inbox.list_items(filter, scope, group_direct=group_direct)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return _list_response(page, accept_encoding,
@@ -5227,7 +5407,7 @@ def inbox_settings_get():
     03.12: список каналов чатзона и JIT-выборка настраиваются в UI)."""
     from server import inbox_collector, inbox_rules
     return dict(settings=inbox_collector.config(),
-                rules=inbox_rules.load_rules())
+                rules=inbox_rules.legacy_list())
 
 
 @app.post("/api/inbox/settings")
@@ -5246,7 +5426,7 @@ def inbox_settings_set(payload: dict, request: Request):
     cz_in = payload.get("chatzone")
     cz = dict(cfg.get("chatzone") or {})
     if isinstance(cz_in, dict):
-        for key in ("enabled", "channels", "mention_only_in", "poll_s"):
+        for key in ("enabled", "channels", "mention_only_in", "poll_s", "direct_messages", "mentions"):
             if key in cz_in:
                 cz[key] = cz_in[key]
     cfg["chatzone"] = cz
@@ -5260,7 +5440,7 @@ def inbox_rules_list():
     """Правила входящих (Outlook-подобные): что делать с типовыми
     письмами/постами автоматически."""
     from server import inbox_rules
-    return dict(rules=inbox_rules.load_rules())
+    return dict(rules=inbox_rules.legacy_list())
 
 
 @app.post("/api/inbox/rules")
@@ -5473,6 +5653,21 @@ def inbox_snooze(item_id: str, payload: dict, request: Request):
     try:
         return inbox.snooze(item_id, str((payload or {}).get("until") or ""),
                             actor="owner")
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/inbox/{item_id}/apply-rules")
+def inbox_apply_rules(item_id: str, request: Request):
+    """Принудительный прогон правил по элементу (кнопка «Обработать по
+    правилам», дизайн 21.12): тот же пайплайн, что при первом сборе,
+    скил-правила — с обходом since по явному решению владельца."""
+    security_mod.require_owner_decision(request, "inbox.apply_rules")
+    from server import inbox
+    try:
+        return inbox.apply_rules_now(item_id, actor="owner")
     except LookupError:
         raise HTTPException(404, "элемент не найден: %s" % item_id)
     except ValueError as e:
@@ -7086,9 +7281,19 @@ def _edit_task_note(task_id: str, index: int, payload: dict):
 
 
 @app.post("/api/tasks/{task_id}/stop")
-async def stop_task(task_id: str):
-    if not store.read_task(task_id):
+async def stop_task(task_id: str, request: Request):
+    from server import loom, security
+    task = store.read_task(task_id)
+    if not task:
         raise HTTPException(404, "task not found")
+    if loom.is_formula_task(task):
+        security.require_owner_decision(request, "atomloom.control")
+        try:
+            status = await asyncio.to_thread(loom.stop_task_run, task_id)
+        except loom_api.LoomError as exc:
+            raise loom_api.http_error(exc) from exc
+        _post_event(_event_loop(), dict(type="task:status", task_id=task_id, status=status))
+        return dict(ok=True, task_id=task_id, status=status)
     if config.EXECUTOR in ("engine", "autopilot"):
         if runner.stop(task_id):
             store.append_log(task_id, "⏹ Остановлено пользователем: движок остановлен")
@@ -7108,6 +7313,8 @@ async def stop_task(task_id: str):
         lease_agent = str(lease.get("agent") or "")
         lease_pid = int(lease.get("pid") or 0)
         parts = []
+        if lease_agent == "fastpath" or lease_pid == os.getpid():
+            raise HTTPException(409, "Исполнитель задачи изменился. Обновите карточку задачи.")
         if lease_pid > 0 and procs.pid_alive(lease_pid):
             killed = await asyncio.to_thread(procs.kill_tree, lease_pid, False)
             if killed:

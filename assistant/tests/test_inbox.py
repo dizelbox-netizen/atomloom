@@ -1055,3 +1055,16 @@ def test_apply_rules_now_rejects_processed(client):
     inbox.archive(iid, actor="owner")
     with pytest.raises(ValueError):
         inbox.apply_rules_now(iid)
+
+
+def test_apply_rules_endpoint_owner_only(client):
+    from server import inbox, inbox_rules
+    iid = inbox.ingest(_letter(external_id="d@mail", sender="noreply@ozon.ru"))["item"]["item_id"]
+    inbox_rules.add_rule(dict(source="email", field="sender", op="contains",
+                              value="noreply@ozon.ru", action="archive"))
+    r = client.post(f"/api/inbox/{iid}/apply-rules")
+    assert r.status_code == 200
+    assert r.json()["applied"]
+    # агент решать за владельца не может
+    r2 = client.post(f"/api/inbox/{iid}/apply-rules", headers=_agent_headers())
+    assert r2.status_code == 403
