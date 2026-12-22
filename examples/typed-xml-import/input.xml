@@ -1,0 +1,4 @@
+<items>
+  <item><id>-9223372036854775808</id><active>false</active><label> Север &amp; &lt;б&gt;&#xD;&#xA; </label></item>
+  <item><id>9223372036854775807</id><active>true</active><label></label></item>
+</items>

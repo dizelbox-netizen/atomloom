@@ -1,0 +1,4 @@
+{
+  "before_text": "[Display]\nCode = 00042\nEmpty = \nRemoved = \nToken = Дом # suffix = 100% ; literal\nEnabled = false\n\n[Report]\nCode = 00042\ncode = 42\n\n",
+  "after_text": "[Report]\r\nAdded = \r\nCode = 00042\r\n\r\n[Display]\r\nEnabled = false\r\nToken = Дом # suffix = 100% ; literal\r\nEmpty = false\r\nCode = 42\r\n\r\n[Extra]\r\nEnabled = false\r\n\r\n"
+}

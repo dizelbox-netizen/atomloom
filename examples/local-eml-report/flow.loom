@@ -1,0 +1,12 @@
+loom 1;
+formula local_report_message;
+input subject: string;
+input body: string;
+let artifact = mail.encode_plain_report_eml@1.0.0(subject = $inputs.subject, body = $inputs.body);
+let media = mail.declared_media_type@1.0.0(message = $steps.artifact);
+let reviewed = mail.decode_plain_text_body@1.0.0(message = $steps.artifact);
+let logical = text.normalize_newlines@1.0.0(text = $steps.reviewed);
+let matches = logic.equal_string@1.0.0(a = $steps.logical, b = $inputs.body);
+output eml = $steps.artifact;
+output media = $steps.media;
+output body_roundtrip_exact = $steps.matches;

@@ -1,0 +1,9 @@
+loom 1;
+formula saved_span_review;
+input earlier: records;
+input later: records;
+let combined = records.concat@1.0.0(rows=$inputs.earlier,more=$inputs.later);
+let timings = trace.span_wall_time_int@1.0.0(spans=$steps.combined);
+let ranked = records.sort_by@1.0.0(rows=$steps.timings,key="uncovered_ticks");
+output spans = $steps.timings;
+output least_uncovered_first = $steps.ranked;

@@ -1,0 +1,21 @@
+{
+  "decisions": [
+    {"quarter":"2025-Q2","decision_unix":1753878599},
+    {"quarter":"2025-Q2","decision_unix":1753878600},
+    {"quarter":"2025-Q2","decision_unix":1756384199},
+    {"quarter":"2025-Q2","decision_unix":1756384200},
+    {"quarter":"2025-Q2","decision_unix":1758803400},
+    {"quarter":"2025-Q3","decision_unix":1764252000},
+    {"quarter":"2025-Q3","decision_unix":1766496599},
+    {"quarter":"2025-Q3","decision_unix":1766496600},
+    {"quarter":"2025-Q3","decision_unix":1769088600}
+  ],
+  "releases": [
+    {"quarter":"2025-Q3","quarter_end_anchor_unix":1759276800,"publication_unix":1769088600,"gdp_annualized_tenths_percent":44,"source_id":"BEA26-04"},
+    {"quarter":"2025-Q2","quarter_end_anchor_unix":1751328000,"publication_unix":1756384200,"gdp_annualized_tenths_percent":33,"source_id":"BEA25-35"},
+    {"quarter":"2025-Q3","quarter_end_anchor_unix":1759276800,"publication_unix":1766496600,"gdp_annualized_tenths_percent":43,"source_id":"BEA25-48"},
+    {"quarter":"2025-Q2","quarter_end_anchor_unix":1751328000,"publication_unix":1758803400,"gdp_annualized_tenths_percent":38,"source_id":"BEA25-40"},
+    {"quarter":"2025-Q2","quarter_end_anchor_unix":1751328000,"publication_unix":1753878600,"gdp_annualized_tenths_percent":30,"source_id":"BEA25-31"}
+  ],
+  "max_age_seconds": 31622400
+}

@@ -1,0 +1,29 @@
+{
+  "distribution": {
+    "bins": [
+      {
+        "from": 0,
+        "until": 50,
+        "count": 2
+      },
+      {
+        "from": 50,
+        "until": 100,
+        "count": 1
+      },
+      {
+        "from": 100,
+        "until": 150,
+        "count": 1
+      },
+      {
+        "from": 150,
+        "until": 300,
+        "count": 1
+      }
+    ],
+    "below": 1,
+    "at_or_above": 1,
+    "total": 7
+  }
+}

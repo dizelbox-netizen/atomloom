@@ -1,0 +1,9 @@
+{
+  "evidence":[
+    {"scope":"north","id":"A","first_seen":-9223372036854775808,"last_seen":2,"complete_misses_after_seen":1,"partial_misses_after_seen":1,"latest_report_at":9223372036854775807,"latest_evidence":"unknown_partial"},
+    {"scope":"north","id":"B","first_seen":null,"last_seen":null,"complete_misses_after_seen":0,"partial_misses_after_seen":0,"latest_report_at":9223372036854775807,"latest_evidence":"unknown_partial"},
+    {"scope":"south","id":"A","first_seen":3,"last_seen":3,"complete_misses_after_seen":0,"partial_misses_after_seen":0,"latest_report_at":3,"latest_evidence":"seen"},
+    {"scope":"west","id":"C","first_seen":null,"last_seen":null,"complete_misses_after_seen":0,"partial_misses_after_seen":0,"latest_report_at":null,"latest_evidence":"no_reports"},
+    {"scope":"east","id":"D","first_seen":null,"last_seen":null,"complete_misses_after_seen":0,"partial_misses_after_seen":0,"latest_report_at":-8,"latest_evidence":"no_positive_baseline"}
+  ]
+}

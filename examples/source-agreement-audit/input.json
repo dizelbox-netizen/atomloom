@@ -1,0 +1,12 @@
+{
+  "sources": ["source-a","source-b","source-c","source-d","source-e"],
+  "rows": [
+    {"matched_id":"listing-2","source":"source-b","minor":9007199254740993},
+    {"matched_id":"listing-1","source":"source-b","minor":1500},
+    {"matched_id":"listing-2","source":"source-a","minor":9007199254740992},
+    {"matched_id":"listing-2","source":"source-c","minor":null},
+    {"matched_id":"listing-2","source":"source-d"},
+    {"matched_id":"listing-1","source":"source-a","minor":1500},
+    {"matched_id":"listing-3","source":"source-d","minor":0}
+  ]
+}

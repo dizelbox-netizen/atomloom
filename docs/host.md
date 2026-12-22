@@ -78,6 +78,24 @@ restart from its beginning. Use `process.Host` for page-level recovery.
    explicitly. Success, rejection and cancellation are terminal. Inspect
    saved pages for partial progress.
 
+For a plan with a write or external action, the first claim pins the guard's
+subject, host and business operation to the logical run and plan. A simulation
+cannot resume a live run or become one. Each retry must supply the same
+identity and durable action ledger, and the host must still verify the caller
+and current policy. The binding prevents accidental changes of provider keys.
+It does not authenticate a caller or restore a lost ledger.
+
+Older saved runs remain readable. A pure run or a write plan that has never
+started can continue after an upgrade. A previously attempted write plan
+without a saved binding returns `conflict` before reading the next page.
+Reconcile its ledger with the provider before authorizing any replacement.
+
+[The restart test](../process/mapped_effect_restart_unix_test.go) stops a
+local process inside a mapped page after its second provider commit. Pure
+checks on the unfinished page can run again within the tick budget. The
+confirmed item reuses its receipt. The uncertain item blocks later writes
+until lookup confirms it. The last invalid item returns a per-item error.
+
 `Accept` and `Poll` commit message identity, handler state and cursor together.
 Use the callback only for transactional changes. Return late or future
 messages to a host-defined review channel. `Watch` keeps the last successful
@@ -86,3 +104,14 @@ baseline during outages. Persist its fields between observations. `Admit`,
 time zone policy. A skipped local minute is skipped for that date. A repeated
 minute can occur twice. Deduplicate by local date when that is the intended
 business rule. The library starts no background scheduler.
+
+## Fixed HTTPS read endpoints
+
+`connectors.JSONEndpoint` registers one host-chosen HTTPS GET address as a
+versioned `Read` atom. The formula cannot substitute a URL, add a query,
+change the method, supply headers or follow redirects. The host puts the
+returned `Terms.Resource` into the guard's resource check, then authorizes
+that exact atom and resource. Reject undeclared destinations in the host
+policy; a trusted custom transport may apply local credentials and TLS
+settings. Requests are bounded and accept typed JSON only. The command-line
+HTTP app runner does not allow this non-pure operation.

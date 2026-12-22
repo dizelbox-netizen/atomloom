@@ -1,0 +1,1 @@
+{"changes":[{"after":{"kind":"string","required":false},"before":null,"change":"added","field":"category"},{"after":null,"before":{"kind":"null","required":false},"change":"removed","field":"legacy"},{"after":{"kind":"money","required":false},"before":{"kind":"int64","required":true},"change":"changed","field":"price"}]}

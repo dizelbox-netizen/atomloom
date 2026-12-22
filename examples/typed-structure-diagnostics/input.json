@@ -1,0 +1,49 @@
+{
+  "schema": {
+    "type": "object",
+    "fields": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "fields": {
+            "id": {
+              "type": "int64"
+            },
+            "note": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "allow_extra": false
+        }
+      },
+      "meta": {
+        "type": "object",
+        "fields": {
+          "count": {
+            "type": "int64"
+          },
+          "created": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created",
+          "count"
+        ],
+        "allow_extra": false
+      }
+    },
+    "required": [
+      "items",
+      "meta"
+    ],
+    "allow_extra": false
+  },
+  "draft": "{\"items\": [{\"id\": \"not-in-the-report\"}, {\"id\": 9223372036854775807, \"note\": null}, {\"id\": 5}], \"meta\": {\"count\": null, \"extra\": true}}",
+  "clean": "{\"items\": [{\"id\": 9223372036854775807, \"note\": null}, {\"id\": -9223372036854775808}], \"meta\": {\"created\": \"synthetic\", \"count\": 2}}"
+}

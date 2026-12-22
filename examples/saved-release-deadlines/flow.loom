@@ -1,0 +1,9 @@
+loom 1;
+formula review_saved_release_deadlines;
+input expected:records;
+input receipts:records;
+input cutoff:int64;
+let audit = records.audit_release_deadlines_int@1.0.0(expected=$inputs.expected,receipts=$inputs.receipts,cutoff=$inputs.cutoff);
+let missing = records.where_equal@1.0.0(rows=$steps.audit,field="status",equals="missing_as_of");
+output audit=$steps.audit;
+output missing=$steps.missing;

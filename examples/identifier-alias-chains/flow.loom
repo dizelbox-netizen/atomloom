@@ -1,0 +1,5 @@
+loom 1;
+formula review_saved_identifier_aliases;
+input aliases:records;
+let resolved = records.resolve_alias_chains@1.0.0(aliases=$inputs.aliases);
+output resolved=$steps.resolved;

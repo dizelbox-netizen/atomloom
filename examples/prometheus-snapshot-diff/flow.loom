@@ -1,0 +1,27 @@
+loom bundle 1;
+def local.prom_index_sample@1.0.0 {
+  loom 1;
+  formula prom_index_sample;
+  input item: object;
+  input state: object;
+  let metric = object.get_string@1.0.0(object = $inputs.item, field = "metric");
+  let labels = object.get_object@1.0.0(object = $inputs.item, field = "labels");
+  let name = object.set_string@1.0.0(object = {}, field = "metric", value = $steps.metric);
+  let identity = object.set_object@1.0.0(object = $steps.name, field = "labels", value = $steps.labels);
+  let series = json.encode_object@1.0.0(value = $steps.identity);
+  let reading = object.get_string@1.0.0(object = $inputs.item, field = "value");
+  let updated = object.set_string@1.0.0(object = $inputs.state, field = $steps.series, value = $steps.reading);
+  output index = $steps.updated;
+}
+entry {
+  loom 1;
+  formula saved_prometheus_diff;
+  input before: string;
+  input after: string;
+  let old_samples = metrics.prometheus_text_samples@1.0.0(text = $inputs.before);
+  let new_samples = metrics.prometheus_text_samples@1.0.0(text = $inputs.after);
+  fold old_index then local.prom_index_sample@1.0.0(items = $steps.old_samples, state = {});
+  fold new_index then local.prom_index_sample@1.0.0(items = $steps.new_samples, state = {});
+  let differences = json.diff_leaf_changes@1.0.0(before = $steps.old_index, after = $steps.new_index);
+  output changes = $steps.differences;
+}

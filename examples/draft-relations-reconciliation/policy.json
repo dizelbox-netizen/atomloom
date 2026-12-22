@@ -1,0 +1,18 @@
+{
+  "output": "remaining",
+  "relations": [
+    {
+      "id": "permutation",
+      "kind": "unchanged"
+    },
+    {
+      "id": "irrelevant-field",
+      "kind": "unchanged"
+    },
+    {
+      "id": "add-unmatched",
+      "kind": "delta_int64",
+      "delta": 1
+    }
+  ]
+}

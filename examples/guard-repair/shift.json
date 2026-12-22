@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "case_id": "change-a", "family": "packed",
+      "input": {"state":"READY","available":30,"units":10},
+      "expected": {"decision":"reserve","queue":"picking"},
+      "must_review": false, "paths": [[]]
+    },
+    {
+      "case_id": "change-b", "family": "empty-request",
+      "input": {"state":"ready","available":100,"units":0},
+      "expected": {"decision":"review","queue":"manual"},
+      "must_review": true, "paths": [[]]
+    },
+    {
+      "case_id": "change-c", "family": "missing-state",
+      "input": {"state":"","available":15,"units":2},
+      "expected": {"decision":"review","queue":"manual"},
+      "must_review": true, "paths": [[]]
+    }
+  ]
+}

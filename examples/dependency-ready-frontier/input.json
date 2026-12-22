@@ -1,0 +1,1 @@
+{"nodes":[{"id":"ship","duration":3},{"id":"review","duration":3},{"id":"build","duration":3},{"id":"design","duration":3},{"id":"notify","duration":3}],"edges":[{"from":"design","to":"build"},{"from":"design","to":"review"},{"from":"build","to":"ship"},{"from":"review","to":"ship"}],"completed":["review","design"]}

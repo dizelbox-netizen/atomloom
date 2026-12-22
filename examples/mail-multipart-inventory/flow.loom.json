@@ -1,0 +1,1 @@
+{"schema":1,"name":"mail-multipart-inventory","inputs":{"message":"string"},"steps":[{"id":"parts","use":"mail.multipart_inventory@1.0.0","with":{"message":{"ref":"inputs.message"}}}],"outputs":{"parts":{"ref":"steps.parts"}}}

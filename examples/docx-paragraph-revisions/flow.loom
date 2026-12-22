@@ -1,0 +1,50 @@
+loom bundle 1;
+def local.paragraph_line@1.0.0 {
+  loom 1;
+  formula paragraph_line;
+  input item: object;
+  input state: string;
+  let text = object.get_string@1.0.0(object = $inputs.item, field = "text");
+  let escaped = json.encode_string@1.0.0(value = $steps.text);
+  let line = text.concat@1.0.0(left = $steps.escaped, right = ",\n");
+  output line = $steps.line;
+}
+def local.docx_paragraph_lines@1.0.0 {
+  loom 1;
+  formula docx_paragraph_lines;
+  input data: string;
+  let xml = archive.zip_read_text@1.0.0(data = $inputs.data, path = "word/document.xml");
+  let paragraphs = wordml.direct_body_paragraphs@1.0.0(text = $steps.xml);
+  # SCAN walks the ordered records; each step replaces, not accumulates, the state.
+  scan frames then local.paragraph_line@1.0.0(items = $steps.paragraphs, state = "");
+  let joined = text.join@1.0.0(parts = $steps.frames, separator = "");
+  output text = $steps.joined;
+}
+def local.paragraph_range_view@1.0.0 {
+  loom 1;
+  formula paragraph_range_view;
+  input item: object;
+  input state: object;
+  # The LCS range has one JSON string and comma per physical line.
+  let frames = object.get_string@1.0.0(object = $inputs.item, field = "text");
+  let interior = text.regex_replace_literal@1.0.0(text = $steps.frames, pattern = ",\n$", replacement = "");
+  let opened = text.concat@1.0.0(left = "[", right = $steps.interior);
+  let array_text = text.concat@1.0.0(left = $steps.opened, right = "]");
+  let paragraphs = json.decode_array@1.0.0(text = $steps.array_text);
+  let positions = object.remove@1.0.0(object = $inputs.item, fields = ["text"]);
+  let view = object.set_array@1.0.0(object = $steps.positions, field = "paragraphs", value = $steps.paragraphs);
+  output row = $steps.view;
+}
+entry {
+  loom 1;
+  formula docx_paragraph_revision;
+  input before_docx_base64: string;
+  input after_docx_base64: string;
+  let old = local.docx_paragraph_lines@1.0.0(data = $inputs.before_docx_base64);
+  let new = local.docx_paragraph_lines@1.0.0(data = $inputs.after_docx_base64);
+  let before_lines = object.get_string@1.0.0(object = $steps.old, field = "text");
+  let after_lines = object.get_string@1.0.0(object = $steps.new, field = "text");
+  let diff = text.line_diff@1.0.0(before = $steps.before_lines, after = $steps.after_lines);
+  scan readable_ranges then local.paragraph_range_view@1.0.0(items = $steps.diff, state = {});
+  output paragraph_ranges = $steps.readable_ranges;
+}

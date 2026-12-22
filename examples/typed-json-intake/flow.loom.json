@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "name": "typed-json-intake",
+  "inputs": {
+    "mixed": "string",
+    "batch": "string"
+  },
+  "steps": [
+    {
+      "id": "mixed",
+      "use": "json.decode_array@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.mixed"
+        }
+      }
+    },
+    {
+      "id": "records",
+      "use": "json.decode_records@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.batch"
+        }
+      }
+    },
+    {
+      "id": "summary",
+      "use": "json.inspect_document@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.batch"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "mixed": {
+      "ref": "steps.mixed"
+    },
+    "records": {
+      "ref": "steps.records"
+    },
+    "summary": {
+      "ref": "steps.summary"
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "segments": [
+    {
+      "start": 0,
+      "end": 3,
+      "state": "idle"
+    },
+    {
+      "start": 3,
+      "end": 7,
+      "state": "run"
+    },
+    {
+      "start": 7,
+      "end": 9,
+      "state": "pause"
+    },
+    {
+      "start": 9,
+      "end": 12,
+      "state": "run"
+    }
+  ],
+  "dwell": [
+    {
+      "state": "idle",
+      "duration": 3
+    },
+    {
+      "state": "run",
+      "duration": 7
+    },
+    {
+      "state": "pause",
+      "duration": 2
+    }
+  ],
+  "violations": [
+    {
+      "time": 9,
+      "from": "pause",
+      "to": "run"
+    }
+  ]
+}

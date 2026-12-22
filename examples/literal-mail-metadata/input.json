@@ -1,0 +1,8 @@
+{
+  "message": "Subject: Sensor\r\n\t α snapshot\r\nX-Archive-Note: not returned\r\nFrom: synthetic@example.invalid\r\nContent-Type: Text/Plain; charset=UTF-8\r\n\r\nSubject: fake body\r\nBody not returned",
+  "names": [
+    "content-type",
+    "SUBJECT",
+    "date"
+  ]
+}

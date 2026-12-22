@@ -1,0 +1,7 @@
+loom 1;
+formula list_requested_saved_html_attributes;
+input html:string;
+input selector:string;
+input attributes:array;
+let matches = html.select_attributes@1.0.0(html=$inputs.html,selector=$inputs.selector,attributes=$inputs.attributes);
+output matches=$steps.matches;

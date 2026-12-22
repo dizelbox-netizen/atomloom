@@ -1,0 +1,10 @@
+loom 1;
+formula zip-text-bundle;
+input entries: records;
+input preview_path: string;
+let created = archive.zip_create_text@1.0.0(entries = $inputs.entries);
+let inventory = archive.zip_list@1.0.0(data = $steps.created);
+let preview = archive.zip_read_text@1.0.0(data = $steps.created, path = $inputs.preview_path);
+output data = $steps.created;
+output inventory = $steps.inventory;
+output preview = $steps.preview;

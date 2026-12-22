@@ -1,0 +1,41 @@
+{
+  "samples": [
+    {
+      "at": 0,
+      "value": 12
+    },
+    {
+      "at": 1,
+      "value": 7
+    },
+    {
+      "at": 3,
+      "value": 10
+    },
+    {
+      "at": 6,
+      "value": 12
+    },
+    {
+      "at": 7,
+      "value": 6
+    },
+    {
+      "at": 8,
+      "value": 4
+    },
+    {
+      "at": 11,
+      "value": 3
+    },
+    {
+      "at": 12,
+      "value": 6
+    }
+  ],
+  "enter_threshold": 10,
+  "exit_threshold": 4,
+  "enter_count": 2,
+  "exit_count": 2,
+  "max_interval": 3
+}

@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "name": "exact-measurement-units",
+  "inputs": {
+    "minutes": "int64",
+    "kibibytes": "int64",
+    "hours": "int64",
+    "mebibytes": "int64"
+  },
+  "steps": [
+    {
+      "id": "seconds",
+      "use": "units.convert_exact@1.0.0",
+      "with": {
+        "value": {
+          "ref": "inputs.minutes"
+        },
+        "from": {
+          "value": "min"
+        },
+        "to": {
+          "value": "s"
+        }
+      }
+    },
+    {
+      "id": "bytes",
+      "use": "units.convert_exact@1.0.0",
+      "with": {
+        "value": {
+          "ref": "inputs.kibibytes"
+        },
+        "from": {
+          "value": "KiB"
+        },
+        "to": {
+          "value": "B"
+        }
+      }
+    },
+    {
+      "id": "identity",
+      "use": "units.convert_exact@1.0.0",
+      "with": {
+        "value": {
+          "ref": "inputs.hours"
+        },
+        "from": {
+          "value": "h"
+        },
+        "to": {
+          "value": "h"
+        }
+      }
+    },
+    {
+      "id": "negative_extreme",
+      "use": "units.convert_exact@1.0.0",
+      "with": {
+        "value": {
+          "ref": "inputs.mebibytes"
+        },
+        "from": {
+          "value": "MiB"
+        },
+        "to": {
+          "value": "GiB"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "seconds": {
+      "ref": "steps.seconds"
+    },
+    "bytes": {
+      "ref": "steps.bytes"
+    },
+    "identity": {
+      "ref": "steps.identity"
+    },
+    "negative_extreme": {
+      "ref": "steps.negative_extreme"
+    }
+  }
+}

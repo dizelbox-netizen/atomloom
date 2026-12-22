@@ -1,0 +1,22 @@
+{
+  "segments": [
+    {
+      "track": 1,
+      "segment": 2,
+      "point_count": 2,
+      "length_m": 111195
+    },
+    {
+      "track": 1,
+      "segment": 3,
+      "point_count": 1,
+      "length_m": 0
+    },
+    {
+      "track": 2,
+      "segment": 1,
+      "point_count": 2,
+      "length_m": 222
+    }
+  ]
+}

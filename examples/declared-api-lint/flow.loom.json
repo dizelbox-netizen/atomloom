@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "name": "declared-api-lint",
+  "inputs": {
+    "contract": "string",
+    "method": "string",
+    "path": "string",
+    "app_routes": "records"
+  },
+  "steps": [
+    {
+      "id": "declared",
+      "use": "openapi.operations@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.contract"
+        }
+      }
+    },
+    {
+      "id": "picked",
+      "use": "openapi.select_operation@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.contract"
+        },
+        "method": {
+          "ref": "inputs.method"
+        },
+        "path": {
+          "ref": "inputs.path"
+        }
+      }
+    },
+    {
+      "id": "app_projected",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.app_routes"
+        },
+        "columns": {
+          "value": {
+            "method": "method",
+            "path": "path"
+          }
+        }
+      }
+    },
+    {
+      "id": "only_declared",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.declared"
+        },
+        "right": {
+          "ref": "steps.app_projected"
+        },
+        "left_keys": {
+          "value": [
+            "method",
+            "path"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "method",
+            "path"
+          ]
+        }
+      }
+    },
+    {
+      "id": "only_implemented",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.app_projected"
+        },
+        "right": {
+          "ref": "steps.declared"
+        },
+        "left_keys": {
+          "value": [
+            "method",
+            "path"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "method",
+            "path"
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "declared": {
+      "ref": "steps.declared"
+    },
+    "picked": {
+      "ref": "steps.picked"
+    },
+    "only_declared": {
+      "ref": "steps.only_declared"
+    },
+    "only_implemented": {
+      "ref": "steps.only_implemented"
+    }
+  }
+}

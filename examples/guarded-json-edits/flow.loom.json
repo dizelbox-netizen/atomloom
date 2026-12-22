@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "name": "guarded-json-edits",
+  "inputs": {
+    "before": "object",
+    "after": "object",
+    "patch_base": "object"
+  },
+  "steps": [
+    {
+      "id": "patch",
+      "use": "json.diff_leaf_changes@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.before"
+        },
+        "after": {
+          "ref": "inputs.after"
+        }
+      }
+    },
+    {
+      "id": "updated",
+      "use": "json.apply_checked_changes@1.0.0",
+      "with": {
+        "document": {
+          "ref": "inputs.patch_base"
+        },
+        "changes": {
+          "ref": "steps.patch"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "patch": {
+      "ref": "steps.patch"
+    },
+    "updated": {
+      "ref": "steps.updated"
+    }
+  }
+}

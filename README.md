@@ -1,9 +1,12 @@
 # AtomLoom
 
-Compile small, typed JSON workflows into reusable Go plans. Register trusted
-operations in Go. Run locally without a server, model or background worker.
+Compile typed JSON or text workflows into reusable Go plans. Register
+trusted operations in Go or call the local CLI through the Python SDK.
+Use standalone runs, a local HTML/JSON app, or a private pure-work queue.
 
 ## Quick start
+
+[Быстрый старт на русском: Studio, каталог и готовые формулы](docs/quickstart-ru.md).
 
 With Go 1.25 or later, in this checkout:
 
@@ -62,6 +65,9 @@ func main() {
 
 ## Choose an entry point
 
+Кратко по-русски: [как открыть, проверить и запустить формулу в Studio](docs/studio-quickstart-ru.md).
+
+
 | Need | Entry point |
 | --- | --- |
 | Discover the active language and registry | `Compiler.Catalog`, `Snapshot.Lookup`, `Operators` and `Schema` |
@@ -73,7 +79,13 @@ func main() {
 | Load a document | `Parse`, `Compiler.Compile`, `Plan.Explain` and `Plan.Execute` |
 | Add a capability | Register an `Atom` or `Func` before taking a registry snapshot |
 | Process pages, timers or events | `process.Host` with a caller-owned store and clock |
-| Compare candidate formulas offline | `lab` and `cmd/loomlab` |
+| Reopen a reviewed local POST route as an editable Studio workspace | [`atomloom app-route-workspace`](docs/applications.md#reopen-a-locked-api-route-in-studio) |
+| Serve a local JSON/HTML application built from formulas | `atomloom serve` or `apphost.Compile` |
+| Check a locked POST request without running its formula | [`atomloom app-check-request`](docs/applications.md#check-a-locked-post-request-without-execution) |
+| Edit, inspect and preview a pure formula locally | [AtomLoom Studio](docs/studio.md) |
+| Execute or read results from a local private pure-work queue | [AtomLoom Worker](docs/worker.md) |
+| Plan, search and execute pinned local packs | `atomloom hub-plan`, `atomloom hub-search`, `atomloom hub-run`, and `packs.Library` |
+| Compare candidates or group synthetic traces for review | [Offline Lab](docs/draft-review.md) and [compile-only review worklist](docs/trace-motifs.md) |
 
 For example, the following call is independent of any formula file or service.
 
@@ -88,11 +100,33 @@ Register `webdata` explicitly to add HTML operations. The CLI includes both
 sets. The core uses the Go standard library. HTML parsing uses `golang.org/x/net/html`
 under its BSD license. No extension is downloaded by a formula.
 
+- [Product workflows: registries, review rules and research labs](docs/product-workflows.md)
 - [Discovery and validation API](docs/discovery.md)
 - [Formula guide and execution limits](docs/formulas.md)
 - [Operation catalog](docs/catalog.md)
+- [Numerical series and offline metric reports](docs/metrics.md)
+- [Static HTML selection, outlines and tables](docs/static-html.md)
+- [Offline ZIP inventory and gzip text](docs/offline-archives.md)
+- [URL components and nested JSON paths](docs/data-paths.md)
+- [Pure snapshot comparison and reconciliation](docs/snapshot-reconciliation.md)
+- [Exact minor units and synthetic reconciliation](docs/money.md)
 - [Permissions, storage and recovery](docs/host.md)
+- [Read one HTTPS resource](docs/run-http.md) or [a sequence of resources](docs/run-http-sequence.md)
+- [Submit one conditional JSON request and check the result](docs/run-http-action.md)
+- [Inspect a page, conditionally click a button and verify the resulting text](docs/browser.md)
+- [Inspect an HTTP plan without sending requests](docs/http-plan.md)
+- [Reuse HTTP connections and recheck authorization](docs/http-pool.md)
 - [Working examples and offline experiments](docs/examples.md)
+- [Local applications and versioned formula packs](docs/applications.md)
+- [Scheduled formulas and restart recovery](docs/scheduled-jobs.md)
+- [Python SDK](python/README.md)
+- [Product direction and release gates](docs/product-direction.md)
+- [Implementation and release checklist](docs/implementation-checklist.md)
+- [Offline smoke tests for Go and Python SDK consumers](docs/sdk-smoke.md)
+- [Versioned local CLI protocol](docs/protocol.md)
+- [Research decisions](docs/research-decisions.md)
+- [Two-input synthesis and sealed holdout verification](docs/typed-pair-lab.md)
+- [Offline shape discovery in synthetic traces](docs/trace-motifs.md)
 - [Development and verification](CONTRIBUTING.md)
 
 This is a development checkout. Schema version 1 and exact operation versions

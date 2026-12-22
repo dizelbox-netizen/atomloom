@@ -1,0 +1,1 @@
+{"dtstart":"2025-01-06","window_start":"2025-01-06","window_end":"2025-01-10","schedule":{"frequency":"DAILY","interval":1,"count":4},"holidays":["2025-01-08"],"jobs":["alarm","filter","meter","no_eligibility"],"eligibility":[{"left":"alarm","right":"2025-01-06"},{"left":"alarm","right":"2025-01-07"},{"left":"filter","right":"2025-01-06"},{"left":"meter","right":"2025-01-08"}]}

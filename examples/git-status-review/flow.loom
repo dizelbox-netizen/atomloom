@@ -1,0 +1,17 @@
+loom 1;
+formula git_status_review;
+input data: string;
+let changes = git.decode_status_v1_z@1.0.0(data = $inputs.data);
+let staged = records.where_bool@1.0.0(rows = $steps.changes, field = "staged", equals = true);
+let unstaged = records.where_bool@1.0.0(rows = $steps.changes, field = "unstaged", equals = true);
+let untracked = records.where_equal@1.0.0(rows = $steps.changes, field = "kind", equals = "untracked");
+let unresolved = records.where_equal@1.0.0(rows = $steps.changes, field = "kind", equals = "unmerged");
+let stage_count = records.count@1.0.0(rows = $steps.staged);
+let work_count = records.count@1.0.0(rows = $steps.unstaged);
+let untracked_count = records.count@1.0.0(rows = $steps.untracked);
+let unresolved_count = records.count@1.0.0(rows = $steps.unresolved);
+output rows = $steps.changes;
+output staged_count = $steps.stage_count;
+output unstaged_count = $steps.work_count;
+output untracked_count = $steps.untracked_count;
+output unresolved_count = $steps.unresolved_count;

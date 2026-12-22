@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"os"
+	"reflect"
 	"testing"
 	"time"
 
 	al "github.com/dizelbox-netizen/atomloom"
+	"github.com/dizelbox-netizen/atomloom/std"
+	"github.com/dizelbox-netizen/atomloom/textdsl"
 )
 
 func TestExamples(t *testing.T) {
@@ -69,5 +73,35 @@ func TestAutoApproval(t *testing.T) {
 	out, err := p.Execute(context.Background(), in, h.limits())
 	if err != nil || len(out["accepted"].([]any)) != 0 || len(h.ledger.results) != 1 {
 		t.Fatal("forged authority", err)
+	}
+}
+
+func TestCivilTextMatchesJSON(t *testing.T) {
+	jsonPlan, inputs, err := compile("civil-sla")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("civil-sla/flow.loom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := textdsl.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textPlan, err := al.Compile(std.Registry().Snapshot(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if textPlan.Hash() != jsonPlan.Hash() {
+		t.Fatalf("plan hash differs: %v != %v", textPlan.Hash(), jsonPlan.Hash())
+	}
+	got, err := textPlan.Run(context.Background(), inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := jsonPlan.Run(context.Background(), inputs)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("result differs: %v, %v (%v)", got, want, err)
 	}
 }

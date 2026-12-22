@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "name": "unchanged",
+  "inputs": {
+    "n": "int64"
+  },
+  "steps": [],
+  "outputs": {
+    "result": {
+      "ref": "inputs.n"
+    }
+  }
+}

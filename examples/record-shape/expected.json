@@ -1,0 +1,32 @@
+{
+  "clean": [
+    {
+      "left": 9223372036854775807,
+      "right": -3,
+      "note": null
+    },
+    {
+      "left": -9223372036854775808,
+      "right": 7,
+      "note": {
+        "source": "fallback"
+      }
+    }
+  ],
+  "shaped": [
+    {
+      "left": -3,
+      "right": 9223372036854775807,
+      "note": null,
+      "copy_right": -3
+    },
+    {
+      "left": 7,
+      "right": -9223372036854775808,
+      "note": {
+        "source": "fallback"
+      },
+      "copy_right": 7
+    }
+  ]
+}

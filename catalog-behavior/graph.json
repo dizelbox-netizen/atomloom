@@ -1,0 +1,761 @@
+{
+  "schema": 1,
+  "prefix": "graph.",
+  "operations": [
+    {
+      "operation": "graph.check_schedule_int@1.0.0",
+      "behavior": "Checks exact durations, graph precedence, and half-open numbered-slot collision pairs in an explicitly supplied plan. Returns count-only feasibility diagnostics, makespan, peak and whether peak exceeds available slots.",
+      "limits": "At most 1024 positive-duration nodes and intervals, 4096 edges, and slots 1–1024. Malformed, sparse, duplicate, unknown, out-of-range slot or cyclic inputs reject without a receipt.",
+      "cases": [
+        {
+          "name": "same-slot-collision-with-peak-within-capacity",
+          "inputs": {
+            "nodes":[{"id":"a","duration":2},{"id":"b","duration":2}],
+            "edges":[],
+            "slots":2,
+            "intervals":[{"id":"a","slot":1,"start":0,"end":2},{"id":"b","slot":1,"start":1,"end":3}]
+          },
+          "expect":{"feasible":false,"makespan":3,"peak":2,"duration_mismatches":0,"precedence_violations":0,"slot_overlap_pairs":1,"capacity_exceeded":false}
+        },
+        {
+          "name": "duplicate-assignment-cannot-replace-a-missing-task",
+          "inputs":{
+            "nodes":[{"id":"a","duration":1},{"id":"b","duration":1}],"edges":[],"slots":2,
+            "intervals":[{"id":"a","slot":1,"start":0,"end":1},{"id":"a","slot":2,"start":1,"end":2}]
+          },
+          "error_code":"invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.dag_path_summary_hops@1.0.0",
+      "behavior": "Counts distinct directed paths between known endpoints as an exact decimal string, with shortest and longest route hops; valid identity is one zero-hop route. Does not enumerate routes or use the validated duration field.",
+      "limits": "At most 512 nodes and 4096 edges; closed graph shape, duplicate/unknown IDs and edges, and every directed cycle, including disconnected or self cycles, refuse atomically.",
+      "cases": [
+        {
+          "name": "direct-and-indirect-alternatives",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "s",
+                "duration": 0
+              },
+              {
+                "id": "a",
+                "duration": 0
+              },
+              {
+                "id": "t",
+                "duration": 0
+              }
+            ],
+            "edges": [
+              {
+                "from": "s",
+                "to": "a"
+              },
+              {
+                "from": "a",
+                "to": "t"
+              },
+              {
+                "from": "s",
+                "to": "t"
+              }
+            ],
+            "start": "s",
+            "target": "t"
+          },
+          "expect": {
+            "path_count": "2",
+            "min_hops": 1,
+            "max_hops": 2
+          }
+        },
+        {
+          "name": "known-identity-does-not-bypass-cycle",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "s",
+                "duration": 0
+              },
+              {
+                "id": "unrelated",
+                "duration": 0
+              }
+            ],
+            "edges": [
+              {
+                "from": "unrelated",
+                "to": "unrelated"
+              }
+            ],
+            "start": "s",
+            "target": "s"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.list_schedule_int@1.0.0",
+      "behavior": "Computes a deterministic, non-preemptive list schedule of one exact DAG on identical numbered slots. Releases simultaneous completions before filling slots by lexical ready ID and smallest free slot; does not guarantee optimum.",
+      "limits": "At most 1024 positive int64 duration nodes, 4096 distinct edges, slots 1–1024, and 256 KiB output; cycles and end-time overflow reject the whole calculation.",
+      "cases": [
+        {
+          "name": "successor-starts-before-an-independent-task-finishes",
+          "inputs": {
+            "nodes":[{"id":"beta","duration":5},{"id":"gamma","duration":2},{"id":"alpha","duration":2}],
+            "edges":[{"from":"alpha","to":"gamma"}],
+            "slots":2
+          },
+          "expect":{"intervals":[{"id":"alpha","slot":1,"start":0,"end":2},{"id":"beta","slot":2,"start":0,"end":5},{"id":"gamma","slot":1,"start":2,"end":4}],"makespan":5,"peak":2}
+        },
+        {
+          "name": "exact-end-time-overflow",
+          "inputs":{"nodes":[{"id":"a","duration":9223372036854775807},{"id":"b","duration":1}],"edges":[{"from":"a","to":"b"}],"slots":2},
+          "error_code":"invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.critical_path_int@1.0.0",
+      "behavior": "Returns the maximum accumulated node duration along a dependency path ending at a sink, with deterministic choices among ties.",
+      "limits": "Nonnegative int64 durations, at most 4096 nodes and 16384 edges; cyclic graphs and sums exceeding int64 are rejected.",
+      "cases": [
+        {
+          "name": "longer-duration-not-more-steps",
+          "inputs": {
+            "nodes": [{"id":"publish","duration":2},{"id":"compile","duration":3},{"id":"docs","duration":0},{"id":"review","duration":11},{"id":"prepare","duration":1}],
+            "edges": [{"from":"prepare","to":"docs"},{"from":"docs","to":"compile"},{"from":"compile","to":"publish"},{"from":"review","to":"publish"}]
+          },
+          "expect": {"duration":13,"nodes":["review","publish"]}
+        },
+        {
+          "name": "exact-int64-path-overflow",
+          "inputs": {
+            "nodes": [{"id":"a","duration":9223372036854775807},{"id":"b","duration":1}],
+            "edges": [{"from":"a","to":"b"}]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.bipartite_match@1.0.0",
+      "behavior": "Finds one maximum-cardinality one-to-one pairing by sorted shortest augmenting paths, with sorted unmatched vertices on each side.",
+      "limits": "At most 512 literal nonempty UTF-8 IDs per side (128 bytes each) and 8192 distinct explicit edges; unknown endpoints, repeated edges and duplicate same-side IDs are rejected.",
+      "cases": [
+        {
+          "name": "one-flexible-one-constrained-with-isolates",
+          "inputs": {"left":["unused","a","b"],"right":["r0","r2","r1"],"edges":[{"left":"a","right":"r1"},{"left":"b","right":"r1"},{"left":"a","right":"r2"}]},
+          "expect": {"pairs":[{"left":"a","right":"r2"},{"left":"b","right":"r1"}],"unmatched_left":["unused"],"unmatched_right":["r0"]}
+        },
+        {
+          "name": "literal-endpoint-not-implied",
+          "inputs": {"left":["A"],"right":["A","a"],"edges":[{"left":"a","right":"A"}]},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.bipartite_match_min_cost@1.0.0",
+      "behavior": "Maximizes the number of explicitly allowed one-to-one pairs and minimizes their exact summed integer cost among maximum matchings.",
+      "limits": "At most 128 literal UTF-8 IDs per side (128 bytes each), 4096 distinct edges and costs from 0 to 1000000000; duplicate or unknown IDs or edges are rejected.",
+      "cases": [
+        {
+          "name": "zero-cost-greedy-loses-on-total",
+          "inputs": {"left":["b","a"],"right":["y","x"],"edges":[{"left":"a","right":"x","cost":0},{"left":"a","right":"y","cost":3},{"left":"b","right":"x","cost":2},{"left":"b","right":"y","cost":10}]},
+          "expect": {"pairs":[{"left":"a","right":"y","cost":3},{"left":"b","right":"x","cost":2}],"total_cost":5,"unmatched_left":[],"unmatched_right":[]}
+        },
+        {
+          "name": "repeated-edge-with-conflicting-cost",
+          "inputs": {"left":["a"],"right":["x"],"edges":[{"left":"a","right":"x","cost":0},{"left":"a","right":"x","cost":1}]},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.cycle_impact@1.0.0",
+      "behavior": "Separates vertices inside cycles, their downstream noncyclic dependents, and vertices not reached from cycles.",
+      "limits": "At most 4096 nodes and 16384 directed edges; self-loops count as cycles and duplicate or unknown endpoints are invalid.",
+      "cases": [
+        {
+          "name": "upstream-is-not-blocked",
+          "inputs": {
+            "nodes": [{"id":"F","duration":0},{"id":"D","duration":0},{"id":"A","duration":0},{"id":"C","duration":0},{"id":"B","duration":0},{"id":"E","duration":0}],
+            "edges": [{"from":"A","to":"B"},{"from":"B","to":"A"},{"from":"B","to":"D"},{"from":"C","to":"C"},{"from":"F","to":"A"}]
+          },
+          "expect": {"cyclic":["A","B","C"],"blocked":["D"],"unblocked":["E","F"]}
+        },
+        {
+          "name": "disconnected-unknown-endpoint",
+          "inputs": {
+            "nodes": [{"id":"cycle","duration":0},{"id":"isolated","duration":0}],
+            "edges": [{"from":"cycle","to":"cycle"},{"from":"isolated","to":"missing"}]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.reachable@1.0.0",
+      "behavior": "Returns sorted strict descendants of a selected origin, following prerequisite-to-dependent edges, never including the start.",
+      "limits": "At most 4096 nodes and 16384 edges; the origin must exist and the whole directed graph must be acyclic.",
+      "cases": [
+        {
+          "name": "shared-descendant-once",
+          "inputs": {
+            "nodes": [{"id":"z","duration":0},{"id":"b","duration":0},{"id":"a","duration":0},{"id":"root","duration":0},{"id":"irrelevant","duration":0}],
+            "edges": [{"from":"root","to":"b"},{"from":"root","to":"a"},{"from":"a","to":"z"},{"from":"b","to":"z"}],
+            "start":"root"
+          },
+          "expect": ["a","b","z"]
+        },
+        {
+          "name": "unknown-origin-with-valid-graph",
+          "inputs": {
+            "nodes": [{"id":"a","duration":1},{"id":"b","duration":1}],
+            "edges": [{"from":"a","to":"b"}],
+            "start":"missing"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.ready_after@1.0.0",
+      "behavior": "Returns sorted unfinished IDs whose direct prerequisites are all complete, using the supplied observed completed set without dispatching work.",
+      "limits": "At most 4096 nodes and 16384 edges; graphs must be acyclic and completed IDs unique, known and closed under dependencies.",
+      "cases": [
+        {
+          "name": "frontier-across-static-layers",
+          "inputs": {
+            "nodes": [{"id":"merge","duration":1},{"id":"review","duration":1},{"id":"start","duration":1},{"id":"notify","duration":1}],
+            "edges": [{"from":"start","to":"review"},{"from":"review","to":"merge"}],
+            "completed": ["start"]
+          },
+          "expect": ["notify","review"]
+        },
+        {
+          "name": "completed-task-missing-prerequisite",
+          "inputs": {
+            "nodes": [{"id":"start","duration":5},{"id":"review","duration":1}],
+            "edges": [{"from":"start","to":"review"}],
+            "completed": ["review"]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.ready_batches@1.0.0",
+      "behavior": "Returns one-based dependency levels, grouping simultaneously ready independent nodes in lexically sorted batches.",
+      "limits": "At most 4096 nodes and 16384 edges; unknown or repeated edges, self-loops and any cycle are invalid.",
+      "cases": [
+        {
+          "name": "parallel-prerequisite-levels",
+          "inputs": {
+            "nodes": [{"id":"release","duration":0},{"id":"check","duration":7},{"id":"build","duration":1},{"id":"prep","duration":3}],
+            "edges": [{"from":"prep","to":"check"},{"from":"prep","to":"build"},{"from":"check","to":"release"},{"from":"build","to":"release"}]
+          },
+          "expect": [{"batch":1,"nodes":["prep"]},{"batch":2,"nodes":["build","check"]},{"batch":3,"nodes":["release"]}]
+        },
+        {
+          "name": "disconnected-cycle-still-invalid",
+          "inputs": {
+            "nodes": [{"id":"a","duration":1},{"id":"b","duration":1},{"id":"ready","duration":1}],
+            "edges": [{"from":"a","to":"b"},{"from":"b","to":"a"}]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.shortest_path_hops@1.0.0",
+      "behavior": "Returns the fewest-hop directed path with lexicographically smallest tied full ID sequence; known identity and unreachable have distinct receipts. Ignores validated durations.",
+      "limits": "At most 4096 nodes and 16384 edges; closed shape, duplicate or unknown IDs and edges reject. Cycles and self loops are allowed.",
+      "cases": [
+        {
+          "name": "tied-diamond-with-cycle",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "z",
+                "duration": 0
+              },
+              {
+                "id": "b",
+                "duration": 0
+              },
+              {
+                "id": "a",
+                "duration": 0
+              },
+              {
+                "id": "s",
+                "duration": 0
+              }
+            ],
+            "edges": [
+              {
+                "from": "s",
+                "to": "b"
+              },
+              {
+                "from": "b",
+                "to": "z"
+              },
+              {
+                "from": "s",
+                "to": "a"
+              },
+              {
+                "from": "a",
+                "to": "z"
+              },
+              {
+                "from": "z",
+                "to": "s"
+              }
+            ],
+            "start": "s",
+            "target": "z"
+          },
+          "expect": {
+            "found": true,
+            "path": [
+              "s",
+              "a",
+              "z"
+            ],
+            "hops": 2
+          }
+        },
+        {
+          "name": "known-unreachable-target",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "z",
+                "duration": 0
+              },
+              {
+                "id": "b",
+                "duration": 0
+              },
+              {
+                "id": "a",
+                "duration": 0
+              },
+              {
+                "id": "s",
+                "duration": 0
+              }
+            ],
+            "edges": [],
+            "start": "s",
+            "target": "z"
+          },
+          "expect": {
+            "found": false,
+            "path": [],
+            "hops": 0
+          }
+        },
+        {
+          "name": "identity-still-validates-whole-graph",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "z",
+                "duration": 0
+              },
+              {
+                "id": "b",
+                "duration": 0
+              },
+              {
+                "id": "a",
+                "duration": 0
+              },
+              {
+                "id": "s",
+                "duration": 0
+              }
+            ],
+            "edges": [
+              {
+                "from": "z",
+                "to": "unknown"
+              }
+            ],
+            "start": "s",
+            "target": "s"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.strong_components@1.0.0",
+      "behavior": "Returns maximal mutually reachable groups, with flags identifying cycles and direct self-loops.",
+      "limits": "At most 4096 nodes and 16384 edges; duplicate edges and unknown endpoints are invalid, but cycles and self-loops are expected input.",
+      "cases": [
+        {
+          "name": "cycle-self-loop-and-singleton",
+          "inputs": {
+            "nodes": [{"id":"D","duration":0},{"id":"C","duration":0},{"id":"A","duration":0},{"id":"B","duration":0}],
+            "edges": [{"from":"A","to":"B"},{"from":"B","to":"A"},{"from":"B","to":"D"},{"from":"C","to":"C"}]
+          },
+          "expect": [{"nodes":["A","B"],"cyclic":true,"self_loop":false},{"nodes":["C"],"cyclic":true,"self_loop":true},{"nodes":["D"],"cyclic":false,"self_loop":false}]
+        },
+        {
+          "name": "duplicate-self-loop",
+          "inputs": {
+            "nodes": [{"id":"a","duration":0}],
+            "edges": [{"from":"a","to":"a"},{"from":"a","to":"a"}]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.critical_slack_int@1.0.0",
+      "behavior": "Returns earliest and latest start and finish and slack for every node against one project finish.",
+      "limits": "Nonnegative int64 durations; cycles and overflow rejected. At most 4096 nodes, 16384 edges, and 1 MiB output.",
+      "cases": [
+        {
+          "name": "noncritical-branch-has-slack",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "A",
+                "duration": 2
+              },
+              {
+                "id": "B",
+                "duration": 5
+              },
+              {
+                "id": "C",
+                "duration": 1
+              },
+              {
+                "id": "D",
+                "duration": 3
+              }
+            ],
+            "edges": [
+              {
+                "from": "A",
+                "to": "B"
+              },
+              {
+                "from": "A",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "D"
+              },
+              {
+                "from": "C",
+                "to": "D"
+              },
+              {
+                "from": "A",
+                "to": "D"
+              }
+            ]
+          },
+          "expect": [
+            {
+              "id": "A",
+              "earliest_start": 0,
+              "earliest_finish": 2,
+              "latest_start": 0,
+              "latest_finish": 2,
+              "slack": 0
+            },
+            {
+              "id": "B",
+              "earliest_start": 2,
+              "earliest_finish": 7,
+              "latest_start": 2,
+              "latest_finish": 7,
+              "slack": 0
+            },
+            {
+              "id": "C",
+              "earliest_start": 2,
+              "earliest_finish": 3,
+              "latest_start": 6,
+              "latest_finish": 7,
+              "slack": 4
+            },
+            {
+              "id": "D",
+              "earliest_start": 7,
+              "earliest_finish": 10,
+              "latest_start": 7,
+              "latest_finish": 10,
+              "slack": 0
+            }
+          ]
+        },
+        {
+          "name": "critical-slack-overflow",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "a",
+                "duration": 9223372036854775807
+              },
+              {
+                "id": "b",
+                "duration": 1
+              }
+            ],
+            "edges": [
+              {
+                "from": "a",
+                "to": "b"
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.transitive_redundancies@1.0.0",
+      "behavior": "Reports declared edges whose endpoints are also connected by a longer directed path; the input remains unchanged.",
+      "limits": "A DAG with at most 4096 nodes, 16384 edges, and 1 MiB output; duration does not affect results.",
+      "cases": [
+        {
+          "name": "direct-edge-already-implied",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "A",
+                "duration": 2
+              },
+              {
+                "id": "B",
+                "duration": 5
+              },
+              {
+                "id": "C",
+                "duration": 1
+              },
+              {
+                "id": "D",
+                "duration": 3
+              }
+            ],
+            "edges": [
+              {
+                "from": "A",
+                "to": "B"
+              },
+              {
+                "from": "A",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "D"
+              },
+              {
+                "from": "C",
+                "to": "D"
+              },
+              {
+                "from": "A",
+                "to": "D"
+              }
+            ]
+          },
+          "expect": [
+            {
+              "from": "A",
+              "to": "D"
+            }
+          ]
+        },
+        {
+          "name": "cyclic-redundancy-not-analyzed",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "a",
+                "duration": 0
+              },
+              {
+                "id": "b",
+                "duration": 0
+              }
+            ],
+            "edges": [
+              {
+                "from": "a",
+                "to": "b"
+              },
+              {
+                "from": "b",
+                "to": "a"
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.required_path_nodes@1.0.0",
+      "behavior": "Reports whether a directed route exists and the sorted internal node IDs every route must visit. Node durations do not affect the result.",
+      "limits": "At most 128 nodes and 1024 edges. Closed node/edge records; unknown or duplicate IDs and edges reject. Cycles and self loops are allowed.",
+      "cases": [
+        {
+          "name": "longer-alternate-with-cycle",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "s",
+                "duration": 0
+              },
+              {
+                "id": "x",
+                "duration": 0
+              },
+              {
+                "id": "y",
+                "duration": 0
+              },
+              {
+                "id": "z",
+                "duration": 0
+              },
+              {
+                "id": "r",
+                "duration": 0
+              },
+              {
+                "id": "t",
+                "duration": 0
+              }
+            ],
+            "edges": [
+              {
+                "from": "s",
+                "to": "x"
+              },
+              {
+                "from": "x",
+                "to": "r"
+              },
+              {
+                "from": "s",
+                "to": "y"
+              },
+              {
+                "from": "y",
+                "to": "z"
+              },
+              {
+                "from": "z",
+                "to": "r"
+              },
+              {
+                "from": "r",
+                "to": "t"
+              },
+              {
+                "from": "r",
+                "to": "y"
+              }
+            ],
+            "start": "s",
+            "target": "t"
+          },
+          "expect": {
+            "reachable": true,
+            "required": [
+              "r"
+            ]
+          }
+        },
+        {
+          "name": "invalid-tail-even-for-identity",
+          "inputs": {
+            "nodes": [
+              {
+                "id": "s",
+                "duration": 0
+              },
+              {
+                "id": "x",
+                "duration": 0
+              },
+              {
+                "id": "y",
+                "duration": 0
+              },
+              {
+                "id": "z",
+                "duration": 0
+              },
+              {
+                "id": "r",
+                "duration": 0
+              },
+              {
+                "id": "t",
+                "duration": 0
+              }
+            ],
+            "edges": [
+              {
+                "from": "s",
+                "to": "x"
+              },
+              {
+                "from": "x",
+                "to": "r"
+              },
+              {
+                "from": "s",
+                "to": "y"
+              },
+              {
+                "from": "y",
+                "to": "z"
+              },
+              {
+                "from": "z",
+                "to": "r"
+              },
+              {
+                "from": "r",
+                "to": "t"
+              },
+              {
+                "from": "r",
+                "to": "y"
+              },
+              {
+                "from": "t",
+                "to": "unknown"
+              }
+            ],
+            "start": "s",
+            "target": "s"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    }
+  ]
+}

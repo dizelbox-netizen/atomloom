@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "name": "literal-subtitle-roundtrip",
+  "inputs": {
+    "plain": "string"
+  },
+  "steps": [
+    {
+      "id": "cues",
+      "use": "srt.decode@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.plain"
+        }
+      }
+    },
+    {
+      "id": "encoded",
+      "use": "srt.encode@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.cues"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "cues": {
+      "ref": "steps.cues"
+    },
+    "encoded": {
+      "ref": "steps.encoded"
+    }
+  }
+}

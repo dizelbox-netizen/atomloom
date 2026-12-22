@@ -1,0 +1,45 @@
+{
+  "input": {
+    "before": [
+      {
+        "id": "carry",
+        "status": "open"
+      },
+      {
+        "id": "restart",
+        "status": "closed"
+      }
+    ],
+    "now": [
+      {
+        "id": "fresh",
+        "status": "open",
+        "source_revision": 9223372036854775807
+      },
+      {
+        "id": "carry",
+        "status": "open"
+      },
+      {
+        "id": "restart",
+        "status": "open",
+        "source_revision": 9007199254740993
+      }
+    ]
+  },
+  "expected": {
+    "items": [
+      {
+        "id": "fresh",
+        "status": "open",
+        "source_revision": 9223372036854775807
+      },
+      {
+        "id": "restart",
+        "status": "open",
+        "source_revision": 9007199254740993
+      }
+    ],
+    "count": 2
+  }
+}

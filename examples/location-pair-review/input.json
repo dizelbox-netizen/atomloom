@@ -1,0 +1,49 @@
+{
+  "first": {
+    "lon_e6": 0,
+    "lat_e6": 0
+  },
+  "second": {
+    "lon_e6": 1000000,
+    "lat_e6": 0
+  },
+  "rows": [
+    {
+      "id": "r02",
+      "source": "mirror",
+      "group": "unit-42",
+      "lon_e6": 49000005,
+      "lat_e6": 58000006
+    },
+    {
+      "id": "r01",
+      "source": "master",
+      "group": "unit-42",
+      "lon_e6": 49000001,
+      "lat_e6": 58000001
+    },
+    {
+      "id": "r03",
+      "source": "mirror",
+      "group": "unit-51",
+      "lon_e6": 49000100,
+      "lat_e6": 58000100
+    },
+    {
+      "id": "r04",
+      "source": "master",
+      "group": "unit-51",
+      "lon_e6": 49000100,
+      "lat_e6": 58000100
+    },
+    {
+      "id": "r05",
+      "source": "master",
+      "group": "unit-51",
+      "lon_e6": 49000100,
+      "lat_e6": 58000100
+    }
+  ],
+  "lat_tolerance_e6": 6,
+  "lon_tolerance_e6": 6
+}

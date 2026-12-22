@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "case_id": "ready",
+      "input": {"id": "A"},
+      "expected": {"decision": "ok", "ticket": 9223372036854775807},
+      "must_review": false,
+      "paths": [
+        [
+          {"use": "fixture.check@1.0.0", "args": {"id": "A"}, "reply": true},
+          {"use": "fixture.send@1.0.0", "args": {"id": "A"}, "reply": {"decision": "ok", "ticket": 9223372036854775807}},
+          {"use": "fixture.record@1.0.0", "args": {"id": "A"}, "reply": true}
+        ],
+        [
+          {"use": "fixture.cache@1.0.0", "args": {"id": "A"}, "reply": true},
+          {"use": "fixture.send@1.0.0", "args": {"id": "A"}, "reply": {"decision": "ok", "ticket": 9223372036854775807}},
+          {"use": "fixture.record@1.0.0", "args": {"id": "A"}, "reply": true}
+        ]
+      ]
+    },
+    {
+      "case_id": "needs-review",
+      "input": {"id": "B"},
+      "expected": {"decision": "review", "reason": "unverified"},
+      "must_review": true,
+      "paths": [
+        [{"use": "fixture.check@1.0.0", "args": {"id": "B"}, "reply": false}],
+        [{"use": "fixture.cache@1.0.0", "args": {"id": "B"}, "reply": false}]
+      ]
+    }
+  ]
+}

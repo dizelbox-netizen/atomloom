@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "name": "candidate-tradeoffs",
+  "inputs": {
+    "candidates": "records",
+    "objectives": "object"
+  },
+  "steps": [
+    {
+      "id": "frontier",
+      "use": "records.pareto_frontier_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.candidates"
+        },
+        "objectives": {
+          "ref": "inputs.objectives"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "frontier": {
+      "ref": "steps.frontier"
+    }
+  }
+}

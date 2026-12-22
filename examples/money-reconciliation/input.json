@@ -1,0 +1,48 @@
+{
+  "unit": {
+    "currency": "USD",
+    "minor": 259
+  },
+  "quantity": 3,
+  "shipping": {
+    "currency": "USD",
+    "minor": 100
+  },
+  "received": {
+    "currency": "USD",
+    "minor": 760
+  },
+  "adjustments": [
+    {
+      "currency": "USD",
+      "minor": -10
+    },
+    {
+      "currency": "USD",
+      "minor": 3
+    },
+    {
+      "currency": "USD",
+      "minor": 7
+    }
+  ],
+  "weights": [
+    1,
+    1,
+    1
+  ],
+  "ledger": [
+    {
+      "currency": "EUR",
+      "minor": 100
+    },
+    {
+      "currency": "USD",
+      "minor": 760
+    },
+    {
+      "currency": "EUR",
+      "minor": -3
+    }
+  ]
+}

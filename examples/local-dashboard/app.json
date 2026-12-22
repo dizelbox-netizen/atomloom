@@ -1,0 +1,160 @@
+{
+  "schema": 1,
+  "name": "local-dashboard",
+  "operations": {
+    "demo.status.dashboard@1.0.0": {
+      "schema": 1,
+      "name": "dashboard",
+      "inputs": {},
+      "steps": [
+        {
+          "id": "normalized",
+          "use": "demo.status.filter@1.0.0",
+          "with": {
+            "csv": {
+              "value": "ticket,status,owner\nA-01,open,Ada\nA-02,done,Lin\nA-03,open,Lee\n"
+            },
+            "status": {
+              "value": "open"
+            }
+          }
+        },
+        {
+          "id": "rows",
+          "use": "object.get_records@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.normalized"
+            },
+            "field": {
+              "value": "rows"
+            }
+          }
+        },
+        {
+          "id": "page",
+          "use": "render.table_page@1.0.0",
+          "with": {
+            "title": {
+              "value": "Open tickets"
+            },
+            "columns": {
+              "value": [
+                "ticket",
+                "status",
+                "owner"
+              ]
+            },
+            "rows": {
+              "ref": "steps.rows"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "page": {
+          "ref": "steps.page"
+        }
+      }
+    },
+    "demo.status.report@1.0.0": {
+      "schema": 1,
+      "name": "report",
+      "inputs": {
+        "csv": "string",
+        "status": "string"
+      },
+      "steps": [
+        {
+          "id": "normalized",
+          "use": "demo.status.filter@1.0.0",
+          "with": {
+            "csv": {
+              "ref": "inputs.csv"
+            },
+            "status": {
+              "ref": "inputs.status"
+            }
+          }
+        },
+        {
+          "id": "rows",
+          "use": "object.get_records@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.normalized"
+            },
+            "field": {
+              "value": "rows"
+            }
+          }
+        },
+        {
+          "id": "count",
+          "use": "records.count@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "steps.rows"
+            }
+          }
+        },
+        {
+          "id": "body",
+          "use": "object.set_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.normalized"
+            },
+            "field": {
+              "value": "count"
+            },
+            "value": {
+              "ref": "steps.count"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "body": {
+          "ref": "steps.body"
+        }
+      }
+    },
+    "demo.status.health@1.0.0": {
+      "schema": 1,
+      "name": "health",
+      "inputs": {},
+      "steps": [],
+      "outputs": {
+        "body": {
+          "value": {
+            "status": "ok"
+          }
+        }
+      }
+    }
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/",
+      "use": "demo.status.dashboard@1.0.0",
+      "format": "html",
+      "output": "page"
+    },
+    {
+      "method": "POST",
+      "path": "/api/report",
+      "use": "demo.status.report@1.0.0",
+      "format": "json",
+      "output": "body"
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "use": "demo.status.health@1.0.0",
+      "format": "json",
+      "output": "body"
+    }
+  ]
+}

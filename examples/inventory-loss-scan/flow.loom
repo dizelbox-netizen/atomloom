@@ -1,0 +1,9 @@
+# Find the largest decline and inspect otherwise similar local windows.
+loom 1;
+formula inventory-loss-scan;
+input levels: array;
+input window: int64;
+let fall = metrics.max_drop_int@1.0.0(samples = $inputs.levels);
+let envelope = metrics.rolling_extrema_int@1.0.0(samples = $inputs.levels, size = $inputs.window);
+output max_drop = $steps.fall;
+output window_ranges = $steps.envelope;

@@ -1,0 +1,10 @@
+loom 1;
+formula utf16-tsv-export;
+input rows: records;
+input columns: array;
+input schema: object;
+input endian: string;
+input bom: string;
+let text = dsv.export_typed@1.0.0(rows = $inputs.rows, columns = $inputs.columns, schema = $inputs.schema, delimiter = "tab");
+let encoded = encoding.utf16_encode@1.0.0(text = $steps.text, endian = $inputs.endian, bom = $inputs.bom);
+output data = $steps.encoded;

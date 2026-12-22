@@ -1,0 +1,44 @@
+[
+  {
+    "case_id": "flat-holdout-1",
+    "family": "holdout-1",
+    "input": {
+      "base": {
+        "currency": "USD",
+        "minor": 9007199254740992
+      },
+      "fee": {
+        "currency": "USD",
+        "minor": 1
+      },
+      "units": 3
+    },
+    "expected": {
+      "result": {
+        "currency": "USD",
+        "minor": 27021597764222977
+      }
+    }
+  },
+  {
+    "case_id": "flat-holdout-2",
+    "family": "holdout-2",
+    "input": {
+      "base": {
+        "currency": "USD",
+        "minor": 3074457345618258602
+      },
+      "fee": {
+        "currency": "USD",
+        "minor": 1
+      },
+      "units": 3
+    },
+    "expected": {
+      "result": {
+        "currency": "USD",
+        "minor": 9223372036854775807
+      }
+    }
+  }
+]

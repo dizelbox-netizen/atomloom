@@ -1,0 +1,106 @@
+[
+  {
+    "case_id": "holdout-exact",
+    "family": "unseen-exact-int",
+    "input": {
+      "left": [
+        {
+          "start": 9007199254740992,
+          "end": 9007199254741001
+        },
+        {
+          "start": 9007199254741004,
+          "end": 9007199254741007
+        }
+      ],
+      "right": [
+        {
+          "start": 9007199254740993,
+          "end": 9007199254741005
+        }
+      ]
+    },
+    "expected": {
+      "count": 2,
+      "lines": "{\"end\":9007199254741001,\"start\":9007199254740993}\n{\"end\":9007199254741005,\"start\":9007199254741004}\n"
+    }
+  },
+  {
+    "case_id": "holdout-touch",
+    "family": "unseen-touching",
+    "input": {
+      "left": [
+        {
+          "start": 0,
+          "end": 10
+        }
+      ],
+      "right": [
+        {
+          "start": 10,
+          "end": 12
+        }
+      ]
+    },
+    "expected": {
+      "count": 0,
+      "lines": ""
+    }
+  },
+  {
+    "case_id": "holdout-merged",
+    "family": "unseen-overlap-and-adjacency",
+    "input": {
+      "left": [
+        {
+          "start": 10,
+          "end": 20
+        },
+        {
+          "start": 14,
+          "end": 25
+        },
+        {
+          "start": 29,
+          "end": 32
+        }
+      ],
+      "right": [
+        {
+          "start": 12,
+          "end": 15
+        },
+        {
+          "start": 15,
+          "end": 31
+        }
+      ]
+    },
+    "expected": {
+      "count": 2,
+      "lines": "{\"end\":25,\"start\":12}\n{\"end\":31,\"start\":29}\n"
+    }
+  },
+  {
+    "case_id": "holdout-max",
+    "family": "unseen-max-int64",
+    "input": {
+      "left": [
+        {
+          "start": 9223372036854775799,
+          "end": 9223372036854775807
+        }
+      ],
+      "right": [
+        {
+          "start": 9223372036854775802,
+          "end": 9223372036854775807
+        }
+      ]
+    },
+    "expected": {
+      "count": 1,
+      "lines": "{\"end\":9223372036854775807,\"start\":9223372036854775802}\n"
+    }
+  }
+]

@@ -1,0 +1,45 @@
+{
+  "paragraph_ranges": [
+    {
+      "kind": "equal",
+      "before_start": 0,
+      "before_end": 2,
+      "after_start": 0,
+      "after_end": 2,
+      "paragraphs": [
+        "Heading\nsubheading",
+        ""
+      ]
+    },
+    {
+      "kind": "add",
+      "before_start": 2,
+      "before_end": 2,
+      "after_start": 2,
+      "after_end": 3,
+      "paragraphs": [
+        "new"
+      ]
+    },
+    {
+      "kind": "remove",
+      "before_start": 2,
+      "before_end": 3,
+      "after_start": 3,
+      "after_end": 3,
+      "paragraphs": [
+        "old"
+      ]
+    },
+    {
+      "kind": "equal",
+      "before_start": 3,
+      "before_end": 4,
+      "after_start": 3,
+      "after_end": 4,
+      "paragraphs": [
+        "tail"
+      ]
+    }
+  ]
+}

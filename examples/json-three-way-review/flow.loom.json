@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "name": "json-three-way-review",
+  "inputs": {
+    "base": "object",
+    "left": "object",
+    "right": "object",
+    "delete": "object"
+  },
+  "steps": [
+    {
+      "id": "merged",
+      "use": "json.merge_three_way@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.base"
+        },
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        }
+      }
+    },
+    {
+      "id": "blocked",
+      "use": "json.merge_three_way@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.base"
+        },
+        "left": {
+          "ref": "inputs.delete"
+        },
+        "right": {
+          "ref": "inputs.right"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "merged": {
+      "ref": "steps.merged"
+    },
+    "blocked": {
+      "ref": "steps.blocked"
+    }
+  }
+}

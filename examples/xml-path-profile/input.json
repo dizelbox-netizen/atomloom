@@ -1,0 +1,1 @@
+{"text":"<set xmlns=\"urn:a\" xmlns:p=\"urn:b\" xmlns:q=\"urn:b\"><p:item a=\"hidden-attribute\">hidden-text<value/></p:item><q:item a=\"demo\"><value/></q:item><item><value xmlns=\"\">Пример</value></item></set>"}

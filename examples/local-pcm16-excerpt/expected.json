@@ -1,0 +1,15 @@
+{
+  "source": {
+    "rate_hz": 48000,
+    "channels": 2,
+    "bits_per_sample": 16,
+    "frames": 5
+  },
+  "clip_base64": "UklGRjAAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YQwAAABq/5YAAAD///9/AIA=",
+  "excerpt": {
+    "rate_hz": 48000,
+    "channels": 2,
+    "bits_per_sample": 16,
+    "frames": 3
+  }
+}

@@ -1,0 +1,4 @@
+loom 1;
+formula proposed_capacity;
+input units:int64;
+output units=$inputs.units;

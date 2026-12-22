@@ -1,0 +1,7 @@
+loom 1;
+formula review_saved_service_windows;
+input rows:records;
+let overlap_only = time.coalesce_labeled_intervals@1.0.0(rows=$inputs.rows,join_touching=false);
+let include_touching = time.coalesce_labeled_intervals@1.0.0(rows=$inputs.rows,join_touching=true);
+output overlap_only=$steps.overlap_only;
+output include_touching=$steps.include_touching;

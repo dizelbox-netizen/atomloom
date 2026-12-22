@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "case_id": "batch-a", "family": "reserve-one",
+      "input": {"state":" ReAdY ","available":8,"units":7},
+      "expected": {"decision":"reserve","queue":"picking"},
+      "must_review": false, "paths": [[]]
+    },
+    {
+      "case_id": "batch-b", "family": "last-unit",
+      "input": {"state":"ready","available":6,"units":6},
+      "expected": {"decision":"review","queue":"manual"},
+      "must_review": true, "paths": [[]]
+    },
+    {
+      "case_id": "batch-c", "family": "inspection",
+      "input": {"state":" Quarantine ","available":45,"units":5},
+      "expected": {"decision":"review","queue":"manual"},
+      "must_review": true, "paths": [[]]
+    },
+    {
+      "case_id": "batch-d", "family": "blank-label",
+      "input": {"state":" ","available":32,"units":18},
+      "expected": {"decision":"review","queue":"manual"},
+      "must_review": true, "paths": [[]]
+    }
+  ]
+}

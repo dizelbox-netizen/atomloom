@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "name": "interval-coverage",
+  "inputs": {
+    "base": "records",
+    "other": "records"
+  },
+  "steps": [
+    {
+      "id": "coverage",
+      "use": "time.interval_union@1.0.0",
+      "with": {
+        "intervals": {
+          "ref": "inputs.base"
+        }
+      }
+    },
+    {
+      "id": "overlap",
+      "use": "time.interval_intersection@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.base"
+        },
+        "right": {
+          "ref": "inputs.other"
+        }
+      }
+    },
+    {
+      "id": "available",
+      "use": "time.interval_subtract@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.base"
+        },
+        "remove": {
+          "ref": "inputs.other"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "coverage": {
+      "ref": "steps.coverage"
+    },
+    "overlap": {
+      "ref": "steps.overlap"
+    },
+    "available": {
+      "ref": "steps.available"
+    }
+  }
+}

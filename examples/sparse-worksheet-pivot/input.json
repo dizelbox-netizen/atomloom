@@ -1,0 +1,30 @@
+{
+  "archive_base64": "UEsDBBQAAAAAAAAAIQAe2eNPdAEAAHQBAAAYAAAAeGwvd29ya3NoZWV0cy9zaGVldDYueG1sPG06d29ya3NoZWV0IHhtbG5zOm09Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy9zcHJlYWRzaGVldG1sLzIwMDYvbWFpbiI+PG06c2hlZXREYXRhPjxtOnJvdyByPSIyIj48bTpjIHI9IkEyIj48bTp2Pi05MjIzMzcyMDM2ODU0Nzc1ODA4PC9tOnY+PC9tOmM+PG06YyByPSJDMiIgdD0iaW5saW5lU3RyIj48bTppcz48bTp0PtCh0LXQstC10YAg8J+apjwvbTp0PjwvbTppcz48L206Yz48bTpjIHI9IkFBMiIgdD0iYiI+PG06dj4wPC9tOnY+PC9tOmM+PC9tOnJvdz48bTpyb3cgcj0iOSI+PG06YyByPSJCOSIgdD0iaW5saW5lU3RyIj48bTppcz48bTp0Lz48L206aXM+PC9tOmM+PC9tOnJvdz48L206c2hlZXREYXRhPjwvbTp3b3Jrc2hlZXQ+UEsBAhQDFAAAAAAAAAAhAB7Z4090AQAAdAEAABgAAAAAAAAAAAAAAKSBAAAAAHhsL3dvcmtzaGVldHMvc2hlZXQ2LnhtbFBLBQYAAAAAAQABAEYAAACqAQAAAAA=",
+  "worksheet_member": "xl/worksheets/sheet6.xml",
+  "columns": [
+    {
+      "from": 1,
+      "name": "amount",
+      "kind": "int64",
+      "nullable": false
+    },
+    {
+      "from": 2,
+      "name": "note",
+      "kind": "string",
+      "nullable": false
+    },
+    {
+      "from": 3,
+      "name": "label",
+      "kind": "string",
+      "nullable": false
+    },
+    {
+      "from": 27,
+      "name": "flag",
+      "kind": "bool",
+      "nullable": false
+    }
+  ]
+}

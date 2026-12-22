@@ -1,0 +1,325 @@
+{
+  "schema": 1,
+  "name": "regional-listings-board",
+  "operations": {
+    "demo.listings.dashboard@1.0.0": {
+      "schema": 1,
+      "name": "listing-dashboard",
+      "inputs": {
+        "state": "object",
+        "events": "records"
+      },
+      "steps": [
+        {
+          "id": "scope",
+          "use": "object.get_string@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.state"
+            },
+            "field": {
+              "value": "scope"
+            }
+          }
+        },
+        {
+          "id": "listings",
+          "use": "object.get_records@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.state"
+            },
+            "field": {
+              "value": "listings"
+            }
+          }
+        },
+        {
+          "id": "listings_filled",
+          "use": "records.fill_missing@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "steps.listings"
+            },
+            "defaults": {
+              "value": {
+                "kind": "—",
+                "photo": "Фото не загружено"
+              }
+            }
+          }
+        },
+        {
+          "id": "events_filled",
+          "use": "records.fill_missing@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "inputs.events"
+            },
+            "defaults": {
+              "value": {
+                "title": "—",
+                "status": "—",
+                "price": "—",
+                "photo": "—"
+              }
+            }
+          }
+        },
+        {
+          "id": "combined",
+          "use": "records.concat@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "steps.listings_filled"
+            },
+            "more": {
+              "ref": "steps.events_filled"
+            }
+          }
+        },
+        {
+          "id": "combined_display",
+          "use": "records.project_mapping@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "steps.combined"
+            },
+            "columns": {
+              "value": {
+                "ID": "external_id",
+                "Объявление": "title",
+                "Статус": "status",
+                "Цена (валюта и мин. ед.)": "price",
+                "Событие снимка": "kind",
+                "Фото": "photo"
+              }
+            }
+          }
+        },
+        {
+          "id": "title",
+          "use": "text.concat@1.0.0",
+          "with": {
+            "left": {
+              "ref": "steps.scope"
+            },
+            "right": {
+              "value": " · Учебный снимок, без загрузки фото"
+            }
+          }
+        },
+        {
+          "id": "page",
+          "use": "render.table_page@1.0.0",
+          "with": {
+            "title": {
+              "ref": "steps.title"
+            },
+            "columns": {
+              "value": [
+                "ID",
+                "Объявление",
+                "Статус",
+                "Цена (валюта и мин. ед.)",
+                "Событие снимка",
+                "Фото"
+              ]
+            },
+            "rows": {
+              "ref": "steps.combined_display"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "page": {
+          "ref": "steps.page"
+        }
+      }
+    },
+    "demo.listings.preset@1.0.0": {
+      "schema": 1,
+      "name": "listing-dashboard-preset",
+      "inputs": {},
+      "steps": [
+        {
+          "id": "board",
+          "use": "demo.listings.dashboard@1.0.0",
+          "with": {
+            "state": {
+              "value": {
+                "source": "synthetic-catalog",
+                "scope": "Киров и область",
+                "captured_at": 200,
+                "listings": [
+                  {
+                    "external_id": "01",
+                    "title": "Студия «Север» <img src=\"https://example.invalid/x\">",
+                    "price": {
+                      "currency": "RUB",
+                      "minor": 125000000
+                    },
+                    "status": "active",
+                    "photo_ref": "https://example.invalid/photo.jpg",
+                    "first_seen": 200,
+                    "last_seen": 200,
+                    "price_history": [
+                      {
+                        "at": 200,
+                        "price": {
+                          "currency": "RUB",
+                          "minor": 125000000
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "external_id": "02",
+                    "title": "Дом у реки",
+                    "price": {
+                      "currency": "RUB",
+                      "minor": 9007199254740993
+                    },
+                    "status": "active",
+                    "first_seen": 100,
+                    "last_seen": 200,
+                    "price_history": [
+                      {
+                        "at": 100,
+                        "price": {
+                          "currency": "RUB",
+                          "minor": 9007199254740992
+                        }
+                      },
+                      {
+                        "at": 200,
+                        "price": {
+                          "currency": "RUB",
+                          "minor": 9007199254740993
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "external_id": "03",
+                    "title": "Дача у леса",
+                    "price": {
+                      "currency": "RUB",
+                      "minor": 67500000
+                    },
+                    "status": "missing",
+                    "first_seen": 100,
+                    "last_seen": 100,
+                    "price_history": [
+                      {
+                        "at": 100,
+                        "price": {
+                          "currency": "RUB",
+                          "minor": 67500000
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "external_id": "04",
+                    "title": "Дом у парка",
+                    "price": {
+                      "currency": "RUB",
+                      "minor": 450000000
+                    },
+                    "status": "sold_confirmed",
+                    "first_seen": 100,
+                    "last_seen": 200,
+                    "price_history": [
+                      {
+                        "at": 100,
+                        "price": {
+                          "currency": "RUB",
+                          "minor": 450000000
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "external_id": "05",
+                    "title": "Участок в посёлке",
+                    "price": {
+                      "currency": "RUB",
+                      "minor": 29000000
+                    },
+                    "status": "active",
+                    "first_seen": 100,
+                    "last_seen": 200,
+                    "price_history": [
+                      {
+                        "at": 100,
+                        "price": {
+                          "currency": "RUB",
+                          "minor": 29000000
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            "events": {
+              "value": [
+                {
+                  "external_id": "01",
+                  "kind": "new"
+                },
+                {
+                  "external_id": "02",
+                  "kind": "changed"
+                },
+                {
+                  "external_id": "03",
+                  "kind": "missing"
+                },
+                {
+                  "external_id": "04",
+                  "kind": "sold_confirmed"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "page",
+          "use": "object.get_string@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.board"
+            },
+            "field": {
+              "value": "page"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "page": {
+          "ref": "steps.page"
+        }
+      }
+    }
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/",
+      "use": "demo.listings.preset@1.0.0",
+      "format": "html",
+      "output": "page"
+    },
+    {
+      "method": "POST",
+      "path": "/report",
+      "use": "demo.listings.dashboard@1.0.0",
+      "format": "html",
+      "output": "page"
+    }
+  ]
+}

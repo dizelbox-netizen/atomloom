@@ -1,0 +1,7 @@
+{
+  "review": [
+    {"key":"listing-2","status":"disagrees","known_sources":["source-a","source-b"],"null_sources":["source-c"],"missing_field_sources":["source-d"],"not_supplied_sources":["source-e"]},
+    {"key":"listing-1","status":"agrees","known_sources":["source-a","source-b"],"null_sources":[],"missing_field_sources":[],"not_supplied_sources":["source-c","source-d","source-e"]},
+    {"key":"listing-3","status":"insufficient","known_sources":["source-d"],"null_sources":[],"missing_field_sources":[],"not_supplied_sources":["source-a","source-b","source-c","source-e"]}
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "selected": [
+    {
+      "tag": "article",
+      "attributes": {
+        "class": "featured guide",
+        "id": "north",
+        "data-kind": "manual"
+      },
+      "text": "North docs"
+    }
+  ],
+  "metadata": {
+    "title": "Service & inventory",
+    "language": "en",
+    "meta": [
+      {
+        "kind": "name",
+        "key": "description",
+        "content": "Fixture"
+      },
+      {
+        "kind": "property",
+        "key": "og:title",
+        "content": "Inventory"
+      }
+    ]
+  },
+  "outline": [
+    {
+      "level": 1,
+      "text": "Inventory 2026",
+      "id": "intro"
+    },
+    {
+      "level": 2,
+      "text": "Stock report",
+      "id": "stock"
+    }
+  ],
+  "table": {
+    "headers": [
+      "Item",
+      "Status"
+    ],
+    "rows": [
+      [
+        "Manual",
+        "Ready"
+      ],
+      [
+        "Guide",
+        "Pending"
+      ]
+    ]
+  }
+}

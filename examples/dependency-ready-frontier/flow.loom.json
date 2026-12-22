@@ -1,0 +1,1 @@
+{"schema":1,"name":"dependency-ready-frontier","inputs":{"completed":"array","edges":"records","nodes":"records"},"steps":[{"id":"ready","use":"graph.ready_after@1.0.0","with":{"completed":{"ref":"inputs.completed"},"edges":{"ref":"inputs.edges"},"nodes":{"ref":"inputs.nodes"}}}],"outputs":{"ready":{"ref":"steps.ready"}}}

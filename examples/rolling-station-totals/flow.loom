@@ -1,0 +1,6 @@
+loom 1;
+formula rolling_station_totals;
+input rows: records;
+input observations: int64;
+let reviewed = records.group_rolling_sum_int@1.0.0(rows = $inputs.rows, key = "station", value = "delta", window = $inputs.observations, output = "recent_delta");
+output observations = $steps.reviewed;

@@ -1,0 +1,16 @@
+{
+  "measurements": [
+    {
+      "setting": 1,
+      "response": 2
+    },
+    {
+      "setting": 2,
+      "response": 4
+    },
+    {
+      "setting": 3,
+      "response": 5
+    }
+  ]
+}

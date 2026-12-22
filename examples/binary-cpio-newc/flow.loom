@@ -1,0 +1,11 @@
+loom 1;
+formula review_saved_newc_bundle;
+input data:string;
+input binary_path:string;
+input text_path:string;
+let inventory = archive.cpio_newc_list@1.0.0(data=$inputs.data);
+let binary = archive.cpio_newc_read_bytes@1.0.0(data=$inputs.data,path=$inputs.binary_path);
+let text = archive.cpio_newc_read_text@1.0.0(data=$inputs.data,path=$inputs.text_path);
+output inventory=$steps.inventory;
+output binary=$steps.binary;
+output text=$steps.text;

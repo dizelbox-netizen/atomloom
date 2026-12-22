@@ -1,0 +1,39 @@
+{
+  "text": "Å-07 12\r\nB2+03 09\r\n",
+  "faulty": "Å-07 12\nshort\n",
+  "width": 8,
+  "layout": [
+    {
+      "name": "site",
+      "start_byte": 0,
+      "end_byte": 2
+    },
+    {
+      "name": "sign",
+      "start_byte": 2,
+      "end_byte": 5
+    },
+    {
+      "name": "qty",
+      "start_byte": 5,
+      "end_byte": 8
+    }
+  ],
+  "audit_layout": [
+    {
+      "name": "site",
+      "start_byte": 0,
+      "end_byte": 1
+    },
+    {
+      "name": "sign",
+      "start_byte": 2,
+      "end_byte": 5
+    },
+    {
+      "name": "qty",
+      "start_byte": 5,
+      "end_byte": 8
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "name": "civil-date-interop",
+  "inputs": {
+    "iso_year": "int64",
+    "iso_week": "int64",
+    "weekday": "int64",
+    "date": "string",
+    "ordinal_year": "int64",
+    "ordinal_index": "int64",
+    "from_date": "string",
+    "to_date": "string",
+    "stride": "int64"
+  },
+  "steps": [
+    {
+      "id": "iso_date",
+      "use": "civil.from_iso_week@1.0.0",
+      "with": {
+        "year": {
+          "ref": "inputs.iso_year"
+        },
+        "week": {
+          "ref": "inputs.iso_week"
+        },
+        "weekday": {
+          "ref": "inputs.weekday"
+        }
+      }
+    },
+    {
+      "id": "ordinal",
+      "use": "civil.ordinal_day@1.0.0",
+      "with": {
+        "date": {
+          "ref": "inputs.date"
+        }
+      }
+    },
+    {
+      "id": "ordinal_date",
+      "use": "civil.from_ordinal_day@1.0.0",
+      "with": {
+        "year": {
+          "ref": "inputs.ordinal_year"
+        },
+        "day": {
+          "ref": "inputs.ordinal_index"
+        }
+      }
+    },
+    {
+      "id": "range",
+      "use": "civil.date_range@1.0.0",
+      "with": {
+        "start": {
+          "ref": "inputs.from_date"
+        },
+        "end": {
+          "ref": "inputs.to_date"
+        },
+        "step": {
+          "ref": "inputs.stride"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "iso_date": {
+      "ref": "steps.iso_date"
+    },
+    "ordinal": {
+      "ref": "steps.ordinal"
+    },
+    "ordinal_date": {
+      "ref": "steps.ordinal_date"
+    },
+    "range": {
+      "ref": "steps.range"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "dtstart": "2026-03-28",
+  "window_start": "2026-03-28",
+  "window_end": "2026-10-26",
+  "schedule": {
+    "frequency": "WEEKLY",
+    "interval": 30,
+    "weekdays": [
+      6,
+      7
+    ],
+    "count": 4
+  },
+  "exclude": [],
+  "minute_of_day": 150,
+  "fold_policy": "earlier",
+  "gap_policy": "skip",
+  "utc_offsets": [
+    {
+      "start_utc_minute": 29573280,
+      "end_utc_minute": 29579145,
+      "offset_minutes": 30
+    },
+    {
+      "start_utc_minute": 29579145,
+      "end_utc_minute": 29881545,
+      "offset_minutes": 60
+    },
+    {
+      "start_utc_minute": 29881545,
+      "end_utc_minute": 29888640,
+      "offset_minutes": 30
+    }
+  ]
+}

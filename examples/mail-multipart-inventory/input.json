@@ -1,0 +1,3 @@
+{
+  "message": "Subject: Private-synthetic-subject\r\nFrom: synthetic-sender@example.invalid\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"batch-inventory-synthetic\"\r\n\r\n--batch-inventory-synthetic\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nliteral-private-sentinel\r\n\r\n--batch-inventory-synthetic\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"secret-synthetic-filename.dat\"\r\nMIME-Version: 1.0\r\n\r\nAP8RCg==\r\n\r\n--batch-inventory-synthetic--\r\n"
+}

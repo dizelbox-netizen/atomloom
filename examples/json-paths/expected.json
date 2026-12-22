@@ -1,0 +1,35 @@
+{
+  "original": {
+    "found": true,
+    "kind": "int64",
+    "value": 9223372036854775807
+  },
+  "explicit_null": {
+    "found": true,
+    "kind": "null",
+    "value": null
+  },
+  "updated": {
+    "a/b": {
+      "~ticket": [
+        {
+          "n": 9223372036854775807
+        },
+        {
+          "n": 3
+        }
+      ]
+    },
+    "keep": true
+  },
+  "trimmed": {
+    "a/b": {
+      "~ticket": [
+        {
+          "n": 3
+        }
+      ]
+    },
+    "keep": true
+  }
+}

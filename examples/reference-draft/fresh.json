@@ -1,0 +1,14 @@
+[
+  {
+    "case_id": "fresh-qa-1",
+    "family": "qa-device-1",
+    "input": {"text": "  é 🔍 "},
+    "expected": {"count": 4}
+  },
+  {
+    "case_id": "fresh-qa-2",
+    "family": "qa-device-2",
+    "input": {"text": " \nქართული\t"},
+    "expected": {"count": 7}
+  }
+]

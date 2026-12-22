@@ -1,0 +1,12 @@
+{
+  "ready": true,
+  "sample_count": 2,
+  "measurement_issues": [],
+  "candidate_slot": {
+    "found": true,
+    "slot": {
+      "start": 12,
+      "end": 16
+    }
+  }
+}

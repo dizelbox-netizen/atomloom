@@ -1,0 +1,76 @@
+[
+  {
+    "case_id": "H1",
+    "family": "fictional-sensor-d",
+    "input": {
+      "decisions": [
+        {
+          "id": "H1",
+          "sensor": "sensor-d",
+          "at": 25
+        }
+      ],
+      "releases": [
+        {
+          "sensor": "sensor-d",
+          "observed": 20,
+          "available": 30,
+          "level": 95
+        },
+        {
+          "sensor": "sensor-d",
+          "observed": 20,
+          "available": 22,
+          "level": 50
+        }
+      ]
+    },
+    "expected": {
+      "results": [
+        {
+          "id": "H1",
+          "sensor": "sensor-d",
+          "at": 25,
+          "needs_inspection": false
+        }
+      ]
+    }
+  },
+  {
+    "case_id": "H2",
+    "family": "fictional-sensor-e",
+    "input": {
+      "decisions": [
+        {
+          "id": "H2",
+          "sensor": "sensor-e",
+          "at": 28
+        }
+      ],
+      "releases": [
+        {
+          "sensor": "sensor-e",
+          "observed": 20,
+          "available": 28,
+          "level": 25
+        },
+        {
+          "sensor": "sensor-e",
+          "observed": 20,
+          "available": 22,
+          "level": 68
+        }
+      ]
+    },
+    "expected": {
+      "results": [
+        {
+          "id": "H2",
+          "sensor": "sensor-e",
+          "at": 28,
+          "needs_inspection": false
+        }
+      ]
+    }
+  }
+]

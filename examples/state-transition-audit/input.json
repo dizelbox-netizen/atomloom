@@ -1,0 +1,41 @@
+{
+  "start": 0,
+  "end": 12,
+  "initial": "idle",
+  "events": [
+    {
+      "time": 9,
+      "state": "run"
+    },
+    {
+      "time": 3,
+      "state": "run"
+    },
+    {
+      "time": 12,
+      "state": "done"
+    },
+    {
+      "time": 6,
+      "state": "run"
+    },
+    {
+      "time": -1,
+      "state": "earlier"
+    },
+    {
+      "time": 7,
+      "state": "pause"
+    }
+  ],
+  "allowed": [
+    {
+      "from": "idle",
+      "to": "run"
+    },
+    {
+      "from": "run",
+      "to": "pause"
+    }
+  ]
+}

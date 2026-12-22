@@ -1,0 +1,33 @@
+loom bundle 1;
+# Two approved limits for a synthetic numeric-boundary review.
+def local.lower@1.0.0 {
+  loom 1;
+  formula lower_limit;
+  output bound=-9223372036854775808;
+}
+def local.upper@1.0.0 {
+  loom 1;
+  formula upper_limit;
+  output bound=9223372036854775807;
+}
+def local.select_bound@1.0.0 {
+  loom 1;
+  formula select_bound;
+  input upper:bool;
+  if chosen when $inputs.upper then local.upper@1.0.0 else local.lower@1.0.0();
+  output result=$steps.chosen;
+}
+def local.unrelated@1.0.0 {
+  loom 1;
+  formula unrelated_note;
+  output note="unrelated-fixture-marker";
+}
+entry {
+  loom 1;
+  formula report_with_note;
+  input upper:bool;
+  let bound=local.select_bound@1.0.0(upper=$inputs.upper);
+  let note=local.unrelated@1.0.0();
+  output result=$steps.bound;
+  output note=$steps.note;
+}

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "name": "line-change-audit",
+  "inputs": {
+    "before": "string",
+    "after": "string"
+  },
+  "steps": [
+    {
+      "id": "changes",
+      "use": "text.line_diff@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.before"
+        },
+        "after": {
+          "ref": "inputs.after"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "changes": {
+      "ref": "steps.changes"
+    }
+  }
+}

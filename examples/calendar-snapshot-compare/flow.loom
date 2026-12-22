@@ -1,0 +1,8 @@
+loom 1;
+formula calendar-snapshot-compare;
+input before_ics: string;
+input after_ics: string;
+let before = calendar.decode_ics@1.0.0(text = $inputs.before_ics);
+let after = calendar.decode_ics@1.0.0(text = $inputs.after_ics);
+let changes = records.snapshot_diff@1.0.0(before = $steps.before, after = $steps.after, key = "uid");
+output changes = $steps.changes;

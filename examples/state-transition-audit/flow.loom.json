@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "name": "state-transition-audit",
+  "inputs": {
+    "start": "int64",
+    "end": "int64",
+    "initial": "string",
+    "events": "records",
+    "allowed": "records"
+  },
+  "steps": [
+    {
+      "id": "segments",
+      "use": "state.segments@1.0.0",
+      "with": {
+        "start": {
+          "ref": "inputs.start"
+        },
+        "end": {
+          "ref": "inputs.end"
+        },
+        "initial": {
+          "ref": "inputs.initial"
+        },
+        "events": {
+          "ref": "inputs.events"
+        }
+      }
+    },
+    {
+      "id": "dwell",
+      "use": "state.dwell_durations@1.0.0",
+      "with": {
+        "start": {
+          "ref": "inputs.start"
+        },
+        "end": {
+          "ref": "inputs.end"
+        },
+        "initial": {
+          "ref": "inputs.initial"
+        },
+        "events": {
+          "ref": "inputs.events"
+        }
+      }
+    },
+    {
+      "id": "violations",
+      "use": "state.transition_violations@1.0.0",
+      "with": {
+        "start": {
+          "ref": "inputs.start"
+        },
+        "end": {
+          "ref": "inputs.end"
+        },
+        "initial": {
+          "ref": "inputs.initial"
+        },
+        "events": {
+          "ref": "inputs.events"
+        },
+        "allowed": {
+          "ref": "inputs.allowed"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "segments": {
+      "ref": "steps.segments"
+    },
+    "dwell": {
+      "ref": "steps.dwell"
+    },
+    "violations": {
+      "ref": "steps.violations"
+    }
+  }
+}

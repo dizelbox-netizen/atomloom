@@ -1,0 +1,36 @@
+{
+  "orders": [
+    {
+      "tenant": "north",
+      "sku": 9223372036854775807,
+      "units": 4
+    },
+    {
+      "tenant": "south",
+      "sku": 9223372036854775807,
+      "units": 2
+    },
+    {
+      "tenant": "north",
+      "sku": "9223372036854775807",
+      "units": 1
+    },
+    {
+      "tenant": "north",
+      "sku": 9223372036854775807,
+      "units": 7
+    }
+  ],
+  "prices": [
+    {
+      "region": "north",
+      "item_id": 9223372036854775807,
+      "price_minor": 572
+    },
+    {
+      "region": "east",
+      "item_id": 9223372036854775807,
+      "price_minor": 300
+    }
+  ]
+}

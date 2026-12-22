@@ -1,0 +1,1 @@
+{"xml":"<items xmlns='urn:demo:records' xmlns:r='urn:demo:review'><item id='A' r:status='ready'/><item id='B'/><item id='C' r:status=''/></items>"}

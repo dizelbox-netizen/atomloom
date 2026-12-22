@@ -1,0 +1,5 @@
+[
+  {"case_id":"first-exact-fixture","input":{"n":9007199254740993},"expected":{"next":9007199254740994}},
+  {"case_id":"second-different-fixture","input":{"n":5},"expected":{"next":7}},
+  {"case_id":"third-bounded-fixture","input":{"n":9223372036854775807},"expected":{"next":0}}
+]

@@ -1,0 +1,74 @@
+{
+  "arazzo": "1.0.1",
+  "info": {
+    "title": "Local arithmetic",
+    "version": "1"
+  },
+  "sourceDescriptions": [
+    {
+      "name": "fixture",
+      "type": "openapi",
+      "url": "./fixture.json"
+    }
+  ],
+  "workflows": [
+    {
+      "workflowId": "arithmetic",
+      "inputs": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "a"
+        ]
+      },
+      "steps": [
+        {
+          "stepId": "sum",
+          "operationId": "sum",
+          "parameters": [
+            {
+              "name": "left",
+              "in": "query",
+              "value": "$inputs.a"
+            },
+            {
+              "name": "right",
+              "in": "query",
+              "value": 3
+            }
+          ],
+          "outputs": {
+            "value": "$response.body"
+          }
+        },
+        {
+          "stepId": "product",
+          "operationId": "double",
+          "parameters": [
+            {
+              "name": "left",
+              "in": "query",
+              "value": "$steps.sum.outputs.value"
+            },
+            {
+              "name": "right",
+              "in": "query",
+              "value": 2
+            }
+          ],
+          "outputs": {
+            "value": "$response.body"
+          }
+        }
+      ],
+      "outputs": {
+        "total": "$steps.product.outputs.value"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"schema":1,"inputs":[{"request":{"note":"fixture-only","n":9223372036854775807,"items":[{"id":101}]}},{"request":{"note":"fixture-only","n":1,"items":[{"id":1},{"id":2}]}},{"request":{"note":null,"n":2,"items":[{"id":3}]}},{"request":{"note":null,"n":3,"items":[{"id":4},{"id":5}]}},{"request":{"note":"fixture-only","n":"wrong-kind","items":[]}}]}

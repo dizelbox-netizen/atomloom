@@ -1,0 +1,5 @@
+loom 1;
+formula local-one-plan-replay;
+input n: int64;
+let sum = integer.add@1.0.0(left = $inputs.n, right = 1);
+output next = $steps.sum;

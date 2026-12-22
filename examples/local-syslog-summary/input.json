@@ -1,0 +1,5 @@
+{
+  "text": "<134>1 2028-02-29T23:58:59Z node.fixture.invalid setup - READY - skipped-time-marker\r\n<134>1 2028-02-29T23:59:00Z node.fixture.invalid bench - READY - first-synthetic-marker\r\n<132>1 2028-03-01T00:00:00Z node.fixture.invalid bench - READY - benchmark warm-up complete\r\n<134>1 2028-03-01T00:00:01Z node.fixture.invalid bench - READY -\r\n<134>1 2028-03-01T00:00:01Z node.fixture.invalid - - READY - \r\n<132>1 2028-03-01T00:00:02Z node.fixture.invalid setup - READY - skipped-later-marker\r\n",
+  "first_unix_second": 1835481540,
+  "last_unix_second": 1835481601
+}

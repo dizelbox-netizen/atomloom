@@ -1,0 +1,33 @@
+{
+  "max_drop": {
+    "drop": 25,
+    "peak_index": 1,
+    "trough_index": 4
+  },
+  "window_ranges": [
+    {
+      "start": 0,
+      "end": 3,
+      "min": 96,
+      "max": 115
+    },
+    {
+      "start": 1,
+      "end": 4,
+      "min": 96,
+      "max": 115
+    },
+    {
+      "start": 2,
+      "end": 5,
+      "min": 90,
+      "max": 108
+    },
+    {
+      "start": 3,
+      "end": 6,
+      "min": 90,
+      "max": 120
+    }
+  ]
+}

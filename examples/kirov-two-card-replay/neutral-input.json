@@ -1,0 +1,6 @@
+{
+  "m2_url": "https://ru.m2bomber.com/obj/00000000000000000001/view/house-sell/synthetic-batch/example-house/",
+  "m2_html": "<!doctype html><meta property=\"og:url\" content=\"https://ru.m2bomber.com/obj/00000000000000000001/view/house-sell/synthetic-batch/example-house/\">\n<meta property=\"og:title\" content=\"Учебный дом\">\n<meta property=\"place:location:latitude\" content=\"0.2\">\n<meta property=\"place:location:longitude\" content=\"0.2\">\n<address class=\"fullcard-address\">Кировская область, Синтетический учебный адрес</address>\n<p class=\"fullcard-desc\">Учебный объект; нет реального объявления.</p><span id=\"fullPriceValueHolder\">501 ₽</span>",
+  "mir_url": "https://dom.mirkvartir.ru/00000000000000000004/",
+  "mir_html": "<!doctype html><script type=\"application/ld+json\">{\"@type\":\"Product\",\"name\":\"Продажа дома, купить\",\"description\":\"Учебный объект; нет реального объявления.\",\"offers\":{\"url\":\"https://dom.mirkvartir.ru/00000000000000000004/\",\"price\": 402,\"priceCurrency\":\"RUB\",\"availability\":\"https://schema.org/InStock\",\"availableAtOrFrom\":{\"address\":{\"streetAddress\":\"Синтетический учебный адрес\",\"addressRegion\":\"Кировская область\"},\"geo\":{\"latitude\":\"0.2\",\"longitude\":\"0.2\"}}}}</script>"
+}

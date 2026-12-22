@@ -1,0 +1,23 @@
+loom 1;
+formula bea-vintages-route;
+input decisions: records;
+
+# Only an explicit quarter and a decision time can enter the query.
+let required = quality.required_fields@1.0.0(rows = $inputs.decisions, fields = ["quarter","decision_unix"]);
+let typed = quality.column_types@1.0.0(rows = $inputs.decisions, schema = {"quarter":"string","decision_unix":"int64"});
+let extra = quality.unexpected_columns@1.0.0(rows = $inputs.decisions, fields = ["quarter","decision_unix"]);
+let missing_or_typed = records.concat@1.0.0(rows = $steps.required, more = $steps.typed);
+let issues = records.concat@1.0.0(rows = $steps.missing_or_typed, more = $steps.extra);
+let issue_count = records.count@1.0.0(rows = $steps.issues);
+let valid = logic.equal_int64@1.0.0(a = $steps.issue_count, b = 0);
+
+# Five selected archive releases from examples/bea-release-vintages/input.json.
+# The app lock pins these constants; caller inputs cannot replace them.
+assert known when $steps.valid then records.join_known_asof_keyed@1.0.0(
+  left = $inputs.decisions,
+  right = [{"quarter":"2025-Q3","quarter_end_anchor_unix":1759276800,"publication_unix":1769088600,"gdp_annualized_tenths_percent":44,"source_id":"BEA26-04"},{"quarter":"2025-Q2","quarter_end_anchor_unix":1751328000,"publication_unix":1756384200,"gdp_annualized_tenths_percent":33,"source_id":"BEA25-35"},{"quarter":"2025-Q3","quarter_end_anchor_unix":1759276800,"publication_unix":1766496600,"gdp_annualized_tenths_percent":43,"source_id":"BEA25-48"},{"quarter":"2025-Q2","quarter_end_anchor_unix":1751328000,"publication_unix":1758803400,"gdp_annualized_tenths_percent":38,"source_id":"BEA25-40"},{"quarter":"2025-Q2","quarter_end_anchor_unix":1751328000,"publication_unix":1753878600,"gdp_annualized_tenths_percent":30,"source_id":"BEA25-31"}],
+  left_key = "quarter", right_key = "quarter",
+  left_decision = "decision_unix", right_observed = "quarter_end_anchor_unix",
+  right_available = "publication_unix", max_age = 31622400
+);
+output known = $steps.known;

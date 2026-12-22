@@ -1,0 +1,6 @@
+{
+  "description": "Compare a synthetic counting formula to caller-owned exact values",
+  "inputs": {"n":"int64"},
+  "outputs": {"next":"int64"},
+  "allow": ["integer.add@1.0.0"]
+}

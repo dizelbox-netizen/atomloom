@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "name": "scheduled-capacity",
+  "inputs": {
+    "window": "object",
+    "demands": "records",
+    "default_capacity": "int64",
+    "overrides": "records"
+  },
+  "steps": [
+    {
+      "id": "profile",
+      "use": "time.scheduled_capacity_profile@1.0.0",
+      "with": {
+        "window": {
+          "ref": "inputs.window"
+        },
+        "demands": {
+          "ref": "inputs.demands"
+        },
+        "default_capacity": {
+          "ref": "inputs.default_capacity"
+        },
+        "overrides": {
+          "ref": "inputs.overrides"
+        }
+      }
+    },
+    {
+      "id": "totals",
+      "use": "time.scheduled_capacity_totals@1.0.0",
+      "with": {
+        "window": {
+          "ref": "inputs.window"
+        },
+        "demands": {
+          "ref": "inputs.demands"
+        },
+        "default_capacity": {
+          "ref": "inputs.default_capacity"
+        },
+        "overrides": {
+          "ref": "inputs.overrides"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "profile": {
+      "ref": "steps.profile"
+    },
+    "totals": {
+      "ref": "steps.totals"
+    }
+  }
+}

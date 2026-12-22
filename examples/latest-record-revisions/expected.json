@@ -1,0 +1,6 @@
+{
+  "records": [
+    {"listing_id":"A","revision":9007199254740993,"status":"active","price":3200000},
+    {"listing_id":"B","revision":5,"status":"unavailable","price":4700000}
+  ]
+}

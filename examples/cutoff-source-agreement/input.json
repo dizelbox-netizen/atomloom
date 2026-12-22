@@ -1,0 +1,19 @@
+{
+  "max_age": 30,
+  "decisions": [
+    {"id":"before","key":"meter","at":19},
+    {"id":"publication","key":"meter","at":20},
+    {"id":"correction","key":"meter","at":21},
+    {"id":"modes","key":"spare","at":21},
+    {"id":"aged","key":"meter","at":41}
+  ],
+  "source_a": [
+    {"key":"spare","observed":12,"available":13,"reading":null},
+    {"key":"meter","observed":10,"available":10,"reading":9223372036854775807}
+  ],
+  "source_b": [
+    {"key":"meter","observed":10,"available":21,"reading":9223372036854775807},
+    {"key":"spare","observed":12,"available":13},
+    {"key":"meter","observed":10,"available":20,"reading":9223372036854775806}
+  ]
+}

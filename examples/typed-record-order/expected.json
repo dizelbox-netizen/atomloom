@@ -1,0 +1,145 @@
+{
+  "ordered": [
+    {
+      "id": "c",
+      "score": 9223372036854775807,
+      "label": "a",
+      "group": "h"
+    },
+    {
+      "id": "d",
+      "score": 9223372036854775807,
+      "label": "a",
+      "group": "g"
+    },
+    {
+      "id": "b",
+      "score": 9223372036854775807,
+      "label": "z",
+      "group": "g"
+    },
+    {
+      "id": "e",
+      "score": -9223372036854775808,
+      "label": "q",
+      "group": null
+    },
+    {
+      "id": "a",
+      "score": null,
+      "label": "x",
+      "group": "g"
+    }
+  ],
+  "ranks": [
+    {
+      "rank": 1,
+      "row": {
+        "id": "c",
+        "score": 9223372036854775807,
+        "label": "a",
+        "group": "h"
+      }
+    },
+    {
+      "rank": 1,
+      "row": {
+        "id": "d",
+        "score": 9223372036854775807,
+        "label": "a",
+        "group": "g"
+      }
+    },
+    {
+      "rank": 2,
+      "row": {
+        "id": "b",
+        "score": 9223372036854775807,
+        "label": "z",
+        "group": "g"
+      }
+    },
+    {
+      "rank": 3,
+      "row": {
+        "id": "e",
+        "score": -9223372036854775808,
+        "label": "q",
+        "group": null
+      }
+    },
+    {
+      "rank": 4,
+      "row": {
+        "id": "a",
+        "score": null,
+        "label": "x",
+        "group": "g"
+      }
+    }
+  ],
+  "partitions": [
+    {
+      "key": [
+        "g",
+        null
+      ],
+      "rows": [
+        {
+          "id": "a",
+          "score": null,
+          "label": "x",
+          "group": "g"
+        }
+      ]
+    },
+    {
+      "key": [
+        "g",
+        9223372036854775807
+      ],
+      "rows": [
+        {
+          "id": "b",
+          "score": 9223372036854775807,
+          "label": "z",
+          "group": "g"
+        },
+        {
+          "id": "d",
+          "score": 9223372036854775807,
+          "label": "a",
+          "group": "g"
+        }
+      ]
+    },
+    {
+      "key": [
+        "h",
+        9223372036854775807
+      ],
+      "rows": [
+        {
+          "id": "c",
+          "score": 9223372036854775807,
+          "label": "a",
+          "group": "h"
+        }
+      ]
+    },
+    {
+      "key": [
+        null,
+        -9223372036854775808
+      ],
+      "rows": [
+        {
+          "id": "e",
+          "score": -9223372036854775808,
+          "label": "q",
+          "group": null
+        }
+      ]
+    }
+  ]
+}

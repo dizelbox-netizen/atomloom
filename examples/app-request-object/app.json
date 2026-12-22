@@ -1,0 +1,25 @@
+{
+  "schema": 5,
+  "name": "warehouse-request-review",
+  "operations": {
+    "local.review@1.0.0": {
+      "schema": 1,
+      "name": "warehouse_review",
+      "inputs": {"request": "object"},
+      "steps": [
+        {"id": "items", "use": "object.get_records@1.0.0", "with": {"object":{"ref":"inputs.request"},"field":{"value":"items"}}}
+      ],
+      "outputs": {"accepted_items":{"ref":"steps.items"}}
+    }
+  },
+  "routes": [{
+    "method": "POST", "path": "/review", "use": "local.review@1.0.0", "format": "json",
+    "output": "accepted_items",
+    "request_object": {"request":{"fields":{
+      "warehouse":{"kind":"string","nullable":false},
+      "note":{"kind":"string","nullable":true},
+      "items":{"kind":"records","max_items":2,"fields":{"id":"int64","tag":"string"}}
+    }}},
+    "response_records": {"max_items":2,"fields":{"id":"int64","tag":"string"}}
+  }]
+}

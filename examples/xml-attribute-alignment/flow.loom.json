@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "name": "xml_attribute_alignment",
+  "inputs": {
+    "xml": "string"
+  },
+  "steps": [
+    {
+      "id": "ids",
+      "use": "xml.select_text@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.xml"
+        },
+        "path": {
+          "value": [
+            {
+              "local": "feed",
+              "namespace": "urn:warehouse"
+            },
+            {
+              "local": "item",
+              "namespace": "urn:warehouse"
+            },
+            {
+              "local": "id",
+              "namespace": "urn:warehouse"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "status",
+      "use": "xml.select_attribute@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.xml"
+        },
+        "path": {
+          "value": [
+            {
+              "local": "feed",
+              "namespace": "urn:warehouse"
+            },
+            {
+              "local": "item",
+              "namespace": "urn:warehouse"
+            }
+          ]
+        },
+        "attribute": {
+          "value": {
+            "local": "status",
+            "namespace": "urn:shipping"
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "ids": {
+      "ref": "steps.ids"
+    },
+    "status": {
+      "ref": "steps.status"
+    }
+  }
+}

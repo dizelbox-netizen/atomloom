@@ -1,0 +1,16 @@
+{
+  "left": "records",
+  "right": "records",
+  "outputs": {
+    "count": "int64",
+    "lines": "string"
+  },
+  "allow": [
+    "time.interval_intersection@1.0.0",
+    "time.interval_subtract@1.0.0",
+    "records.concat@1.0.0",
+    "records.count@1.0.0",
+    "jsonl.encode@1.0.0"
+  ],
+  "max_candidates": 24
+}

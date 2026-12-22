@@ -1,0 +1,3 @@
+{
+  "html": "<main><aside class=\"price\">не карточка</aside>\n<article class=\"listing\" data-id=\"b\"><div class=\"details\"><h2>Дом <em>у реки</em></h2>\n<p class=\"price\" data-minor=\"9007199254740993\">Тестовая цена</p>\n<a class=\"ref\" href=\"/listings/b\">К карточке</a><img class=\"photo\" src=\"/photos/b.png\"></div></article>\n<article class=\"listing\" data-id=\"a\"><div class=\"details\"><h2>Участок в Кирове</h2>\n<p class=\"price\" data-minor=\"510000000\">Тестовая цена</p></div></article>\n</main>"
+}

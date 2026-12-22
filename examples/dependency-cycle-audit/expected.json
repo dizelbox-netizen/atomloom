@@ -1,0 +1,54 @@
+{
+  "components": [
+    {
+      "nodes": [
+        "A",
+        "B"
+      ],
+      "cyclic": true,
+      "self_loop": false
+    },
+    {
+      "nodes": [
+        "C"
+      ],
+      "cyclic": true,
+      "self_loop": true
+    },
+    {
+      "nodes": [
+        "D"
+      ],
+      "cyclic": false,
+      "self_loop": false
+    },
+    {
+      "nodes": [
+        "E"
+      ],
+      "cyclic": false,
+      "self_loop": false
+    },
+    {
+      "nodes": [
+        "F"
+      ],
+      "cyclic": false,
+      "self_loop": false
+    }
+  ],
+  "impact": {
+    "cyclic": [
+      "A",
+      "B",
+      "C"
+    ],
+    "blocked": [
+      "D"
+    ],
+    "unblocked": [
+      "E",
+      "F"
+    ]
+  }
+}

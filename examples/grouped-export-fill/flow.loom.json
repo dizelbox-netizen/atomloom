@@ -1,0 +1,1 @@
+{"schema":1,"name":"grouped-export-fill","inputs":{"rows":"records"},"steps":[{"id":"filled","use":"records.forward_fill_grouped@1.0.0","with":{"field":{"value":"label"},"group":{"value":"site"},"rows":{"ref":"inputs.rows"}}}],"outputs":{"filled":{"ref":"steps.filled"}}}

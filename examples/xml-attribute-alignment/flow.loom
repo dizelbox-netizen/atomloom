@@ -1,0 +1,23 @@
+loom 1;
+formula xml_attribute_alignment;
+input xml: string;
+
+# XML element names are matched by namespace URI, not by prefix.
+let ids = xml.select_text@1.0.0(
+  text = $inputs.xml,
+  path = [
+    {"local":"feed","namespace":"urn:warehouse"},
+    {"local":"item","namespace":"urn:warehouse"},
+    {"local":"id","namespace":"urn:warehouse"}
+  ]
+);
+let status = xml.select_attribute@1.0.0(
+  text = $inputs.xml,
+  path = [
+    {"local":"feed","namespace":"urn:warehouse"},
+    {"local":"item","namespace":"urn:warehouse"}
+  ],
+  attribute = {"local":"status","namespace":"urn:shipping"}
+);
+output ids = $steps.ids;
+output status = $steps.status;

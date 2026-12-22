@@ -1,0 +1,18 @@
+{
+  "inputs": {
+    "base": "money",
+    "fee": "money",
+    "units": "int64"
+  },
+  "output": "money",
+  "allow": [
+    "money.add@1.0.0",
+    "money.subtract@1.0.0",
+    "money.multiply@1.0.0",
+    "money.compare@1.0.0",
+    "integer.add@1.0.0"
+  ],
+  "max_calls": 4,
+  "max_states": 4096,
+  "max_candidates": 128
+}

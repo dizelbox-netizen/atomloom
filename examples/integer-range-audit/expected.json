@@ -1,0 +1,24 @@
+{
+  "issues": [
+    {
+      "row": 1,
+      "field": "temperature",
+      "code": "above_max"
+    },
+    {
+      "row": 2,
+      "field": "temperature",
+      "code": "type_mismatch"
+    },
+    {
+      "row": 3,
+      "field": "temperature",
+      "code": "null"
+    },
+    {
+      "row": 4,
+      "field": "temperature",
+      "code": "missing"
+    }
+  ]
+}

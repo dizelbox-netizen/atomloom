@@ -1,0 +1,5 @@
+loom 1;
+formula orient_saved_jpeg;
+input data: string;
+let oriented = image.jpeg_oriented_png@1.0.0(data = $inputs.data);
+output png = $steps.oriented;

@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "name": "dependency-cycle-audit",
+  "inputs": {
+    "nodes": "records",
+    "edges": "records"
+  },
+  "steps": [
+    {
+      "id": "components",
+      "use": "graph.strong_components@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.nodes"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        }
+      }
+    },
+    {
+      "id": "impact",
+      "use": "graph.cycle_impact@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.nodes"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "components": {
+      "ref": "steps.components"
+    },
+    "impact": {
+      "ref": "steps.impact"
+    }
+  }
+}

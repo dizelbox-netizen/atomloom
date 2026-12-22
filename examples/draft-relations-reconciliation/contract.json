@@ -1,0 +1,1 @@
+{"description":"Compare synthetic export snapshots by one supplied scalar key.","inputs":{"before":"records","after":"records","key":"string"},"outputs":{"remaining":"int64"},"allow":["records.difference_by@1.0.0","records.count@1.0.0","records.snapshot_diff@1.0.0","logic.equal_records@1.0.0","logic.choose_object@1.0.0","object.get_int64@1.0.0"]}

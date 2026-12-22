@@ -5,21 +5,39 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
+// MaxStepTimeoutMS is the maximum author-supplied cooperative step timeout.
+const MaxStepTimeoutMS = 30_000
+
+// MaxIterations bounds a single explicit iterate block.
+const MaxIterations = 64
+
+// MaxFilterItems bounds one pure FILTER collection before predicate dispatch.
+const MaxFilterItems = 4096
+
+// MaxFoldItems bounds one pure FOLD collection before reducer dispatch.
+const MaxFoldItems = 4096
+
+// MaxScanOutputBytes bounds the cumulative JSON snapshot array retained by SCAN.
+const MaxScanOutputBytes = 512 << 10
+
 type Control struct {
-	Op       string            `json:"op"`
-	Cases    map[string]string `json:"cases,omitempty"`
-	Workers  int               `json:"workers,omitempty"`
-	Batch    int               `json:"batch,omitempty"`
-	Rate     int               `json:"rate,omitempty"`
-	Collect  bool              `json:"collect,omitempty"`
-	Attempts int               `json:"attempts,omitempty"`
-	DelayMS  int               `json:"delay_ms,omitempty"`
+	Op         string            `json:"op"`
+	Cases      map[string]string `json:"cases,omitempty"`
+	Workers    int               `json:"workers,omitempty"`
+	Batch      int               `json:"batch,omitempty"`
+	Rate       int               `json:"rate,omitempty"`
+	Collect    bool              `json:"collect,omitempty"`
+	Attempts   int               `json:"attempts,omitempty"`
+	DelayMS    int               `json:"delay_ms,omitempty"`
+	TimeoutMS  int               `json:"timeout_ms,omitempty"`
+	Iterations int               `json:"iterations,omitempty"`
 }
 
 func (f *Formula) Block(id, key string, args Args, ctrl Control, deps ...string) Expr {
@@ -61,6 +79,12 @@ func parseControl(x any) (*Control, error) {
 		return nil, Reject(Limit)
 	}
 	if c.Op == "retry" && (c.Attempts < 1 || c.Attempts > 10 || c.DelayMS < 0 || c.DelayMS > 60000) {
+		return nil, Reject(Limit)
+	}
+	if c.Op == "iterate" && (c.Iterations < 1 || c.Iterations > MaxIterations) {
+		return nil, Reject(Limit)
+	}
+	if c.Op == "timeout" && (c.TimeoutMS < 1 || c.TimeoutMS > MaxStepTimeoutMS) {
 		return nil, Reject(Limit)
 	}
 	if c.Op == "if" || c.Op == "fallback" {
@@ -114,7 +138,7 @@ func mergeEffect(a, b Effect) Effect {
 
 func (c Compiler) resolve(key string) (target, error) {
 	n, v, _ := strings.Cut(key, "@")
-	if !validName(n) || !verRE.MatchString(v) {
+	if !ValidOperationKey(key) {
 		return target{}, Reject(Version)
 	}
 	b, found := c.Atoms.items[key]
@@ -159,6 +183,12 @@ func (c Compiler) build(s Step) (binding, block, error) {
 		return binding{}, x, fault(CodeOf(e), "compile", s.ID+".use", "cannot resolve "+s.Use)
 	}
 	b := t.b
+	if x.ctrl.Op == "cache" && !cacheTarget(t) {
+		return b, x, fault(Denied, "compile", s.ID+".control", "cache requires an exact registered pure atom")
+	}
+	if x.ctrl.Op == "timeout" && (b.spec.Effect != Pure || len(b.spec.Capabilities) != 0) {
+		return b, x, fault(Denied, "compile", s.ID+".control", "timeout requires a pure target")
+	}
 	b.spec = b.spec.clone()
 	x.targets = map[string]target{"main": t}
 	x.hashes = map[string]string{}
@@ -200,6 +230,63 @@ func (c Compiler) build(s Step) (binding, block, error) {
 		if x.ctrl.Op == "switch" {
 			ins["when"] = String
 		}
+	case "fold", "scan":
+		if b.spec.Effect != Pure || len(b.spec.Capabilities) != 0 {
+			return b, x, fault(Denied, "compile", s.ID+".control", x.ctrl.Op+" requires a pure reducer")
+		}
+		state := ins["state"]
+		validResult := b.spec.Output == state
+		if t.plan != nil {
+			outputs := t.plan.view.Outputs
+			validResult = len(outputs) == 1
+			for _, kind := range outputs {
+				validResult = validResult && kind == state
+			}
+		}
+		if ins["item"] != Object || ins["items"] != "" || state == "" || !validResult {
+			return b, x, fault(Invalid, "compile", s.ID+".control", x.ctrl.Op+" requires item: object and one result of the state kind")
+		}
+		delete(ins, "item")
+		ins["items"], b.spec.Output = Records, state
+		if x.ctrl.Op == "scan" {
+			b.spec.Output = Array
+		}
+	case "transform":
+		if b.spec.Effect != Pure || len(b.spec.Capabilities) != 0 {
+			return b, x, fault(Denied, "compile", s.ID+".control", "transform requires a pure target")
+		}
+		validResult := b.spec.Output == Object
+		if t.plan != nil {
+			validResult = len(t.plan.view.Outputs) == 1
+			for _, kind := range t.plan.view.Outputs {
+				validResult = validResult && kind == Object
+			}
+		}
+		if ins["item"] != Object || ins["items"] != "" || !validResult {
+			return b, x, fault(Invalid, "compile", s.ID+".control", "transform requires item: object and one object result")
+		}
+		delete(ins, "item")
+		ins["items"], b.spec.Output = Records, Records
+	case "filter", "find":
+		if b.spec.Effect != Pure || len(b.spec.Capabilities) != 0 {
+			return b, x, fault(Denied, "compile", s.ID+".control", x.ctrl.Op+" requires a pure predicate")
+		}
+		validResult := b.spec.Output == Bool
+		if t.plan != nil {
+			outputs := t.plan.view.Outputs
+			validResult = len(outputs) == 1
+			for _, kind := range outputs {
+				validResult = validResult && kind == Bool
+			}
+		}
+		if ins["item"] != Object || ins["items"] != "" || !validResult {
+			return b, x, fault(Invalid, "compile", s.ID+".control", x.ctrl.Op+" requires item: object and one bool result")
+		}
+		delete(ins, "item")
+		ins["items"], b.spec.Output = Records, Records
+		if x.ctrl.Op == "find" {
+			b.spec.Output = Object
+		}
 	case "map", "foreach":
 		if ins["item"] != Object || ins["items"] != "" {
 			return b, x, fault(Invalid, "compile", s.ID+".control", "target must accept item as an object and must not declare items")
@@ -207,6 +294,24 @@ func (c Compiler) build(s Step) (binding, block, error) {
 		delete(ins, "item")
 		ins["items"] = Records
 		b.spec.Output = Records
+	case "attempt":
+		if b.spec.Effect != Pure && b.spec.Effect != Read {
+			return b, x, fault(Denied, "compile", s.ID+".control", "attempt requires a pure or read target")
+		}
+		b.spec.Output = Object
+	case "iterate":
+		if b.spec.Effect != Pure && b.spec.Effect != Read {
+			return b, x, fault(Denied, "compile", s.ID+".control", "iterate requires a pure or read target")
+		}
+		if ins["state"] != Object || b.spec.Output != Object {
+			return b, x, fault(Invalid, "compile", s.ID+".control", "iterate requires state: object and an object result")
+		}
+		if t.plan != nil {
+			out := t.plan.view.Outputs
+			if len(out) != 2 || out["state"] != Object || out["done"] != Bool {
+				return b, x, fault(Invalid, "compile", s.ID+".control", "iteration must output only state: object and done: bool")
+			}
+		}
 	case "parallel":
 		b.spec.Output = Object
 	}
@@ -237,22 +342,59 @@ type execution struct {
 	limits                Limits
 	slots                 chan struct{}
 	steps, bytes, retries atomic.Int64
-	effects               sync.Mutex
+	effects               sync.RWMutex
+	cache                 executionCache
+	executionOptions
 }
 
-func (r *execution) spend(n int) error {
+type executionOptions struct {
+	measured          *executionMeasurement
+	previewValues     *stepValuePreview
+	previewDetail     *PreviewStepDetail
+	previewDetailPath string
+	previewIF         *[]PreviewIFBranch
+	journal           *BranchJournal
+}
+
+func (r *execution) spend(ctx context.Context, n int) error {
 	if r.bytes.Add(int64(n)) > int64(r.limits.Bytes) {
 		return Reject(Limit)
+	}
+	if u := r.branchUsage(ctx); u != nil {
+		u.bytes.Add(int64(n))
 	}
 	return nil
 }
 
-func (r *execution) call(ctx context.Context, t target, path string, in Inputs) (any, error) {
+func (r *execution) beginCall(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return nil, Reject(Canceled)
+		return Reject(Canceled)
 	}
 	if r.steps.Add(1) > int64(r.limits.Steps) {
-		return nil, Reject(Limit)
+		return Reject(Limit)
+	}
+	if u := r.branchUsage(ctx); u != nil {
+		u.steps.Add(1)
+	}
+	return nil
+}
+
+func (r *execution) invokePure(ctx context.Context, atom Atom, in Inputs) (any, error) {
+	if r.measured != nil {
+		r.measured.nativeCalls.Add(1)
+	}
+	return invoke(ctx, atom, in)
+}
+
+func (r *execution) call(ctx context.Context, t target, path string, in Inputs) (any, error) {
+	return r.callObserved(ctx, t, path, in, nil)
+}
+
+// observation is passed only for the compiler-validated root native let.
+// It is never inherited by nested calls, regardless of their IDs or paths.
+func (r *execution) callObserved(ctx context.Context, t target, path string, in Inputs, observation *PreviewStepDetail) (any, error) {
+	if err := r.beginCall(ctx); err != nil {
+		return nil, err
 	}
 	if t.plan != nil {
 		return t.plan.run(ctx, in, r, path+".")
@@ -263,7 +405,10 @@ func (r *execution) call(ctx context.Context, t target, path string, in Inputs) 
 	}
 	var v any
 	if t.b.spec.Effect == Pure {
-		v, e = invoke(ctx, t.b.atom, arg.(Inputs))
+		if observation != nil {
+			observation.Args = boundedStepDetailValue(arg)
+		}
+		v, e = r.invokePure(ctx, t.b.atom, arg.(Inputs))
 	} else {
 		v, e = r.effect(ctx, t.b, path, arg.(Inputs))
 	}
@@ -280,7 +425,13 @@ func (r *execution) call(ctx context.Context, t target, path string, in Inputs) 
 	if !Matches(t.b.spec.Output, v) {
 		return nil, Reject(Invalid)
 	}
-	return v, r.spend(n)
+	if e := r.spend(ctx, n); e != nil {
+		return v, e
+	}
+	if observation != nil {
+		observation.Result = boundedStepDetailValue(v)
+	}
+	return v, nil
 }
 
 // The caller always processes work. Extra workers borrow shared slots without waiting.
@@ -339,7 +490,7 @@ func (r *execution) pool(ctx context.Context, n, workers, rate int, fn func(cont
 	return nil
 }
 
-func (r *execution) execute(ctx context.Context, x block, path string, in Inputs) (any, error) {
+func (r *execution) execute(ctx context.Context, x block, path, topID string, in Inputs) (any, error) {
 	c := x.ctrl
 	key := "main"
 	switch c.Op {
@@ -356,6 +507,128 @@ func (r *execution) execute(ctx context.Context, x block, path string, in Inputs
 			}
 			key = "else"
 		}
+	case "attempt":
+		value, e := r.call(ctx, x.targets[key], path, in)
+		if e == nil {
+			return Inputs{"ok": true, "value": value, "code": ""}, nil
+		}
+		code := CodeOf(e)
+		if slices.Contains([]Code{Invalid, Temporary, Unavailable, Failed}, code) {
+			return Inputs{"ok": false, "value": nil, "code": string(code)}, nil
+		}
+		return nil, e
+	case "iterate":
+		for i := 1; i <= c.Iterations; i++ {
+			value, e := r.call(ctx, x.targets[key], path+"["+strconv.Itoa(i)+"]", in)
+			if e != nil {
+				return nil, e
+			}
+			result, ok := value.(Inputs)
+			state, hasState := result["state"].(Inputs)
+			done, hasDone := result["done"].(bool)
+			if !ok || !hasState || !hasDone || len(result) != 2 {
+				return nil, Reject(Invalid)
+			}
+			if done || i == c.Iterations {
+				return Inputs{"state": state, "done": done, "iterations": int64(i)}, nil
+			}
+			in["state"] = state
+		}
+		return nil, Reject(Limit)
+	case "fold", "scan":
+		items := in["items"].([]any)
+		if len(items) > MaxFoldItems {
+			return nil, Reject(Limit)
+		}
+		delete(in, "items")
+		t := x.targets[key]
+		state := in["state"]
+		var states []any
+		stateBytes := 2 // JSON array brackets
+		if c.Op == "scan" {
+			states = make([]any, 0, len(items))
+		}
+		for i, item := range items {
+			in["item"], in["state"] = item, state
+			v, err := r.call(ctx, t, path+"["+strconv.Itoa(i)+"]", in)
+			if err != nil {
+				return nil, err
+			}
+			if t.plan != nil {
+				for _, output := range v.(Inputs) {
+					v = output
+				}
+			}
+			state = v
+			if c.Op == "scan" {
+				snapshot, n, err := copyValue(state)
+				if err != nil {
+					return nil, err
+				}
+				if i != 0 {
+					n++
+				}
+				if n > MaxScanOutputBytes-stateBytes {
+					return nil, Reject(Limit)
+				}
+				stateBytes += n
+				states = append(states, snapshot)
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, Reject(Canceled)
+		}
+		if c.Op == "scan" {
+			return states, nil
+		}
+		result, _, err := copyValue(state)
+		return result, err
+	case "transform":
+		return r.runTransform(ctx, x.targets[key], path, in)
+	case "filter", "find":
+		items := in["items"].([]any)
+		if len(items) > MaxFilterItems {
+			return nil, Reject(Limit)
+		}
+		delete(in, "items")
+		out := make([]any, 0)
+		t := x.targets[key]
+		for i, item := range items {
+			in["item"] = item
+			v, err := r.call(ctx, t, path+"["+strconv.Itoa(i)+"]", in)
+			if err != nil {
+				return nil, err
+			}
+			if t.plan != nil {
+				for _, result := range v.(Inputs) {
+					v = result
+				}
+			}
+			keep, ok := v.(bool)
+			if !ok {
+				return nil, Reject(Invalid)
+			}
+			if keep {
+				if c.Op == "find" {
+					original, _, err := copyValue(item)
+					if err != nil {
+						return nil, err
+					}
+					if ctx.Err() != nil {
+						return nil, Reject(Canceled)
+					}
+					return Inputs{"found": true, "index": int64(i), "item": original}, nil
+				}
+				out = append(out, item)
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, Reject(Canceled)
+		}
+		if c.Op == "find" {
+			return Inputs{"found": false, "index": nil, "item": nil}, nil
+		}
+		return out, nil
 	case "map", "foreach":
 		items := in["items"].([]any)
 		delete(in, "items")
@@ -398,6 +671,9 @@ func (r *execution) execute(ctx context.Context, x block, path string, in Inputs
 		}
 		return out, nil
 	case "parallel":
+		if topID != "" && r.journal != nil {
+			return r.resumeParallel(ctx, x, path, in)
+		}
 		names := slices.Sorted(maps.Keys(x.targets))
 		out := Inputs{}
 		var mu sync.Mutex
@@ -410,6 +686,18 @@ func (r *execution) execute(ctx context.Context, x block, path string, in Inputs
 			return e
 		})
 		return out, e
+	case "cache":
+		return r.callCached(ctx, x.targets[key], in)
+	case "timeout":
+		// The host must review and trust this pure handler; a context cannot
+		// forcibly interrupt native Go code or provide process isolation.
+		child, cancel := context.WithTimeout(ctx, time.Duration(c.TimeoutMS)*time.Millisecond)
+		defer cancel()
+		value, err := r.call(child, x.targets[key], path+"."+key, in)
+		if child.Err() != nil {
+			return nil, Reject(Canceled)
+		}
+		return value, err
 	case "retry", "fallback":
 		for j := 1; ; j++ {
 			v, e := r.call(ctx, x.targets[key], path, in)
@@ -425,6 +713,9 @@ func (r *execution) execute(ctx context.Context, x block, path string, in Inputs
 			if r.retries.Add(1) > int64(r.limits.Retries) {
 				return nil, Reject(Limit)
 			}
+			if u := r.branchUsage(ctx); u != nil {
+				u.retries.Add(1)
+			}
 			d := time.Duration(c.DelayMS) * time.Millisecond << (j - 1)
 			if r.limits.Jitter != nil {
 				d = r.limits.Jitter(d)
@@ -436,5 +727,17 @@ func (r *execution) execute(ctx context.Context, x block, path string, in Inputs
 			}
 		}
 	}
-	return r.call(ctx, x.targets[key], path+"."+key, in)
+	var observation *PreviewStepDetail
+	if detail := r.previewDetail; detail != nil && ((r.previewDetailPath == "" && topID != "" && topID == detail.ID) || r.previewDetailPath == path+"."+key) {
+		observation = detail
+	}
+	result, err := r.callObserved(ctx, x.targets[key], path+"."+key, in, observation)
+	if err == nil && c.Op == "if" && topID != "" && r.previewIF != nil {
+		arm := "then"
+		if key == "else" {
+			arm = "else"
+		}
+		*r.previewIF = append(*r.previewIF, PreviewIFBranch{ID: topID, Arm: arm, Operation: x.targets[key].b.spec.Key()})
+	}
+	return result, err
 }

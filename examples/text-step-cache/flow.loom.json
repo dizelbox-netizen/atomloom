@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "name": "text-step-cache",
+  "inputs": {"payload": "object"},
+  "steps": [
+    {"id":"first", "use":"object.get_int64@1.0.0", "control":{"op":"cache"}, "with":{"object":{"ref":"inputs.payload"},"field":{"value":"n"}}},
+    {"id":"second", "use":"object.get_int64@1.0.0", "control":{"op":"cache"}, "with":{"object":{"ref":"inputs.payload"},"field":{"value":"n"}}}
+  ],
+  "outputs": {"first":{"ref":"steps.first"},"second":{"ref":"steps.second"}}
+}

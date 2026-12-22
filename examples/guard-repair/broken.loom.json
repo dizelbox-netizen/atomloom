@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "name": "reserve_stock",
+  "inputs": {"state": "string", "available": "int64", "units": "int64"},
+  "steps": [
+    {"id": "clean", "use": "text.trim@1.0.0", "with": {"text": {"ref": "inputs.state"}}},
+    {"id": "canonical", "use": "text.lower@1.0.0", "with": {"text": {"ref": "steps.clean"}}},
+    {"id": "ready", "use": "logic.equal_string@1.0.0", "with": {"a": {"ref": "steps.canonical"}, "b": {"value": "ready"}}},
+    {"id": "spare", "use": "logic.greater@1.0.0", "with": {"a": {"ref": "inputs.available"}, "b": {"ref": "inputs.units"}}},
+    {"id": "eligible", "use": "logic.and@1.0.0", "with": {"a": {"ref": "steps.ready"}, "b": {"ref": "steps.spare"}}},
+    {"id": "route", "use": "logic.choose_object@1.0.0", "depends_on": ["eligible"],
+      "with": {"condition": {"ref": "steps.spare"}, "yes": {"value": {"queue": "picking"}}, "no": {"value": {"queue": "manual"}}}},
+    {"id": "decision", "use": "logic.choose_string@1.0.0", "depends_on": ["eligible"],
+      "with": {"condition": {"ref": "steps.ready"}, "yes": {"value": "reserve"}, "no": {"value": "review"}}},
+    {"id": "result", "use": "object.set_string@1.0.0",
+      "with": {"object": {"ref": "steps.route"}, "field": {"value": "decision"}, "value": {"ref": "steps.decision"}}}
+  ],
+  "outputs": {"result": {"ref": "steps.result"}}
+}

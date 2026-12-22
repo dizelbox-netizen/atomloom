@@ -25,15 +25,24 @@ type OperatorSpec struct {
 }
 
 var operatorSpecs = map[string]OperatorSpec{
-	"call":     {Summary: "Invoke the target once."},
-	"assert":   {Summary: "Require a true condition before invoking the target.", With: Ports{"when": Bool}},
-	"if":       {Summary: "Use the main target if true, otherwise cases.else.", Required: []string{"cases"}, With: Ports{"when": Bool}},
-	"switch":   {Summary: "Select a named case or use the main target by default.", Required: []string{"cases"}, With: Ports{"when": String}},
-	"fallback": {Summary: "On temporary failure use cases.else once. Only pure and read targets are allowed.", Required: []string{"cases"}},
-	"parallel": {Summary: "Run the main target and named cases, returning an object keyed by branch.", Required: []string{"cases", "workers"}},
-	"retry":    {Summary: "Retry temporary failures with backoff. Only pure and read targets are allowed.", Required: []string{"attempts"}, Optional: []string{"delay_ms"}},
-	"map":      {Summary: "Replace the target's item object with items. Return ordered records.", Required: []string{"workers", "batch"}, Optional: []string{"collect", "rate"}, With: Ports{"items": Records}},
-	"foreach":  {Summary: "Process items in batches using the target's item object. Return ordered records.", Required: []string{"workers", "batch"}, Optional: []string{"collect", "rate"}, With: Ports{"items": Records}},
+	"transform": {Summary: "Transform ordered records through a bounded pure object-to-object call without identifiers.", With: Ports{"items": Records}},
+	"scan":      {Summary: "Return ordered post-item accumulator snapshots from a bounded pure reducer.", With: Ports{"items": Records}},
+	"fold":      {Summary: "Combine ordered records through a bounded pure reducer whose result matches its state kind.", With: Ports{"items": Records}},
+	"find":      {Summary: "Return the first original matching record and index using a bounded pure predicate.", With: Ports{"items": Records}},
+	"filter":    {Summary: "Keep original records in order using a bounded pure predicate with item: object and one boolean result."},
+	"attempt":   {Summary: "Return a typed success or recoverable failure for one pure or read call. Denials and cancellations still stop execution."},
+	"iterate":   {Summary: "Repeat a pure or read target with explicit object state until it returns done or the iteration limit is reached.", Required: []string{"iterations"}, With: Ports{"state": Object}},
+	"cache":     {Summary: "Memoize successful calls to an exact pure atom within one execution."},
+	"call":      {Summary: "Invoke the target once."},
+	"assert":    {Summary: "Require a true condition before invoking the target.", With: Ports{"when": Bool}},
+	"if":        {Summary: "Use the main target if true, otherwise cases.else.", Required: []string{"cases"}, With: Ports{"when": Bool}},
+	"switch":    {Summary: "Select a named case or use the main target by default.", Required: []string{"cases"}, With: Ports{"when": String}},
+	"fallback":  {Summary: "On temporary failure use cases.else once. Only pure and read targets are allowed.", Required: []string{"cases"}},
+	"parallel":  {Summary: "Run the main target and named cases, returning an object keyed by branch.", Required: []string{"cases", "workers"}},
+	"retry":     {Summary: "Retry temporary failures with backoff. Only pure and read targets are allowed.", Required: []string{"attempts"}, Optional: []string{"delay_ms"}},
+	"timeout":   {Summary: "Invoke a pure target once under a bounded cooperative deadline.", Required: []string{"timeout_ms"}},
+	"map":       {Summary: "Replace the target's item object with items. Return ordered records.", Required: []string{"workers", "batch"}, Optional: []string{"collect", "rate"}, With: Ports{"items": Records}},
+	"foreach":   {Summary: "Process items in batches using the target's item object. Return ordered records.", Required: []string{"workers", "batch"}, Optional: []string{"collect", "rate"}, With: Ports{"items": Records}},
 }
 
 // Operators lists the control operators accepted by the parser, sorted by name.
@@ -124,3 +133,22 @@ func (p *Plan) Name() string { return p.doc.Name }
 
 // Inputs returns an independent copy of the declared input ports.
 func (p *Plan) Inputs() Ports { return maps.Clone(p.doc.Inputs) }
+
+// Outputs returns an independent copy of the inferred output ports.
+func (p *Plan) Outputs() Ports { return maps.Clone(p.view.Outputs) }
+
+// MatchesInterface checks named subsets of the plan's typed boundary without
+// copying descriptors or invoking the plan.
+func (p *Plan) MatchesInterface(inputs, outputs Ports) bool {
+	for name, kind := range inputs {
+		if actual, ok := p.doc.Inputs[name]; !ok || actual != kind {
+			return false
+		}
+	}
+	for name, kind := range outputs {
+		if actual, ok := p.view.Outputs[name]; !ok || actual != kind {
+			return false
+		}
+	}
+	return true
+}

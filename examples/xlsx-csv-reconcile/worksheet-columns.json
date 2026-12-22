@@ -1,0 +1,8 @@
+[
+  {"from":1,"name":"sku","kind":"string","nullable":false},
+  {"from":2,"name":"object","kind":"string","nullable":false},
+  {"from":3,"name":"quantity","kind":"int64","nullable":false},
+  {"from":4,"name":"label","kind":"string","nullable":false},
+  {"from":5,"name":"details","kind":"string","nullable":false},
+  {"from":6,"name":"price_minor","kind":"int64","nullable":false}
+]

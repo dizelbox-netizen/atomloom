@@ -1,0 +1,7 @@
+loom 1;
+formula compare_measured_slopes;
+input measurements:records;
+let robust = metrics.theil_sen_slope_int@1.0.0(rows=$inputs.measurements,x="tick",y="reading");
+let ordinary = metrics.linear_fit_int@1.0.0(rows=$inputs.measurements,x="tick",y="reading");
+output robust=$steps.robust;
+output ordinary=$steps.ordinary;

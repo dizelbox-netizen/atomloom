@@ -1,0 +1,11 @@
+{
+  "text": "сыр / сыр",
+  "needle": "сыр",
+  "marker": "[x]",
+  "selected": [
+    {
+      "start_byte": 0,
+      "end_byte": 6
+    }
+  ]
+}

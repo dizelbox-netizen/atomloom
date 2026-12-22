@@ -1,0 +1,6 @@
+{
+  "description": "Compare arrival-order deduplication with exact latest revision selection.",
+  "inputs": {"observations":"records"},
+  "outputs": {"records":"records"},
+  "allow": ["records.unique_by@1.0.0","records.latest_by@1.0.0"]
+}

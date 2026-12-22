@@ -1,0 +1,18 @@
+{
+  "rows": [
+    {
+      "id": 1,
+      "jan": 9223372036854775807,
+      "feb": null,
+      "omitted": "not selected"
+    },
+    {
+      "id": "1",
+      "jan": -9223372036854775808,
+      "feb": {
+        "note": "demo"
+      },
+      "omitted": "not selected"
+    }
+  ]
+}

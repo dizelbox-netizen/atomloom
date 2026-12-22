@@ -1,0 +1,54 @@
+[
+  {
+    "case_id": "train-spread",
+    "family": "selection-two-intervals",
+    "input": {
+      "left": [
+        {
+          "start": 2,
+          "end": 8
+        },
+        {
+          "start": 12,
+          "end": 20
+        }
+      ],
+      "right": [
+        {
+          "start": 4,
+          "end": 15
+        }
+      ]
+    },
+    "expected": {
+      "count": 2,
+      "lines": "{\"end\":8,\"start\":4}\n{\"end\":15,\"start\":12}\n"
+    }
+  },
+  {
+    "case_id": "train-signed",
+    "family": "selection-negative-starts",
+    "input": {
+      "left": [
+        {
+          "start": -8,
+          "end": -3
+        },
+        {
+          "start": 0,
+          "end": 3
+        }
+      ],
+      "right": [
+        {
+          "start": -5,
+          "end": 1
+        }
+      ]
+    },
+    "expected": {
+      "count": 2,
+      "lines": "{\"end\":-3,\"start\":-5}\n{\"end\":1,\"start\":0}\n"
+    }
+  }
+]

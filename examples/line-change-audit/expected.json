@@ -1,0 +1,52 @@
+{
+  "changes": [
+    {
+      "kind": "equal",
+      "before_start": 0,
+      "before_end": 1,
+      "after_start": 0,
+      "after_end": 1,
+      "text": "header\r\n"
+    },
+    {
+      "kind": "add",
+      "before_start": 1,
+      "before_end": 1,
+      "after_start": 1,
+      "after_end": 2,
+      "text": "new-a\n"
+    },
+    {
+      "kind": "remove",
+      "before_start": 1,
+      "before_end": 2,
+      "after_start": 2,
+      "after_end": 2,
+      "text": "old-a\n"
+    },
+    {
+      "kind": "equal",
+      "before_start": 2,
+      "before_end": 3,
+      "after_start": 2,
+      "after_end": 3,
+      "text": "keep\n"
+    },
+    {
+      "kind": "remove",
+      "before_start": 3,
+      "before_end": 4,
+      "after_start": 3,
+      "after_end": 3,
+      "text": "old-z"
+    },
+    {
+      "kind": "add",
+      "before_start": 4,
+      "before_end": 4,
+      "after_start": 3,
+      "after_end": 4,
+      "text": "old-z\n"
+    }
+  ]
+}

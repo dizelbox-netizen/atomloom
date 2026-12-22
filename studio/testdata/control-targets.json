@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "name": "control-targets",
+  "inputs": {"text":"string","choose":"bool","left":"int64","right":"int64"},
+  "steps": [
+    {
+      "id":"shape",
+      "use":"text.trim@1.0.0",
+      "with":{"text":{"ref":"inputs.text"},"when":{"ref":"inputs.choose"}},
+      "control":{"op":"if","cases":{"else":"text.collapse_space@1.0.0"}}
+    },
+    {
+      "id":"numbers",
+      "use":"integer.add@1.0.0",
+      "with":{"left":{"ref":"inputs.left"},"right":{"ref":"inputs.right"}},
+      "control":{"op":"parallel","workers":2,"cases":{"product":"integer.multiply@1.0.0"}}
+    }
+  ],
+  "outputs":{"text":{"ref":"steps.shape"},"numbers":{"ref":"steps.numbers"}}
+}

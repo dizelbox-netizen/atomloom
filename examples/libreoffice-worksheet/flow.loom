@@ -1,0 +1,13 @@
+loom 1;
+formula libreoffice-worksheet;
+input archive_base64: string;
+input sheet_name: string;
+let workbook = archive.zip_read_text@1.0.0(data = $inputs.archive_base64, path = "xl/workbook.xml");
+let relationships = archive.zip_read_text@1.0.0(data = $inputs.archive_base64, path = "xl/_rels/workbook.xml.rels");
+let member = worksheet.resolve_member@1.0.0(workbook = $steps.workbook, relationships = $steps.relationships, sheet = $inputs.sheet_name);
+let strings_xml = archive.zip_read_text@1.0.0(data = $inputs.archive_base64, path = "xl/sharedStrings.xml");
+let shared_strings = worksheet.decode_shared_strings@1.0.0(text = $steps.strings_xml);
+let worksheet_xml = archive.zip_read_text@1.0.0(data = $inputs.archive_base64, path = $steps.member);
+let cells = worksheet.decode_exported_cells@1.0.0(text = $steps.worksheet_xml, shared_strings = $steps.shared_strings);
+output member = $steps.member;
+output cells = $steps.cells;

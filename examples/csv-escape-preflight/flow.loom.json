@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "name": "csv-escape-preflight",
+  "inputs": {
+    "rows": "records",
+    "columns": "array"
+  },
+  "steps": [
+    {
+      "id": "coordinates",
+      "use": "csv.export_escape_locations@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "columns": {
+          "ref": "inputs.columns"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "locations": {
+      "ref": "steps.coordinates"
+    }
+  }
+}

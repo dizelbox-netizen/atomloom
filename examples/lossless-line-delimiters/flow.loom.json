@@ -1,0 +1,1 @@
+{"schema":1,"name":"lossless-line-delimiters","inputs":{"text":"string"},"steps":[{"id":"records","use":"text.line_records_exact@1.0.0","with":{"text":{"ref":"inputs.text"}}}],"outputs":{"lines":{"ref":"steps.records"}}}

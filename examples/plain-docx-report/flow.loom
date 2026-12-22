@@ -1,0 +1,10 @@
+loom 1;
+formula local_docx_report;
+input paragraphs: array;
+let artifact = wordml.encode_docx_text@1.0.0(paragraphs = $inputs.paragraphs);
+let exact_xml = archive.zip_read_text@1.0.0(data = $steps.artifact, path = "word/document.xml");
+let reviewed = wordml.direct_body_paragraphs@1.0.0(text = $steps.exact_xml);
+let count = records.count@1.0.0(rows = $steps.reviewed);
+output docx_base64 = $steps.artifact;
+output reviewed_paragraphs = $steps.reviewed;
+output count = $steps.count;

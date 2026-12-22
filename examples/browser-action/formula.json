@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "name": "finish-item",
+  "inputs": {"url": "string", "label": "string", "expected": "string"},
+  "steps": [
+    {"id": "page", "use": "browser.open_page@1.0.0", "with": {"url": {"ref": "inputs.url"}}},
+    {"id": "ready", "use": "browser.button_ready@1.0.0", "with": {
+      "url": {"ref": "steps.page"}, "selector": {"value": "#finish"}, "text": {"ref": "inputs.label"}
+    }},
+    {"id": "submit", "use": "browser.click_if@1.0.0", "with": {
+      "url": {"ref": "steps.page"}, "selector": {"value": "#finish"}, "text": {"ref": "inputs.label"},
+      "enabled": {"ref": "steps.ready"}
+    }},
+    {"id": "check", "use": "browser.text_matches@1.0.0", "depends_on": ["submit"], "with": {
+      "url": {"ref": "steps.page"}, "selector": {"value": "#state"}, "text": {"ref": "inputs.expected"}
+    }}
+  ],
+  "outputs": {"verified": {"ref": "steps.check"}, "delivery": {"ref": "steps.submit"}}
+}

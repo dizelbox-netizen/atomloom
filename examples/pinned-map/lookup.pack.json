@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "local.lookup@1.0.0",
+  "operations": {
+    "local.lookup.read@1.0.0": {
+      "schema": 1,
+      "name": "read-amount",
+      "inputs": {"item": "object"},
+      "steps": [
+        {"id":"amount","use":"object.get_int64@1.0.0","with":{"object":{"ref":"inputs.item"},"field":{"value":"amount"}}}
+      ],
+      "outputs": {"amount":{"ref":"steps.amount"}}
+    }
+  }
+}

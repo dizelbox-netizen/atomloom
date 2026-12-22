@@ -1,0 +1,8 @@
+loom 1;
+formula utf16-tsv-import;
+input data: string;
+input endian: string;
+input bom: string;
+let decoded = encoding.utf16_decode@1.0.0(data = $inputs.data, endian = $inputs.endian, bom = $inputs.bom);
+let rows = dsv.decode_typed@1.0.0(text = $steps.decoded, delimiter = "tab", schema = {"asset":"int64","note":"string","ready":"bool","reading":"int64"});
+output rows = $steps.rows;

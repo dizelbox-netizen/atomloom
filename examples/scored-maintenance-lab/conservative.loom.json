@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "name": "conservative",
+  "inputs": {
+    "serial": "int64",
+    "heat": "int64",
+    "gradient": "int64"
+  },
+  "steps": [
+    {
+      "id": "alert",
+      "use": "logic.greater@1.0.0",
+      "with": {
+        "a": {
+          "ref": "inputs.heat"
+        },
+        "b": {
+          "value": 6
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "alert": {
+      "ref": "steps.alert"
+    }
+  }
+}

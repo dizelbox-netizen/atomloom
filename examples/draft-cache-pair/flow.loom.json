@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "name": "validate_import_twice",
+  "inputs": {"incoming": "string", "comparison": "string"},
+  "steps": [
+    {"id":"accepted","use":"csv.decode_typed@1.0.0","with":{"text":{"ref":"inputs.incoming"},"schema":{"value":{"name":"string","units":"int64"}}}},
+    {"id":"independent","use":"csv.decode_typed@1.0.0","with":{"text":{"ref":"inputs.comparison"},"schema":{"value":{"name":"string","units":"int64"}}}},
+    {"id":"audit","use":"csv.decode_typed@1.0.0","with":{"text":{"ref":"inputs.incoming"},"schema":{"value":{"units":"int64","name":"string"}}},"depends_on":["accepted"]},
+    {"id":"count","use":"records.count@1.0.0","with":{"rows":{"ref":"steps.audit"}}}
+  ],
+  "outputs": {"accepted":{"ref":"steps.accepted"},"comparison":{"ref":"steps.independent"},"audit_rows":{"ref":"steps.audit"},"count":{"ref":"steps.count"}}
+}

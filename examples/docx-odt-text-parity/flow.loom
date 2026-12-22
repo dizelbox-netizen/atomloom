@@ -1,0 +1,16 @@
+loom 1;
+formula document_text_parity;
+input docx_base64: string;
+input odt_base64: string;
+let word_xml = archive.zip_read_text@1.0.0(data = $inputs.docx_base64, path = "word/document.xml");
+let odf_xml = archive.zip_read_text@1.0.0(data = $inputs.odt_base64, path = "content.xml");
+let docx = wordml.direct_body_paragraphs@1.0.0(text = $steps.word_xml);
+let odt = odf.direct_text_paragraphs@1.0.0(text = $steps.odf_xml);
+let exact = logic.equal_records@1.0.0(a = $steps.docx, b = $steps.odt);
+let evidence = records.snapshot_diff@1.0.0(before = $steps.docx, after = $steps.odt, key = "index");
+output exact = $steps.exact;
+output differing_ordinals = $steps.evidence;
+let docx_count = records.count@1.0.0(rows = $steps.docx);
+let odt_count = records.count@1.0.0(rows = $steps.odt);
+output docx_count = $steps.docx_count;
+output odt_count = $steps.odt_count;

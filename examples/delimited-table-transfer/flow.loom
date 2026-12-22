@@ -1,0 +1,7 @@
+loom 1;
+formula delimited_table_transfer;
+input text: string;
+let table = dsv.decode_typed@1.0.0(text = $inputs.text, schema = {"id":"int64","note":"string","ready":"bool"}, delimiter = "tab");
+let export = dsv.export_typed@1.0.0(rows = $steps.table, columns = ["id","note","ready"], schema = {"id":"int64","note":"string","ready":"bool"}, delimiter = "semicolon");
+output records = $steps.table;
+output semicolon_table = $steps.export;

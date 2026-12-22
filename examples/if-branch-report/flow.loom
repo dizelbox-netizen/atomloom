@@ -1,0 +1,5 @@
+loom 1;
+formula if-branch-report;
+input use_add: bool;
+if selected when $inputs.use_add then integer.add@1.0.0 else integer.multiply@1.0.0(left = 2, right = 2);
+output result = $steps.selected;

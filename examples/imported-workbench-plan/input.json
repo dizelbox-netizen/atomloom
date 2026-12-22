@@ -1,0 +1,16 @@
+{
+  "node_csv": "id,duration\nship,4\nplan,2\ncheck,3\ndocs,2\nassemble,5\n",
+  "edge_csv": "from,to\nplan,assemble\ncheck,ship\nplan,docs\nassemble,check\ndocs,ship\n",
+  "before": [
+    {
+      "id": "plan",
+      "duration": 3,
+      "owner": null
+    },
+    {
+      "id": "ship",
+      "duration": "2",
+      "owner": "ops"
+    }
+  ]
+}

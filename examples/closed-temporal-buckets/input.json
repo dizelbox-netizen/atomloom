@@ -1,0 +1,36 @@
+{
+  "time": -1,
+  "origin": 2,
+  "width": 5,
+  "through": 9,
+  "samples": [
+    {
+      "time": 3,
+      "value": 9223372036854775807
+    },
+    {
+      "time": -3,
+      "value": 5
+    },
+    {
+      "time": 3,
+      "value": 1
+    },
+    {
+      "time": -1,
+      "value": 2
+    },
+    {
+      "time": 6,
+      "value": -1
+    },
+    {
+      "time": 7,
+      "value": 99
+    },
+    {
+      "time": 10,
+      "value": 97
+    }
+  ]
+}

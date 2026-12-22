@@ -1,0 +1,26 @@
+loom 1;
+formula selected_listing_price_chart;
+input state: object;
+input listing_id: string;
+
+# Select exactly one source-qualified series. Do not expose the whole state.
+let source_id = text.regex_match@1.0.0(text = $inputs.listing_id, pattern = "^(m2bomber:[0-9]{3,20}|mirkvartir:[0-9]{7,20})$");
+assert history when $steps.source_id then object.get_object@1.0.0(object = $inputs.state, field = "price_history");
+let capture_bound = object.get_int64@1.0.0(object = $inputs.state, field = "captured_at");
+let selected = object.get_records@1.0.0(object = $steps.history, field = $inputs.listing_id);
+let count = records.count@1.0.0(rows = $steps.selected);
+let nonempty = logic.greater@1.0.0(a = $steps.count, b = 0);
+let under_cap = logic.less@1.0.0(a = $steps.count, b = 25);
+let bounded = logic.and@1.0.0(a = $steps.nonempty, b = $steps.under_cap);
+assert projected when $steps.bounded then records.project@1.0.0(rows = $steps.selected, columns = ["at","price_rub"]);
+let timed = records.where_int_range@1.0.0(rows = $steps.projected, field = "at", lower = 1, upper = $steps.capture_bound);
+let priced = records.where_int_range@1.0.0(rows = $steps.timed, field = "price_rub", lower = 1, upper = 9223372036854775807);
+let checked_count = records.count@1.0.0(rows = $steps.priced);
+let checked_all = logic.equal_int64@1.0.0(a = $steps.checked_count, b = $steps.count);
+assert points when $steps.checked_all then records.unique_by@1.0.0(rows = $steps.priced, key = "at", policy = "error");
+
+# A marker per recorded change, not a line inferring prices between captures.
+let heading = text.concat@1.0.0(left = "История цены · ", right = $inputs.listing_id);
+let svg = chart.svg_points_int@1.0.0(rows = $steps.points, time = "at", value = "price_rub", title = $steps.heading, time_label = "Время захвата", value_label = "Цена, рубли", width = 640, height = 320);
+output points = $steps.points;
+output svg = $steps.svg;

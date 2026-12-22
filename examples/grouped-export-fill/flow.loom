@@ -1,0 +1,5 @@
+loom 1;
+formula grouped-export-fill;
+input rows: records;
+let filled = records.forward_fill_grouped@1.0.0(rows = $inputs.rows, group = "site", field = "label");
+output filled = $steps.filled;

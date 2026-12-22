@@ -1,0 +1,36 @@
+{
+  "html": "<main><aside class=\"price\" data-decimal=\"999\">не карточка</aside>\n<article class=\"listing\" data-id=\"b\" data-state=\"active\"><section class=\"details\"><h2>Дом <em>у реки</em></h2>\n<p class=\"price\" data-decimal=\"92233720368547758.07\">Тестовая цена</p>\n<a class=\"ref\" href=\"/listings/b\">К карточке</a><img class=\"photo\" src=\"/photos/b.png\"></section></article>\n<article class=\"listing\" data-id=\"a\" data-state=\"active\"><section class=\"details\"><h2>Участок в Кирове</h2>\n<p class=\"price\" data-decimal=\"5100000.25\">Тестовая цена</p></section></article>\n</main>",
+  "previous": {
+    "source": "approved-synthetic-snapshot",
+    "scope": "Киров, продажа",
+    "captured_at": 100,
+    "listings": [
+      {
+        "external_id": "c",
+        "title": "Ранее найденная карточка",
+        "status": "active",
+        "price": {
+          "currency": "RUB",
+          "minor": 100
+        },
+        "first_seen": 100,
+        "last_seen": 100,
+        "price_history": [
+          {
+            "at": 100,
+            "price": {
+              "currency": "RUB",
+              "minor": 100
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "source": "approved-synthetic-snapshot",
+  "scope": "Киров, продажа",
+  "captured_at": 200,
+  "complete": false,
+  "currency": "RUB",
+  "minor_digits": 2
+}

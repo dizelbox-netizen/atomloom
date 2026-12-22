@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "name": "dependency-slack",
+  "inputs": {
+    "nodes": "records",
+    "edges": "records"
+  },
+  "steps": [
+    {
+      "id": "slack",
+      "use": "graph.critical_slack_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.nodes"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        }
+      }
+    },
+    {
+      "id": "redundant",
+      "use": "graph.transitive_redundancies@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.nodes"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "slack": {
+      "ref": "steps.slack"
+    },
+    "redundant": {
+      "ref": "steps.redundant"
+    }
+  }
+}

@@ -1,0 +1,316 @@
+{
+  "schema": 1,
+  "id": "local.kirmarket@1.0.0",
+  "operations": {
+    "local.kirmarket.capture@1.0.0": {
+      "schema": 1,
+      "name": "kir-apartment-sale-capture",
+      "inputs": {
+        "rows": "records",
+        "previous": "object",
+        "source": "string",
+        "captured_at": "int64"
+      },
+      "steps": [
+        {
+          "id": "stock",
+          "use": "records.project_mapping@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "inputs.rows"
+            },
+            "columns": {
+              "value": {
+                "external_id": "external_id",
+                "title": "title",
+                "currency": "currency",
+                "price_minor": "price_minor",
+                "status": "status",
+                "photo_ref": "photo_ref",
+                "listing_ref": "listing_ref"
+              }
+            }
+          }
+        },
+        {
+          "id": "detail_items",
+          "use": "records.project_mapping@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "inputs.rows"
+            },
+            "columns": {
+              "value": {
+                "id": "external_id",
+                "address": "address",
+                "description": "description"
+              }
+            }
+          }
+        },
+        {
+          "id": "details",
+          "use": "local.kirmarket.details@1.0.0",
+          "with": {
+            "items": {
+              "ref": "steps.detail_items"
+            }
+          },
+          "control": {
+            "op": "map",
+            "workers": 1,
+            "batch": 32
+          }
+        },
+        {
+          "id": "scan",
+          "use": "property.scan_from_rows@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "steps.stock"
+            },
+            "source": {
+              "ref": "inputs.source"
+            },
+            "scope": {
+              "value": "Киров; квартиры; продажа"
+            },
+            "captured_at": {
+              "ref": "inputs.captured_at"
+            },
+            "complete": {
+              "value": false
+            }
+          }
+        },
+        {
+          "id": "reconciled",
+          "use": "property.reconcile_scan@1.0.0",
+          "with": {
+            "previous": {
+              "ref": "inputs.previous"
+            },
+            "scan": {
+              "ref": "steps.scan"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "source": {
+          "ref": "inputs.source"
+        },
+        "captured_at": {
+          "ref": "inputs.captured_at"
+        },
+        "report": {
+          "ref": "steps.reconciled"
+        },
+        "capture_details": {
+          "ref": "steps.details"
+        }
+      }
+    },
+    "local.kirmarket.details@1.0.0": {
+      "schema": 1,
+      "name": "listing-capture-details",
+      "inputs": {
+        "item": "object"
+      },
+      "steps": [
+        {
+          "id": "address",
+          "use": "object.get_string@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.item"
+            },
+            "field": {
+              "value": "address"
+            }
+          }
+        },
+        {
+          "id": "description",
+          "use": "object.get_string@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.item"
+            },
+            "field": {
+              "value": "description"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "address": {
+          "ref": "steps.address"
+        },
+        "description": {
+          "ref": "steps.description"
+        }
+      }
+    },
+    "local.kirmarket.avito@1.0.0": {
+      "schema": 1,
+      "name": "avito-kir-apartment-sale",
+      "inputs": {
+        "feeds": "object"
+      },
+      "steps": [
+        {
+          "id": "feed",
+          "use": "object.get_object@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.feeds"
+            },
+            "field": {
+              "value": "avito"
+            }
+          }
+        },
+        {
+          "id": "rows",
+          "use": "object.get_records@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.feed"
+            },
+            "field": {
+              "value": "rows"
+            }
+          }
+        },
+        {
+          "id": "previous",
+          "use": "object.get_object@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.feed"
+            },
+            "field": {
+              "value": "previous"
+            }
+          }
+        },
+        {
+          "id": "captured",
+          "use": "object.get_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.feed"
+            },
+            "field": {
+              "value": "captured_at"
+            }
+          }
+        },
+        {
+          "id": "view",
+          "use": "local.kirmarket.capture@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "steps.rows"
+            },
+            "previous": {
+              "ref": "steps.previous"
+            },
+            "source": {
+              "value": "avito"
+            },
+            "captured_at": {
+              "ref": "steps.captured"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "view": {
+          "ref": "steps.view"
+        }
+      }
+    },
+    "local.kirmarket.cian@1.0.0": {
+      "schema": 1,
+      "name": "cian-kir-apartment-sale",
+      "inputs": {
+        "feeds": "object"
+      },
+      "steps": [
+        {
+          "id": "feed",
+          "use": "object.get_object@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.feeds"
+            },
+            "field": {
+              "value": "cian"
+            }
+          }
+        },
+        {
+          "id": "rows",
+          "use": "object.get_records@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.feed"
+            },
+            "field": {
+              "value": "rows"
+            }
+          }
+        },
+        {
+          "id": "previous",
+          "use": "object.get_object@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.feed"
+            },
+            "field": {
+              "value": "previous"
+            }
+          }
+        },
+        {
+          "id": "captured",
+          "use": "object.get_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.feed"
+            },
+            "field": {
+              "value": "captured_at"
+            }
+          }
+        },
+        {
+          "id": "view",
+          "use": "local.kirmarket.capture@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "steps.rows"
+            },
+            "previous": {
+              "ref": "steps.previous"
+            },
+            "source": {
+              "value": "cian"
+            },
+            "captured_at": {
+              "ref": "steps.captured"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "view": {
+          "ref": "steps.view"
+        }
+      }
+    }
+  }
+}

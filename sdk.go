@@ -66,6 +66,9 @@ func Is(err error, c Code) bool                 { return errors.Is(err, &Error{C
 func CodeOf(err error) Code {
 	var e *Error
 	if errors.As(err, &e) {
+		if e == nil {
+			return Failed
+		}
 		switch e.Code {
 		case Invalid, Version, Denied, Limit, Canceled, Unavailable, Unknown, Temporary, Pending, Conflict, Failed:
 			return e.Code
@@ -137,6 +140,12 @@ func validName(n string) bool {
 	return true
 }
 
+// ValidOperationKey reports whether key is an exact, addressable operation version.
+func ValidOperationKey(key string) bool {
+	n, version, ok := strings.Cut(key, "@")
+	return ok && validName(n) && verRE.MatchString(version)
+}
+
 func validKind(k Kind) bool {
 	switch k {
 	case Bool, String, Int, Object, Array, Records, Money, Null:
@@ -144,6 +153,10 @@ func validKind(k Kind) bool {
 	}
 	return false
 }
+
+// ValidPorts reports whether the names and kinds form a valid AtomLoom signature.
+// Use an empty map rather than nil for a declared empty signature.
+func ValidPorts(p Ports) bool { return validPorts(p) }
 
 func validPorts(p Ports) bool {
 	if p == nil || len(p) > 128 {
@@ -196,6 +209,14 @@ func (r *Registry) Register(a Atom) error {
 	}
 	r.items[s.Key()] = binding{s, a}
 	return nil
+}
+
+// Fork copies the current bindings into an independent registry. Operations
+// registered on either registry afterwards are private to that registry.
+// Existing implementations are shared, with the same concurrency contract
+// as a Snapshot. A fork never clones an implementation's internal state.
+func (r *Registry) Fork() *Registry {
+	return &Registry{items: r.Snapshot().items}
 }
 
 func (r *Registry) Snapshot() Snapshot {

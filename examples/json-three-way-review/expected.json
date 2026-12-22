@@ -1,0 +1,23 @@
+{
+  "merged": {
+    "status": "merged",
+    "document": {
+      "a/b": {
+        "u": 3,
+        "v": 4
+      },
+      "list": [
+        2
+      ],
+      "keep": 0
+    }
+  },
+  "blocked": {
+    "status": "conflict",
+    "paths": [
+      [
+        "a/b"
+      ]
+    ]
+  }
+}

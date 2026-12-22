@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "name": "grouped-integer-metrics",
+  "inputs": {
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "stats",
+      "use": "records.group_stats_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "key": {
+          "value": "group"
+        },
+        "field": {
+          "value": "value"
+        }
+      }
+    },
+    {
+      "id": "median",
+      "use": "records.group_percentile_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "key": {
+          "value": "group"
+        },
+        "field": {
+          "value": "value"
+        },
+        "percentile": {
+          "value": 50
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "stats": {
+      "ref": "steps.stats"
+    },
+    "median": {
+      "ref": "steps.median"
+    }
+  }
+}

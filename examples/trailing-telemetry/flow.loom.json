@@ -1,0 +1,1 @@
+{"schema":1,"name":"trailing-telemetry","inputs":{"samples":"records","width":"int64"},"steps":[{"id":"stats","use":"metrics.trailing_time_stats_int@1.0.0","with":{"samples":{"ref":"inputs.samples"},"width":{"ref":"inputs.width"}}}],"outputs":{"stats":{"ref":"steps.stats"}}}

@@ -1,0 +1,8 @@
+loom 1;
+formula typed-xml-import;
+input text: string;
+let decoded = xml.import_records@1.0.0(text = $inputs.text, root = "items", row = "item", columns = ["id","active","label"], schema = {"id":"int64","active":"bool","label":"string"});
+let encoded = xml.export_records@1.0.0(root = "items", row = "item", columns = ["id","active","label"], schema = {"id":"int64","active":"bool","label":"string"}, rows = $steps.decoded);
+let reopened = xml.import_records@1.0.0(text = $steps.encoded, root = "items", row = "item", columns = ["id","active","label"], schema = {"id":"int64","active":"bool","label":"string"});
+output imported = $steps.decoded;
+output reopened = $steps.reopened;

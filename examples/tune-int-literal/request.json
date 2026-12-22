@@ -1,0 +1,1 @@
+{"contract":{"description":"exact threshold tuning","inputs":{"samples":"array"},"outputs":{"counts":"object"},"allow":["metrics.threshold_count@1.0.0"]},"location":{"step":"count","port":"threshold"},"values":[5,7,9223372036854775807],"calibration":[{"case_id":"setup","input":{"samples":[5,7,9]},"expected":{"counts":{"good":2,"total":3}}}]}

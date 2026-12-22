@@ -1,0 +1,157 @@
+//go:build !atomloom_experimental_minimal_managed_gallery
+
+package studio
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	al "github.com/dizelbox-netizen/atomloom"
+	fixture "github.com/dizelbox-netizen/atomloom/examples/point-in-time-lab"
+	"github.com/dizelbox-netizen/atomloom/std"
+)
+
+func TestStudioManagedGalleryBoundedMetadataAndClosedLoader(t *testing.T) {
+	wantIDs := []string{"aligned-lag-comparison", "batch-label-review", "bea-release-vintages", "binary-cpio-newc", "binary-score-diagnostics", "binary-tar-gzip", "binary-ustar", "calendar-snapshot-compare", "capacity-policy-versions", "caption-timing-audit", "caption-timing-summary", "catalog-tag-overlap", "cpio-newc-roundtrip", "cutoff-source-agreement", "dag-path-summary", "decimal-capacity-wire", "direct-docx-paragraphs", "direct-odt-paragraphs", "docx-odt-text-parity", "docx-paragraph-revisions", "dual-saved-pagination", "epub-local-spine", "equipment-drift-signal", "equipment-hysteresis", "fresh-value-band-runs", "full-inventory-reconcile", "git-status-review", "gpx-transform-summary", "graph-schedule-audit", "graph-slot-planning", "historical-archive-impact", "identifier-alias-chains", "jpeg-orientation-report", "json-path-profile", "kirov-card-replay", "kirov-same-listing-photo-review", "kirov-saved-jpeg-binding", "labeled-interval-coalescing", "linear-rational-series", "local-chart-layout", "local-csv-reconciliation", "local-eml-report", "local-search-areas", "local-syslog-summary", "local-wav-clip", "mail-multipart-inventory", "maintenance-calendar-export", "maintenance-cost-assignment", "maintenance-slot-assignment", "merged-html-table", "mono-pcm16-summary", "normalized-source-reconcile", "observation-history", "observation-revision-history", "paired-order-agreement", "parcel-invoice-audit", "pcm16-level-clip", "plain-docx-report", "png-pixel-regression", "point-in-time-lab", "point-provenance-audit", "portable-path-audit", "prometheus-snapshot-diff", "pure-transform", "record-contract-audit", "recurring-maintenance-assignment", "recurring-wall-minute-review", "review-label-distance", "robust-calibration-slope", "rolling-station-totals", "saved-content-disposition", "saved-gpx-segment-summary", "saved-html-attributes", "saved-http-validators", "saved-jpeg-oriented-png", "saved-release-deadlines", "saved-rss-capture-compare", "saved-sequence-reconciliation", "saved-span-review", "snapshot-field-audit", "snapshot-field-summary", "source-agreement-audit", "sqlite-foreign-key-audit", "sqlite-schema-audit", "state-timeline-compare", "static-stock-change-chart", "stereo-pcm16-balance", "stock-rollforward-audit", "text-xlsx-report", "three-csv-merge", "time-weighted-quantiles", "typed-dsv-cell-audit", "typed-xml-import", "wall-minute-preview", "warehouse-csv-xlsx", "weighted-telemetry-thresholds", "xml-attribute-alignment", "xml-path-profile"}
+	if len(managedGallery) != len(wantIDs) {
+		t.Fatal("unexpected scope change")
+	}
+	wb := local{slots: make(chan struct{}, 1)} // No registry or evaluator is needed to open a fixture.
+	page := httptest.NewRecorder()
+	wb.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7071/", nil))
+	body := page.Body.String()
+	_, raw, found := strings.Cut(body, `<script id="embedded-example-data" type="application/json">`)
+	raw, _, closed := strings.Cut(raw, "</script>")
+	if page.Code != 200 || !found || !closed || len(raw) > maxGalleryBytes ||
+		!strings.Contains(body, "data-managed-gallery-v1") {
+		t.Fatal("invalid bounded gallery bootstrap")
+	}
+	var payload map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &payload) != nil || len(payload) != len(galleryExamples()) {
+		t.Fatal("unexpected gallery roster")
+	}
+	call := func(id, origin, site string, code int, extra bool) *httptest.ResponseRecorder {
+		t.Helper()
+		args := al.Inputs{"action": "builtin_example", "id": id}
+		if extra {
+			args["path"] = "unknown-fixture"
+		}
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7071/api/authoring", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Sec-Fetch-Site", site)
+		w := httptest.NewRecorder()
+		wb.ServeHTTP(w, req)
+		if w.Code != code || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(w.Code, code)
+		}
+		return w
+	}
+	for _, id := range wantIDs {
+		item, exists := managedGallery[id]
+		if !exists || !validManagedGalleryItem(id, item) {
+			t.Fatal("managed metadata invalid")
+		}
+		if _, inBoot := payload[id]; inBoot || strings.Contains(body, `<option value="`+id+`"`) {
+			t.Fatal("managed example leaked into bootstrap or static picker", id)
+		}
+		response := call(id, "http://127.0.0.1:7071", "same-origin", 200, false)
+		data, e := al.Decode(response.Body.Bytes())
+		source, sample := item.fixture()
+		prefix := managedGallerySourcePrefix(item.meta.Format)
+		if prefix == "" || !strings.HasPrefix(source, prefix) ||
+			(id == "capacity-policy-versions" || id == "caption-timing-audit" || id == "batch-label-review" || id == "prometheus-snapshot-diff" || id == "maintenance-calendar-export" || id == "docx-paragraph-revisions" || id == "decimal-capacity-wire" || id == "pcm16-level-clip" || id == "warehouse-csv-xlsx" || id == "point-in-time-lab" || id == "recurring-wall-minute-review" || id == "pure-transform" || id == "gpx-transform-summary" || id == "saved-gpx-segment-summary" || id == "dual-saved-pagination" || id == "kirov-saved-jpeg-binding" || id == "kirov-same-listing-photo-review" || id == "cutoff-source-agreement") != (item.meta.Format == "loom_bundle") {
+			t.Fatal("not an exact source format", id)
+		}
+		if e != nil || !reflect.DeepEqual(data, al.Inputs{"id": id, "formula": source, "inputs": sample}) ||
+			len(source) > maxLazyGalleryFormula || len(sample) > maxLazyGalleryInputs {
+			t.Fatal("not exact closed fixtures", id, e)
+		}
+	}
+	// Unmigrated examples, special live and path-shaped IDs gain no loader.
+	for _, id := range []string{"zip-text-bundle", "kirov-live", "../snapshot-field-summary", "unknown"} {
+		call(id, "", "", 404, false)
+	}
+	call(wantIDs[0], "http://127.0.0.1:7072", "same-origin", 403, false)
+	call(wantIDs[0], "", "cross-site", 403, false)
+	call(wantIDs[0], "", "same-origin", 400, true)
+	if !strings.Contains(body, `<option value="kirov-live">`) || !strings.Contains(body, `<option value="kirov-saved-card-batch">`) {
+		t.Fatal("legacy/special picker changed")
+	}
+	t.Logf("actual initial gallery payload: %d/%d bytes; %d fixtures", len(raw), maxGalleryBytes, len(payload))
+}
+
+func TestStudioPointInTimeLabManagedFixture(t *testing.T) {
+	const id = "point-in-time-lab"
+	source, inputs := fixture.Fixture()
+	if len(source) > maxLazyGalleryFormula || len(inputs) > maxLazyGalleryInputs {
+		t.Fatal("fixture exceeds managed cap")
+	}
+	post := func(wb local, path string, body al.Inputs) al.Inputs {
+		t.Helper()
+		raw, e := json.Marshal(body)
+		if e != nil {
+			t.Fatal(e)
+		}
+		req := httptest.NewRequest("POST", "http://127.0.0.1:7071"+path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://127.0.0.1:7071")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		w := httptest.NewRecorder()
+		wb.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("HTTP %d: %s", w.Code, w.Body.String())
+		}
+		value, e := al.Decode(w.Body.Bytes())
+		if e != nil {
+			t.Fatal(e)
+		}
+		return value.(al.Inputs)
+	}
+	// Empty registry proves gallery selection/hydration cannot compile or run.
+	inert := local{slots: make(chan struct{}, 1)}
+	listing := post(inert, "/api/authoring", al.Inputs{"action": "gallery_list_v1", "q": id})
+	cards := listing["items"].([]any)
+	if len(cards) != 1 || cards[0].(al.Inputs)["id"] != id || listing["next_cursor"] != nil {
+		t.Fatal("not a discoverable exact card")
+	}
+	loaded := post(inert, "/api/authoring", al.Inputs{"action": "gallery_item_v1", "id": id})
+	if len(loaded) != 4 || loaded["formula"] != source || loaded["inputs"] != inputs ||
+		loaded["meta"].(al.Inputs)["format"] != "loom_bundle" || !strings.Contains(loaded["meta"].(al.Inputs)["help"].(string), "не запускает Lab") {
+		t.Fatal("not exact managed materializer fixture")
+	}
+	running := local{snapshot: std.Registry().Snapshot(), slots: make(chan struct{}, 1)}
+	request := al.Inputs{"formula": source, "inputs": inputs, "execute": false}
+	check := post(running, "/api/preview", request)
+	if check["outputs"] != nil || check["bundle"] != true {
+		t.Fatal("inspection executed or lost portable scope")
+	}
+	request["execute"] = true
+	preview := post(running, "/api/preview", request)
+	result, e := al.Decode([]byte(preview["outputs"].(string)))
+	if e != nil {
+		t.Fatal(e)
+	}
+	want, e := al.Decode([]byte(`{
+ "feature_audit":[
+ {"available":9,"decision":12,"group":"pump-a","id":"a-early","observed":8,"value":8},
+ {"available":13,"decision":14,"group":"pump-b","id":"b-baseline","observed":13,"value":20},
+ {"available":15,"decision":16,"group":"pump-a","id":"a-later","observed":8,"value":80}],
+ "split_document":{"schema":1,"dataset":"synthetic-pumps","revision":"v1","split":"validation","cases":[
+ {"as_of_unix":12,"input":{"reading":8},"expected":{"needs_service":false},"id":"a-early","group":"pump-a"},
+ {"as_of_unix":14,"input":{"reading":20},"expected":{"needs_service":true},"id":"b-baseline","group":"pump-b"},
+ {"as_of_unix":16,"input":{"reading":80},"expected":{"needs_service":true},"id":"a-later","group":"pump-a"}]}
+ }`))
+	if e != nil || !reflect.DeepEqual(result, want) {
+		t.Fatalf("user preview oracle: %v", e)
+	}
+}

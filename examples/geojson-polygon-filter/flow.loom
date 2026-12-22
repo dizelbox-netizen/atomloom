@@ -1,0 +1,10 @@
+loom 1;
+formula geojson-polygon-filter;
+input polygon_text: string;
+input samples: records;
+let polygon = geo.decode_polygon_geojson_e6@1.0.0(text = $inputs.polygon_text);
+let matches = geo.filter_polygon_e6@1.0.0(rows = $inputs.samples, polygon = $steps.polygon);
+let canonical = geo.encode_polygon_geojson_e6@1.0.0(polygon = $steps.polygon);
+output accepted = $steps.matches;
+output polygon = $steps.polygon;
+output canonical = $steps.canonical;

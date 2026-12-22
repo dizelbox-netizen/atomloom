@@ -1,0 +1,9 @@
+loom 1;
+formula png-pixel-regression;
+input before: string;
+input after: string;
+
+let diff = image.diff_png_rgba8@1.0.0(before = $inputs.before, after = $inputs.after);
+let mask = image.diff_mask_png_rgba8@1.0.0(before = $inputs.before, after = $inputs.after);
+output diff = $steps.diff;
+output mask_base64 = $steps.mask;

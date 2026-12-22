@@ -1,0 +1,11 @@
+loom 1;
+formula review_fresh_time_weighted_quantiles;
+input samples:records;
+input start:int64;
+input end:int64;
+input max_age:int64;
+input percentiles:array;
+let distribution = metrics.time_weighted_quantiles_int@1.0.0(samples=$inputs.samples,start=$inputs.start,end=$inputs.end,max_age=$inputs.max_age,percentiles=$inputs.percentiles);
+let coverage = metrics.freshness_summary@1.0.0(samples=$inputs.samples,start=$inputs.start,end=$inputs.end,max_age=$inputs.max_age);
+output distribution=$steps.distribution;
+output coverage=$steps.coverage;

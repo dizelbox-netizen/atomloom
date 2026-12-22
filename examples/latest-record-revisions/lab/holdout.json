@@ -1,0 +1,22 @@
+[
+  {"case_id":"empty", "input":{"observations":[]}, "expected":{"records":[]}},
+  {"case_id":"ordinary-order","input":{"observations":[
+    {"listing_id":"east","revision":8,"state":"old"}, {"listing_id":"east","revision":9,"state":"current"}
+  ]},"expected":{"records":[{"listing_id":"east","revision":9,"state":"current"}]}},
+  {"case_id":"reversed-exact","input":{"observations":[
+    {"listing_id":"west","revision":9223372036854775807,"state":"current"},
+    {"listing_id":"west","revision":9223372036854775806,"state":"old"}
+  ]},"expected":{"records":[{"listing_id":"west","revision":9223372036854775807,"state":"current"}]}},
+  {"case_id":"delayed-replay","input":{"observations":[
+    {"listing_id":"north","revision":-40,"state":"old"},
+    {"listing_id":"north","revision":-12,"state":"current"},
+    {"listing_id":"north","revision":-40,"state":"old"}
+  ]},"expected":{"records":[{"listing_id":"north","revision":-12,"state":"current"}]}},
+  {"case_id":"interleaved-sources","input":{"observations":[
+    {"listing_id":"south","revision":18,"state":"current"},
+    {"listing_id":"central","revision":22,"state":"old"},
+    {"listing_id":"south","revision":16,"state":"old"},
+    {"listing_id":"central","revision":26,"state":"current"}
+  ]},"expected":{"records":[{"listing_id":"south","revision":18,"state":"current"},
+                             {"listing_id":"central","revision":26,"state":"current"}]}}
+]

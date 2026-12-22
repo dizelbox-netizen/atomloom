@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "name": "synthetic-sensor-reconciliation",
+  "inputs": {
+    "left": "records",
+    "right": "records",
+    "pairs": "records"
+  },
+  "steps": [
+    {
+      "id": "matches",
+      "use": "records.join_asof@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        },
+        "left_time": {
+          "value": "t"
+        },
+        "right_time": {
+          "value": "observed"
+        },
+        "tolerance": {
+          "value": 3
+        }
+      }
+    },
+    {
+      "id": "errors",
+      "use": "metrics.paired_error_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.pairs"
+        },
+        "actual": {
+          "value": "actual"
+        },
+        "expected": {
+          "value": "reference"
+        },
+        "tolerance": {
+          "value": 1
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "matches": {
+      "ref": "steps.matches"
+    },
+    "errors": {
+      "ref": "steps.errors"
+    }
+  }
+}

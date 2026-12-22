@@ -1,0 +1,13 @@
+{
+  "description": "Trim a text field and count its Unicode code points.",
+  "inputs": {
+    "text": "string"
+  },
+  "outputs": {
+    "count": "int64"
+  },
+  "allow": [
+    "text.trim@1.0.0",
+    "text.rune_count@1.0.0"
+  ]
+}

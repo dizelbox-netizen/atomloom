@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "name": "ordered-sequence-patch",
+  "inputs": {
+    "before": "array",
+    "after": "array"
+  },
+  "steps": [
+    {
+      "id": "patch",
+      "use": "array.splice_diff@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.before"
+        },
+        "after": {
+          "ref": "inputs.after"
+        }
+      }
+    },
+    {
+      "id": "offset",
+      "use": "object.get_int64@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.patch"
+        },
+        "field": {
+          "value": "index"
+        }
+      }
+    },
+    {
+      "id": "updated",
+      "use": "array.splice_apply@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.before"
+        },
+        "patch": {
+          "ref": "steps.patch"
+        }
+      }
+    },
+    {
+      "id": "inverse",
+      "use": "array.splice_invert@1.0.0",
+      "with": {
+        "patch": {
+          "ref": "steps.patch"
+        }
+      }
+    },
+    {
+      "id": "restored",
+      "use": "array.splice_apply@1.0.0",
+      "with": {
+        "base": {
+          "ref": "steps.updated"
+        },
+        "patch": {
+          "ref": "steps.inverse"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "offset": {
+      "ref": "steps.offset"
+    },
+    "updated": {
+      "ref": "steps.updated"
+    },
+    "restored": {
+      "ref": "steps.restored"
+    }
+  }
+}

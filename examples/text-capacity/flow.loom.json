@@ -1,0 +1,11 @@
+{
+  "schema":1,
+  "name":"text-capacity",
+  "inputs":{"valid":"bool","multiply":"bool","mode":"string","base":"int64","factor":"int64"},
+  "steps":[
+    {"id":"checked","use":"integer.add@1.0.0","control":{"op":"assert"},"with":{"when":{"ref":"inputs.valid"},"left":{"ref":"inputs.base"},"right":{"value":0}}},
+    {"id":"selected","use":"integer.multiply@1.0.0","control":{"op":"if","cases":{"else":"integer.add@1.0.0"}},"with":{"when":{"ref":"inputs.multiply"},"left":{"ref":"steps.checked"},"right":{"ref":"inputs.factor"}}},
+    {"id":"secondary","use":"integer.add@1.0.0","control":{"op":"switch","cases":{"scaled":"integer.multiply@1.0.0"}},"with":{"when":{"ref":"inputs.mode"},"left":{"ref":"steps.checked"},"right":{"ref":"inputs.factor"}}}
+  ],
+  "outputs":{"selected":{"ref":"steps.selected"},"secondary":{"ref":"steps.secondary"}}
+}

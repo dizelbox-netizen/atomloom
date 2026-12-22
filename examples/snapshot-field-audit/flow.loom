@@ -1,0 +1,7 @@
+loom 1;
+formula local-field-audit;
+input previous: records;
+input observed: records;
+let diff = records.snapshot_diff@1.0.0(before=$inputs.previous, after=$inputs.observed, key="id");
+let fields = records.snapshot_field_changes@1.0.0(changes=$steps.diff, fields=["price_minor","note","available"]);
+output field_edits = $steps.fields;

@@ -1,0 +1,42 @@
+{
+  "clean": [],
+  "draft": [
+    {
+      "path": [
+        "items",
+        0,
+        "id"
+      ],
+      "code": "type_mismatch",
+      "expected": "int64",
+      "actual": "string"
+    },
+    {
+      "path": [
+        "meta",
+        "count"
+      ],
+      "code": "type_mismatch",
+      "expected": "int64",
+      "actual": "null"
+    },
+    {
+      "path": [
+        "meta",
+        "created"
+      ],
+      "code": "missing_field",
+      "expected": "string",
+      "actual": "missing"
+    },
+    {
+      "path": [
+        "meta",
+        "extra"
+      ],
+      "code": "unexpected_field",
+      "expected": "absent",
+      "actual": "bool"
+    }
+  ]
+}

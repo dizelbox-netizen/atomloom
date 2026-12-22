@@ -1,0 +1,52 @@
+{
+  "matches": [
+    {
+      "left": {
+        "t": 12,
+        "actual": 90
+      },
+      "right": {
+        "observed": 10,
+        "reference": 92
+      },
+      "age": 2
+    },
+    {
+      "left": {
+        "t": 5,
+        "actual": 91
+      },
+      "right": {
+        "observed": 4,
+        "reference": 90
+      },
+      "age": 1
+    },
+    {
+      "left": {
+        "t": 28,
+        "actual": 95
+      },
+      "right": null,
+      "age": null
+    },
+    {
+      "left": {
+        "t": 30,
+        "actual": 97
+      },
+      "right": {
+        "observed": 29,
+        "reference": 96
+      },
+      "age": 1
+    }
+  ],
+  "errors": {
+    "count": 3,
+    "within": 2,
+    "sum_error": 0,
+    "sum_abs_error": 4,
+    "max_abs_error": 2
+  }
+}

@@ -1,0 +1,17 @@
+loom bundle 1;
+def local.over@1.0.0 {
+  loom 1;
+  formula over;
+  input item: object;
+  input maximum: int64;
+  let n = object.get_int64@1.0.0(object = $inputs.item, field = "reading");
+  let above = logic.greater@1.0.0(a = $steps.n, b = $inputs.maximum);
+  output selected = $steps.above;
+}
+entry {
+  loom 1;
+  formula first_high;
+  input rows: records;
+  find first_high then local.over@1.0.0(items = $inputs.rows, maximum = 5);
+  output result = $steps.first_high;
+}

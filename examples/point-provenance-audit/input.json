@@ -1,0 +1,38 @@
+{
+  "geojson_text": "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"id\":\"control-01\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[12.345678,45.678901]},\"properties\":null}]}",
+  "gpx_text": "<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" version=\"1.1\" creator=\"Synthetic axis control\"><trk><trkseg><trkpt lat=\"45.678901\" lon=\"12.345678\" /></trkseg></trk></gpx>",
+  "expected_geojson": [
+    {
+      "id": "control-01",
+      "lon_e6": 12345678,
+      "lat_e6": 45678901
+    }
+  ],
+  "expected_gpx": [
+    {
+      "track": 1,
+      "segment": 1,
+      "index": 1,
+      "lon_e6": 12345678,
+      "lat_e6": 45678901
+    }
+  ],
+  "polygon": [
+    {
+      "lon_e6": 12345676,
+      "lat_e6": 45678898
+    },
+    {
+      "lon_e6": 12345680,
+      "lat_e6": 45678898
+    },
+    {
+      "lon_e6": 12345680,
+      "lat_e6": 45678904
+    },
+    {
+      "lon_e6": 12345676,
+      "lat_e6": 45678904
+    }
+  ]
+}

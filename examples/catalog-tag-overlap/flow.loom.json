@@ -1,0 +1,1 @@
+{"schema":1,"name":"catalog-tag-overlap","inputs":{"limit":"int64","query":"array","rows":"records"},"steps":[{"id":"ranked","use":"records.rank_tag_overlap@1.0.0","with":{"limit":{"ref":"inputs.limit"},"query":{"ref":"inputs.query"},"rows":{"ref":"inputs.rows"}}}],"outputs":{"ranked":{"ref":"steps.ranked"}}}

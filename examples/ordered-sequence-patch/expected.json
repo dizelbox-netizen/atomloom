@@ -1,0 +1,19 @@
+{
+  "offset": 1,
+  "updated": [
+    "heading",
+    {
+      "id": -9223372036854775808
+    },
+    "payload",
+    "footer"
+  ],
+  "restored": [
+    "heading",
+    {
+      "id": 9223372036854775807
+    },
+    null,
+    "footer"
+  ]
+}

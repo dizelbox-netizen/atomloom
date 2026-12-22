@@ -1,0 +1,13 @@
+loom 1;
+formula create_reviewable_newc_fixture;
+input entries:records;
+input binary_path:string;
+input text_path:string;
+let packed = archive.cpio_newc_create_bytes@1.0.0(entries=$inputs.entries);
+let inventory = archive.cpio_newc_list@1.0.0(data=$steps.packed);
+let binary = archive.cpio_newc_read_bytes@1.0.0(data=$steps.packed,path=$inputs.binary_path);
+let text = archive.cpio_newc_read_text@1.0.0(data=$steps.packed,path=$inputs.text_path);
+output archive=$steps.packed;
+output inventory=$steps.inventory;
+output binary=$steps.binary;
+output text=$steps.text;

@@ -1,0 +1,12 @@
+loom 1;
+formula graph_schedule_audit;
+input nodes: records;
+input edges: records;
+input slots: int64;
+input intervals: records;
+let proposed = graph.check_schedule_int@1.0.0(nodes = $inputs.nodes, edges = $inputs.edges, slots = $inputs.slots, intervals = $inputs.intervals);
+let lexical = graph.list_schedule_int@1.0.0(nodes = $inputs.nodes, edges = $inputs.edges, slots = $inputs.slots);
+let baseline_intervals = object.get_records@1.0.0(object = $steps.lexical, field = "intervals");
+let baseline = graph.check_schedule_int@1.0.0(nodes = $inputs.nodes, edges = $inputs.edges, slots = $inputs.slots, intervals = $steps.baseline_intervals);
+output proposed = $steps.proposed;
+output lexical_baseline = $steps.baseline;

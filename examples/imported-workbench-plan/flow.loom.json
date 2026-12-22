@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "name": "imported-workbench-plan",
+  "inputs": {
+    "node_csv": "string",
+    "edge_csv": "string",
+    "before": "records"
+  },
+  "steps": [
+    {
+      "id": "nodes",
+      "use": "csv.decode_typed@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.node_csv"
+        },
+        "schema": {
+          "value": {
+            "id": "string",
+            "duration": "int64"
+          }
+        }
+      }
+    },
+    {
+      "id": "edges",
+      "use": "csv.decode_typed@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.edge_csv"
+        },
+        "schema": {
+          "value": {
+            "from": "string",
+            "to": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "profile",
+      "use": "quality.observed_schema@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.nodes"
+        }
+      }
+    },
+    {
+      "id": "drift",
+      "use": "quality.compare_observed_schema@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.before"
+        },
+        "after": {
+          "ref": "steps.nodes"
+        }
+      }
+    },
+    {
+      "id": "ready",
+      "use": "graph.ready_batches@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "steps.nodes"
+        },
+        "edges": {
+          "ref": "steps.edges"
+        }
+      }
+    },
+    {
+      "id": "critical",
+      "use": "graph.critical_path_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "steps.nodes"
+        },
+        "edges": {
+          "ref": "steps.edges"
+        }
+      }
+    },
+    {
+      "id": "downstream",
+      "use": "graph.reachable@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "steps.nodes"
+        },
+        "edges": {
+          "ref": "steps.edges"
+        },
+        "start": {
+          "value": "plan"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "profile": {
+      "ref": "steps.profile"
+    },
+    "drift": {
+      "ref": "steps.drift"
+    },
+    "ready": {
+      "ref": "steps.ready"
+    },
+    "critical": {
+      "ref": "steps.critical"
+    },
+    "downstream": {
+      "ref": "steps.downstream"
+    }
+  }
+}

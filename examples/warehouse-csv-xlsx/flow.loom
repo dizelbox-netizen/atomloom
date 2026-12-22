@@ -1,0 +1,25 @@
+loom bundle 1;
+def local.quantity_as_display_text@1.0.0 {
+  loom 1;
+  formula quantity_as_display_text;
+  input item: object;
+  input state: object;
+  let quantity = object.get_int64@1.0.0(object = $inputs.item, field = "quantity");
+  let decimal = json.encode_int64@1.0.0(value = $steps.quantity);
+  let row = object.set_string@1.0.0(object = $inputs.item, field = "quantity", value = $steps.decimal);
+  output report_row = $steps.row;
+}
+entry {
+  loom 1;
+  formula warehouse_csv_report;
+  input text: string;
+  let admission = csv.require_header@1.0.0(text = $inputs.text, columns = ["sku","description","quantity","location"]);
+  let typed = csv.decode_typed@1.0.0(text = $steps.admission, schema = {"sku":"string","description":"string","quantity":"int64","location":"string"});
+  scan display then local.quantity_as_display_text@1.0.0(items = $steps.typed, state = {});
+  let wire = json.encode_array@1.0.0(value = $steps.display);
+  let records = json.decode_records@1.0.0(text = $steps.wire);
+  let report = worksheet.encode_xlsx_text@1.0.0(sheet = "Inventory", columns = ["location","sku","quantity","description"], rows = $steps.records);
+  let tally = records.count@1.0.0(rows = $steps.records);
+  output xlsx_base64 = $steps.report;
+  output exported_rows = $steps.tally;
+}

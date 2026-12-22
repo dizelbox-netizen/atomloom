@@ -1,0 +1,5 @@
+loom 1;
+formula review_paired_ranking_agreement;
+input rows:records;
+let agreement = metrics.paired_order_agreement_int@1.0.0(rows=$inputs.rows);
+output agreement=$steps.agreement;

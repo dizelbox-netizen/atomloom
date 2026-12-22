@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "name": "delimited_table_transfer",
+  "inputs": {
+    "text": "string"
+  },
+  "steps": [
+    {
+      "id": "table",
+      "use": "dsv.decode_typed@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        },
+        "schema": {
+          "value": {
+            "id": "int64",
+            "note": "string",
+            "ready": "bool"
+          }
+        },
+        "delimiter": {
+          "value": "tab"
+        }
+      }
+    },
+    {
+      "id": "export",
+      "use": "dsv.export_typed@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.table"
+        },
+        "columns": {
+          "value": [
+            "id",
+            "note",
+            "ready"
+          ]
+        },
+        "schema": {
+          "value": {
+            "id": "int64",
+            "note": "string",
+            "ready": "bool"
+          }
+        },
+        "delimiter": {
+          "value": "semicolon"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "records": {
+      "ref": "steps.table"
+    },
+    "semicolon_table": {
+      "ref": "steps.export"
+    }
+  }
+}

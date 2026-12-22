@@ -1,0 +1,36 @@
+{
+  "options": [
+    {
+      "capacity": 3,
+      "shortage": "4",
+      "idle": "4"
+    },
+    {
+      "capacity": 4,
+      "shortage": "2",
+      "idle": "8"
+    },
+    {
+      "capacity": 5,
+      "shortage": "0",
+      "idle": "12"
+    },
+    {
+      "capacity": 6,
+      "shortage": "0",
+      "idle": "18"
+    }
+  ],
+  "feasible_in_capacity_order": [
+    {
+      "capacity": 5,
+      "shortage": "0",
+      "idle": "12"
+    },
+    {
+      "capacity": 6,
+      "shortage": "0",
+      "idle": "18"
+    }
+  ]
+}

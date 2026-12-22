@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "name": "text-step-recovery",
+  "inputs": {"n": "int64"},
+  "steps": [
+    {
+      "id": "retried",
+      "use": "integer.add@1.0.0",
+      "control": {"op": "retry", "attempts": 3, "delay_ms": 5},
+      "with": {"left": {"ref": "inputs.n"}, "right": {"value": 0}}
+    },
+    {
+      "id": "chosen",
+      "use": "integer.add@1.0.0",
+      "control": {"op": "fallback", "cases": {"else": "integer.multiply@1.0.0"}},
+      "with": {"left": {"ref": "steps.retried"}, "right": {"value": 0}}
+    }
+  ],
+  "outputs": {"result": {"ref": "steps.chosen"}}
+}

@@ -1,0 +1,89 @@
+{
+  "schema": 1,
+  "name": "house_polygon_registry",
+  "inputs": {
+    "polygon": "array",
+    "avito": "object",
+    "cian": "object",
+    "previous": "object"
+  },
+  "steps": [
+    {
+      "id": "avito_scope",
+      "use": "property.prepare_house_polygon@1.0.0",
+      "with": {
+        "polygon": {
+          "ref": "inputs.polygon"
+        },
+        "capture": {
+          "ref": "inputs.avito"
+        },
+        "source": {
+          "value": "avito"
+        },
+        "previous": {
+          "ref": "inputs.previous"
+        }
+      }
+    },
+    {
+      "id": "cian_scope",
+      "use": "property.prepare_house_polygon@1.0.0",
+      "with": {
+        "polygon": {
+          "ref": "inputs.polygon"
+        },
+        "capture": {
+          "ref": "inputs.cian"
+        },
+        "source": {
+          "value": "cian"
+        },
+        "previous": {
+          "ref": "inputs.previous"
+        }
+      }
+    },
+    {
+      "id": "avito_report",
+      "use": "property.reconcile_house_capture@1.0.0",
+      "with": {
+        "prepared": {
+          "ref": "steps.avito_scope"
+        }
+      }
+    },
+    {
+      "id": "cian_report",
+      "use": "property.reconcile_house_capture@1.0.0",
+      "with": {
+        "prepared": {
+          "ref": "steps.cian_scope"
+        }
+      }
+    },
+    {
+      "id": "combined",
+      "use": "property.combine_house_registry@1.0.0",
+      "with": {
+        "avito": {
+          "ref": "steps.avito_report"
+        },
+        "cian": {
+          "ref": "steps.cian_report"
+        },
+        "avito_context": {
+          "ref": "steps.avito_scope"
+        },
+        "cian_context": {
+          "ref": "steps.cian_scope"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "registry": {
+      "ref": "steps.combined"
+    }
+  }
+}

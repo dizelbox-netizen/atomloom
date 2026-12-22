@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "name": "exact-sensor-fit",
+  "inputs": {
+    "measurements": "records"
+  },
+  "steps": [
+    {
+      "id": "population",
+      "use": "metrics.covariance_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.measurements"
+        },
+        "x": {
+          "value": "setting"
+        },
+        "y": {
+          "value": "response"
+        },
+        "mode": {
+          "value": "population"
+        }
+      }
+    },
+    {
+      "id": "sample",
+      "use": "metrics.covariance_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.measurements"
+        },
+        "x": {
+          "value": "setting"
+        },
+        "y": {
+          "value": "response"
+        },
+        "mode": {
+          "value": "sample"
+        }
+      }
+    },
+    {
+      "id": "fit",
+      "use": "metrics.linear_fit_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.measurements"
+        },
+        "x": {
+          "value": "setting"
+        },
+        "y": {
+          "value": "response"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "population": {
+      "ref": "steps.population"
+    },
+    "sample": {
+      "ref": "steps.sample"
+    },
+    "fit": {
+      "ref": "steps.fit"
+    }
+  }
+}

@@ -1,0 +1,83 @@
+{
+  "report": {
+    "state": {
+      "source": "approved-synthetic-snapshot",
+      "scope": "Киров, продажа",
+      "captured_at": 200,
+      "listings": [
+        {
+          "external_id": "a",
+          "title": "Участок в Кирове",
+          "price": {
+            "currency": "RUB",
+            "minor": 510000025
+          },
+          "status": "active",
+          "first_seen": 200,
+          "last_seen": 200,
+          "price_history": [
+            {
+              "at": 200,
+              "price": {
+                "currency": "RUB",
+                "minor": 510000025
+              }
+            }
+          ]
+        },
+        {
+          "external_id": "b",
+          "title": "Дом у реки",
+          "price": {
+            "currency": "RUB",
+            "minor": 9223372036854775807
+          },
+          "status": "active",
+          "first_seen": 200,
+          "last_seen": 200,
+          "price_history": [
+            {
+              "at": 200,
+              "price": {
+                "currency": "RUB",
+                "minor": 9223372036854775807
+              }
+            }
+          ],
+          "listing_ref": "/listings/b",
+          "photo_ref": "/photos/b.png"
+        },
+        {
+          "external_id": "c",
+          "title": "Ранее найденная карточка",
+          "status": "active",
+          "price": {
+            "currency": "RUB",
+            "minor": 100
+          },
+          "first_seen": 100,
+          "last_seen": 100,
+          "price_history": [
+            {
+              "at": 100,
+              "price": {
+                "currency": "RUB",
+                "minor": 100
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "events": [
+      {
+        "external_id": "a",
+        "kind": "new"
+      },
+      {
+        "external_id": "b",
+        "kind": "new"
+      }
+    ]
+  }
+}

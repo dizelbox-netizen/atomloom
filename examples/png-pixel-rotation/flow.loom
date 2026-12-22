@@ -1,0 +1,6 @@
+loom 1;
+formula png-pixel-rotation;
+input data: string;
+input clockwise_degrees: int64;
+let rotated = image.rotate_png@1.0.0(data = $inputs.data, clockwise_degrees = $inputs.clockwise_degrees);
+output png = $steps.rotated;

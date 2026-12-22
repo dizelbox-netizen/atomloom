@@ -1,0 +1,73 @@
+loom bundle 1;
+def local.wire_integer@1.0.0 {
+  loom 1;
+  formula wire_integer;
+  input text: string;
+  let canonical = text.regex_match@1.0.0(text = $inputs.text, pattern = "^(0|-?[1-9][0-9]{0,18})$");
+  assert exact when $steps.canonical then integer.parse_decimal@1.0.0(text = $inputs.text);
+  output integer = $steps.exact;
+}
+def local.parse_wire_field@1.0.0 {
+  loom 1;
+  formula parse_wire_field;
+  input item: object;
+  input state: object;
+  input source: object;
+  let field = object.get_string@1.0.0(object = $inputs.item, field = "name");
+  let text = object.get_string@1.0.0(object = $inputs.source, field = $steps.field);
+  let parsed = local.wire_integer@1.0.0(text = $steps.text);
+  let integer = object.get_int64@1.0.0(object = $steps.parsed, field = "integer");
+  let next = object.set_int64@1.0.0(object = $inputs.state, field = $steps.field, value = $steps.integer);
+  output object = $steps.next;
+}
+def local.parse_wire_row@1.0.0 {
+  loom 1;
+  formula parse_wire_row;
+  input item: object;
+  input state: object;
+  input expected_fields: array;
+  let fields = object.keys@1.0.0(object = $inputs.item);
+  let valid = logic.equal_array@1.0.0(a = $steps.fields, b = $inputs.expected_fields);
+  assert names when $steps.valid then array.string_records@1.0.0(items = $steps.fields, field = "name");
+  fold native_row then local.parse_wire_field@1.0.0(items = $steps.names, state = {}, source = $inputs.item);
+  output object = $steps.native_row;
+}
+def local.format_wire_field@1.0.0 {
+  loom 1;
+  formula format_wire_field;
+  input item: object;
+  input state: object;
+  input source: object;
+  let field = object.get_string@1.0.0(object = $inputs.item, field = "name");
+  let integer = object.get_int64@1.0.0(object = $inputs.source, field = $steps.field);
+  let text = json.encode_int64@1.0.0(value = $steps.integer);
+  let next = object.set_string@1.0.0(object = $inputs.state, field = $steps.field, value = $steps.text);
+  output object = $steps.next;
+}
+def local.format_wire_row@1.0.0 {
+  loom 1;
+  formula format_wire_row;
+  input item: object;
+  input state: object;
+  let fields = object.keys@1.0.0(object = $inputs.item);
+  let names = array.string_records@1.0.0(items = $steps.fields, field = "name");
+  fold wire_row then local.format_wire_field@1.0.0(items = $steps.names, state = {}, source = $inputs.item);
+  output object = $steps.wire_row;
+}
+entry {
+  loom 1;
+  formula capacity_violations_decimal_wire;
+  input window: object;
+  input demands: records;
+  input capacity: string;
+  let capacity = local.wire_integer@1.0.0(text = $inputs.capacity);
+  let capacity_native = object.get_int64@1.0.0(object = $steps.capacity, field = "integer");
+  let window = local.parse_wire_row@1.0.0(item = $inputs.window, state = {}, expected_fields = ["end","start"]);
+  let window_native = object.get_object@1.0.0(object = $steps.window, field = "object");
+  scan demands then local.parse_wire_row@1.0.0(items = $inputs.demands, state = {}, expected_fields = ["end","start","units"]);
+  let demands_json = json.encode_array@1.0.0(value = $steps.demands);
+  let native_demands = json.decode_records@1.0.0(text = $steps.demands_json);
+  let violations = time.capacity_violations@1.0.0(window = $steps.window_native, demands = $steps.native_demands, capacity = $steps.capacity_native);
+  scan wire then local.format_wire_row@1.0.0(items = $steps.violations, state = {});
+  output rows = $steps.wire;
+}

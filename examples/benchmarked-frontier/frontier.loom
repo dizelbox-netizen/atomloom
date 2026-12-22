@@ -1,0 +1,8 @@
+loom 1;
+formula filter_benchmarked_drafts;
+input candidates: records;
+let complete = records.where_bool@1.0.0(rows = $inputs.candidates, field = "comparable", equals = true);
+let incomplete = records.where_bool@1.0.0(rows = $inputs.candidates, field = "comparable", equals = false);
+let frontier = records.pareto_frontier_int@1.0.0(rows = $steps.complete, objectives = {"correct":"max","native_calls":"min"});
+output frontier = $steps.frontier;
+output omitted = $steps.incomplete;

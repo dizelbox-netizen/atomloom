@@ -1,0 +1,26 @@
+loom bundle 1;
+def counter.increment@1.0.0 {
+  loom 1;
+  formula increment;
+  input state: object;
+  input config: object;
+  let before = object.get_int64@1.0.0(object = $inputs.state, field = "count");
+  let step = object.get_int64@1.0.0(object = $inputs.config, field = "step");
+  let count = integer.add@1.0.0(left = $steps.before, right = $steps.step);
+  let next = object.set_int64@1.0.0(object = $inputs.state, field = "count", value = $steps.count);
+  output state = $steps.next;
+  output count = $steps.count;
+}
+entry {
+  loom 1;
+  formula counter;
+  input state: object;
+  input config: object;
+  input tick: int64;
+  input scheduled_at: int64;
+  let update = counter.increment@1.0.0(state = $inputs.state, config = $inputs.config);
+  let state = object.get_object@1.0.0(object = $steps.update, field = "state");
+  let count = object.get_int64@1.0.0(object = $steps.update, field = "count");
+  output state = $steps.state;
+  output result = $steps.count;
+}

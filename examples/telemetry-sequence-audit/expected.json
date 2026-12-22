@@ -1,0 +1,31 @@
+{
+  "observed": [
+    {
+      "seq": -2,
+      "reading": "start"
+    },
+    {
+      "seq": -1,
+      "reading": "signal"
+    },
+    {
+      "seq": 2,
+      "reading": "retransmitted"
+    },
+    {
+      "seq": 6,
+      "reading": "finish"
+    }
+  ],
+  "missing": [
+    {
+      "first": 0,
+      "last": 1
+    },
+    {
+      "first": 3,
+      "last": 5
+    }
+  ],
+  "view": "<table><caption>Missing sequence ranges</caption><thead><tr><th scope=\"col\">First</th><th scope=\"col\">Last</th></tr></thead><tbody><tr><td>0</td><td>1</td></tr><tr><td>3</td><td>5</td></tr></tbody></table>"
+}

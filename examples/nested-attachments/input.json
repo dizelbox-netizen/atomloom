@@ -1,0 +1,24 @@
+{
+  "cards": [
+    {
+      "id": "a",
+      "photos": [
+        "https://example.invalid/alpha",
+        "https://example.invalid/beta"
+      ],
+      "title": "House A"
+    },
+    {
+      "id": "b",
+      "photos": [],
+      "title": "House B"
+    },
+    {
+      "id": "c",
+      "photos": [
+        "https://example.invalid/gamma"
+      ],
+      "title": "House C"
+    }
+  ]
+}

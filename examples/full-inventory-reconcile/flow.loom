@@ -1,0 +1,14 @@
+loom 1;
+formula reconcile_inventory;
+input expected: records;
+input observations: records;
+
+# Names of the corresponding columns can differ between the two sources.
+# An absent row is null, never a count of zero.
+let comparison = records.join_full@1.0.0(
+  left = $inputs.expected,
+  right = $inputs.observations,
+  left_keys = ["warehouse","sku"],
+  right_keys = ["depot","product"]
+);
+output comparison = $steps.comparison;

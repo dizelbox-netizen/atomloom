@@ -1,0 +1,32 @@
+[
+  {
+    "case_id": "shape-holdout-1",
+    "family": "review-1",
+    "input": {
+      "text": " \tПривет 🧪 \r\n"
+    },
+    "expected": {
+      "count": 8
+    }
+  },
+  {
+    "case_id": "shape-holdout-2",
+    "family": "review-2",
+    "input": {
+      "text": "  学習 x "
+    },
+    "expected": {
+      "count": 4
+    }
+  },
+  {
+    "case_id": "shape-holdout-3",
+    "family": "review-3",
+    "input": {
+      "text": "\t \n"
+    },
+    "expected": {
+      "count": 0
+    }
+  }
+]

@@ -1,0 +1,66 @@
+loom bundle 1;
+# Checked snapshots only: no source access, persistence, or lifecycle inference.
+def local.kirov_select_observation@1.0.0 {
+  loom 1;
+  formula select_observation;
+  input item: object;
+  input observations: object;
+  let source = object.get_string@1.0.0(object = $inputs.item, field = "source");
+  let envelope = object.get_object@1.0.0(object = $inputs.observations, field = $steps.source);
+  let record = json.pointer_get@1.0.0(document = $steps.envelope, pointer = "/record");
+  let kind = object.get_string@1.0.0(object = $steps.record, field = "kind");
+  let absent = logic.equal_string@1.0.0(a = $steps.kind, b = "null");
+  let object_value = logic.equal_string@1.0.0(a = $steps.kind, b = "object");
+  let encoded = json.encode_object@1.0.0(value = $steps.envelope);
+  let declared = json.read_scalar_text@1.0.0(text = $steps.encoded, pointer = "/record/source", kind = "string", fallback = "");
+  let agrees = logic.equal_string@1.0.0(a = $steps.source, b = $steps.declared);
+  let valid_object = logic.and@1.0.0(a = $steps.object_value, b = $steps.agrees);
+  let valid = logic.or@1.0.0(a = $steps.absent, b = $steps.valid_object);
+  assert checked when $steps.valid then object.get_object@1.0.0(object = $inputs.observations, field = $steps.source);
+  output envelope = $steps.checked;
+}
+def local.kirov_validate_record@1.0.0 {
+  loom 1;
+  formula validate_observation;
+  input item: object;
+  let id = object.get_string@1.0.0(object = $inputs.item, field = "id");
+  let source = object.get_string@1.0.0(object = $inputs.item, field = "source");
+  let price = object.get_int64@1.0.0(object = $inputs.item, field = "price_rub");
+  let positive = logic.greater@1.0.0(a = $steps.price, b = 0);
+  let is_m2 = logic.equal_string@1.0.0(a = $steps.source, b = "m2bomber");
+  let is_mir = logic.equal_string@1.0.0(a = $steps.source, b = "mirkvartir");
+  let m2_id = text.regex_match@1.0.0(text = $steps.id, pattern = "^m2bomber:[0-9]{3,20}$");
+  let mir_id = text.regex_match@1.0.0(text = $steps.id, pattern = "^mirkvartir:[0-9]{7,20}$");
+  let m2_pair = logic.and@1.0.0(a = $steps.is_m2, b = $steps.m2_id);
+  let mir_pair = logic.and@1.0.0(a = $steps.is_mir, b = $steps.mir_id);
+  let valid_id = logic.or@1.0.0(a = $steps.m2_pair, b = $steps.mir_pair);
+  let valid = logic.and@1.0.0(a = $steps.valid_id, b = $steps.positive);
+  assert checked when $steps.valid then object.get_int64@1.0.0(object = $inputs.item, field = "price_rub");
+  output record = $inputs.item;
+  output checked_price = $steps.checked;
+}
+entry {
+  loom 1;
+  formula kirov_observation_reconcile;
+  input observations: object;
+  input previous: records;
+  input polygon: array;
+  map sources workers 1 batch 2 then local.kirov_select_observation@1.0.0(items = [{"id":"m2bomber","source":"m2bomber"},{"id":"mirkvartir","source":"mirkvartir"}], observations = $inputs.observations);
+  let incoming = records.collect_pointer_objects@1.0.0(rows = $steps.sources, pointer = "/value/envelope/record", skip_null = true);
+  map current_checked workers 1 batch 32 then local.kirov_validate_record@1.0.0(items = $steps.incoming);
+  map prior_checked workers 1 batch 32 then local.kirov_validate_record@1.0.0(items = $inputs.previous);
+  let current_raw = records.collect_pointer_objects@1.0.0(rows = $steps.current_checked, pointer = "/value/record", skip_null = false);
+  let prior_raw = records.collect_pointer_objects@1.0.0(rows = $steps.prior_checked, pointer = "/value/record", skip_null = false);
+  let current_unique = records.unique_by@1.0.0(rows = $steps.current_raw, key = "id", policy = "error");
+  let prior_unique = records.unique_by@1.0.0(rows = $steps.prior_raw, key = "id", policy = "error");
+  let current = geo.filter_polygon_e6@1.0.0(rows = $steps.current_unique, polygon = $inputs.polygon);
+  let prior = geo.filter_polygon_e6@1.0.0(rows = $steps.prior_unique, polygon = $inputs.polygon);
+  let newly_seen = records.difference_by@1.0.0(rows = $steps.current, exclude = $steps.prior, key = "id");
+  let unmatched = records.difference_by@1.0.0(rows = $steps.prior, exclude = $steps.current, key = "id");
+  let pairs = records.join_inner@1.0.0(left = $steps.prior, right = $steps.current, left_keys = ["id"], right_keys = ["id"]);
+  let prices = records.project_pointers@1.0.0(rows = $steps.pairs, columns = {"id":"/left/id","source":"/left/source","before_price_rub":"/left/price_rub","after_price_rub":"/right/price_rub"}, missing = "error");
+  let changes = records.where_fields_differ@1.0.0(rows = $steps.prices, first = "before_price_rub", second = "after_price_rub");
+  output new = $steps.newly_seen;
+  output price_changes = $steps.changes;
+  output unobserved = $steps.unmatched;
+}

@@ -1,0 +1,8 @@
+{
+  "jsonld": [
+    {
+      "index": 0,
+      "json": "{\"@type\":\"Product\",\"offers\":{\"price\":9223372036854775807},\"latitude\":58.725705}"
+    }
+  ]
+}

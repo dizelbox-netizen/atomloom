@@ -1,0 +1,51 @@
+{
+  "changes": [
+    {
+      "id": 8,
+      "before": null,
+      "after": {
+        "id": 8,
+        "name": "add",
+        "count": 3
+      }
+    },
+    {
+      "id": 2,
+      "before": {
+        "id": 2,
+        "name": "change",
+        "detail": null
+      },
+      "after": {
+        "id": 2,
+        "name": "change"
+      }
+    },
+    {
+      "id": -7,
+      "before": {
+        "id": -7,
+        "name": "remove"
+      },
+      "after": null
+    }
+  ],
+  "result": [
+    {
+      "id": 9223372036854775807,
+      "name": "retained",
+      "details": {
+        "state": "ok"
+      }
+    },
+    {
+      "id": 2,
+      "name": "change"
+    },
+    {
+      "id": 8,
+      "name": "add",
+      "count": 3
+    }
+  ]
+}

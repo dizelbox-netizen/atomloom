@@ -1,0 +1,17 @@
+{
+  "coverage": {
+    "left_rows": 4,
+    "right_rows": 3,
+    "matched_left_rows": 3,
+    "matched_right_rows": 2,
+    "left_only_keys": 1,
+    "right_only_keys": 1,
+    "matched_keys": 1
+  },
+  "expansion": {
+    "inner_rows": 6,
+    "left_join_rows": 7,
+    "full_join_rows": 8,
+    "largest_key_product": 6
+  }
+}

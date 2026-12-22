@@ -1,0 +1,56 @@
+{
+  "pooled_p95_ms": 100,
+  "requests": {
+    "good": 100,
+    "total": 102
+  },
+  "histogram": {
+    "bounds": [
+      100,
+      250,
+      1000
+    ],
+    "counts": [
+      99,
+      1,
+      2,
+      0
+    ]
+  },
+  "window_p95_ms": [
+    {
+      "window": "A",
+      "p": 100
+    },
+    {
+      "window": "B",
+      "p": 1000
+    }
+  ],
+  "good_observed_windows": 1,
+  "observed_windows": 2,
+  "deltas_ms": [
+    1,
+    749,
+    -750,
+    1
+  ],
+  "rolling_sum_2_ms": [
+    501,
+    1251,
+    1250,
+    501
+  ],
+  "violations": [
+    {
+      "start": 1,
+      "end": 3,
+      "count": 2
+    },
+    {
+      "start": 4,
+      "end": 5,
+      "count": 1
+    }
+  ]
+}

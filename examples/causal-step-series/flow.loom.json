@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "name": "causal-step-series",
+  "inputs": {
+    "samples": "records",
+    "queries": "array"
+  },
+  "steps": [
+    {
+      "id": "resampled",
+      "use": "metrics.step_resample_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "times": {
+          "ref": "inputs.queries"
+        }
+      }
+    },
+    {
+      "id": "historical",
+      "use": "metrics.step_integral_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "start": {
+          "value": -5
+        },
+        "end": {
+          "value": 3
+        }
+      }
+    },
+    {
+      "id": "one_unit",
+      "use": "metrics.step_integral_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "start": {
+          "value": 3
+        },
+        "end": {
+          "value": 4
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "resampled": {
+      "ref": "steps.resampled"
+    },
+    "historical": {
+      "ref": "steps.historical"
+    },
+    "one_unit": {
+      "ref": "steps.one_unit"
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "rows": [
+    {
+      "seq": 6,
+      "reading": "finish"
+    },
+    {
+      "seq": -2,
+      "reading": "start"
+    },
+    {
+      "seq": 2,
+      "reading": "retransmitted"
+    },
+    {
+      "seq": 2,
+      "reading": "retransmitted"
+    },
+    {
+      "seq": -1,
+      "reading": "signal"
+    }
+  ],
+  "first": -2,
+  "last": 6
+}

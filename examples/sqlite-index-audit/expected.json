@@ -1,0 +1,50 @@
+{
+  "changes": [
+    {
+      "row": {
+        "index": "ix",
+        "table": "t",
+        "origin": "c",
+        "unique": true,
+        "columns": [
+          {
+            "column": "a",
+            "collation": "NOCASE",
+            "descending": true
+          },
+          {
+            "column": "b",
+            "collation": "BINARY",
+            "descending": false
+          }
+        ]
+      },
+      "before": 1,
+      "after": 0,
+      "delta": -1
+    },
+    {
+      "row": {
+        "index": "ix",
+        "table": "t",
+        "origin": "c",
+        "unique": false,
+        "columns": [
+          {
+            "column": "b",
+            "collation": "BINARY",
+            "descending": true
+          },
+          {
+            "column": "a",
+            "collation": "RTRIM",
+            "descending": false
+          }
+        ]
+      },
+      "before": 0,
+      "after": 1,
+      "delta": 1
+    }
+  ]
+}

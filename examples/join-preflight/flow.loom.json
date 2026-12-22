@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "name": "join-preflight",
+  "inputs": {
+    "left": "records",
+    "right": "records",
+    "left_keys": "array",
+    "right_keys": "array"
+  },
+  "steps": [
+    {
+      "id": "coverage",
+      "use": "quality.join_coverage@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        },
+        "left_keys": {
+          "ref": "inputs.left_keys"
+        },
+        "right_keys": {
+          "ref": "inputs.right_keys"
+        }
+      }
+    },
+    {
+      "id": "expansion",
+      "use": "quality.join_expansion@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        },
+        "left_keys": {
+          "ref": "inputs.left_keys"
+        },
+        "right_keys": {
+          "ref": "inputs.right_keys"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "coverage": {
+      "ref": "steps.coverage"
+    },
+    "expansion": {
+      "ref": "steps.expansion"
+    }
+  }
+}

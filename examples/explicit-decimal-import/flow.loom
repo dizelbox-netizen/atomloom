@@ -1,0 +1,5 @@
+loom 1;
+formula explicit-decimal-import;
+input text: string;
+let exact = integer.parse_scaled_decimal@1.0.0(text = $inputs.text, point = ",", group = " ", scale = 2);
+output minor = $steps.exact;

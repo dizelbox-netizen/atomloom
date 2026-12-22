@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "name": "closed-temporal-buckets",
+  "inputs": {
+    "time": "int64",
+    "origin": "int64",
+    "width": "int64",
+    "through": "int64",
+    "samples": "records"
+  },
+  "steps": [
+    {
+      "id": "bounds",
+      "use": "time.bucket_bounds@1.0.0",
+      "with": {
+        "time": {
+          "ref": "inputs.time"
+        },
+        "origin": {
+          "ref": "inputs.origin"
+        },
+        "width": {
+          "ref": "inputs.width"
+        }
+      }
+    },
+    {
+      "id": "stats",
+      "use": "metrics.bucket_stats_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "origin": {
+          "ref": "inputs.origin"
+        },
+        "width": {
+          "ref": "inputs.width"
+        },
+        "through": {
+          "ref": "inputs.through"
+        }
+      }
+    },
+    {
+      "id": "last",
+      "use": "metrics.bucket_last_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "origin": {
+          "ref": "inputs.origin"
+        },
+        "width": {
+          "ref": "inputs.width"
+        },
+        "through": {
+          "ref": "inputs.through"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "bounds": {
+      "ref": "steps.bounds"
+    },
+    "stats": {
+      "ref": "steps.stats"
+    },
+    "last": {
+      "ref": "steps.last"
+    }
+  }
+}

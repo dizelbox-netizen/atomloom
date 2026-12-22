@@ -1,0 +1,86 @@
+[
+  {
+    "case_id": "already-open",
+    "input": {
+      "before": [
+        {
+          "id": "unit-a",
+          "status": "open"
+        },
+        {
+          "id": "unit-b",
+          "status": "closed"
+        }
+      ],
+      "now": [
+        {
+          "id": "unit-a",
+          "status": "open"
+        },
+        {
+          "id": "unit-b",
+          "status": "open"
+        },
+        {
+          "id": "unit-c",
+          "status": "closed"
+        }
+      ]
+    },
+    "expected": {
+      "items": [
+        {
+          "id": "unit-b",
+          "status": "open"
+        }
+      ],
+      "count": 1
+    }
+  },
+  {
+    "case_id": "new",
+    "input": {
+      "before": [],
+      "now": [
+        {
+          "id": "unit-d",
+          "status": "open"
+        },
+        {
+          "id": "unit-e",
+          "status": "closed"
+        }
+      ]
+    },
+    "expected": {
+      "items": [
+        {
+          "id": "unit-d",
+          "status": "open"
+        }
+      ],
+      "count": 1
+    }
+  },
+  {
+    "case_id": "nothing-open",
+    "input": {
+      "before": [
+        {
+          "id": "unit-g",
+          "status": "open"
+        }
+      ],
+      "now": [
+        {
+          "id": "unit-g",
+          "status": "closed"
+        }
+      ]
+    },
+    "expected": {
+      "items": [],
+      "count": 0
+    }
+  }
+]

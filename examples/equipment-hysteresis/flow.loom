@@ -1,0 +1,10 @@
+loom 1;
+formula equipment-hysteresis;
+input samples: records;
+input enter_threshold: int64;
+input exit_threshold: int64;
+input enter_count: int64;
+input exit_count: int64;
+input max_interval: int64;
+let confirmed = metrics.hysteresis_events_int@1.0.0(samples = $inputs.samples, enter_threshold = $inputs.enter_threshold, exit_threshold = $inputs.exit_threshold, enter_count = $inputs.enter_count, exit_count = $inputs.exit_count, max_interval = $inputs.max_interval);
+output events = $steps.confirmed;

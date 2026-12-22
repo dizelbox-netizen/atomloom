@@ -1,0 +1,53 @@
+[
+  {
+    "case_id": "validate-normal",
+    "family": "check-sorted-union",
+    "input": {
+      "left": [
+        {
+          "start": 10,
+          "end": 11
+        },
+        {
+          "start": 0,
+          "end": 4
+        },
+        {
+          "start": 3,
+          "end": 6
+        }
+      ],
+      "right": [
+        {
+          "start": 2,
+          "end": 5
+        },
+        {
+          "start": 10,
+          "end": 12
+        }
+      ]
+    },
+    "expected": {
+      "count": 2,
+      "lines": "{\"end\":5,\"start\":2}\n{\"end\":11,\"start\":10}\n"
+    }
+  },
+  {
+    "case_id": "validate-empty",
+    "family": "check-empty-side",
+    "input": {
+      "left": [],
+      "right": [
+        {
+          "start": 1,
+          "end": 2
+        }
+      ]
+    },
+    "expected": {
+      "count": 0,
+      "lines": ""
+    }
+  }
+]

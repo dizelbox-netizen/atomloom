@@ -1,0 +1,9 @@
+loom 1;
+formula weighted-telemetry-thresholds;
+input baseline: records;
+input observed: records;
+input thresholds: array;
+let baseline_mass = metrics.weighted_rank_int@1.0.0(samples = $inputs.baseline, queries = $inputs.thresholds);
+let observed_mass = metrics.weighted_rank_int@1.0.0(samples = $inputs.observed, queries = $inputs.thresholds);
+output baseline = $steps.baseline_mass;
+output observed = $steps.observed_mass;

@@ -1,0 +1,14 @@
+loom 1;
+formula review-label-distance;
+input supplied: string;
+input candidate: string;
+
+let supplied_spaces = text.collapse_space@1.0.0(text = $inputs.supplied);
+let candidate_spaces = text.collapse_space@1.0.0(text = $inputs.candidate);
+let supplied_key = text.lower@1.0.0(text = $steps.supplied_spaces);
+let candidate_key = text.lower@1.0.0(text = $steps.candidate_spaces);
+let distance = text.edit_distance@1.0.0(left = $steps.supplied_key, right = $steps.candidate_key);
+
+output supplied_normalized = $steps.supplied_key;
+output candidate_normalized = $steps.candidate_key;
+output distance = $steps.distance;

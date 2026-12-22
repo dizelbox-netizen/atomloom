@@ -1,0 +1,40 @@
+{
+  "inventory": {
+    "schema": 1,
+    "manifest_sha256": "9997bf176a41b1cd7e12d9d35ef8e53969e26b8f017aafba357d43bd04f3c7d5",
+    "sources": [
+      {
+        "id": "absent",
+        "eligibility": "eligible",
+        "eligibility_reasons": [],
+        "proof": "missing_local_evidence",
+        "ready": false
+      },
+      {
+        "id": "lookalike",
+        "eligibility": "ineligible",
+        "eligibility_reasons": [
+          "origin_not_allowed"
+        ],
+        "proof": "verified_local_bytes",
+        "ready": false
+      },
+      {
+        "id": "ready",
+        "eligibility": "eligible",
+        "eligibility_reasons": [],
+        "proof": "verified_local_bytes",
+        "ready": true
+      },
+      {
+        "id": "wrong-bytes",
+        "eligibility": "eligible",
+        "eligibility_reasons": [],
+        "proof": "digest_mismatch",
+        "ready": false
+      }
+    ],
+    "ready": 1
+  },
+  "has_ready": true
+}

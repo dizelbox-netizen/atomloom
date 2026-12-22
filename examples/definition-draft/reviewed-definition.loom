@@ -1,0 +1,16 @@
+loom bundle 1;
+# Independently reviewed definition and expected closure; not a detach result.
+def local.upper@1.0.0 {
+  loom 1; formula upper_limit;
+  output bound = 9223372036854775807;
+}
+def local.lower@1.0.0 {
+  loom 1; formula lower_limit;
+  output bound = -9223372036854775808;
+}
+entry {
+  loom 1; formula select_bound;
+  input upper:bool;
+  if chosen when $inputs.upper then local.upper@1.0.0 else local.lower@1.0.0();
+  output result = $steps.chosen;
+}

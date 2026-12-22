@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "name": "typed-csv-roundtrip",
+  "inputs": {
+    "rows": "records",
+    "columns": "array",
+    "schema": "object"
+  },
+  "steps": [
+    {
+      "id": "encoded",
+      "use": "csv.export_typed@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "columns": {
+          "ref": "inputs.columns"
+        },
+        "schema": {
+          "ref": "inputs.schema"
+        }
+      }
+    },
+    {
+      "id": "decoded",
+      "use": "csv.decode_typed@1.0.0",
+      "with": {
+        "text": {
+          "ref": "steps.encoded"
+        },
+        "schema": {
+          "ref": "inputs.schema"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "csv": {
+      "ref": "steps.encoded"
+    },
+    "rows": {
+      "ref": "steps.decoded"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "collection": "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"id\":\"00042\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-80.000003,12.500000]},\"properties\":null},{\"type\":\"Feature\",\"id\":\"A-point\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-79.500000,12.500001]},\"properties\":{}},{\"type\":\"Feature\",\"id\":\"a-point\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-79.000001,13.000002]},\"properties\":null}]}",
+  "selected": [
+    {
+      "id": "00042",
+      "lon_e6": -80000003,
+      "lat_e6": 12500000,
+      "properties": null
+    },
+    {
+      "id": "A-point",
+      "lon_e6": -79500000,
+      "lat_e6": 12500001,
+      "properties": {}
+    },
+    {
+      "id": "a-point",
+      "lon_e6": -79000001,
+      "lat_e6": 13000002,
+      "properties": null
+    }
+  ]
+}

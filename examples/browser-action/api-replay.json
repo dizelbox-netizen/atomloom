@@ -1,0 +1,5 @@
+{
+  "before": "{\"revision\":\"rev-1\",\"state\":\"open\"}",
+  "ready": true,
+  "after": "{\"revision\":\"rev-1\",\"state\":\"done\"}"
+}

@@ -1,0 +1,19 @@
+{
+  "presence": [
+    {
+      "scope": "north",
+      "key": "42",
+      "state": "not_observed_in_complete_scope"
+    },
+    {
+      "scope": "south",
+      "key": "42",
+      "state": "unverified"
+    },
+    {
+      "scope": "south",
+      "key": "43",
+      "state": "new"
+    }
+  ]
+}

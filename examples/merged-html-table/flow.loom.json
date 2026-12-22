@@ -1,0 +1,1 @@
+{"schema":1,"name":"merged-html-table","inputs":{"html":"string","index":"int64"},"steps":[{"id":"matrix","use":"html.table_grid_spans@1.0.0","with":{"html":{"ref":"inputs.html"},"index":{"ref":"inputs.index"}}}],"outputs":{"matrix":{"ref":"steps.matrix"}}}

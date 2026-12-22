@@ -1,0 +1,23 @@
+{
+  "start": 0,
+  "end": 12,
+  "max_age": 3,
+  "samples": [
+    {
+      "time": 2,
+      "value": 17
+    },
+    {
+      "time": 8,
+      "value": 22
+    },
+    {
+      "time": 9,
+      "value": 23
+    },
+    {
+      "time": 12,
+      "value": 999
+    }
+  ]
+}

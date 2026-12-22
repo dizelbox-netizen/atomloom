@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "name": "snapshot-reconciliation",
+  "inputs": {
+    "before": "records",
+    "after": "records"
+  },
+  "steps": [
+    {
+      "id": "changes",
+      "use": "records.snapshot_diff@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.before"
+        },
+        "after": {
+          "ref": "inputs.after"
+        },
+        "key": {
+          "value": "id"
+        }
+      }
+    },
+    {
+      "id": "result",
+      "use": "records.snapshot_apply@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.before"
+        },
+        "changes": {
+          "ref": "steps.changes"
+        },
+        "key": {
+          "value": "id"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "changes": {
+      "ref": "steps.changes"
+    },
+    "result": {
+      "ref": "steps.result"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "local.mapper@1.0.0",
+  "operations": {
+    "local.mapper.item@1.0.0": {
+      "schema": 1,
+      "name": "mapped-item",
+      "inputs": {"item": "object"},
+      "steps": [
+        {"id":"entry","use":"local.lookup.read@1.0.0","with":{"item":{"ref":"inputs.item"}}},
+        {"id":"amount","use":"object.get_int64@1.0.0","with":{"object":{"ref":"steps.entry"},"field":{"value":"amount"}}}
+      ],
+      "outputs": {"amount":{"ref":"steps.amount"}}
+    }
+  }
+}

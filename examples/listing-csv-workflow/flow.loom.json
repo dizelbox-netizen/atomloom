@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "name": "listing-csv-workflow",
+  "inputs": {
+    "csv": "string",
+    "previous": "object",
+    "source": "string",
+    "scope": "string",
+    "captured_at": "int64",
+    "complete": "bool"
+  },
+  "steps": [
+    {
+      "id": "header",
+      "use": "csv.require_header@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.csv"
+        },
+        "columns": {
+          "value": [
+            "external_id",
+            "title",
+            "currency",
+            "price_minor",
+            "status",
+            "photo_ref",
+            "listing_ref"
+          ]
+        }
+      }
+    },
+    {
+      "id": "typed",
+      "use": "csv.decode_typed@1.0.0",
+      "with": {
+        "text": {
+          "ref": "steps.header"
+        },
+        "schema": {
+          "value": {
+            "external_id": "string",
+            "title": "string",
+            "currency": "string",
+            "price_minor": "int64",
+            "status": "string",
+            "photo_ref": "string",
+            "listing_ref": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": "scan",
+      "use": "property.scan_from_rows@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.typed"
+        },
+        "source": {
+          "ref": "inputs.source"
+        },
+        "scope": {
+          "ref": "inputs.scope"
+        },
+        "captured_at": {
+          "ref": "inputs.captured_at"
+        },
+        "complete": {
+          "ref": "inputs.complete"
+        }
+      }
+    },
+    {
+      "id": "reconcile",
+      "use": "property.reconcile_scan@1.0.0",
+      "with": {
+        "previous": {
+          "ref": "inputs.previous"
+        },
+        "scan": {
+          "ref": "steps.scan"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "report": {
+      "ref": "steps.reconcile"
+    }
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "rows": [
+    {
+      "id": "a",
+      "score": null,
+      "label": "x",
+      "group": "g"
+    },
+    {
+      "id": "b",
+      "score": 9223372036854775807,
+      "label": "z",
+      "group": "g"
+    },
+    {
+      "id": "c",
+      "score": 9223372036854775807,
+      "label": "a",
+      "group": "h"
+    },
+    {
+      "id": "d",
+      "score": 9223372036854775807,
+      "label": "a",
+      "group": "g"
+    },
+    {
+      "id": "e",
+      "score": -9223372036854775808,
+      "label": "q",
+      "group": null
+    }
+  ]
+}

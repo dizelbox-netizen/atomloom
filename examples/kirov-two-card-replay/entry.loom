@@ -1,0 +1,14 @@
+loom 1;
+formula kirov_two_card_replay;
+input m2_url: string;
+input m2_html: string;
+input mir_url: string;
+input mir_html: string;
+
+# Все URL — строки для проверки идентичности, сетевых операций здесь нет.
+let m2_observation = local.m2_card@1.0.0(url = $inputs.m2_url, html = $inputs.m2_html);
+let mir_parsed = local.mir_card@1.0.0(url = $inputs.mir_url, html = $inputs.mir_html);
+let mir_observation = object.get_object@1.0.0(object = $steps.mir_parsed, field = "result");
+let first = object.set_object@1.0.0(object = {}, field = "m2bomber", value = $steps.m2_observation);
+let both = object.set_object@1.0.0(object = $steps.first, field = "mirkvartir", value = $steps.mir_observation);
+output observations = $steps.both;

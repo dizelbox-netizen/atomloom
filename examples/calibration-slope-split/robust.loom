@@ -1,0 +1,6 @@
+loom 1;
+formula robust_calibration_slope;
+input measurements:records;
+let fit = metrics.theil_sen_slope_int@1.0.0(rows=$inputs.measurements,x="tick",y="reading");
+let slope = object.get_object@1.0.0(object=$steps.fit,field="slope");
+output slope=$steps.slope;

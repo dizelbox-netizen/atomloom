@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "name": "json-lines-roundtrip",
+  "inputs": {
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "lines",
+      "use": "jsonl.encode@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "roundtrip",
+      "use": "jsonl.decode@1.0.0",
+      "with": {
+        "text": {
+          "ref": "steps.lines"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "lines": {
+      "ref": "steps.lines"
+    },
+    "roundtrip": {
+      "ref": "steps.roundtrip"
+    }
+  }
+}

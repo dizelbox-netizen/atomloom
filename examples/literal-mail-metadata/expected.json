@@ -1,0 +1,15 @@
+{
+  "headers": [
+    {
+      "name": "content-type",
+      "value": "Text/Plain; charset=UTF-8"
+    },
+    {
+      "name": "subject",
+      "value": "Sensor α snapshot"
+    }
+  ],
+  "metadata": {
+    "media_type": "text/plain"
+  }
+}

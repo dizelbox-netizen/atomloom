@@ -1,0 +1,28 @@
+loom 1;
+formula invoice-audit;
+input length_mm: int64;
+input width_mm: int64;
+input height_mm: int64;
+input divisor_cm3_per_kg: int64;
+input actual_g: int64;
+input minimum_g: int64;
+input included_g: int64;
+input base_price: money;
+input increment_price: money;
+input invoiced: money;
+
+let volume = parcel.volumetric_weight_g@1.0.0(
+    length_mm = $inputs.length_mm, width_mm = $inputs.width_mm,
+    height_mm = $inputs.height_mm, divisor_cm3_per_kg = $inputs.divisor_cm3_per_kg);
+let billable = parcel.billable_weight_g@1.0.0(
+    actual_g = $inputs.actual_g, volumetric_g = $steps.volume,
+    increment_g = 500, minimum_g = $inputs.minimum_g, rounding = "half_up");
+let due = parcel.incremental_price@1.0.0(
+    billable_g = $steps.billable, included_g = $inputs.included_g, increment_g = 400,
+    base_price = $inputs.base_price, increment_price = $inputs.increment_price);
+let delta = money.subtract@1.0.0(left = $inputs.invoiced, right = $steps.due);
+
+output volumetric_g = $steps.volume;
+output billable_g = $steps.billable;
+output due = $steps.due;
+output invoiced_minus_due = $steps.delta;

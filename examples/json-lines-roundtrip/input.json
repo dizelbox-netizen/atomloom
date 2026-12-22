@@ -1,0 +1,21 @@
+{
+  "rows": [
+    {
+      "message": "Привет\nмир",
+      "id": 9223372036854775807,
+      "data": {
+        "state": null
+      }
+    },
+    {
+      "message": "ready",
+      "id": -9223372036854775808,
+      "data": {
+        "flags": [
+          true,
+          false
+        ]
+      }
+    }
+  ]
+}

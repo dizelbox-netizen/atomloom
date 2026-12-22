@@ -1,0 +1,12 @@
+loom 1;
+formula review_fresh_value_band_runs;
+input samples:records;
+input start:int64;
+input end:int64;
+input max_age:int64;
+input low:int64;
+input high:int64;
+let runs = metrics.fresh_value_band_runs_int@1.0.0(samples=$inputs.samples,start=$inputs.start,end=$inputs.end,max_age=$inputs.max_age,low=$inputs.low,high=$inputs.high);
+let above = records.where_equal@1.0.0(rows=$steps.runs,field="status",equals="above");
+output runs=$steps.runs;
+output above=$steps.above;

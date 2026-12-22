@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "name": "offline-feed-digest",
+  "inputs": {
+    "rss": "string",
+    "atom": "string"
+  },
+  "steps": [
+    {
+      "id": "rss_rows",
+      "use": "rss.decode@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.rss"
+        },
+        "source": {
+          "value": "team-rss"
+        }
+      }
+    },
+    {
+      "id": "atom_rows",
+      "use": "atomfeed.decode@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.atom"
+        },
+        "source": {
+          "value": "team-atom"
+        }
+      }
+    },
+    {
+      "id": "merged",
+      "use": "feed.merge_identity@1.0.0",
+      "with": {
+        "first": {
+          "ref": "steps.rss_rows"
+        },
+        "second": {
+          "ref": "steps.atom_rows"
+        }
+      }
+    },
+    {
+      "id": "atom_root",
+      "use": "xml.root_name@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.atom"
+        }
+      }
+    },
+    {
+      "id": "titles",
+      "use": "xml.select_text@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.rss"
+        },
+        "path": {
+          "value": [
+            {
+              "namespace": "",
+              "local": "rss"
+            },
+            {
+              "namespace": "",
+              "local": "channel"
+            },
+            {
+              "namespace": "",
+              "local": "item"
+            },
+            {
+              "namespace": "",
+              "local": "title"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "merged": {
+      "ref": "steps.merged"
+    },
+    "atom_root": {
+      "ref": "steps.atom_root"
+    },
+    "titles": {
+      "ref": "steps.titles"
+    }
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "prefix": "epub.",
+  "operations": [
+    {
+      "operation": "epub.spine_members@1.0.0",
+      "behavior": "Resolves one supplied EPUB package to literal local XHTML members in declared spine order and preserves explicit auxiliary status.",
+      "limits": "One OPF declaration; 128 KiB per XML, at most 512 manifest or spine entries, 512-byte member paths and 64-byte IDs. Strict literal local profile, not an EPUB validator or archive provenance check.",
+      "cases": [
+        {
+          "name": "opf-relative-spine-order",
+          "inputs": {
+            "container": "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\"><rootfiles><rootfile full-path=\"Content/Package/book.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+            "package": "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata/><manifest><item id=\"aside\" href=\"extras.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"begin\" href=\"text/01.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"begin\"/><itemref idref=\"aside\" linear=\"no\"/></spine></package>"
+          },
+          "expect": [
+            {
+              "id": "begin",
+              "member_path": "Content/Package/text/01.xhtml",
+              "linear": true
+            },
+            {
+              "id": "aside",
+              "member_path": "Content/Package/extras.xhtml",
+              "linear": false
+            }
+          ]
+        },
+        {
+          "name": "reject-href-fragment",
+          "inputs": {
+            "container": "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\"><rootfiles><rootfile full-path=\"Content/Package/book.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+            "package": "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata/><manifest><item id=\"aside\" href=\"extras.xhtml#snip\" media-type=\"application/xhtml+xml\"/><item id=\"begin\" href=\"text/01.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"begin\"/><itemref idref=\"aside\" linear=\"no\"/></spine></package>"
+          },
+          "error_code": "invalid_input"
+        },
+        {
+          "name": "reject-repeated-idref",
+          "inputs": {
+            "container": "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\"><rootfiles><rootfile full-path=\"Content/Package/book.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+            "package": "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata/><manifest><item id=\"aside\" href=\"extras.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"begin\" href=\"text/01.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"begin\"/><itemref idref=\"begin\" linear=\"no\"/></spine></package>"
+          },
+          "error_code": "conflict"
+        },
+        {
+          "name": "reject-all-auxiliary",
+          "inputs": {
+            "container": "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\"><rootfiles><rootfile full-path=\"Content/Package/book.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+            "package": "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata/><manifest><item id=\"aside\" href=\"extras.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"begin\" href=\"text/01.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"begin\" linear=\"no\"/><itemref idref=\"aside\" linear=\"no\"/></spine></package>"
+          },
+          "error_code": "invalid_input"
+        },
+        {
+          "name": "reject-two-rootfiles",
+          "inputs": {
+            "container": "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\"><rootfiles><rootfile full-path=\"Content/Package/book.opf\" media-type=\"application/oebps-package+xml\"/><rootfile full-path=\"other.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+            "package": "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata/><manifest><item id=\"aside\" href=\"extras.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"begin\" href=\"text/01.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"begin\"/><itemref idref=\"aside\" linear=\"no\"/></spine></package>"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    }
+  ]
+}

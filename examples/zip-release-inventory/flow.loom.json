@@ -1,0 +1,1 @@
+{"schema":1,"name":"zip-release-inventory","inputs":{"after":"string","before":"string"},"steps":[{"id":"delta","use":"archive.zip_metadata_changes@1.0.0","with":{"after":{"ref":"inputs.after"},"before":{"ref":"inputs.before"}}}],"outputs":{"changes":{"ref":"steps.delta"}}}

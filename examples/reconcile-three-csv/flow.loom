@@ -1,0 +1,17 @@
+loom 1;
+formula reconcile_three_csv_exports;
+input base_csv: string;
+input left_csv: string;
+input right_csv: string;
+input columns: array;
+input schema: object;
+input key: string;
+let key_type = object.get_string@1.0.0(object = $inputs.schema, field = $inputs.key);
+let base_checked = csv.require_header@1.0.0(text = $inputs.base_csv, columns = $inputs.columns);
+let left_checked = csv.require_header@1.0.0(text = $inputs.left_csv, columns = $inputs.columns);
+let right_checked = csv.require_header@1.0.0(text = $inputs.right_csv, columns = $inputs.columns);
+let base_rows = csv.decode_typed@1.0.0(text = $steps.base_checked, schema = $inputs.schema);
+let left_rows = csv.decode_typed@1.0.0(text = $steps.left_checked, schema = $inputs.schema);
+let right_rows = csv.decode_typed@1.0.0(text = $steps.right_checked, schema = $inputs.schema);
+let review = records.merge_three_way@1.0.0(base = $steps.base_rows, left = $steps.left_rows, right = $steps.right_rows, key = $inputs.key) after key_type;
+output review = $steps.review;

@@ -1,0 +1,6 @@
+{
+  "format": "atomloom.studio.workspace",
+  "version": 1,
+  "formula": "loom 1;\nformula saved_jpeg_thumbnail;\ninput jpeg_bytes: string;\ninput max_width: int64;\ninput max_height: int64;\n\nlet thumbnail = image.jpeg_thumbnail_png@1.0.0(data = $inputs.jpeg_bytes, box_width = $inputs.max_width, box_height = $inputs.max_height);\noutput thumbnail = $steps.thumbnail;\n",
+  "inputs": "{\n  \"jpeg_bytes\": \"/9j/4QAiRXhpZgAASUkqAAgAAAABABIBAwABAAAABgAAAAAAAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAAKABIBAREA/8QAMQAAAAAMAAAAAAAAAAAAAAAAAAECAwQFBgcICQoLEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AKL9OATgE4BOATAH/9k=\",\n  \"max_width\": 8,\n  \"max_height\": 10\n}\n"
+}

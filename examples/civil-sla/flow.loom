@@ -1,0 +1,27 @@
+loom 1;
+formula civil-sla;
+
+input received: string;
+input business_days: int64;
+input holidays: array;
+input billing_anchor: string;
+input archived_date: string;
+
+# Exact operation versions are part of the plan.
+let due = civil.add_business_days@1.0.0(date = $inputs.received, days = $inputs.business_days, holidays = $inputs.holidays);
+let reminder = civil.add_days@1.0.0(date = $steps.due, days = -1);
+let reminder_is_workday = civil.is_business_day@1.0.0(date = $steps.reminder, holidays = $inputs.holidays);
+let days_elapsed = civil.days_between@1.0.0(start = $inputs.received, end = $steps.due);
+let business_days_in_window = civil.business_days_between@1.0.0(start = $inputs.received, end = $steps.due, holidays = $inputs.holidays);
+let archive_week = civil.iso_week@1.0.0(date = $inputs.archived_date);
+let reporting_month = civil.month_bounds@1.0.0(date = $steps.due);
+let next_billing = civil.add_months_clamped@1.0.0(date = $inputs.billing_anchor, months = 1);
+
+output due = $steps.due;
+output reminder = $steps.reminder;
+output reminder_is_workday = $steps.reminder_is_workday;
+output days_elapsed = $steps.days_elapsed;
+output business_days_in_window = $steps.business_days_in_window;
+output archive_week = $steps.archive_week;
+output reporting_month = $steps.reporting_month;
+output next_billing = $steps.next_billing;

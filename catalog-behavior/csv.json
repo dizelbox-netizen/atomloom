@@ -1,0 +1,155 @@
+{
+  "schema": 1,
+  "prefix": "csv.",
+  "operations": [
+    {
+      "operation": "csv.decode@1.0.0",
+      "behavior": "Decodes a CSV header and its following records into string-valued objects, including quoted commas, multiline cells, and escaped quotes.",
+      "limits": "At most 256 distinct nonempty column names, 128 bytes per name, and 65536 bytes per physical line or cell; ragged rows and malformed quoting are invalid.",
+      "cases": [
+        {
+          "name": "quoted-columns-and-multiline-crlf",
+          "inputs": {"text":"label,note\r\n\"Bay, East\",\"line one\r\nline two\"\r\nplain,\"he said \"\"hello\"\"\"\r\n"},
+          "expect": [{"label":"Bay, East","note":"line one\nline two"},{"label":"plain","note":"he said \"hello\""}]
+        },
+        {
+          "name": "ragged-row-after-valid-record",
+          "inputs": {"text":"label,note\nfirst,ready\nsecond\n"},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "csv.decode_typed@1.0.0",
+      "behavior": "Matches an exact header-to-kind schema and converts each cell to a string, canonical signed int64, or lowercase Boolean.",
+      "limits": "At most 512 KiB decoded text, 16384 data records, 128 columns, 64 KiB per cell, and 1 MiB encoded result; invalid conversions reject the whole result.",
+      "cases": [
+        {
+          "name": "schema-order-and-minimum-int64",
+          "inputs": {"text":"units,item,active\r\n-9223372036854775808,олень,false\r\n7,\"north, dock\",true\r\n","schema":{"active":"bool","item":"string","units":"int64"}},
+          "expect": [{"units":-9223372036854775808,"item":"олень","active":false},{"units":7,"item":"north, dock","active":true}]
+        },
+        {
+          "name": "noncanonical-boolean-after-valid-record",
+          "inputs": {"text":"units,ready\n0,true\n2,FALSE\n","schema":{"units":"int64","ready":"bool"}},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "csv.export@1.0.0",
+      "behavior": "Writes only the selected string columns in their given order, quoting CSV fields and applying the exporter's local apostrophe transform.",
+      "limits": "Select 1 to 256 columns with names at most 128 bytes and string values at most 65536 bytes; a missing or non-string selected cell rejects the export.",
+      "cases": [
+        {
+          "name": "ordered-columns-and-literal-csv-transform",
+          "inputs": {"columns":["note","label"],"rows":[{"label":"west, dock","note":"Hello \"North\"","unused":2},{"label":" - label","note":"line one\nline two"}]},
+          "expect": "note,label\n\"Hello \"\"North\"\"\",\"west, dock\"\n\"line one\nline two\",' - label\n"
+        },
+        {
+          "name": "selected-number-is-not-a-string-cell",
+          "inputs": {"columns":["note"],"rows":[{"note":"first"},{"note":2}]},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "csv.export_escape_locations@1.0.0",
+      "behavior": "Returns only row and column coordinates altered by the local CSV exporter transform, in header-then-data order; it does not return cell values or column names.",
+      "limits": "Header row and columns are zero-based. At most 4096 data rows, 256 selected columns, 131072 cells including headers, 1 MiB selected cell bytes, and 4096 reported locations.",
+      "cases": [
+        {
+          "name": "header-and-selected-cell-coordinates-only",
+          "inputs": {"columns":["note","-status","name"],"rows":[{"note":"plain","-status":"ready","name":"\tblue","ignored":"-hint"},{"note":" - label","-status":"open","name":"plain"}]},
+          "expect": [{"row":0,"column":1},{"row":1,"column":2},{"row":2,"column":0}]
+        },
+        {
+          "name": "missing-selected-cell-after-header-transform",
+          "inputs": {"columns":["-status","note"],"rows":[{"-status":"open","note":"plain"},{"-status":"ready"}]},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "csv.export_typed@1.0.0",
+      "behavior": "Writes exact string, int64 and bool fields in the given order with every CSV cell quoted; rejects data that would require a lossy rewrite.",
+      "limits": "At most 16384 rows, 128 columns, 64 KiB per cell, 512 KiB written CSV and 1 MiB when decoded into JSON.",
+      "cases": [
+        {
+          "name": "exact-endpoint-and-empty-caption",
+          "inputs": {
+            "columns": [
+              "n",
+              "caption",
+              "ready"
+            ],
+            "schema": {
+              "n": "int64",
+              "caption": "string",
+              "ready": "bool"
+            },
+            "rows": [
+              {
+                "n": -9223372036854775808,
+                "caption": "",
+                "ready": true
+              }
+            ]
+          },
+          "expect": "\"n\",\"caption\",\"ready\"\n\"-9223372036854775808\",\"\",\"true\"\n"
+        },
+        {
+          "name": "reject-lossy-line-ending",
+          "inputs": {
+            "columns": [
+              "caption"
+            ],
+            "schema": {
+              "caption": "string"
+            },
+            "rows": [
+              {
+                "caption": "one\r\ntwo"
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "csv.inspect@1.0.0",
+      "behavior": "Reports the ordered, untrimmed header and the number of complete CSV data records, not physical text lines.",
+      "limits": "At most 512 KiB valid UTF-8, 16384 data records, 128 nonempty unique columns, 128 bytes per name, and 64 KiB per cell; malformed content is rejected.",
+      "cases": [
+        {
+          "name": "physical-line-count-is-not-record-count",
+          "inputs": {"text":"run id, description\n\nr1,\"line one\nline two\"\nr2,none\n"},
+          "expect": {"columns":["run id"," description"],"rows":2}
+        },
+        {
+          "name": "unclosed-quote-in-final-record",
+          "inputs": {"text":"run,note\nr1,complete\nr2,\"unfinished\n"},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "csv.require_header@1.0.0",
+      "behavior": "Validates exact header order and the entire document, then returns the original CSV string without reserialization.",
+      "limits": "Uses the same 512 KiB, 16384-record, 128-column and 64 KiB-per-cell parser bounds as inspect; the ordered expected columns must exactly match.",
+      "cases": [
+        {
+          "name": "original-crlf-and-final-blank-line-preserved",
+          "inputs": {"text":"owner,label\r\nLee,\"dock, north\"\r\n\r\n","columns":["owner","label"]},
+          "expect": "owner,label\r\nLee,\"dock, north\"\r\n\r\n"
+        },
+        {
+          "name": "matching-header-does-not-excuse-ragged-body",
+          "inputs": {"text":"owner,label\nLee,north\nKim\n","columns":["owner","label"]},
+          "error_code": "invalid_input"
+        }
+      ]
+    }
+  ]
+}

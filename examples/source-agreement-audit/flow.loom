@@ -1,0 +1,6 @@
+loom 1;
+formula source_agreement_audit;
+input rows:records;
+input sources:array;
+let compared=records.audit_source_agreement@1.0.0(rows=$inputs.rows,sources=$inputs.sources,key_field="matched_id",source_field="source",value_field="minor",kind="int64");
+output review=$steps.compared;

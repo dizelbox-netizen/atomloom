@@ -1,0 +1,36 @@
+{
+  "days": [
+    {
+      "date": "2024-04-05",
+      "weekday": 5,
+      "working": true,
+      "source": "workweek"
+    },
+    {
+      "date": "2024-04-06",
+      "weekday": 6,
+      "working": true,
+      "source": "override"
+    },
+    {
+      "date": "2024-04-07",
+      "weekday": 7,
+      "working": false,
+      "source": "workweek"
+    },
+    {
+      "date": "2024-04-08",
+      "weekday": 1,
+      "working": false,
+      "source": "override"
+    },
+    {
+      "date": "2024-04-09",
+      "weekday": 2,
+      "working": true,
+      "source": "workweek"
+    }
+  ],
+  "workdays": 3,
+  "due": "2024-04-09"
+}

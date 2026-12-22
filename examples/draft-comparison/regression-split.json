@@ -1,0 +1,8 @@
+[
+  {
+    "case_id": "preserve-published-count",
+    "family": "published-counts",
+    "input": {"quantity": 20},
+    "expected": {"adjusted": 20}
+  }
+]

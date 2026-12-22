@@ -1,0 +1,88 @@
+{
+  "report": {
+    "state": {
+      "source": "fixture",
+      "scope": "neutral-zone",
+      "captured_at": 200,
+      "listings": [
+        {
+          "external_id": "A",
+          "title": "Учебная карточка A",
+          "price": {
+            "currency": "RUB",
+            "minor": 480000
+          },
+          "status": "active",
+          "first_seen": 100,
+          "last_seen": 200,
+          "price_history": [
+            {
+              "at": 100,
+              "price": {
+                "currency": "RUB",
+                "minor": 500000
+              }
+            },
+            {
+              "at": 200,
+              "price": {
+                "currency": "RUB",
+                "minor": 480000
+              }
+            }
+          ]
+        },
+        {
+          "external_id": "B",
+          "title": "Учебная карточка B",
+          "price": {
+            "currency": "RUB",
+            "minor": 900000
+          },
+          "status": "active",
+          "first_seen": 100,
+          "last_seen": 100,
+          "price_history": [
+            {
+              "at": 100,
+              "price": {
+                "currency": "RUB",
+                "minor": 900000
+              }
+            }
+          ]
+        },
+        {
+          "external_id": "C",
+          "title": "Учебная карточка C",
+          "price": {
+            "currency": "RUB",
+            "minor": 710000
+          },
+          "status": "active",
+          "first_seen": 200,
+          "last_seen": 200,
+          "price_history": [
+            {
+              "at": 200,
+              "price": {
+                "currency": "RUB",
+                "minor": 710000
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "events": [
+      {
+        "external_id": "A",
+        "kind": "changed"
+      },
+      {
+        "external_id": "C",
+        "kind": "new"
+      }
+    ]
+  }
+}

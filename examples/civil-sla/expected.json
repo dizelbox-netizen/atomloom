@@ -1,0 +1,10 @@
+{
+  "due":"2024-04-03",
+  "reminder":"2024-04-02",
+  "reminder_is_workday":true,
+  "days_elapsed":5,
+  "business_days_in_window":2,
+  "archive_week":{"year":2020,"week":53,"weekday":5},
+  "reporting_month":{"first":"2024-04-01","last":"2024-04-30"},
+  "next_billing":"2024-02-29"
+}

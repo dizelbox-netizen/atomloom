@@ -1,0 +1,31 @@
+{
+  "before": [
+    {
+      "source": "north",
+      "ref": "42",
+      "price": 100
+    },
+    {
+      "source": "south",
+      "ref": "42",
+      "price": 100
+    }
+  ],
+  "observed": [
+    {
+      "source": "south",
+      "ref": "43",
+      "price": 110
+    }
+  ],
+  "coverage": [
+    {
+      "scope": "north",
+      "complete": true
+    },
+    {
+      "scope": "south",
+      "complete": false
+    }
+  ]
+}

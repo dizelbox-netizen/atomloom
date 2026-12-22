@@ -1,0 +1,75 @@
+{
+  "observations": {
+    "m2bomber": {
+      "record": {
+        "source": "m2bomber",
+        "status": "observed",
+        "id": "m2bomber:00000000000000000001",
+        "url": "https://ru.m2bomber.com/obj/00000000000000000001/view/house-sell/synthetic-batch/example-house/",
+        "title": "Учебный дом",
+        "address": "Кировская область, Синтетический учебный адрес",
+        "description": "Учебный объект; нет реального объявления.",
+        "price_rub": 501,
+        "lat_e6": 200000,
+        "lon_e6": 200000,
+        "photos": []
+      }
+    },
+    "mirkvartir": {
+      "record": {
+        "source": "mirkvartir",
+        "status": "observed",
+        "id": "mirkvartir:00000000000000000004",
+        "url": "https://dom.mirkvartir.ru/00000000000000000004/",
+        "title": "Продажа дома",
+        "address": "Кировская область, Синтетический учебный адрес",
+        "description": "Учебный объект; нет реального объявления.",
+        "price_rub": 402,
+        "lat_e6": 200000,
+        "lon_e6": 200000,
+        "photos": []
+      }
+    }
+  },
+  "previous": [
+    {
+      "id": "mirkvartir:00000000000000000004",
+      "source": "mirkvartir",
+      "price_rub": 401,
+      "lat_e6": 200000,
+      "lon_e6": 200000
+    },
+    {
+      "id": "m2bomber:00000000000000000002",
+      "source": "m2bomber",
+      "price_rub": 601,
+      "lat_e6": 200000,
+      "lon_e6": 200000
+    },
+    {
+      "id": "m2bomber:00000000000000000003",
+      "source": "m2bomber",
+      "price_rub": 999,
+      "lat_e6": 500000,
+      "lon_e6": 500000
+    }
+  ],
+  "polygon": [
+    {
+      "lon_e6": 100000,
+      "lat_e6": 100000
+    },
+    {
+      "lon_e6": 300000,
+      "lat_e6": 100000
+    },
+    {
+      "lon_e6": 300000,
+      "lat_e6": 300000
+    },
+    {
+      "lon_e6": 100000,
+      "lat_e6": 300000
+    }
+  ]
+}

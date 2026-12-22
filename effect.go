@@ -94,8 +94,13 @@ type Guard struct {
 	Policy    Policy
 	Describe  func(Spec, Inputs) (Terms, error)
 	Providers map[string]Provider
-	Budget    map[string]int64
-	Notify    func(Event)
+	// ParallelReadAtoms opts exact Read atom versions into concurrent
+	// immediately allowed reads only. Describe, Policy, Notify and the
+	// selected adapters must be safe for concurrent use. Writes and Ask
+	// decisions still use the exclusive authorization path.
+	ParallelReadAtoms map[string]bool
+	Budget            map[string]int64
+	Notify            func(Event)
 }
 
 func (g *Guard) emit(q Request, status string) {
@@ -122,7 +127,40 @@ func Approve(db Store, id string, until time.Time) error {
 	})
 }
 
+func (r *execution) parallelRead(ctx context.Context, b binding, path string, in Inputs) (any, error, bool) {
+	g := r.limits.Guard
+	if g == nil || b.spec.Effect != Read || !g.ParallelReadAtoms[b.spec.Key()] || r.limits.Simulate != nil {
+		return nil, nil, false
+	}
+	r.effects.RLock()
+	defer r.effects.RUnlock()
+	if ctx.Err() != nil {
+		return nil, Reject(Canceled), true
+	}
+	if g.Policy == nil || g.Describe == nil || g.Identity.Host == "" || g.Identity.Subject == "" || g.Identity.Run == "" || g.Identity.Operation == "" {
+		return nil, Reject(Denied), true
+	}
+	terms, e := g.Describe(b.spec.clone(), in)
+	if e != nil || terms.Resource == "" || terms.Minor < 0 {
+		return nil, Reject(Denied), true
+	}
+	q := Request{g.Identity, terms, path, r.hash, b.spec.Key(), digest(in), b.spec.Capabilities, b.spec.Effect}
+	d := g.Policy(ctx, q)
+	if d == Ask {
+		return nil, nil, false
+	}
+	if d != Allow || g.Policy(ctx, q) != Allow || ctx.Err() != nil {
+		return nil, Reject(Denied), true
+	}
+	g.emit(q, "allowed")
+	value, e := invoke(ctx, b.atom, in)
+	return value, e, true
+}
+
 func (r *execution) effect(ctx context.Context, b binding, path string, in Inputs) (any, error) {
+	if v, e, handled := r.parallelRead(ctx, b, path, in); handled {
+		return v, e
+	}
 	r.effects.Lock()
 	defer r.effects.Unlock()
 	if ctx.Err() != nil {

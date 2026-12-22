@@ -1,0 +1,104 @@
+{
+  "patch": [
+    {
+      "path": [
+        ""
+      ],
+      "before": {
+        "present": true,
+        "value": 42
+      },
+      "after": {
+        "present": true,
+        "value": 43
+      }
+    },
+    {
+      "path": [
+        "config",
+        "added"
+      ],
+      "before": {
+        "present": false
+      },
+      "after": {
+        "present": true,
+        "value": null
+      }
+    },
+    {
+      "path": [
+        "config",
+        "drop"
+      ],
+      "before": {
+        "present": true,
+        "value": 7
+      },
+      "after": {
+        "present": false
+      }
+    },
+    {
+      "path": [
+        "config",
+        "nullable"
+      ],
+      "before": {
+        "present": true,
+        "value": null
+      },
+      "after": {
+        "present": false
+      }
+    },
+    {
+      "path": [
+        "config",
+        "slash/key",
+        "x~y"
+      ],
+      "before": {
+        "present": true,
+        "value": 9223372036854775807
+      },
+      "after": {
+        "present": true,
+        "value": -9223372036854775808
+      }
+    },
+    {
+      "path": [
+        "data"
+      ],
+      "before": {
+        "present": true,
+        "value": [
+          null,
+          "old"
+        ]
+      },
+      "after": {
+        "present": true,
+        "value": [
+          null,
+          "new"
+        ]
+      }
+    }
+  ],
+  "updated": {
+    "config": {
+      "stay": "same",
+      "added": null,
+      "slash/key": {
+        "x~y": -9223372036854775808
+      }
+    },
+    "data": [
+      null,
+      "new"
+    ],
+    "": 43
+  }
+}

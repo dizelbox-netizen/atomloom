@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "name": "telemetry-freshness",
+  "inputs": {
+    "samples": "records",
+    "start": "int64",
+    "end": "int64",
+    "max_age": "int64"
+  },
+  "steps": [
+    {
+      "id": "timeline",
+      "use": "metrics.freshness_profile_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "start": {
+          "ref": "inputs.start"
+        },
+        "end": {
+          "ref": "inputs.end"
+        },
+        "max_age": {
+          "ref": "inputs.max_age"
+        }
+      }
+    },
+    {
+      "id": "coverage",
+      "use": "metrics.freshness_summary@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "start": {
+          "ref": "inputs.start"
+        },
+        "end": {
+          "ref": "inputs.end"
+        },
+        "max_age": {
+          "ref": "inputs.max_age"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "timeline": {
+      "ref": "steps.timeline"
+    },
+    "coverage": {
+      "ref": "steps.coverage"
+    }
+  }
+}

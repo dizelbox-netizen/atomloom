@@ -1,0 +1,1 @@
+{"schema":1,"name":"raster-inspection","inputs":{"data":"string"},"steps":[{"id":"header","use":"image.raster_header@1.0.0","with":{"data":{"ref":"inputs.data"}}}],"outputs":{"header":{"ref":"steps.header"}}}

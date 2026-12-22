@@ -1,0 +1,22 @@
+loom 1;
+formula recurring_maintenance_assignment;
+input dtstart: string;
+input window_start: string;
+input window_end: string;
+input schedule: object;
+input holidays: array;
+input jobs: array;
+input eligibility: records;
+
+let candidates = civil.recurrence_dates@1.0.0(dtstart = $inputs.dtstart, window_start = $inputs.window_start, window_end = $inputs.window_end, schedule = $inputs.schedule, exclude = []);
+let eligible = civil.recurrence_dates@1.0.0(dtstart = $inputs.dtstart, window_start = $inputs.window_start, window_end = $inputs.window_end, schedule = $inputs.schedule, exclude = $inputs.holidays);
+let candidate_dates = records.collect_pointer_strings@1.0.0(rows = $steps.candidates, pointer = "/date");
+let eligible_dates = records.collect_pointer_strings@1.0.0(rows = $steps.eligible, pointer = "/date");
+# Validate every edge against all candidate dates before dropping holiday edges.
+let preflight = graph.bipartite_match@1.0.0(left = $inputs.jobs, right = $steps.candidate_dates, edges = $inputs.eligibility);
+let kept = records.join_semi@1.0.0(left = $inputs.eligibility, left_keys = ["right"], right = $steps.eligible, right_keys = ["date"]) after preflight;
+let blocked = records.join_anti@1.0.0(left = $inputs.eligibility, left_keys = ["right"], right = $steps.eligible, right_keys = ["date"]) after preflight;
+let assignment = graph.bipartite_match@1.0.0(left = $inputs.jobs, right = $steps.eligible_dates, edges = $steps.kept);
+output eligible_dates = $steps.eligible;
+output holiday_edges = $steps.blocked;
+output assignment = $steps.assignment;

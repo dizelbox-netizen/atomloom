@@ -1,0 +1,8 @@
+loom 1;
+formula sqlite_schema_changes;
+input past: records;
+input current: records;
+let before = sql.sqlite_schema_projection@1.0.0(rows=$inputs.past);
+let after = sql.sqlite_schema_projection@1.0.0(rows=$inputs.current);
+let delta = records.snapshot_diff@1.0.0(before=$steps.before, after=$steps.after, key="id");
+output changes = $steps.delta;

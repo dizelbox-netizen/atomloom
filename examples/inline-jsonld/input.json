@@ -1,0 +1,3 @@
+{
+  "html": "<script type=\"application/ld+json\" src=\"https://example.invalid/unread\"></script><script type=\"application/ld+json\">{\"@type\":\"Product\",\"offers\":{\"price\":9223372036854775807},\"latitude\":58.725705}</script>"
+}

@@ -14,18 +14,35 @@ import (
 
 	al "github.com/dizelbox-netizen/atomloom"
 	"github.com/dizelbox-netizen/atomloom/std"
+	"github.com/dizelbox-netizen/atomloom/textdsl"
 	"github.com/dizelbox-netizen/atomloom/webdata"
 )
 
-var scenarios = []string{"web-digest", "log-watch", "status-watch", "bulk-check", "approval-inbox", "ticket-watch"}
+var scenarios = []string{"web-digest", "log-watch", "status-watch", "bulk-check", "approval-inbox", "ticket-watch", "data-quality", "integer-range-audit", "civil-sla", "work-calendar-overrides", "offline-feed-digest", "xml-attribute-alignment", "xml-attribute-table", "offline-feed-changes", "text-capacity", "metrics-report", "event-sessions", "trailing-telemetry", "column-text-audit", "raster-inspection", "raster-thumbnail-plan", "dependency-ready-frontier", "grouped-export-fill", "zip-release-inventory", "declared-api-field-diff", "explicit-decimal-import", "weighted-batch-summary", "grouped-running-total", "grouped-offset-lag", "lossless-line-delimiters", "nested-record-projection", "record-multiset-reconcile", "compound-column-count", "labeled-interval-overlap", "backward-telemetry-join", "typed-column-aliases", "prioritized-column-selection", "raster-pixel-resize", "rolling-telemetry-envelope", "telemetry-freshness", "inventory-loss-scan", "nested-attachments", "inline-jsonld", "text-parallel", "money-reconciliation", "invoice-total", "html-structure", "merged-html-table", "archive-digest", "tar-inspection", "url-data", "json-paths", "snapshot-reconciliation", "latest-record-revisions", "scoped-registry-presence", "location-pair-review", "composite-record-join", "full-inventory-reconcile", "normalized-source-reconcile", "json-lines-roundtrip", "unicode-word-context", "text-normalization", "grouped-integer-metrics", "interval-coverage", "typed-csv", "typed-csv-roundtrip", "delimited-table-transfer", "dsv-delimiter-audit", "civil-date-interop", "monthly-weekdates", "latency-distribution", "source-coverage", "record-shape", "candidate-tradeoffs", "markdown-structure", "closed-temporal-buckets", "ordered-sequence-patch", "exact-matrix-views", "typed-record-order", "typed-record-pivot", "typed-json-intake", "causal-step-series", "availability-overlap", "earliest-free-slot", "maintenance-window-readiness", "synthetic-sensor-reconciliation", "imported-workbench-plan", "robust-integer-summary", "literal-subtitle-roundtrip", "guarded-json-edits", "weighted-capacity", "scheduled-capacity", "state-transition-audit", "static-table-report", "exact-sensor-fit", "telemetry-sequence-audit", "declared-api-lint", "typed-structure-diagnostics", "text-step-timeout", "text-step-recovery", "dependency-cycle-audit", "text-step-cache", "literal-mail-metadata", "line-change-audit", "exact-measurement-units", "csv-escape-preflight", "json-three-way-review", "join-preflight", "literal-span-review", "fixedwidth-audit", "dependency-slack", "mr-review-policy", "regional-listing-history", "listing-csv-workflow", "mr-inbox-formula", "source-evidence-gate", "listings-html-fields", "listings-html-workflow"}
 
 func read(dir, file string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, file+".json")) }
 func compile(dir string) (*al.Plan, al.Inputs, error) {
-	b, e := read(dir, "flow.loom")
-	if e != nil {
-		return nil, nil, e
+	return compileSource(dir, false)
+}
+
+func compileSource(dir string, textual bool) (*al.Plan, al.Inputs, error) {
+	var f al.Formula
+	var e error
+	if textual {
+		var b []byte
+		b, e = os.ReadFile(filepath.Join(dir, "flow.loom"))
+		if e != nil {
+			return nil, nil, e
+		}
+		f, e = textdsl.Parse(b)
+	} else {
+		var b []byte
+		b, e = read(dir, "flow.loom")
+		if e != nil {
+			return nil, nil, e
+		}
+		f, e = al.Parse(b)
 	}
-	f, e := al.Parse(b)
 	if e != nil {
 		return nil, nil, e
 	}
@@ -36,12 +53,15 @@ func compile(dir string) (*al.Plan, al.Inputs, error) {
 	if e = register(r); e != nil {
 		return nil, nil, e
 	}
-	c := al.Compiler{Atoms: r.Snapshot(), Allow: map[al.Effect]bool{al.External: true}}
+	c := al.Compiler{Atoms: r.Snapshot()}
+	if !textual {
+		c.Allow = map[al.Effect]bool{al.External: true}
+	}
 	p, e := c.Compile(f)
 	if e != nil {
 		return nil, nil, e
 	}
-	b, e = read(dir, "input")
+	b, e := read(dir, "input")
 	if e != nil {
 		return nil, nil, e
 	}
@@ -57,7 +77,11 @@ func compile(dir string) (*al.Plan, al.Inputs, error) {
 }
 
 func demo(dir string) (al.Inputs, error) {
-	p, in, e := compile(dir)
+	return demoSource(dir, false)
+}
+
+func demoSource(dir string, textual bool) (al.Inputs, error) {
+	p, in, e := compileSource(dir, textual)
 	if e != nil {
 		return nil, e
 	}
@@ -85,6 +109,14 @@ func demo(dir string) (al.Inputs, error) {
 
 func main() {
 	names := os.Args[1:]
+	textual := len(names) > 0 && names[0] == "--text"
+	if textual {
+		names = names[1:]
+		if len(names) == 0 {
+			fmt.Fprintln(os.Stderr, "usage: examples --text SCENARIO")
+			os.Exit(2)
+		}
+	}
 	if len(names) == 0 {
 		names = scenarios
 	}
@@ -93,7 +125,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "unknown scenario")
 			os.Exit(2)
 		}
-		out, e := demo(filepath.Join("examples", n))
+		out, e := demoSource(filepath.Join("examples", n), textual)
 		if e != nil {
 			fmt.Fprintln(os.Stderr, n, e)
 			os.Exit(1)

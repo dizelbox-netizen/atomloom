@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "purpose": "pure-local-worker-handoff",
+  "contract_sha256": "fcd6095274ecedecc334dbc0dfbc2f1148bd654ff46dbd90d5c14f03cf2a3f1e",
+  "candidate_sha256": "f0ff778bb5bb06c0820a588aee0652c5ea5deec1c13d8f16f2d34dd9b918df46",
+  "oracle_sha256": "9c30b61d593b38bbbe2feddeb20a1f1d5222eb5b7abdbba84ecc8fa218cf6099",
+  "job_sha256": "4c55d0869c01364384c68bcb348cb4b9ae81d703590e52578bb76c01ff91bbf3",
+  "plan_sha256": "11f90d463b86ee3e0b69e18cfa31fb762ba0fbae424ea056fbeb946a63550914"
+}

@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "dataset": "scanner",
+  "revision": "v1",
+  "split": "holdout",
+  "cases": [
+    {
+      "id": "holdout-0",
+      "group": "group-holdout-0",
+      "as_of_unix": 100,
+      "input": {
+        "n": 4
+      },
+      "expected": {
+        "result": 5
+      }
+    },
+    {
+      "id": "holdout-1",
+      "group": "group-holdout-1",
+      "as_of_unix": 101,
+      "input": {
+        "n": 5
+      },
+      "expected": {
+        "result": 10
+      }
+    },
+    {
+      "id": "holdout-2",
+      "group": "group-holdout-2",
+      "as_of_unix": 102,
+      "input": {
+        "n": 6
+      },
+      "expected": {
+        "result": 12
+      }
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "bounds": {
+    "start": -3,
+    "end": 2
+  },
+  "stats": [
+    {
+      "start": -3,
+      "end": 2,
+      "count": 2,
+      "sum": 7,
+      "min": 2,
+      "max": 5
+    },
+    {
+      "start": 2,
+      "end": 7,
+      "count": 3,
+      "sum": 9223372036854775807,
+      "min": -1,
+      "max": 9223372036854775807
+    }
+  ],
+  "last": [
+    {
+      "start": -3,
+      "end": 2,
+      "time": -1,
+      "value": 2
+    },
+    {
+      "start": 2,
+      "end": 7,
+      "time": 6,
+      "value": -1
+    }
+  ]
+}

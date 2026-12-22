@@ -1,0 +1,26 @@
+{
+  "dates": [
+    "2026-10-25",
+    "2026-03-29",
+    "2026-03-28",
+    "2026-10-26"
+  ],
+  "minute_of_day": 150,
+  "utc_offsets": [
+    {
+      "start_utc_minute": 29573280,
+      "end_utc_minute": 29579145,
+      "offset_minutes": 30
+    },
+    {
+      "start_utc_minute": 29579145,
+      "end_utc_minute": 29881545,
+      "offset_minutes": 60
+    },
+    {
+      "start_utc_minute": 29881545,
+      "end_utc_minute": 29888640,
+      "offset_minutes": 30
+    }
+  ]
+}

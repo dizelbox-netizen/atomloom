@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "name": "static-table-report",
+  "inputs": {
+    "caption": "string",
+    "columns": "records",
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "table",
+      "use": "html.render_static_table@1.0.0",
+      "with": {
+        "caption": {
+          "ref": "inputs.caption"
+        },
+        "columns": {
+          "ref": "inputs.columns"
+        },
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "table": {
+      "ref": "steps.table"
+    }
+  }
+}

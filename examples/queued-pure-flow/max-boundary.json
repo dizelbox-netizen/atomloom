@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "id": "max-boundary",
+  "max_attempts": 2,
+  "formula": {
+    "schema": 1,
+    "name": "max-boundary",
+    "inputs": {
+      "n": "int64"
+    },
+    "steps": [
+      {
+        "id": "sum",
+        "use": "integer.add@1.0.0",
+        "with": {
+          "left": {
+            "ref": "inputs.n"
+          },
+          "right": {
+            "value": 1
+          }
+        }
+      }
+    ],
+    "outputs": {
+      "result": {
+        "ref": "steps.sum"
+      }
+    }
+  },
+  "inputs": {
+    "n": 9223372036854775806
+  }
+}

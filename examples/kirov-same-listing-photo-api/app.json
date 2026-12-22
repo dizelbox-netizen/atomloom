@@ -1,0 +1,2776 @@
+{
+  "name": "workspace-app",
+  "operations": {
+    "local.workspace_entry@1.0.0": {
+      "definitions": {
+        "local.batch_check_metadata@1.0.0": {
+          "schema": 1,
+          "name": "batch_check_metadata",
+          "inputs": {
+            "item": "object"
+          },
+          "steps": [
+            {
+              "id": "keys",
+              "use": "object.keys@1.0.0",
+              "with": {
+                "object": {
+                  "ref": "inputs.item"
+                }
+              }
+            },
+            {
+              "id": "named",
+              "use": "array.string_records@1.0.0",
+              "with": {
+                "field": {
+                  "value": "key"
+                },
+                "items": {
+                  "ref": "steps.keys"
+                }
+              }
+            },
+            {
+              "id": "field_count",
+              "use": "records.count@1.0.0",
+              "with": {
+                "rows": {
+                  "ref": "steps.named"
+                }
+              }
+            },
+            {
+              "id": "exact_fields",
+              "use": "logic.equal_int64@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.field_count"
+                },
+                "b": {
+                  "value": 4
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "assert"
+              },
+              "id": "source",
+              "use": "object.get_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "source"
+                },
+                "object": {
+                  "ref": "inputs.item"
+                },
+                "when": {
+                  "ref": "steps.exact_fields"
+                }
+              }
+            },
+            {
+              "id": "id",
+              "use": "object.get_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "id"
+                },
+                "object": {
+                  "ref": "inputs.item"
+                }
+              }
+            },
+            {
+              "id": "url",
+              "use": "object.get_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "url"
+                },
+                "object": {
+                  "ref": "inputs.item"
+                }
+              }
+            },
+            {
+              "id": "html",
+              "use": "object.get_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "html"
+                },
+                "object": {
+                  "ref": "inputs.item"
+                }
+              }
+            },
+            {
+              "id": "html_empty",
+              "use": "logic.equal_string@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.html"
+                },
+                "b": {
+                  "value": ""
+                }
+              }
+            },
+            {
+              "id": "has_html",
+              "use": "logic.not@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.html_empty"
+                }
+              }
+            },
+            {
+              "id": "source_m2",
+              "use": "logic.equal_string@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.source"
+                },
+                "b": {
+                  "value": "m2bomber"
+                }
+              }
+            },
+            {
+              "id": "source_mir",
+              "use": "logic.equal_string@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.source"
+                },
+                "b": {
+                  "value": "mirkvartir"
+                }
+              }
+            },
+            {
+              "id": "url_m2",
+              "use": "text.regex_match@1.0.0",
+              "with": {
+                "pattern": {
+                  "value": "^https://ru\\.m2bomber\\.com/obj/[0-9]{3,20}/view/house-sell/[a-z0-9-]+/[a-z0-9-]+/?$"
+                },
+                "text": {
+                  "ref": "steps.url"
+                }
+              }
+            },
+            {
+              "id": "url_mir",
+              "use": "text.regex_match@1.0.0",
+              "with": {
+                "pattern": {
+                  "value": "^https://dom\\.mirkvartir\\.ru/[0-9]{7,20}/$"
+                },
+                "text": {
+                  "ref": "steps.url"
+                }
+              }
+            },
+            {
+              "id": "valid_m2",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.source_m2"
+                },
+                "b": {
+                  "ref": "steps.url_m2"
+                }
+              }
+            },
+            {
+              "id": "valid_mir",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.source_mir"
+                },
+                "b": {
+                  "ref": "steps.url_mir"
+                }
+              }
+            },
+            {
+              "id": "matching_source",
+              "use": "logic.or@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.valid_m2"
+                },
+                "b": {
+                  "ref": "steps.valid_mir"
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "assert"
+              },
+              "id": "digits",
+              "use": "text.regex_capture@1.0.0",
+              "with": {
+                "group": {
+                  "value": 1
+                },
+                "pattern": {
+                  "value": "^https://(?:ru\\.m2bomber\\.com/obj/|dom\\.mirkvartir\\.ru/)([0-9]{3,20})/"
+                },
+                "text": {
+                  "ref": "steps.url"
+                },
+                "when": {
+                  "ref": "steps.matching_source"
+                }
+              }
+            },
+            {
+              "id": "source_prefix",
+              "use": "text.concat@1.0.0",
+              "with": {
+                "left": {
+                  "ref": "steps.source"
+                },
+                "right": {
+                  "value": ":"
+                }
+              }
+            },
+            {
+              "id": "expected",
+              "use": "text.concat@1.0.0",
+              "with": {
+                "left": {
+                  "ref": "steps.source_prefix"
+                },
+                "right": {
+                  "ref": "steps.digits"
+                }
+              }
+            },
+            {
+              "id": "same_id",
+              "use": "logic.equal_string@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.id"
+                },
+                "b": {
+                  "ref": "steps.expected"
+                }
+              }
+            },
+            {
+              "id": "ready",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.same_id"
+                },
+                "b": {
+                  "ref": "steps.has_html"
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "assert"
+              },
+              "id": "checked",
+              "use": "logic.not@1.0.0",
+              "with": {
+                "a": {
+                  "value": false
+                },
+                "when": {
+                  "ref": "steps.ready"
+                }
+              }
+            }
+          ],
+          "outputs": {
+            "checked": {
+              "ref": "steps.checked"
+            }
+          }
+        },
+        "local.batch_m2@1.0.0": {
+          "schema": 1,
+          "name": "batch_m2",
+          "inputs": {
+            "html": "string",
+            "url": "string"
+          },
+          "steps": [
+            {
+              "id": "value",
+              "use": "local.m2_card@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "url": {
+                  "ref": "inputs.url"
+                }
+              }
+            }
+          ],
+          "outputs": {
+            "envelope": {
+              "ref": "steps.value"
+            }
+          }
+        },
+        "local.batch_mir@1.0.0": {
+          "schema": 1,
+          "name": "batch_mir",
+          "inputs": {
+            "html": "string",
+            "url": "string"
+          },
+          "steps": [
+            {
+              "id": "value",
+              "use": "local.mir_card@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "url": {
+                  "ref": "inputs.url"
+                }
+              }
+            },
+            {
+              "id": "envelope",
+              "use": "object.get_object@1.0.0",
+              "with": {
+                "field": {
+                  "value": "result"
+                },
+                "object": {
+                  "ref": "steps.value"
+                }
+              }
+            }
+          ],
+          "outputs": {
+            "envelope": {
+              "ref": "steps.envelope"
+            }
+          }
+        },
+        "local.batch_parse_item@1.0.0": {
+          "schema": 1,
+          "name": "batch_parse_item",
+          "inputs": {
+            "item": "object"
+          },
+          "steps": [
+            {
+              "id": "source",
+              "use": "object.get_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "source"
+                },
+                "object": {
+                  "ref": "inputs.item"
+                }
+              }
+            },
+            {
+              "id": "id",
+              "use": "object.get_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "id"
+                },
+                "object": {
+                  "ref": "inputs.item"
+                }
+              }
+            },
+            {
+              "id": "url",
+              "use": "object.get_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "url"
+                },
+                "object": {
+                  "ref": "inputs.item"
+                }
+              }
+            },
+            {
+              "id": "html",
+              "use": "object.get_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "html"
+                },
+                "object": {
+                  "ref": "inputs.item"
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "switch",
+                "cases": {
+                  "m2bomber": "local.batch_m2@1.0.0",
+                  "mirkvartir": "local.batch_mir@1.0.0"
+                }
+              },
+              "id": "parsed",
+              "use": "local.batch_reject@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "steps.html"
+                },
+                "url": {
+                  "ref": "steps.url"
+                },
+                "when": {
+                  "ref": "steps.source"
+                }
+              }
+            },
+            {
+              "id": "envelope",
+              "use": "object.get_object@1.0.0",
+              "with": {
+                "field": {
+                  "value": "envelope"
+                },
+                "object": {
+                  "ref": "steps.parsed"
+                }
+              }
+            },
+            {
+              "id": "record",
+              "use": "json.pointer_get@1.0.0",
+              "with": {
+                "document": {
+                  "ref": "steps.envelope"
+                },
+                "pointer": {
+                  "value": "/record"
+                }
+              }
+            },
+            {
+              "id": "kind",
+              "use": "object.get_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "kind"
+                },
+                "object": {
+                  "ref": "steps.record"
+                }
+              }
+            },
+            {
+              "id": "positive",
+              "use": "logic.equal_string@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.kind"
+                },
+                "b": {
+                  "value": "object"
+                }
+              }
+            },
+            {
+              "id": "status",
+              "use": "logic.choose_string@1.0.0",
+              "with": {
+                "condition": {
+                  "ref": "steps.positive"
+                },
+                "no": {
+                  "value": "no_positive_observation"
+                },
+                "yes": {
+                  "value": "observed"
+                }
+              }
+            },
+            {
+              "id": "identified",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "id"
+                },
+                "object": {
+                  "value": {}
+                },
+                "value": {
+                  "ref": "steps.id"
+                }
+              }
+            },
+            {
+              "id": "attributed",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "source"
+                },
+                "object": {
+                  "ref": "steps.identified"
+                },
+                "value": {
+                  "ref": "steps.source"
+                }
+              }
+            },
+            {
+              "id": "report",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "state"
+                },
+                "object": {
+                  "ref": "steps.attributed"
+                },
+                "value": {
+                  "ref": "steps.status"
+                }
+              }
+            }
+          ],
+          "outputs": {
+            "card": {
+              "ref": "steps.report"
+            },
+            "envelope": {
+              "ref": "steps.envelope"
+            }
+          }
+        },
+        "local.batch_reject@1.0.0": {
+          "schema": 1,
+          "name": "batch_reject",
+          "inputs": {
+            "html": "string",
+            "url": "string"
+          },
+          "steps": [
+            {
+              "control": {
+                "op": "assert"
+              },
+              "id": "impossible",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "url"
+                },
+                "object": {
+                  "value": {}
+                },
+                "value": {
+                  "ref": "inputs.url"
+                },
+                "when": {
+                  "value": false
+                }
+              }
+            }
+          ],
+          "outputs": {
+            "envelope": {
+              "ref": "steps.impossible"
+            }
+          }
+        },
+        "local.current_cards_for_explicit_photo_pair@1.0.0": {
+          "schema": 1,
+          "name": "current_cards_for_explicit_photo_pair",
+          "inputs": {
+            "cards": "records",
+            "polygon": "array"
+          },
+          "steps": [
+            {
+              "id": "count",
+              "use": "records.count@1.0.0",
+              "with": {
+                "rows": {
+                  "ref": "inputs.cards"
+                }
+              }
+            },
+            {
+              "id": "upper",
+              "use": "logic.less@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.count"
+                },
+                "b": {
+                  "value": 9
+                }
+              }
+            },
+            {
+              "id": "nonempty",
+              "use": "logic.greater@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.count"
+                },
+                "b": {
+                  "value": 0
+                }
+              }
+            },
+            {
+              "id": "bounded",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.upper"
+                },
+                "b": {
+                  "ref": "steps.nonempty"
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "assert"
+              },
+              "id": "small",
+              "use": "records.where_pointer_byte_limit@1.0.0",
+              "with": {
+                "max_bytes": {
+                  "value": 32768
+                },
+                "pointer": {
+                  "value": "/html"
+                },
+                "rows": {
+                  "ref": "inputs.cards"
+                },
+                "when": {
+                  "ref": "steps.bounded"
+                }
+              }
+            },
+            {
+              "id": "small_count",
+              "use": "records.count@1.0.0",
+              "with": {
+                "rows": {
+                  "ref": "steps.small"
+                }
+              }
+            },
+            {
+              "id": "all_small",
+              "use": "logic.equal_int64@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.small_count"
+                },
+                "b": {
+                  "ref": "steps.count"
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "assert"
+              },
+              "id": "unique",
+              "use": "records.unique_by@1.0.0",
+              "with": {
+                "key": {
+                  "value": "id"
+                },
+                "policy": {
+                  "value": "error"
+                },
+                "rows": {
+                  "ref": "steps.small"
+                },
+                "when": {
+                  "ref": "steps.all_small"
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "map",
+                "workers": 1,
+                "batch": 8
+              },
+              "id": "preflight",
+              "use": "local.batch_check_metadata@1.0.0",
+              "with": {
+                "items": {
+                  "ref": "steps.unique"
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "map",
+                "workers": 2,
+                "batch": 4
+              },
+              "id": "parsed",
+              "use": "local.batch_parse_item@1.0.0",
+              "with": {
+                "items": {
+                  "ref": "steps.unique"
+                }
+              },
+              "depends_on": [
+                "preflight"
+              ]
+            },
+            {
+              "id": "positives",
+              "use": "records.collect_pointer_objects@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/value/envelope/record"
+                },
+                "rows": {
+                  "ref": "steps.parsed"
+                },
+                "skip_null": {
+                  "value": true
+                }
+              }
+            },
+            {
+              "id": "verified_ids",
+              "use": "records.unique_by@1.0.0",
+              "with": {
+                "key": {
+                  "value": "id"
+                },
+                "policy": {
+                  "value": "error"
+                },
+                "rows": {
+                  "ref": "steps.positives"
+                }
+              }
+            },
+            {
+              "id": "current",
+              "use": "geo.filter_polygon_e6@1.0.0",
+              "with": {
+                "polygon": {
+                  "ref": "inputs.polygon"
+                },
+                "rows": {
+                  "ref": "steps.verified_ids"
+                }
+              }
+            }
+          ],
+          "outputs": {
+            "photo_candidates": {
+              "ref": "steps.current"
+            }
+          }
+        },
+        "local.m2_card@1.0.0": {
+          "schema": 1,
+          "name": "m2bomber_card",
+          "inputs": {
+            "html": "string",
+            "url": "string"
+          },
+          "steps": [
+            {
+              "id": "object_id",
+              "use": "text.regex_capture@1.0.0",
+              "with": {
+                "group": {
+                  "value": 1
+                },
+                "pattern": {
+                  "value": "^https://ru\\.m2bomber\\.com/obj/([0-9]{3,20})/view/house-sell/[a-z0-9-]+/[a-z0-9-]+/?$"
+                },
+                "text": {
+                  "ref": "inputs.url"
+                }
+              }
+            },
+            {
+              "id": "canonical_nodes",
+              "use": "html.select_elements@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "selector": {
+                  "value": "meta[property='og:url'][content]"
+                }
+              }
+            },
+            {
+              "id": "title_nodes",
+              "use": "html.select_elements@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "selector": {
+                  "value": "meta[property='og:title'][content]"
+                }
+              }
+            },
+            {
+              "id": "latitude_nodes",
+              "use": "html.select_elements@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "selector": {
+                  "value": "meta[property='place:location:latitude'][content]"
+                }
+              }
+            },
+            {
+              "id": "longitude_nodes",
+              "use": "html.select_elements@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "selector": {
+                  "value": "meta[property='place:location:longitude'][content]"
+                }
+              }
+            },
+            {
+              "id": "address_nodes",
+              "use": "html.select_elements@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "selector": {
+                  "value": "address.fullcard-address"
+                }
+              }
+            },
+            {
+              "id": "description_nodes",
+              "use": "html.select_elements@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "selector": {
+                  "value": ".fullcard-desc"
+                }
+              }
+            },
+            {
+              "id": "price_nodes",
+              "use": "html.select_elements@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "selector": {
+                  "value": "#fullPriceValueHolder"
+                }
+              }
+            },
+            {
+              "id": "canonical_values",
+              "use": "records.collect_pointer_strings@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/attributes/content"
+                },
+                "rows": {
+                  "ref": "steps.canonical_nodes"
+                }
+              }
+            },
+            {
+              "id": "title_values",
+              "use": "records.collect_pointer_strings@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/attributes/content"
+                },
+                "rows": {
+                  "ref": "steps.title_nodes"
+                }
+              }
+            },
+            {
+              "id": "latitude_values",
+              "use": "records.collect_pointer_strings@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/attributes/content"
+                },
+                "rows": {
+                  "ref": "steps.latitude_nodes"
+                }
+              }
+            },
+            {
+              "id": "longitude_values",
+              "use": "records.collect_pointer_strings@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/attributes/content"
+                },
+                "rows": {
+                  "ref": "steps.longitude_nodes"
+                }
+              }
+            },
+            {
+              "id": "address_values",
+              "use": "records.collect_pointer_strings@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/text"
+                },
+                "rows": {
+                  "ref": "steps.address_nodes"
+                }
+              }
+            },
+            {
+              "id": "description_values",
+              "use": "records.collect_pointer_strings@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/text"
+                },
+                "rows": {
+                  "ref": "steps.description_nodes"
+                }
+              }
+            },
+            {
+              "id": "price_values",
+              "use": "records.collect_pointer_strings@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/text"
+                },
+                "rows": {
+                  "ref": "steps.price_nodes"
+                }
+              }
+            },
+            {
+              "id": "canonical",
+              "use": "array.last_string_or@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "items": {
+                  "ref": "steps.canonical_values"
+                }
+              }
+            },
+            {
+              "id": "title",
+              "use": "array.last_string_or@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "items": {
+                  "ref": "steps.title_values"
+                }
+              }
+            },
+            {
+              "id": "latitude",
+              "use": "array.last_string_or@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "items": {
+                  "ref": "steps.latitude_values"
+                }
+              }
+            },
+            {
+              "id": "longitude",
+              "use": "array.last_string_or@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "items": {
+                  "ref": "steps.longitude_values"
+                }
+              }
+            },
+            {
+              "id": "address",
+              "use": "array.last_string_or@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "items": {
+                  "ref": "steps.address_values"
+                }
+              }
+            },
+            {
+              "id": "description_text",
+              "use": "array.last_string_or@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "items": {
+                  "ref": "steps.description_values"
+                }
+              }
+            },
+            {
+              "id": "price_text",
+              "use": "array.last_string_or@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "items": {
+                  "ref": "steps.price_values"
+                }
+              }
+            },
+            {
+              "id": "same_card",
+              "use": "logic.equal_string@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.canonical"
+                },
+                "b": {
+                  "ref": "inputs.url"
+                }
+              }
+            },
+            {
+              "id": "a_house",
+              "use": "text.regex_match@1.0.0",
+              "with": {
+                "pattern": {
+                  "value": "(?i)(^|[^\\pL])(дом|дача|коттедж|таунхаус)([^\\pL]|$)"
+                },
+                "text": {
+                  "ref": "steps.title"
+                }
+              }
+            },
+            {
+              "id": "in_region",
+              "use": "text.contains@1.0.0",
+              "with": {
+                "part": {
+                  "value": "Кировская область"
+                },
+                "text": {
+                  "ref": "steps.address"
+                }
+              }
+            },
+            {
+              "id": "address_and_title",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.a_house"
+                },
+                "b": {
+                  "ref": "steps.in_region"
+                }
+              }
+            },
+            {
+              "id": "valid_page",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.same_card"
+                },
+                "b": {
+                  "ref": "steps.address_and_title"
+                }
+              }
+            },
+            {
+              "id": "description",
+              "use": "text.truncate_runes@1.0.0",
+              "with": {
+                "limit": {
+                  "value": 500
+                },
+                "text": {
+                  "ref": "steps.description_text"
+                }
+              }
+            },
+            {
+              "id": "price_digits",
+              "use": "text.regex_capture@1.0.0",
+              "with": {
+                "group": {
+                  "value": 1
+                },
+                "pattern": {
+                  "value": "^([0-9 ]+) ?₽$"
+                },
+                "text": {
+                  "ref": "steps.price_text"
+                }
+              }
+            },
+            {
+              "id": "price_normalized",
+              "use": "text.replace@1.0.0",
+              "with": {
+                "new": {
+                  "value": ""
+                },
+                "old": {
+                  "value": " "
+                },
+                "text": {
+                  "ref": "steps.price_digits"
+                }
+              }
+            },
+            {
+              "id": "price_rub",
+              "use": "integer.parse_decimal@1.0.0",
+              "with": {
+                "text": {
+                  "ref": "steps.price_normalized"
+                }
+              }
+            },
+            {
+              "id": "positive_price",
+              "use": "logic.greater@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.price_rub"
+                },
+                "b": {
+                  "value": 0
+                }
+              }
+            },
+            {
+              "id": "valid_card",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.valid_page"
+                },
+                "b": {
+                  "ref": "steps.positive_price"
+                }
+              }
+            },
+            {
+              "id": "lat_e6",
+              "use": "number.round_scaled@1.0.0",
+              "with": {
+                "max_abs": {
+                  "value": 90
+                },
+                "scale": {
+                  "value": 1000000
+                },
+                "text": {
+                  "ref": "steps.latitude"
+                }
+              }
+            },
+            {
+              "id": "lon_e6",
+              "use": "number.round_scaled@1.0.0",
+              "with": {
+                "max_abs": {
+                  "value": 180
+                },
+                "scale": {
+                  "value": 1000000
+                },
+                "text": {
+                  "ref": "steps.longitude"
+                }
+              }
+            },
+            {
+              "id": "photo_nodes",
+              "use": "html.select_elements@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "selector": {
+                  "value": "a[data-fancybox='gallery'][href]"
+                }
+              }
+            },
+            {
+              "id": "gallery_start",
+              "use": "text.concat@1.0.0",
+              "with": {
+                "left": {
+                  "value": "^/storage/obj/"
+                },
+                "right": {
+                  "ref": "steps.object_id"
+                }
+              }
+            },
+            {
+              "id": "gallery_pattern",
+              "use": "text.concat@1.0.0",
+              "with": {
+                "left": {
+                  "ref": "steps.gallery_start"
+                },
+                "right": {
+                  "value": "/image-by-hash/[^?#%.]*(\\.[^?#%.]+)*\\.?$"
+                }
+              }
+            },
+            {
+              "id": "gallery_nodes",
+              "use": "records.where_pointer_regex@1.0.0",
+              "with": {
+                "pattern": {
+                  "ref": "steps.gallery_pattern"
+                },
+                "pointer": {
+                  "value": "/attributes/href"
+                },
+                "rows": {
+                  "ref": "steps.photo_nodes"
+                }
+              }
+            },
+            {
+              "id": "short_links",
+              "use": "records.where_pointer_byte_limit@1.0.0",
+              "with": {
+                "max_bytes": {
+                  "value": 229
+                },
+                "pointer": {
+                  "value": "/attributes/href"
+                },
+                "rows": {
+                  "ref": "steps.gallery_nodes"
+                }
+              }
+            },
+            {
+              "id": "photo_refs",
+              "use": "records.collect_pointer_strings@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/attributes/href"
+                },
+                "rows": {
+                  "ref": "steps.short_links"
+                }
+              }
+            },
+            {
+              "id": "unique_photos",
+              "use": "array.distinct@1.0.0",
+              "with": {
+                "items": {
+                  "ref": "steps.photo_refs"
+                }
+              }
+            },
+            {
+              "id": "selected_photos",
+              "use": "array.take@1.0.0",
+              "with": {
+                "count": {
+                  "value": 8
+                },
+                "items": {
+                  "ref": "steps.unique_photos"
+                }
+              }
+            },
+            {
+              "id": "photos",
+              "use": "array.prefix_strings@1.0.0",
+              "with": {
+                "items": {
+                  "ref": "steps.selected_photos"
+                },
+                "prefix": {
+                  "value": "https://ru.m2bomber.com"
+                }
+              }
+            },
+            {
+              "id": "listing_id",
+              "use": "text.concat@1.0.0",
+              "with": {
+                "left": {
+                  "value": "m2bomber:"
+                },
+                "right": {
+                  "ref": "steps.object_id"
+                }
+              }
+            },
+            {
+              "id": "identified",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "id"
+                },
+                "object": {
+                  "value": {
+                    "source": "m2bomber",
+                    "status": "observed"
+                  }
+                },
+                "value": {
+                  "ref": "steps.listing_id"
+                }
+              }
+            },
+            {
+              "id": "linked",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "url"
+                },
+                "object": {
+                  "ref": "steps.identified"
+                },
+                "value": {
+                  "ref": "inputs.url"
+                }
+              }
+            },
+            {
+              "id": "named",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "title"
+                },
+                "object": {
+                  "ref": "steps.linked"
+                },
+                "value": {
+                  "ref": "steps.title"
+                }
+              }
+            },
+            {
+              "id": "located",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "address"
+                },
+                "object": {
+                  "ref": "steps.named"
+                },
+                "value": {
+                  "ref": "steps.address"
+                }
+              }
+            },
+            {
+              "id": "described",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "description"
+                },
+                "object": {
+                  "ref": "steps.located"
+                },
+                "value": {
+                  "ref": "steps.description"
+                }
+              }
+            },
+            {
+              "id": "priced",
+              "use": "object.set_int64@1.0.0",
+              "with": {
+                "field": {
+                  "value": "price_rub"
+                },
+                "object": {
+                  "ref": "steps.described"
+                },
+                "value": {
+                  "ref": "steps.price_rub"
+                }
+              }
+            },
+            {
+              "id": "north",
+              "use": "object.set_int64@1.0.0",
+              "with": {
+                "field": {
+                  "value": "lat_e6"
+                },
+                "object": {
+                  "ref": "steps.priced"
+                },
+                "value": {
+                  "ref": "steps.lat_e6"
+                }
+              }
+            },
+            {
+              "id": "east",
+              "use": "object.set_int64@1.0.0",
+              "with": {
+                "field": {
+                  "value": "lon_e6"
+                },
+                "object": {
+                  "ref": "steps.north"
+                },
+                "value": {
+                  "ref": "steps.lon_e6"
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "assert"
+              },
+              "id": "extracted",
+              "use": "object.set_array@1.0.0",
+              "with": {
+                "field": {
+                  "value": "photos"
+                },
+                "object": {
+                  "ref": "steps.east"
+                },
+                "value": {
+                  "ref": "steps.photos"
+                },
+                "when": {
+                  "ref": "steps.valid_card"
+                }
+              }
+            }
+          ],
+          "outputs": {
+            "record": {
+              "ref": "steps.extracted"
+            }
+          }
+        },
+        "local.mir_card@1.0.0": {
+          "schema": 1,
+          "name": "mirkvartir_card",
+          "inputs": {
+            "html": "string",
+            "url": "string"
+          },
+          "steps": [
+            {
+              "id": "object_id",
+              "use": "text.regex_capture@1.0.0",
+              "with": {
+                "group": {
+                  "value": 1
+                },
+                "pattern": {
+                  "value": "^https://dom\\.mirkvartir\\.ru/([0-9]{7,20})/$"
+                },
+                "text": {
+                  "ref": "inputs.url"
+                }
+              }
+            },
+            {
+              "id": "scripts",
+              "use": "html.inline_script_text@1.0.0",
+              "with": {
+                "html": {
+                  "ref": "inputs.html"
+                },
+                "type": {
+                  "value": "application/ld+json"
+                }
+              }
+            },
+            {
+              "id": "products",
+              "use": "records.where_json_string_equals@1.0.0",
+              "with": {
+                "equals": {
+                  "value": "Product"
+                },
+                "pointer": {
+                  "value": "/@type"
+                },
+                "raw_field": {
+                  "value": "text"
+                },
+                "rows": {
+                  "ref": "steps.scripts"
+                }
+              }
+            },
+            {
+              "id": "matching",
+              "use": "records.where_json_string_equals@1.0.0",
+              "with": {
+                "equals": {
+                  "ref": "inputs.url"
+                },
+                "pointer": {
+                  "value": "/offers/url"
+                },
+                "raw_field": {
+                  "value": "text"
+                },
+                "rows": {
+                  "ref": "steps.products"
+                }
+              }
+            },
+            {
+              "id": "matching_count",
+              "use": "records.count@1.0.0",
+              "with": {
+                "rows": {
+                  "ref": "steps.matching"
+                }
+              }
+            },
+            {
+              "id": "unique_product",
+              "use": "logic.equal_int64@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.matching_count"
+                },
+                "b": {
+                  "value": 1
+                }
+              }
+            },
+            {
+              "id": "product_texts",
+              "use": "records.collect_pointer_strings@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/text"
+                },
+                "rows": {
+                  "ref": "steps.matching"
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "assert"
+              },
+              "id": "product",
+              "use": "array.last_string_or@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "items": {
+                  "ref": "steps.product_texts"
+                },
+                "when": {
+                  "ref": "steps.unique_product"
+                }
+              }
+            },
+            {
+              "id": "page_title",
+              "use": "json.read_scalar_text@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "kind": {
+                  "value": "string"
+                },
+                "pointer": {
+                  "value": "/name"
+                },
+                "text": {
+                  "ref": "steps.product"
+                }
+              }
+            },
+            {
+              "id": "description_text",
+              "use": "json.read_scalar_text@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "kind": {
+                  "value": "string"
+                },
+                "pointer": {
+                  "value": "/description"
+                },
+                "text": {
+                  "ref": "steps.product"
+                }
+              }
+            },
+            {
+              "id": "region",
+              "use": "json.read_scalar_text@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "kind": {
+                  "value": "string"
+                },
+                "pointer": {
+                  "value": "/offers/availableAtOrFrom/address/addressRegion"
+                },
+                "text": {
+                  "ref": "steps.product"
+                }
+              }
+            },
+            {
+              "id": "street",
+              "use": "json.read_scalar_text@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "kind": {
+                  "value": "string"
+                },
+                "pointer": {
+                  "value": "/offers/availableAtOrFrom/address/streetAddress"
+                },
+                "text": {
+                  "ref": "steps.product"
+                }
+              }
+            },
+            {
+              "id": "availability",
+              "use": "json.read_scalar_text@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "kind": {
+                  "value": "string"
+                },
+                "pointer": {
+                  "value": "/offers/availability"
+                },
+                "text": {
+                  "ref": "steps.product"
+                }
+              }
+            },
+            {
+              "id": "currency",
+              "use": "json.read_scalar_text@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "kind": {
+                  "value": "string"
+                },
+                "pointer": {
+                  "value": "/offers/priceCurrency"
+                },
+                "text": {
+                  "ref": "steps.product"
+                }
+              }
+            },
+            {
+              "id": "raw_price",
+              "use": "json.read_scalar_text@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "kind": {
+                  "value": "number_or_string"
+                },
+                "pointer": {
+                  "value": "/offers/price"
+                },
+                "text": {
+                  "ref": "steps.product"
+                }
+              }
+            },
+            {
+              "id": "raw_latitude",
+              "use": "json.read_scalar_text@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "kind": {
+                  "value": "number_or_string"
+                },
+                "pointer": {
+                  "value": "/offers/availableAtOrFrom/geo/latitude"
+                },
+                "text": {
+                  "ref": "steps.product"
+                }
+              }
+            },
+            {
+              "id": "raw_longitude",
+              "use": "json.read_scalar_text@1.0.0",
+              "with": {
+                "fallback": {
+                  "value": ""
+                },
+                "kind": {
+                  "value": "number_or_string"
+                },
+                "pointer": {
+                  "value": "/offers/availableAtOrFrom/geo/longitude"
+                },
+                "text": {
+                  "ref": "steps.product"
+                }
+              }
+            },
+            {
+              "id": "house",
+              "use": "text.regex_match@1.0.0",
+              "with": {
+                "pattern": {
+                  "value": "(?i)^продажа (дома|дачи|коттеджа)"
+                },
+                "text": {
+                  "ref": "steps.page_title"
+                }
+              }
+            },
+            {
+              "id": "active",
+              "use": "logic.in@1.0.0",
+              "with": {
+                "set": {
+                  "value": [
+                    "https://schema.org/InStock",
+                    "http://schema.org/InStock"
+                  ]
+                },
+                "text": {
+                  "ref": "steps.availability"
+                }
+              }
+            },
+            {
+              "id": "eligible",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.house"
+                },
+                "b": {
+                  "ref": "steps.active"
+                }
+              }
+            },
+            {
+              "id": "ignored",
+              "use": "logic.not@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.eligible"
+                }
+              }
+            },
+            {
+              "id": "in_region",
+              "use": "logic.equal_string@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.region"
+                },
+                "b": {
+                  "value": "Кировская область"
+                }
+              }
+            },
+            {
+              "id": "street_empty",
+              "use": "logic.equal_string@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.street"
+                },
+                "b": {
+                  "value": ""
+                }
+              }
+            },
+            {
+              "id": "street_present",
+              "use": "logic.not@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.street_empty"
+                }
+              }
+            },
+            {
+              "id": "rubles",
+              "use": "logic.equal_string@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.currency"
+                },
+                "b": {
+                  "value": "RUB"
+                }
+              }
+            },
+            {
+              "id": "has_address",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.in_region"
+                },
+                "b": {
+                  "ref": "steps.street_present"
+                }
+              }
+            },
+            {
+              "id": "valid_fields",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.has_address"
+                },
+                "b": {
+                  "ref": "steps.rubles"
+                }
+              }
+            },
+            {
+              "id": "check_price",
+              "use": "logic.choose_string@1.0.0",
+              "with": {
+                "condition": {
+                  "ref": "steps.eligible"
+                },
+                "no": {
+                  "value": "1"
+                },
+                "yes": {
+                  "ref": "steps.raw_price"
+                }
+              }
+            },
+            {
+              "id": "check_latitude",
+              "use": "logic.choose_string@1.0.0",
+              "with": {
+                "condition": {
+                  "ref": "steps.eligible"
+                },
+                "no": {
+                  "value": "0"
+                },
+                "yes": {
+                  "ref": "steps.raw_latitude"
+                }
+              }
+            },
+            {
+              "id": "check_longitude",
+              "use": "logic.choose_string@1.0.0",
+              "with": {
+                "condition": {
+                  "ref": "steps.eligible"
+                },
+                "no": {
+                  "value": "0"
+                },
+                "yes": {
+                  "ref": "steps.raw_longitude"
+                }
+              }
+            },
+            {
+              "id": "price_rub",
+              "use": "integer.parse_decimal@1.0.0",
+              "with": {
+                "text": {
+                  "ref": "steps.check_price"
+                }
+              }
+            },
+            {
+              "id": "positive_price",
+              "use": "logic.greater@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.price_rub"
+                },
+                "b": {
+                  "value": 0
+                }
+              }
+            },
+            {
+              "id": "approved",
+              "use": "logic.and@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.valid_fields"
+                },
+                "b": {
+                  "ref": "steps.positive_price"
+                }
+              }
+            },
+            {
+              "id": "valid",
+              "use": "logic.or@1.0.0",
+              "with": {
+                "a": {
+                  "ref": "steps.ignored"
+                },
+                "b": {
+                  "ref": "steps.approved"
+                }
+              }
+            },
+            {
+              "id": "lat_e6",
+              "use": "number.round_scaled@1.0.0",
+              "with": {
+                "max_abs": {
+                  "value": 90
+                },
+                "scale": {
+                  "value": 1000000
+                },
+                "text": {
+                  "ref": "steps.check_latitude"
+                }
+              }
+            },
+            {
+              "id": "lon_e6",
+              "use": "number.round_scaled@1.0.0",
+              "with": {
+                "max_abs": {
+                  "value": 180
+                },
+                "scale": {
+                  "value": 1000000
+                },
+                "text": {
+                  "ref": "steps.check_longitude"
+                }
+              }
+            },
+            {
+              "id": "image_urls",
+              "use": "json.read_string_array@1.0.0",
+              "with": {
+                "pointer": {
+                  "value": "/image"
+                },
+                "text": {
+                  "ref": "steps.product"
+                }
+              }
+            },
+            {
+              "id": "allowed_images",
+              "use": "url.filter_https_paths@1.0.0",
+              "with": {
+                "host": {
+                  "value": "media.mirkvartir.me"
+                },
+                "items": {
+                  "ref": "steps.image_urls"
+                },
+                "max_bytes": {
+                  "value": 239
+                },
+                "path_prefix": {
+                  "value": "/custom/"
+                }
+              }
+            },
+            {
+              "id": "photos",
+              "use": "array.take@1.0.0",
+              "with": {
+                "count": {
+                  "value": 8
+                },
+                "items": {
+                  "ref": "steps.allowed_images"
+                }
+              }
+            },
+            {
+              "id": "normalized_desc",
+              "use": "text.collapse_space@1.0.0",
+              "with": {
+                "text": {
+                  "ref": "steps.description_text"
+                }
+              }
+            },
+            {
+              "id": "description",
+              "use": "text.truncate_runes@1.0.0",
+              "with": {
+                "limit": {
+                  "value": 500
+                },
+                "text": {
+                  "ref": "steps.normalized_desc"
+                }
+              }
+            },
+            {
+              "id": "title",
+              "use": "text.cut_before@1.0.0",
+              "with": {
+                "separator": {
+                  "value": ", купить"
+                },
+                "text": {
+                  "ref": "steps.page_title"
+                }
+              }
+            },
+            {
+              "id": "region_prefix",
+              "use": "text.concat@1.0.0",
+              "with": {
+                "left": {
+                  "ref": "steps.region"
+                },
+                "right": {
+                  "value": ", "
+                }
+              }
+            },
+            {
+              "id": "address",
+              "use": "text.concat@1.0.0",
+              "with": {
+                "left": {
+                  "ref": "steps.region_prefix"
+                },
+                "right": {
+                  "ref": "steps.street"
+                }
+              }
+            },
+            {
+              "id": "listing_id",
+              "use": "text.concat@1.0.0",
+              "with": {
+                "left": {
+                  "value": "mirkvartir:"
+                },
+                "right": {
+                  "ref": "steps.object_id"
+                }
+              }
+            },
+            {
+              "id": "identified",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "id"
+                },
+                "object": {
+                  "value": {
+                    "source": "mirkvartir",
+                    "status": "observed"
+                  }
+                },
+                "value": {
+                  "ref": "steps.listing_id"
+                }
+              }
+            },
+            {
+              "id": "linked",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "url"
+                },
+                "object": {
+                  "ref": "steps.identified"
+                },
+                "value": {
+                  "ref": "inputs.url"
+                }
+              }
+            },
+            {
+              "id": "named",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "title"
+                },
+                "object": {
+                  "ref": "steps.linked"
+                },
+                "value": {
+                  "ref": "steps.title"
+                }
+              }
+            },
+            {
+              "id": "located",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "address"
+                },
+                "object": {
+                  "ref": "steps.named"
+                },
+                "value": {
+                  "ref": "steps.address"
+                }
+              }
+            },
+            {
+              "id": "described",
+              "use": "object.set_string@1.0.0",
+              "with": {
+                "field": {
+                  "value": "description"
+                },
+                "object": {
+                  "ref": "steps.located"
+                },
+                "value": {
+                  "ref": "steps.description"
+                }
+              }
+            },
+            {
+              "id": "priced",
+              "use": "object.set_int64@1.0.0",
+              "with": {
+                "field": {
+                  "value": "price_rub"
+                },
+                "object": {
+                  "ref": "steps.described"
+                },
+                "value": {
+                  "ref": "steps.price_rub"
+                }
+              }
+            },
+            {
+              "id": "north",
+              "use": "object.set_int64@1.0.0",
+              "with": {
+                "field": {
+                  "value": "lat_e6"
+                },
+                "object": {
+                  "ref": "steps.priced"
+                },
+                "value": {
+                  "ref": "steps.lat_e6"
+                }
+              }
+            },
+            {
+              "id": "east",
+              "use": "object.set_int64@1.0.0",
+              "with": {
+                "field": {
+                  "value": "lon_e6"
+                },
+                "object": {
+                  "ref": "steps.north"
+                },
+                "value": {
+                  "ref": "steps.lon_e6"
+                }
+              }
+            },
+            {
+              "id": "with_photos",
+              "use": "object.set_array@1.0.0",
+              "with": {
+                "field": {
+                  "value": "photos"
+                },
+                "object": {
+                  "ref": "steps.east"
+                },
+                "value": {
+                  "ref": "steps.photos"
+                }
+              }
+            },
+            {
+              "control": {
+                "op": "assert"
+              },
+              "id": "extracted",
+              "use": "object.conditional_field@1.0.0",
+              "with": {
+                "condition": {
+                  "ref": "steps.eligible"
+                },
+                "field": {
+                  "value": "record"
+                },
+                "value": {
+                  "ref": "steps.with_photos"
+                },
+                "when": {
+                  "ref": "steps.valid"
+                }
+              }
+            }
+          ],
+          "outputs": {
+            "result": {
+              "ref": "steps.extracted"
+            }
+          }
+        }
+      },
+      "entry": {
+        "schema": 1,
+        "name": "compare_same_listing_saved_photos",
+        "inputs": {
+          "after_cards": "records",
+          "after_jpeg": "string",
+          "before_cards": "records",
+          "before_jpeg": "string",
+          "listing_id": "string",
+          "polygon": "array"
+        },
+        "steps": [
+          {
+            "id": "qualified",
+            "use": "text.regex_match@1.0.0",
+            "with": {
+              "pattern": {
+                "value": "^(m2bomber:[0-9]{3,20}|mirkvartir:[0-9]{7,20})$"
+              },
+              "text": {
+                "ref": "inputs.listing_id"
+              }
+            }
+          },
+          {
+            "id": "before_count",
+            "use": "records.count@1.0.0",
+            "with": {
+              "rows": {
+                "ref": "inputs.before_cards"
+              }
+            }
+          },
+          {
+            "id": "after_count",
+            "use": "records.count@1.0.0",
+            "with": {
+              "rows": {
+                "ref": "inputs.after_cards"
+              }
+            }
+          },
+          {
+            "id": "before_one",
+            "use": "logic.equal_int64@1.0.0",
+            "with": {
+              "a": {
+                "ref": "steps.before_count"
+              },
+              "b": {
+                "value": 1
+              }
+            }
+          },
+          {
+            "id": "after_one",
+            "use": "logic.equal_int64@1.0.0",
+            "with": {
+              "a": {
+                "ref": "steps.after_count"
+              },
+              "b": {
+                "value": 1
+              }
+            }
+          },
+          {
+            "id": "singleton",
+            "use": "logic.and@1.0.0",
+            "with": {
+              "a": {
+                "ref": "steps.before_one"
+              },
+              "b": {
+                "ref": "steps.after_one"
+              }
+            }
+          },
+          {
+            "id": "valid",
+            "use": "logic.and@1.0.0",
+            "with": {
+              "a": {
+                "ref": "steps.qualified"
+              },
+              "b": {
+                "ref": "steps.singleton"
+              }
+            }
+          },
+          {
+            "control": {
+              "op": "assert"
+            },
+            "id": "before_capture",
+            "use": "local.current_cards_for_explicit_photo_pair@1.0.0",
+            "with": {
+              "cards": {
+                "ref": "inputs.before_cards"
+              },
+              "polygon": {
+                "ref": "inputs.polygon"
+              },
+              "when": {
+                "ref": "steps.valid"
+              }
+            }
+          },
+          {
+            "control": {
+              "op": "assert"
+            },
+            "id": "after_capture",
+            "use": "local.current_cards_for_explicit_photo_pair@1.0.0",
+            "with": {
+              "cards": {
+                "ref": "inputs.after_cards"
+              },
+              "polygon": {
+                "ref": "inputs.polygon"
+              },
+              "when": {
+                "ref": "steps.valid"
+              }
+            }
+          },
+          {
+            "id": "before",
+            "use": "object.get_records@1.0.0",
+            "with": {
+              "field": {
+                "value": "photo_candidates"
+              },
+              "object": {
+                "ref": "steps.before_capture"
+              }
+            }
+          },
+          {
+            "id": "after",
+            "use": "object.get_records@1.0.0",
+            "with": {
+              "field": {
+                "value": "photo_candidates"
+              },
+              "object": {
+                "ref": "steps.after_capture"
+              }
+            }
+          },
+          {
+            "id": "before_selected",
+            "use": "records.where_equal@1.0.0",
+            "with": {
+              "equals": {
+                "ref": "inputs.listing_id"
+              },
+              "field": {
+                "value": "id"
+              },
+              "rows": {
+                "ref": "steps.before"
+              }
+            }
+          },
+          {
+            "id": "after_selected",
+            "use": "records.where_equal@1.0.0",
+            "with": {
+              "equals": {
+                "ref": "inputs.listing_id"
+              },
+              "field": {
+                "value": "id"
+              },
+              "rows": {
+                "ref": "steps.after"
+              }
+            }
+          },
+          {
+            "id": "joined",
+            "use": "records.join_inner@1.0.0",
+            "with": {
+              "left": {
+                "ref": "steps.before_selected"
+              },
+              "left_keys": {
+                "value": [
+                  "id",
+                  "source"
+                ]
+              },
+              "right": {
+                "ref": "steps.after_selected"
+              },
+              "right_keys": {
+                "value": [
+                  "id",
+                  "source"
+                ]
+              }
+            }
+          },
+          {
+            "id": "pairs",
+            "use": "records.count@1.0.0",
+            "with": {
+              "rows": {
+                "ref": "steps.joined"
+              }
+            }
+          },
+          {
+            "id": "both",
+            "use": "logic.equal_int64@1.0.0",
+            "with": {
+              "a": {
+                "ref": "steps.pairs"
+              },
+              "b": {
+                "value": 1
+              }
+            }
+          },
+          {
+            "control": {
+              "op": "assert"
+            },
+            "id": "before_png",
+            "use": "image.jpeg_oriented_png@1.0.0",
+            "with": {
+              "data": {
+                "ref": "inputs.before_jpeg"
+              },
+              "when": {
+                "ref": "steps.both"
+              }
+            }
+          },
+          {
+            "control": {
+              "op": "assert"
+            },
+            "id": "after_png",
+            "use": "image.jpeg_oriented_png@1.0.0",
+            "with": {
+              "data": {
+                "ref": "inputs.after_jpeg"
+              },
+              "when": {
+                "ref": "steps.both"
+              }
+            }
+          },
+          {
+            "id": "same_png",
+            "use": "logic.equal_string@1.0.0",
+            "with": {
+              "a": {
+                "ref": "steps.before_png"
+              },
+              "b": {
+                "ref": "steps.after_png"
+              }
+            }
+          },
+          {
+            "id": "same_jpeg",
+            "use": "logic.equal_string@1.0.0",
+            "with": {
+              "a": {
+                "ref": "inputs.before_jpeg"
+              },
+              "b": {
+                "ref": "inputs.after_jpeg"
+              }
+            },
+            "depends_on": [
+              "before_png",
+              "after_png"
+            ]
+          },
+          {
+            "id": "prices",
+            "use": "records.project_pointers@1.0.0",
+            "with": {
+              "columns": {
+                "value": {
+                  "after_price_rub": "/right/price_rub",
+                  "before_price_rub": "/left/price_rub",
+                  "listing_id": "/left/id",
+                  "source": "/left/source"
+                }
+              },
+              "missing": {
+                "value": "error"
+              },
+              "rows": {
+                "ref": "steps.joined"
+              }
+            }
+          },
+          {
+            "id": "changed",
+            "use": "records.where_fields_differ@1.0.0",
+            "with": {
+              "first": {
+                "value": "before_price_rub"
+              },
+              "rows": {
+                "ref": "steps.prices"
+              },
+              "second": {
+                "value": "after_price_rub"
+              }
+            }
+          },
+          {
+            "id": "changed_count",
+            "use": "records.count@1.0.0",
+            "with": {
+              "rows": {
+                "ref": "steps.changed"
+              }
+            }
+          },
+          {
+            "id": "price_changed",
+            "use": "logic.equal_int64@1.0.0",
+            "with": {
+              "a": {
+                "ref": "steps.changed_count"
+              },
+              "b": {
+                "value": 1
+              }
+            }
+          },
+          {
+            "id": "report_prices",
+            "use": "object.set_records@1.0.0",
+            "with": {
+              "field": {
+                "value": "listing_and_prices"
+              },
+              "object": {
+                "value": {}
+              },
+              "value": {
+                "ref": "steps.prices"
+              }
+            }
+          },
+          {
+            "id": "report_price_changed",
+            "use": "object.set_bool@1.0.0",
+            "with": {
+              "field": {
+                "value": "price_changed"
+              },
+              "object": {
+                "ref": "steps.report_prices"
+              },
+              "value": {
+                "ref": "steps.price_changed"
+              }
+            }
+          },
+          {
+            "id": "report_jpeg",
+            "use": "object.set_bool@1.0.0",
+            "with": {
+              "field": {
+                "value": "same_supplied_jpeg_bytes"
+              },
+              "object": {
+                "ref": "steps.report_price_changed"
+              },
+              "value": {
+                "ref": "steps.same_jpeg"
+              }
+            }
+          },
+          {
+            "id": "report_png",
+            "use": "object.set_bool@1.0.0",
+            "with": {
+              "field": {
+                "value": "same_prepared_png_bytes"
+              },
+              "object": {
+                "ref": "steps.report_jpeg"
+              },
+              "value": {
+                "ref": "steps.same_png"
+              }
+            }
+          }
+        ],
+        "outputs": {
+          "report": {
+            "ref": "steps.report_png"
+          }
+        }
+      },
+      "schema": 1
+    }
+  },
+  "routes": [
+    {
+      "format": "json",
+      "method": "POST",
+      "output": "report",
+      "path": "/api/run",
+      "use": "local.workspace_entry@1.0.0",
+      "request_records": {
+        "before_cards": {
+          "max_items": 1,
+          "fields": {
+            "id": "string",
+            "source": "string",
+            "url": "string",
+            "html": "string"
+          }
+        },
+        "after_cards": {
+          "max_items": 1,
+          "fields": {
+            "id": "string",
+            "source": "string",
+            "url": "string",
+            "html": "string"
+          }
+        }
+      },
+      "response_object": {
+        "fields": {
+          "listing_and_prices": {
+            "kind": "records",
+            "max_items": 1,
+            "fields": {
+              "listing_id": "string",
+              "source": "string",
+              "before_price_rub": "int64",
+              "after_price_rub": "int64"
+            }
+          },
+          "price_changed": {
+            "kind": "bool",
+            "nullable": false
+          },
+          "same_supplied_jpeg_bytes": {
+            "kind": "bool",
+            "nullable": false
+          },
+          "same_prepared_png_bytes": {
+            "kind": "bool",
+            "nullable": false
+          }
+        }
+      }
+    }
+  ],
+  "schema": 4
+}

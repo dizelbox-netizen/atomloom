@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "name": "fixedwidth-audit",
+  "inputs": {
+    "text": "string",
+    "faulty": "string",
+    "width": "int64",
+    "layout": "records",
+    "audit_layout": "records"
+  },
+  "steps": [
+    {
+      "id": "rows",
+      "use": "fixedwidth.decode@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        },
+        "width": {
+          "ref": "inputs.width"
+        },
+        "fields": {
+          "ref": "inputs.layout"
+        }
+      }
+    },
+    {
+      "id": "issues",
+      "use": "fixedwidth.inspect@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.faulty"
+        },
+        "width": {
+          "ref": "inputs.width"
+        },
+        "fields": {
+          "ref": "inputs.audit_layout"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "rows": {
+      "ref": "steps.rows"
+    },
+    "issues": {
+      "ref": "steps.issues"
+    }
+  }
+}

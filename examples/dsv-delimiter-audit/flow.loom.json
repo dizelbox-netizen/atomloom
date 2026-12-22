@@ -1,0 +1,1 @@
+{"schema":1,"name":"dsv-delimiter-audit","inputs":{"candidates":"array","columns":"array","schema":"object","text":"string"},"steps":[{"id":"audited","use":"dsv.audit_delimiters@1.0.0","with":{"candidates":{"ref":"inputs.candidates"},"columns":{"ref":"inputs.columns"},"schema":{"ref":"inputs.schema"},"text":{"ref":"inputs.text"}}}],"outputs":{"audit":{"ref":"steps.audited"}}}

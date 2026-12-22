@@ -1,0 +1,366 @@
+[
+  {
+    "case_id": "neutral-pair-1",
+    "family": "orbit-order",
+    "relation_id": "permutation",
+    "base": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-1-match"
+        },
+        {
+          "id": "mock-1-left"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-1-new-a"
+        },
+        {
+          "id": "mock-1-match"
+        },
+        {
+          "id": "mock-1-new-b"
+        }
+      ]
+    },
+    "variant": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-1-match"
+        },
+        {
+          "id": "mock-1-left"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-1-new-b"
+        },
+        {
+          "id": "mock-1-match"
+        },
+        {
+          "id": "mock-1-new-a"
+        }
+      ]
+    }
+  },
+  {
+    "case_id": "neutral-pair-2",
+    "family": "orbit-order",
+    "relation_id": "permutation",
+    "base": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-2-match"
+        },
+        {
+          "id": "mock-2-left"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-2-new-a"
+        },
+        {
+          "id": "mock-2-match"
+        }
+      ]
+    },
+    "variant": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-2-left"
+        },
+        {
+          "id": "mock-2-match"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-2-new-a"
+        },
+        {
+          "id": "mock-2-match"
+        }
+      ]
+    }
+  },
+  {
+    "case_id": "neutral-pair-3",
+    "family": "orbit-order",
+    "relation_id": "permutation",
+    "base": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-3-match"
+        },
+        {
+          "id": "mock-3-left"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-3-new-a"
+        },
+        {
+          "id": "mock-3-match"
+        },
+        {
+          "id": "mock-3-new-b"
+        }
+      ]
+    },
+    "variant": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-3-left"
+        },
+        {
+          "id": "mock-3-match"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-3-new-b"
+        },
+        {
+          "id": "mock-3-match"
+        },
+        {
+          "id": "mock-3-new-a"
+        }
+      ]
+    }
+  },
+  {
+    "case_id": "neutral-pair-4",
+    "family": "ledger-field",
+    "relation_id": "irrelevant-field",
+    "base": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-4-matched",
+          "note": "same"
+        },
+        {
+          "id": "mock-4-left"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-4-new-a",
+          "note": "base"
+        },
+        {
+          "id": "mock-4-matched",
+          "note": "same"
+        },
+        {
+          "id": "mock-4-new-b"
+        }
+      ]
+    },
+    "variant": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-4-matched",
+          "note": "same"
+        },
+        {
+          "id": "mock-4-left"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-4-new-a",
+          "note": "variant"
+        },
+        {
+          "id": "mock-4-matched",
+          "note": "same"
+        },
+        {
+          "id": "mock-4-new-b"
+        }
+      ]
+    }
+  },
+  {
+    "case_id": "neutral-pair-5",
+    "family": "ledger-field",
+    "relation_id": "irrelevant-field",
+    "base": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-5-matched",
+          "note": "same"
+        },
+        {
+          "id": "mock-5-left"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-5-new-a",
+          "note": "base"
+        },
+        {
+          "id": "mock-5-matched",
+          "note": "same"
+        }
+      ]
+    },
+    "variant": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-5-matched",
+          "note": "same"
+        },
+        {
+          "id": "mock-5-left"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-5-new-a",
+          "note": "base"
+        },
+        {
+          "id": "mock-5-matched",
+          "note": "changed"
+        }
+      ]
+    }
+  },
+  {
+    "case_id": "neutral-pair-6",
+    "family": "fresh-row",
+    "relation_id": "add-unmatched",
+    "base": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-6-matched",
+          "note": "before"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-6-matched",
+          "note": "stable-change"
+        }
+      ]
+    },
+    "variant": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-6-matched",
+          "note": "before"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-6-matched",
+          "note": "stable-change"
+        },
+        {
+          "id": "mock-6-added"
+        }
+      ]
+    }
+  },
+  {
+    "case_id": "neutral-pair-7",
+    "family": "fresh-row",
+    "relation_id": "add-unmatched",
+    "base": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-7-matched",
+          "note": "before"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-7-new-a"
+        },
+        {
+          "id": "mock-7-matched",
+          "note": "stable-change"
+        },
+        {
+          "id": "mock-7-new-b"
+        }
+      ]
+    },
+    "variant": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-7-matched",
+          "note": "before"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-7-new-a"
+        },
+        {
+          "id": "mock-7-matched",
+          "note": "stable-change"
+        },
+        {
+          "id": "mock-7-new-b"
+        },
+        {
+          "id": "mock-7-added"
+        }
+      ]
+    }
+  },
+  {
+    "case_id": "neutral-pair-8",
+    "family": "wire-failure",
+    "relation_id": "permutation",
+    "base": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-8-left"
+        }
+      ],
+      "after": [
+        {
+          "id": "mock-8-right"
+        }
+      ]
+    },
+    "variant": {
+      "key": "id",
+      "before": [
+        {
+          "id": "mock-8-left"
+        }
+      ],
+      "after": [
+        {
+          "note": "mock missing id"
+        }
+      ]
+    }
+  }
+]

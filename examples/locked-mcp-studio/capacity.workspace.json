@@ -1,0 +1,6 @@
+{
+  "format": "atomloom.studio.workspace",
+  "version": 1,
+  "formula": "loom 1;\nformula violations;\ninput capacity: int64;\ninput demands: records;\ninput window: object;\nlet segments = time.capacity_violations@1.0.0(capacity = $inputs.capacity, demands = $inputs.demands, window = $inputs.window);\noutput rows = $steps.segments;\n",
+  "inputs": "{\n  \"capacity\": 9223372036854775806,\n  \"window\": {\n    \"start\": 0,\n    \"end\": 8\n  },\n  \"demands\": [\n    {\n      \"start\": 0,\n      \"end\": 4,\n      \"units\": 9223372036854775807\n    },\n    {\n      \"start\": 4,\n      \"end\": 8,\n      \"units\": 9223372036854775807\n    }\n  ]\n}\n"
+}

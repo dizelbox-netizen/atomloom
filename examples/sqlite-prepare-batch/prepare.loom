@@ -1,0 +1,25 @@
+loom 1;
+formula prepare_inventory_queries;
+
+input inventory: records;
+input filters: records;
+input page_limit: int64;
+input page_offset: int64;
+
+let insert = sql.sqlite_insert_plan@1.0.0(
+  table = "order",
+  columns = ["id", "description", "ready"],
+  rows = $inputs.inventory
+);
+
+let query = sql.sqlite_select_plan@1.0.0(
+  table = "order",
+  columns = ["id", "description", "ready"],
+  where = $inputs.filters,
+  order = [{"field":"id","direction":"desc"}],
+  limit = $inputs.page_limit,
+  offset = $inputs.page_offset
+);
+
+output insert = $steps.insert;
+output query = $steps.query;

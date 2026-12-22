@@ -1,0 +1,5 @@
+loom 1;
+formula source_coverage;
+input rows: records;
+let counts = records.group_distinct_count@1.0.0(rows = $inputs.rows, group = "feed", field = "id");
+output coverage = $steps.counts;

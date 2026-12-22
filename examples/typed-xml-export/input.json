@@ -1,0 +1,1 @@
+{"root":"observations","row":"sample","columns":["label","value","ready"],"schema":{"value":"int64","label":"string","ready":"bool"},"rows":[{"value":9223372036854775807,"ready":false,"label":"Киров 🚦 <tag> & \"a\"\r\n\t"},{"value":-9223372036854775808,"ready":true,"label":""}]}

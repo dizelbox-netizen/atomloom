@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "name": "robust-integer-summary",
+  "inputs": {
+    "samples": "array",
+    "weighted": "records"
+  },
+  "steps": [
+    {
+      "id": "spread",
+      "use": "metrics.robust_spread_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        }
+      }
+    },
+    {
+      "id": "weighted50",
+      "use": "metrics.weighted_quantile_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.weighted"
+        },
+        "percentile": {
+          "value": 50
+        }
+      }
+    },
+    {
+      "id": "weighted51",
+      "use": "metrics.weighted_quantile_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.weighted"
+        },
+        "percentile": {
+          "value": 51
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "spread": {
+      "ref": "steps.spread"
+    },
+    "weighted50": {
+      "ref": "steps.weighted50"
+    },
+    "weighted51": {
+      "ref": "steps.weighted51"
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "name": "pinned-workbench",
+  "operations": {
+    "demo.workbench.check@1.0.0": {
+      "schema": 1,
+      "name": "check-inventory-rows",
+      "inputs": {"rows": "records"},
+      "steps": [
+        {
+          "id": "checked",
+          "use": "local.mapper.item@1.0.0",
+          "with": {"items": {"ref": "inputs.rows"}},
+          "control": {"op": "map", "workers": 2, "batch": 2}
+        }
+      ],
+      "outputs": {"rows": {"ref": "steps.checked"}}
+    }
+  },
+  "routes": [
+    {"method": "POST", "path": "/api/check", "use": "demo.workbench.check@1.0.0", "format": "json", "output": "rows"}
+  ]
+}

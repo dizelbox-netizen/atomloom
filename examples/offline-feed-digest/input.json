@@ -1,0 +1,4 @@
+{
+  "rss": "<rss version=\"2.0\"><channel><title>Local team</title><link>https://example.org/</link><description>Test releases</description><item><guid isPermaLink=\"false\">a</guid><title>One &amp; two</title><link>https://example.org/a</link><pubDate>Tue, 17 Dec 2024 10:00:00 +0300</pubDate></item></channel></rss>",
+  "atom": "<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:ext=\"urn:example:extension\"><id>urn:demo:atom</id><title>Local team</title><updated>2024-12-17T07:00:01Z</updated><entry><id>a</id><ext:title>NOT THE TITLE</ext:title><title>Present</title><updated>2024-12-17T07:00:01Z</updated><published>2024-12-17T07:00:00Z</published><link href=\"https://example.org/b\"/><content type=\"text\">A release.</content></entry></feed>"
+}

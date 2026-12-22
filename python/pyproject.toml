@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atomloom"
+version = "0.1.0.dev0"
+description = "Dependency-free Python client for a trusted local AtomLoom binary"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+dependencies = []
+
+[tool.setuptools]
+packages = ["atomloom"]

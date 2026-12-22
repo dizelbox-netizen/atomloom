@@ -1,0 +1,7 @@
+loom 1;
+formula raster-pixel-resize;
+input data: string;
+let thumbnail = image.resize_png_contain@1.0.0(data = $inputs.data, box_width = 2, box_height = 2, upscale = false);
+let dimensions = image.raster_header@1.0.0(data = $steps.thumbnail);
+output thumbnail = $steps.thumbnail;
+output dimensions = $steps.dimensions;

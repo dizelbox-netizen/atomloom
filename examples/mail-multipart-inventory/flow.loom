@@ -1,0 +1,5 @@
+loom 1;
+formula mail-multipart-inventory;
+input message: string;
+let parts = mail.multipart_inventory@1.0.0(message = $inputs.message);
+output parts = $steps.parts;

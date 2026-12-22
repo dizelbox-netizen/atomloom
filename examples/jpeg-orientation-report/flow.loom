@@ -1,0 +1,5 @@
+loom 1;
+formula jpeg_orientation_report;
+input jpeg_base64: string;
+let geometry = image.jpeg_orientation@1.0.0(data = $inputs.jpeg_base64);
+output geometry = $steps.geometry;

@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "name": "mr-review-policy",
+  "inputs": {
+    "matching_rule": "object",
+    "matching_event": "object",
+    "matching_current": "object",
+    "matching_prior": "object",
+    "wrong_sender_rule": "object",
+    "wrong_sender_event": "object",
+    "wrong_sender_current": "object",
+    "wrong_sender_prior": "object",
+    "new_revision_rule": "object",
+    "new_revision_event": "object",
+    "new_revision_current": "object",
+    "new_revision_prior": "object",
+    "retry_rule": "object",
+    "retry_event": "object",
+    "retry_current": "object",
+    "retry_prior": "object"
+  },
+  "steps": [
+    {
+      "id": "matching",
+      "use": "review.mr_policy_decide@1.0.0",
+      "with": {
+        "rule": {
+          "ref": "inputs.matching_rule"
+        },
+        "event": {
+          "ref": "inputs.matching_event"
+        },
+        "current": {
+          "ref": "inputs.matching_current"
+        },
+        "prior": {
+          "ref": "inputs.matching_prior"
+        }
+      }
+    },
+    {
+      "id": "wrong_sender",
+      "use": "review.mr_policy_decide@1.0.0",
+      "with": {
+        "rule": {
+          "ref": "inputs.wrong_sender_rule"
+        },
+        "event": {
+          "ref": "inputs.wrong_sender_event"
+        },
+        "current": {
+          "ref": "inputs.wrong_sender_current"
+        },
+        "prior": {
+          "ref": "inputs.wrong_sender_prior"
+        }
+      }
+    },
+    {
+      "id": "new_revision",
+      "use": "review.mr_policy_decide@1.0.0",
+      "with": {
+        "rule": {
+          "ref": "inputs.new_revision_rule"
+        },
+        "event": {
+          "ref": "inputs.new_revision_event"
+        },
+        "current": {
+          "ref": "inputs.new_revision_current"
+        },
+        "prior": {
+          "ref": "inputs.new_revision_prior"
+        }
+      }
+    },
+    {
+      "id": "retry",
+      "use": "review.mr_policy_decide@1.0.0",
+      "with": {
+        "rule": {
+          "ref": "inputs.retry_rule"
+        },
+        "event": {
+          "ref": "inputs.retry_event"
+        },
+        "current": {
+          "ref": "inputs.retry_current"
+        },
+        "prior": {
+          "ref": "inputs.retry_prior"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "matching": {
+      "ref": "steps.matching"
+    },
+    "wrong_sender": {
+      "ref": "steps.wrong_sender"
+    },
+    "new_revision": {
+      "ref": "steps.new_revision"
+    },
+    "retry": {
+      "ref": "steps.retry"
+    }
+  }
+}

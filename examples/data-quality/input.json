@@ -1,0 +1,32 @@
+{
+  "rows": [
+    {
+      "id": "A1",
+      "country": "RU",
+      "quantity": 2
+    },
+    {
+      "id": "A1",
+      "country": "RU",
+      "quantity": "3"
+    },
+    {
+      "id": "A2",
+      "country": "XX",
+      "quantity": null
+    },
+    {
+      "id": " ",
+      "country": "DE",
+      "debug": true
+    }
+  ],
+  "reference": [
+    {
+      "code": "RU"
+    },
+    {
+      "code": "DE"
+    }
+  ]
+}

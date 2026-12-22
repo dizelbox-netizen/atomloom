@@ -1,0 +1,20 @@
+{
+  "dataset":"synthetic-pumps","revision":"v1","cutoff":20,
+  "validation":true,"maximum_age":8,
+  "decisions":[
+    {"id":"a-early","group":"pump-a","sensor":"alpha","decision":12},
+    {"id":"b-baseline","group":"pump-b","sensor":"beta","decision":14},
+    {"id":"a-later","group":"pump-a","sensor":"alpha","decision":16}
+  ],
+  "revisions":[
+    {"sensor":"alpha","observed":8,"available":9,"value":8},
+    {"sensor":"alpha","observed":8,"available":15,"value":80},
+    {"sensor":"alpha","observed":8,"available":22,"value":999},
+    {"sensor":"beta","observed":13,"available":13,"value":20}
+  ],
+  "outcomes":[
+    {"id":"a-later","available":19,"needs_service":true},
+    {"id":"a-early","available":13,"needs_service":false},
+    {"id":"b-baseline","available":16,"needs_service":true}
+  ]
+}

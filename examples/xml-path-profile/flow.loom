@@ -1,0 +1,5 @@
+loom 1;
+formula explore_saved_xml_paths;
+input text:string;
+let paths = xml.profile_element_paths@1.0.0(text=$inputs.text);
+output paths=$steps.paths;

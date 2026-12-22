@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "contract": {
+    "description": "Synthetic two-channel integer threshold gate",
+    "inputs": {
+      "x": "int64",
+      "y": "int64"
+    },
+    "outputs": {
+      "pass": "bool"
+    },
+    "allow": [
+      "logic.greater@1.0.0",
+      "logic.and@1.0.0"
+    ]
+  },
+  "axes": [
+    {
+      "step": "left",
+      "port": "b",
+      "values": [
+        -1,
+        1
+      ]
+    },
+    {
+      "step": "right",
+      "port": "b",
+      "values": [
+        -1,
+        1
+      ]
+    }
+  ],
+  "calibration": [
+    {
+      "case_id": "fixture-1",
+      "input": {
+        "x": 2,
+        "y": 2
+      },
+      "expected": {
+        "pass": true
+      }
+    },
+    {
+      "case_id": "fixture-2",
+      "input": {
+        "x": 1,
+        "y": 4
+      },
+      "expected": {
+        "pass": false
+      }
+    },
+    {
+      "case_id": "fixture-3",
+      "input": {
+        "x": 4,
+        "y": 1
+      },
+      "expected": {
+        "pass": false
+      }
+    }
+  ],
+  "max_runs": 15,
+  "max_steps_per_run": 8
+}

@@ -1,0 +1,1 @@
+{"schema":1,"name":"explicit-decimal-import","inputs":{"text":"string"},"steps":[{"id":"exact","use":"integer.parse_scaled_decimal@1.0.0","with":{"group":{"value":" "},"point":{"value":","},"scale":{"value":2},"text":{"ref":"inputs.text"}}}],"outputs":{"minor":{"ref":"steps.exact"}}}

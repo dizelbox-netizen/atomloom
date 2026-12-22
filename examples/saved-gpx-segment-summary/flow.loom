@@ -1,0 +1,79 @@
+loom bundle 1;
+
+# Decoder ordinals are one-based: segment <= 512, so keys cannot overlap.
+def local.gpx_prepare_point@1.0.0 {
+  loom 1;
+  formula gpx_prepare_point;
+  input item: object;
+  let raw = object.get_object@1.0.0(object = $inputs.item, field = "point");
+  let id = object.get_string@1.0.0(object = $inputs.item, field = "id");
+  let track = object.get_int64@1.0.0(object = $steps.raw, field = "track");
+  let segment = object.get_int64@1.0.0(object = $steps.raw, field = "segment");
+  let track_block = integer.multiply@1.0.0(left = $steps.track, right = 512);
+  let segment_key = integer.add@1.0.0(left = $steps.track_block, right = $steps.segment);
+  let point = object.remove@1.0.0(object = $steps.raw, fields = ["track","segment","index","at"]);
+  output id = $steps.id;
+  output point = $steps.point;
+  output segment_key = $steps.segment_key;
+  output track = $steps.track;
+  output segment = $steps.segment;
+}
+
+def local.gpx_actual_edge@1.0.0 {
+  loom 1;
+  formula gpx_actual_edge;
+  input item: object;
+  let prior = object.get_object@1.0.0(object = $inputs.item, field = "prior");
+  let point = object.get_object@1.0.0(object = $inputs.item, field = "point");
+  let metres = geo.great_circle_m_e6@1.0.0(first = $steps.prior, second = $steps.point);
+  output metres = $steps.metres;
+}
+
+def local.gpx_first_point@1.0.0 {
+  loom 1;
+  formula gpx_first_point;
+  input item: object;
+  let zero = integer.add@1.0.0(left = 0, right = 0);
+  output metres = $steps.zero;
+}
+
+def local.gpx_point_inbound@1.0.0 {
+  loom 1;
+  formula gpx_point_inbound;
+  input item: object;
+  let has_prior = logic.has@1.0.0(object = $inputs.item, field = "prior");
+  if edge when $steps.has_prior then local.gpx_actual_edge@1.0.0 else local.gpx_first_point@1.0.0(item = $inputs.item);
+  let metres = object.get_int64@1.0.0(object = $steps.edge, field = "metres");
+  let segment_key = object.get_int64@1.0.0(object = $inputs.item, field = "segment_key");
+  output metres = $steps.metres;
+  output segment_key = $steps.segment_key;
+}
+
+entry {
+  loom 1;
+  formula saved_gpx_segment_summary;
+  input text: string;
+  let points = gpx.decode_trackpoints_e6@1.0.0(text = $inputs.text);
+  let point_count = records.count@1.0.0(rows = $steps.points);
+  let within_recipe_cap = logic.less@1.0.0(a = $steps.point_count, b = 129);
+  assert bounded_points when $steps.within_recipe_cap then records.project@1.0.0(rows = $steps.points, columns = ["track","segment","index","at","lat_e6","lon_e6"]);
+  # Maps use a string row ID. Zip positional IDs to the decoder's unmodified order.
+  let positional_ids = integer.series_records@1.0.0(start = 0, step = 1, count = $steps.point_count);
+  let ids_box = object.set_records@1.0.0(object = {}, field = "items", value = $steps.positional_ids);
+  let points_box = object.set_records@1.0.0(object = {}, field = "items", value = $steps.bounded_points);
+  let ids_array = object.get_array@1.0.0(object = $steps.ids_box, field = "items");
+  let points_array = object.get_array@1.0.0(object = $steps.points_box, field = "items");
+  let zipped = array.zip@1.0.0(left = $steps.ids_array, right = $steps.points_array);
+  let map_points = records.project_pointers@1.0.0(rows = $steps.zipped, columns = {"id":"/left/id","point":"/right"}, missing = "error");
+  map key_each_point workers 1 batch 16 then local.gpx_prepare_point@1.0.0(items = $steps.map_points);
+  let keyed_points = records.collect_pointer_objects@1.0.0(rows = $steps.key_each_point, pointer = "/value", skip_null = false);
+  # No prior at the start of a track segment. Consecutive points are paired in input order.
+  let lagged = records.group_lag@1.0.0(rows = $steps.keyed_points, key = "segment_key", field = "point", output = "prior", offset = 1);
+  map distance_each_point workers 1 batch 16 then local.gpx_point_inbound@1.0.0(items = $steps.lagged);
+  let point_lengths = records.collect_pointer_objects@1.0.0(rows = $steps.distance_each_point, pointer = "/value", skip_null = false);
+  let segment_stats = records.group_stats_int@1.0.0(rows = $steps.point_lengths, key = "segment_key", field = "metres");
+  let segment_labels = records.unique_by@1.0.0(rows = $steps.keyed_points, key = "segment_key", policy = "first");
+  let aligned = records.join_inner@1.0.0(left = $steps.segment_labels, right = $steps.segment_stats, left_keys = ["segment_key"], right_keys = ["key"]);
+  let summary = records.project_pointers@1.0.0(rows = $steps.aligned, columns = {"track":"/left/track","segment":"/left/segment","point_count":"/right/count","length_m":"/right/sum"}, missing = "error");
+  output segments = $steps.summary;
+}

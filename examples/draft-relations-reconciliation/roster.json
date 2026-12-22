@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "contract_sha256": "64f0828515e2edae5c0429fb2923c57e8ad200f970234e881f3fece71abad7b1",
+  "candidates": [
+    {
+      "document": "loom 1;\nformula keyed_remaining;\ninput before: records;\ninput after: records;\ninput key: string;\nlet difference = records.difference_by@1.0.0(rows=$inputs.after,exclude=$inputs.before,key=$inputs.key);\nlet count = records.count@1.0.0(rows=$steps.difference);\noutput remaining=$steps.count;\n",
+      "expected_plan": "c4d5a5cc8880d47765698e3647f033671a58709b8980c304b0aa2560193d84d0"
+    },
+    {
+      "document": "loom 1;\nformula full_change_count;\ninput before: records;\ninput after: records;\ninput key: string;\nlet changes = records.snapshot_diff@1.0.0(before=$inputs.before,after=$inputs.after,key=$inputs.key);\nlet count = records.count@1.0.0(rows=$steps.changes);\noutput remaining=$steps.count;\n",
+      "expected_plan": "d0d3c3fb55d6091e6175aa7e4bb1922630a603c215305c113b50d961cda6f7b8"
+    },
+    {
+      "document": "loom 1;\nformula constant_remaining;\ninput before: records;\ninput after: records;\ninput key: string;\noutput remaining=0;\n",
+      "expected_plan": "617f27acab45ff9520bc60e9f7bb8aa690ed04d7ef964d67e23ae73b34e3cf36"
+    },
+    {
+      "document": "loom 1;\nformula ordered_remaining;\ninput before: records;\ninput after: records;\ninput key: string;\nlet same = logic.equal_records@1.0.0(a=$inputs.before,b=$inputs.after);\nlet indicator = logic.choose_object@1.0.0(condition=$steps.same,yes={\"remaining\":0},no={\"remaining\":1});\nlet remaining = object.get_int64@1.0.0(object=$steps.indicator,field=\"remaining\");\noutput remaining=$steps.remaining;\n",
+      "expected_plan": "ff586e109cbd1ebcb38be823053c09c7241a592f6a18e49e5d2a6fbc96c3426f"
+    }
+  ]
+}

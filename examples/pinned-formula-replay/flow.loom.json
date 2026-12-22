@@ -1,0 +1,1 @@
+{"schema":1,"name":"local-one-plan-replay","inputs":{"n":"int64"},"steps":[{"id":"sum","use":"integer.add@1.0.0","with":{"left":{"ref":"inputs.n"},"right":{"value":1}}}],"outputs":{"next":{"ref":"steps.sum"}}}

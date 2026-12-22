@@ -1,0 +1,6 @@
+loom 1;
+formula text-parallel;
+input left: int64;
+input right: int64;
+parallel pair workers 2 first integer.add@1.0.0 case product = integer.multiply@1.0.0(left = $inputs.left, right = $inputs.right);
+output math = $steps.pair;

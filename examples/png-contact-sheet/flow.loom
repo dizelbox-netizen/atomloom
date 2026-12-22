@@ -1,0 +1,6 @@
+loom 1;
+formula png-contact-sheet;
+input tiles: array;
+input columns: int64;
+let tiled = image.tile_png@1.0.0(tiles = $inputs.tiles, columns = $inputs.columns);
+output png = $steps.tiled;

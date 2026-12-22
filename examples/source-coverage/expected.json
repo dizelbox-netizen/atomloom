@@ -1,0 +1,14 @@
+{
+  "coverage": [
+    {
+      "group": "north",
+      "rows": 3,
+      "distinct": 2
+    },
+    {
+      "group": "south",
+      "rows": 2,
+      "distinct": 2
+    }
+  ]
+}

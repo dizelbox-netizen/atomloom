@@ -1,0 +1,70 @@
+{
+  "state": {
+    "captured_at": 200,
+    "polygon": [
+      {
+        "lat_e6": 58000000,
+        "lon_e6": 49000000
+      },
+      {
+        "lat_e6": 58000000,
+        "lon_e6": 50000000
+      },
+      {
+        "lat_e6": 59000000,
+        "lon_e6": 50000000
+      },
+      {
+        "lat_e6": 59000000,
+        "lon_e6": 49000000
+      }
+    ],
+    "price_history": {
+      "m2bomber:999980061": [
+        {
+          "at": 100,
+          "price_rub": 3600001
+        },
+        {
+          "at": 200,
+          "price_rub": 3580001
+        }
+      ],
+      "mirkvartir:999980062": [
+        {
+          "at": 100,
+          "price_rub": 2890001
+        }
+      ]
+    },
+    "snapshot": [
+      {
+        "address": "Кировская область, Учебный адрес без реального объекта",
+        "description": "Синтетическая карточка; данные придуманы.",
+        "id": "mirkvartir:999980062",
+        "lat_e6": 58300000,
+        "lon_e6": 49675000,
+        "photos": [],
+        "price_rub": 2890001,
+        "source": "mirkvartir",
+        "status": "observed",
+        "title": "Продажа дома",
+        "url": "https://dom.mirkvartir.ru/999980062/"
+      },
+      {
+        "address": "Кировская область, Учебный адрес без реального объекта",
+        "description": "Синтетическая карточка; данные придуманы.",
+        "id": "m2bomber:999980061",
+        "lat_e6": 58250000,
+        "lon_e6": 49615433,
+        "photos": [],
+        "price_rub": 3580001,
+        "source": "m2bomber",
+        "status": "observed",
+        "title": "Учебный дом",
+        "url": "https://ru.m2bomber.com/obj/999980061/view/house-sell/synthetic-batch/example-house/"
+      }
+    ]
+  },
+  "listing_id": "m2bomber:999980061"
+}

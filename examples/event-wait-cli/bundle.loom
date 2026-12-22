@@ -1,0 +1,18 @@
+loom bundle 1;
+def inventory.normalized_item@1.0.0 {
+  loom 1;
+  formula normalize_item;
+  input item: string;
+  let text = text.trim@1.0.0(text = $inputs.item);
+  output text = $steps.text;
+}
+entry {
+  loom 1;
+  formula inventory_event;
+  input item: string;
+  input quantity: int64;
+  let normalized = inventory.normalized_item@1.0.0(item = $inputs.item);
+  let item = object.get_string@1.0.0(object = $steps.normalized, field = "text");
+  output item = $steps.item;
+  output quantity = $inputs.quantity;
+}

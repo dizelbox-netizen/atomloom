@@ -1,0 +1,30 @@
+{
+  "groups": [
+    {
+      "key": {
+        "app": "bench",
+        "facility": 16,
+        "severity": 6
+      },
+      "count": 2
+    },
+    {
+      "key": {
+        "app": "bench",
+        "facility": 16,
+        "severity": 4
+      },
+      "count": 1
+    },
+    {
+      "key": {
+        "app": null,
+        "facility": 16,
+        "severity": 6
+      },
+      "count": 1
+    }
+  ],
+  "parsed": 6,
+  "counted": 4
+}

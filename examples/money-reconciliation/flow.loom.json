@@ -1,0 +1,170 @@
+{
+  "schema": 1,
+  "name": "money-reconciliation",
+  "inputs": {
+    "unit": "money",
+    "quantity": "int64",
+    "shipping": "money",
+    "received": "money",
+    "adjustments": "array",
+    "weights": "array",
+    "ledger": "array"
+  },
+  "steps": [
+    {
+      "id": "subtotal",
+      "use": "money.multiply@1.0.0",
+      "with": {
+        "amount": {
+          "ref": "inputs.unit"
+        },
+        "factor": {
+          "ref": "inputs.quantity"
+        }
+      }
+    },
+    {
+      "id": "gross",
+      "use": "money.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.subtotal"
+        },
+        "right": {
+          "ref": "inputs.shipping"
+        }
+      }
+    },
+    {
+      "id": "discount",
+      "use": "money.scale@1.0.0",
+      "with": {
+        "amount": {
+          "ref": "steps.gross"
+        },
+        "numerator": {
+          "value": 1
+        },
+        "denominator": {
+          "value": 8
+        },
+        "rounding": {
+          "value": "half_even"
+        }
+      }
+    },
+    {
+      "id": "net",
+      "use": "money.subtract@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.gross"
+        },
+        "right": {
+          "ref": "steps.discount"
+        }
+      }
+    },
+    {
+      "id": "adjustment",
+      "use": "money.sum@1.0.0",
+      "with": {
+        "amounts": {
+          "ref": "inputs.adjustments"
+        },
+        "currency": {
+          "value": "USD"
+        }
+      }
+    },
+    {
+      "id": "adjusted",
+      "use": "money.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.net"
+        },
+        "right": {
+          "ref": "steps.adjustment"
+        }
+      }
+    },
+    {
+      "id": "comparison",
+      "use": "money.compare@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.adjusted"
+        },
+        "right": {
+          "ref": "inputs.received"
+        }
+      }
+    },
+    {
+      "id": "unmatched",
+      "use": "money.subtract@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.adjusted"
+        },
+        "right": {
+          "ref": "inputs.received"
+        }
+      }
+    },
+    {
+      "id": "allocation",
+      "use": "money.allocate@1.0.0",
+      "with": {
+        "amount": {
+          "ref": "steps.adjusted"
+        },
+        "weights": {
+          "ref": "inputs.weights"
+        }
+      }
+    },
+    {
+      "id": "ledger_by_currency",
+      "use": "money.totals_by_currency@1.0.0",
+      "with": {
+        "amounts": {
+          "ref": "inputs.ledger"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "subtotal": {
+      "ref": "steps.subtotal"
+    },
+    "gross": {
+      "ref": "steps.gross"
+    },
+    "discount": {
+      "ref": "steps.discount"
+    },
+    "net": {
+      "ref": "steps.net"
+    },
+    "adjustment": {
+      "ref": "steps.adjustment"
+    },
+    "adjusted": {
+      "ref": "steps.adjusted"
+    },
+    "comparison": {
+      "ref": "steps.comparison"
+    },
+    "unmatched": {
+      "ref": "steps.unmatched"
+    },
+    "allocation": {
+      "ref": "steps.allocation"
+    },
+    "ledger_by_currency": {
+      "ref": "steps.ledger_by_currency"
+    }
+  }
+}

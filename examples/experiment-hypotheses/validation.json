@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "dataset": "scanner",
+  "revision": "v1",
+  "split": "validation",
+  "cases": [
+    {
+      "id": "validation-0",
+      "group": "group-validation-0",
+      "as_of_unix": 90,
+      "input": {
+        "n": 0
+      },
+      "expected": {
+        "result": 1
+      }
+    },
+    {
+      "id": "validation-1",
+      "group": "group-validation-1",
+      "as_of_unix": 91,
+      "input": {
+        "n": 1
+      },
+      "expected": {
+        "result": 2
+      }
+    },
+    {
+      "id": "validation-2",
+      "group": "group-validation-2",
+      "as_of_unix": 92,
+      "input": {
+        "n": 3
+      },
+      "expected": {
+        "result": 4
+      }
+    }
+  ]
+}

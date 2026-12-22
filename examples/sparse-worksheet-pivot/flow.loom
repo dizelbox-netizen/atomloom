@@ -1,0 +1,10 @@
+loom 1;
+formula sparse-worksheet-pivot;
+input archive_base64: string;
+input worksheet_member: string;
+input columns: records;
+let xml = archive.zip_read_text@1.0.0(data = $inputs.archive_base64, path = $inputs.worksheet_member);
+let cells = worksheet.decode_sparse@1.0.0(text = $steps.xml);
+let rows = records.pivot_sparse@1.0.0(rows = $steps.cells, keys = ["row"], column_field = "column", value_field = "value", columns = $inputs.columns);
+output cells = $steps.cells;
+output rows = $steps.rows;

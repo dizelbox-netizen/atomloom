@@ -1,0 +1,1 @@
+{"start":0,"end":12,"actual_initial":"idle","expected_initial":"idle","actual_events":[{"time":2,"state":"run"},{"time":6,"state":"stop"},{"time":7,"state":"stop"},{"time":10,"state":"idle"}],"expected_events":[{"time":4,"state":"run"},{"time":6,"state":"stop"},{"time":8,"state":"idle"}]}

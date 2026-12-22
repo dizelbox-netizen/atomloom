@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "name": "typed-csv",
+  "inputs": {
+    "csv": "string"
+  },
+  "steps": [
+    {
+      "id": "info",
+      "use": "csv.inspect@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.csv"
+        }
+      }
+    },
+    {
+      "id": "verified",
+      "use": "csv.require_header@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.csv"
+        },
+        "columns": {
+          "value": [
+            "id",
+            "active",
+            "note"
+          ]
+        }
+      }
+    },
+    {
+      "id": "typed",
+      "use": "csv.decode_typed@1.0.0",
+      "with": {
+        "text": {
+          "ref": "steps.verified"
+        },
+        "schema": {
+          "value": {
+            "id": "int64",
+            "active": "bool",
+            "note": "string"
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "info": {
+      "ref": "steps.info"
+    },
+    "verified": {
+      "ref": "steps.verified"
+    },
+    "typed": {
+      "ref": "steps.typed"
+    }
+  }
+}

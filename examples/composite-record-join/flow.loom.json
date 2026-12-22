@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "name": "composite-record-join",
+  "inputs": {
+    "orders": "records",
+    "prices": "records"
+  },
+  "steps": [
+    {
+      "id": "enriched",
+      "use": "records.join_left@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.orders"
+        },
+        "right": {
+          "ref": "inputs.prices"
+        },
+        "left_keys": {
+          "value": [
+            "tenant",
+            "sku"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "region",
+            "item_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "matched",
+      "use": "records.join_inner@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.orders"
+        },
+        "right": {
+          "ref": "inputs.prices"
+        },
+        "left_keys": {
+          "value": [
+            "tenant",
+            "sku"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "region",
+            "item_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "known",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.orders"
+        },
+        "right": {
+          "ref": "inputs.prices"
+        },
+        "left_keys": {
+          "value": [
+            "tenant",
+            "sku"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "region",
+            "item_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "unmatched",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.orders"
+        },
+        "right": {
+          "ref": "inputs.prices"
+        },
+        "left_keys": {
+          "value": [
+            "tenant",
+            "sku"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "region",
+            "item_id"
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "enriched": {
+      "ref": "steps.enriched"
+    },
+    "matched": {
+      "ref": "steps.matched"
+    },
+    "known": {
+      "ref": "steps.known"
+    },
+    "unmatched": {
+      "ref": "steps.unmatched"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "decisions": [
+    {"sensor":"pump","decision":19},
+    {"sensor":"pump","decision":10},
+    {"sensor":"pump","decision":15},
+    {"sensor":"pump","decision":9},
+    {"sensor":"pump","decision":31},
+    {"sensor":42,"decision":19}
+  ],
+  "revisions": [
+    {"sensor":"pump","observed":6,"available":18,"value":80},
+    {"sensor":"pump","observed":10,"available":12,"value":22},
+    {"sensor":"pump","observed":16,"available":19,"value":41},
+    {"sensor":"pump","observed":10,"available":10,"value":20},
+    {"sensor":"42","observed":10,"available":10,"value":99}
+  ],
+  "max_age": 10
+}

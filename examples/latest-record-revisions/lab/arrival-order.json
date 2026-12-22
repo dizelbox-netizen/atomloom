@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "last_arrival_only",
+  "inputs": {"observations":"records"},
+  "steps":[{"id":"selected","use":"records.unique_by@1.0.0",
+    "with":{"rows":{"ref":"inputs.observations"},"key":{"value":"listing_id"},"policy":{"value":"last"}}}],
+  "outputs":{"records":{"ref":"steps.selected"}}
+}

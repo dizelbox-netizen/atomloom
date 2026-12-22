@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "prefix": "dsv.",
+  "operations": [
+    {
+      "operation": "dsv.audit_delimiters@1.0.0",
+      "behavior": "Evaluates declared delimiters against one ordered typed schema and reports observations without selecting one or disclosing source values.",
+      "limits": "One to three distinct named delimiters, 512 KiB input, at most 128 column names and 16384 records per candidate, and no partial row counts.",
+      "cases": [
+        {
+          "name": "ambiguous-single-column-preserves-request-order",
+          "inputs": {"text":"Город\r\n\"Киров\"\r\n\r\nИскра\r\n","columns":["Город"],"schema":{"Город":"string"},"candidates":["tab","comma","semicolon"]},
+          "expect": {
+            "status":"ambiguous",
+            "candidates":[
+              {"delimiter":"tab","rows":2,"valid":true,"reason":"ok"},
+              {"delimiter":"comma","rows":2,"valid":true,"reason":"ok"},
+              {"delimiter":"semicolon","rows":2,"valid":true,"reason":"ok"}
+            ]
+          }
+        },
+        {
+          "name": "duplicate-declared-candidate-rejected",
+          "inputs": {"text":"city\nKirov\n","columns":["city"],"schema":{"city":"string"},"candidates":["tab","tab"]},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "dsv.audit_typed_cells@1.0.0",
+      "behavior": "Reports exact typed-cell failure counts and bounded physical UTF-8 byte positions without returning header labels, raw values or repaired rows.",
+      "limits": "Same input dialect and structural validation as dsv.decode_typed: 512 KiB text, 16384 records, 128 columns and 64 KiB per cell; 0–128 requested issue witnesses. Structural errors reject the entire receipt.",
+      "cases": [
+        {
+          "name": "redacted-multiline-crlf-witnesses",
+          "inputs": {
+            "text": "id,note,units,ready\r\n0007,\"Ёж, North\r\nстрока\",01,TRUE\r\n\r\n0008,Мир,-9223372036854775808,false\r\n0009,Ёж,9223372036854775808,true\r\n",
+            "delimiter": "comma",
+            "schema": {
+              "id": "string",
+              "note": "string",
+              "units": "int64",
+              "ready": "bool"
+            },
+            "example_limit": 2
+          },
+          "expect": {
+            "row_count": 3,
+            "invalid_rows": 2,
+            "invalid_cells": 3,
+            "truncated": true,
+            "issues": [
+              {
+                "record": 1,
+                "field": 3,
+                "line": 3,
+                "byte_column": 15,
+                "expected": "int64"
+              },
+              {
+                "record": 1,
+                "field": 4,
+                "line": 3,
+                "byte_column": 18,
+                "expected": "bool"
+              }
+            ]
+          }
+        },
+        {
+          "name": "malformed-tail-even-with-zero-witnesses",
+          "inputs": {
+            "text": "id,note,units,ready\r\n0007,\"Ёж, North\r\nстрока\",01,TRUE\r\n\r\n0008,Мир,-9223372036854775808,false\r\n0009,Ёж,9223372036854775808,true\r\nragged\n",
+            "delimiter": "comma",
+            "schema": {
+              "id": "string",
+              "note": "string",
+              "units": "int64",
+              "ready": "bool"
+            },
+            "example_limit": 0
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "dsv.decode_typed@1.0.0",
+      "behavior": "Decodes one explicitly named separator with exact schema, typed int64 and booleans, and strict record width and quoting.",
+      "limits": "At most 512 KiB text, 16384 records, 128 columns, 64 KiB per cell and 1 MiB encoded result; CRLF inside quoted cells follows the native reader's LF normalization.",
+      "cases": [
+        {
+          "name": "literal-tab-and-multiline-with-minimum-int64",
+          "inputs": {"text":"id\tnote\tready\r\n-9223372036854775808\t\"Киров\tсклад\r\nвторая строка\"\ttrue\r\n","schema":{"id":"int64","note":"string","ready":"bool"},"delimiter":"tab"},
+          "expect": [{"id":-9223372036854775808,"note":"Киров\tсклад\nвторая строка","ready":true}]
+        },
+        {
+          "name": "incomplete-row-after-valid-row-rejected",
+          "inputs": {"text":"id;ready\n1;true\n2\n","schema":{"id":"int64","ready":"bool"},"delimiter":"semicolon"},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "dsv.export_typed@1.0.0",
+      "behavior": "Writes exact typed columns in caller order with the chosen separator and all fields quoted, rejecting data that would require rewriting.",
+      "limits": "At most 16384 records, 128 columns, 64 KiB per cell, 512 KiB output text and 1 MiB rendered JSON rows; formula-like string prefixes are rejected by local validation.",
+      "cases": [
+        {
+          "name": "quoted-semicolon-and-maximum-int64",
+          "inputs": {"rows":[{"id":9223372036854775807,"note":"Киров; \"склад\"","ready":false}],"columns":["note","ready","id"],"schema":{"id":"int64","note":"string","ready":"bool"},"delimiter":"semicolon"},
+          "expect": "\"note\";\"ready\";\"id\"\n\"Киров; \"\"склад\"\"\";\"false\";\"9223372036854775807\"\n"
+        },
+        {
+          "name": "would-be-lossy-crlf-cell-rejected",
+          "inputs": {"rows":[{"note":"first\r\nsecond"}],"columns":["note"],"schema":{"note":"string"},"delimiter":"tab"},
+          "error_code": "invalid_input"
+        }
+      ]
+    }
+  ]
+}

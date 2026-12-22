@@ -1,0 +1,16 @@
+{
+  "key":"asset",
+  "fields":["note","reading","operator"],
+  "before":[
+    {"asset":9007199254740992,"note":null,"reading":9223372036854775807},
+    {"asset":9007199254740993,"reading":-9223372036854775808},
+    {"asset":9007199254740994,"reading":6,"unselected":"old"},
+    {"asset":9007199254740995,"reading":7,"note":"removed row"}
+  ],
+  "after":[
+    {"asset":9007199254740996,"reading":7,"note":"new row"},
+    {"asset":9007199254740993,"reading":-9223372036854775808,"note":null},
+    {"asset":9007199254740992,"reading":9223372036854775806},
+    {"asset":9007199254740994,"reading":6,"unselected":"new"}
+  ]
+}

@@ -1,0 +1,11 @@
+loom 1;
+formula maintenance_cost_assignment;
+input jobs: array;
+input slots: array;
+input eligibility: records;
+let assignment = graph.bipartite_match_min_cost@1.0.0(
+  left = $inputs.jobs,
+  right = $inputs.slots,
+  edges = $inputs.eligibility
+);
+output assignment = $steps.assignment;

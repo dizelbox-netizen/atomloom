@@ -1,0 +1,42 @@
+{
+  "left": [
+    {
+      "site": "A",
+      "shift": 1
+    },
+    {
+      "site": "A",
+      "shift": 1
+    },
+    {
+      "site": "A",
+      "shift": 1
+    },
+    {
+      "site": "B",
+      "shift": 2
+    }
+  ],
+  "right": [
+    {
+      "label": "A",
+      "slot": 1
+    },
+    {
+      "label": "A",
+      "slot": 1
+    },
+    {
+      "label": "A",
+      "slot": 2
+    }
+  ],
+  "left_keys": [
+    "site",
+    "shift"
+  ],
+  "right_keys": [
+    "label",
+    "slot"
+  ]
+}

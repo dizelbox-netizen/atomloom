@@ -1,0 +1,1 @@
+{"schema":1,"name":"mono_pcm16_summary","inputs":{"data":"string"},"steps":[{"id":"result","use":"audio.wav_pcm16_mono_summary@1.0.0","with":{"data":{"ref":"inputs.data"}}}],"outputs":{"metrics":{"ref":"steps.result"}}}

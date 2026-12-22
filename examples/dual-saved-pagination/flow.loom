@@ -1,0 +1,183 @@
+loom bundle 1;
+
+# The same literal HTTPS key grammar applies to starts, captures and next.
+def local.saved_cursor@1.0.0 {
+  loom 1;
+  formula saved_cursor;
+  input key: string;
+  let valid = text.regex_match@1.0.0(text=$inputs.key,pattern="^https://[a-z0-9][a-z0-9.-]{0,95}/[A-Za-z0-9_/-]{1,128}$");
+  assert checked when $steps.valid then object.set_string@1.0.0(object={},field="cursor",value=$inputs.key);
+  output row = $steps.checked;
+}
+def local.is_saved_next@1.0.0 {
+  loom 1;
+  formula is_saved_next;
+  input item: object;
+  let relations = object.get_array@1.0.0(object=$inputs.item,field="relations");
+  let selected = logic.in@1.0.0(text="next",set=$steps.relations);
+  output selected = $steps.selected;
+}
+def local.saved_page@1.0.0 {
+  loom 1;
+  formula saved_page;
+  input item: object;
+  let key = object.get_string@1.0.0(object=$inputs.item,field="cursor");
+  let header = object.get_string@1.0.0(object=$inputs.item,field="link");
+  let validated = local.saved_cursor@1.0.0(key=$steps.key);
+  let row = object.get_object@1.0.0(object=$steps.validated,field="row");
+  let original = object.set_string@1.0.0(object=$steps.row,field="link",value=$steps.header);
+  let closed = logic.equal_object@1.0.0(a=$steps.original,b=$inputs.item);
+  assert links when $steps.closed then http.decode_link_header@1.0.0(value=$steps.header);
+  filter next_links then local.is_saved_next@1.0.0(items=$steps.links);
+  let count = records.count@1.0.0(rows=$steps.next_links);
+  let singleton_or_none = logic.less@1.0.0(a=$steps.count,b=2);
+  assert hrefs when $steps.singleton_or_none then records.collect_pointer_strings@1.0.0(rows=$steps.next_links,pointer="/href");
+  let next = array.last_string_or@1.0.0(items=$steps.hrefs,fallback="");
+  let empty = logic.equal_string@1.0.0(a=$steps.next,b="");
+  let target_ok = text.regex_match@1.0.0(text=$steps.next,pattern="^https://[a-z0-9][a-z0-9.-]{0,95}/[A-Za-z0-9_/-]{1,128}$");
+  let allowed = logic.or@1.0.0(a=$steps.empty,b=$steps.target_ok);
+  assert normalized when $steps.allowed then object.set_string@1.0.0(object=$steps.row,field="next",value=$steps.next);
+  output page = $steps.normalized;
+}
+def local.saved_observation@1.0.0 {
+  loom 1;
+  formula saved_observation;
+  input item: object;
+  let key = object.get_string@1.0.0(object=$inputs.item,field="cursor");
+  let id = object.get_string@1.0.0(object=$inputs.item,field="id");
+  let price = object.get_int64@1.0.0(object=$inputs.item,field="price");
+  let cursor = local.saved_cursor@1.0.0(key=$steps.key);
+  let row = object.get_object@1.0.0(object=$steps.cursor,field="row");
+  let identity = object.set_string@1.0.0(object=$steps.row,field="id",value=$steps.id);
+  let complete = object.set_int64@1.0.0(object=$steps.identity,field="price",value=$steps.price);
+  let closed = logic.equal_object@1.0.0(a=$steps.complete,b=$inputs.item);
+  let valid_id = text.regex_match@1.0.0(text=$steps.id,pattern="^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$");
+  let positive = logic.greater@1.0.0(a=$steps.price,b=0);
+  let values_ok = logic.and@1.0.0(a=$steps.valid_id,b=$steps.positive);
+  let valid = logic.and@1.0.0(a=$steps.closed,b=$steps.values_ok);
+  assert checked when $steps.valid then object.set_int64@1.0.0(object=$steps.identity,field="price",value=$steps.price);
+  output row = $steps.checked;
+}
+def local.prepare_source_capture@1.0.0 {
+  loom 1;
+  formula prepare_source_capture;
+  input start: string;
+  input pages: records;
+  input observations: records;
+  let page_count = records.count@1.0.0(rows=$inputs.pages);
+  let observation_count = records.count@1.0.0(rows=$inputs.observations);
+  let pages_ok = logic.less@1.0.0(a=$steps.page_count,b=9);
+  let observations_ok = logic.less@1.0.0(a=$steps.observation_count,b=65);
+  assert page_rows when $steps.pages_ok then records.concat@1.0.0(rows=$inputs.pages,more=[]);
+  assert observation_rows when $steps.observations_ok then records.concat@1.0.0(rows=$inputs.observations,more=[]);
+  transform parsed then local.saved_page@1.0.0(items=$steps.page_rows);
+  transform positives then local.saved_observation@1.0.0(items=$steps.observation_rows);
+  let page_keys = records.unique_by@1.0.0(rows=$steps.parsed,key="cursor",policy="error");
+  let ids = records.unique_by@1.0.0(rows=$steps.positives,key="id",policy="error");
+  let foreign = records.join_anti@1.0.0(left=$steps.ids,left_keys=["cursor"],right=$steps.page_keys,right_keys=["cursor"]);
+  let foreign_count = records.count@1.0.0(rows=$steps.foreign);
+  let linked = logic.equal_int64@1.0.0(a=$steps.foreign_count,b=0);
+  let checked_start = local.saved_cursor@1.0.0(key=$inputs.start);
+  let cursor = object.get_object@1.0.0(object=$steps.checked_start,field="row");
+  assert checked when $steps.linked then object.set_records@1.0.0(object=$steps.cursor,field="pages",value=$steps.page_keys);
+  let capture = object.set_records@1.0.0(object=$steps.checked,field="observations",value=$steps.ids);
+  output capture = $steps.capture;
+}
+def local.saved_capture_round@1.0.0 {
+  loom 1;
+  formula saved_capture_round;
+  input state: object;
+  input pages: records;
+  input observations: records;
+  let cursor = object.get_string@1.0.0(object=$inputs.state,field="cursor");
+  let visited = object.get_records@1.0.0(object=$inputs.state,field="visited");
+  let positives = object.get_records@1.0.0(object=$inputs.state,field="positives");
+  let page = records.where_equal@1.0.0(rows=$inputs.pages,field="cursor",equals=$steps.cursor);
+  let count = records.count@1.0.0(rows=$steps.page);
+  let absent = logic.equal_int64@1.0.0(a=$steps.count,b=0);
+  let keys = records.project@1.0.0(rows=$steps.page,columns=["cursor"]);
+  let visited_next = records.concat@1.0.0(rows=$steps.visited,more=$steps.keys);
+  let page_observations = records.join_semi@1.0.0(left=$inputs.observations,left_keys=["cursor"],right=$steps.keys,right_keys=["cursor"]);
+  let positives_next = records.concat@1.0.0(rows=$steps.positives,more=$steps.page_observations);
+  let targets = records.collect_pointer_strings@1.0.0(rows=$steps.page,pointer="/next");
+  let next = array.last_string_or@1.0.0(items=$steps.targets,fallback="");
+  let terminal = logic.equal_string@1.0.0(a=$steps.next,b="");
+  let target = object.set_string@1.0.0(object={},field="cursor",value=$steps.next);
+  let repeated = records.contains_fields@1.0.0(rows=$steps.visited_next,fields=$steps.target);
+  let captured = records.contains_fields@1.0.0(rows=$inputs.pages,fields=$steps.target);
+  let could_continue = logic.choose_string@1.0.0(condition=$steps.captured,yes="",no="missing_capture");
+  let cyclic_or_next = logic.choose_string@1.0.0(condition=$steps.repeated,yes="repeated_cursor",no=$steps.could_continue);
+  let terminal_or_next = logic.choose_string@1.0.0(condition=$steps.terminal,yes="end_of_capture",no=$steps.cyclic_or_next);
+  let reason = logic.choose_string@1.0.0(condition=$steps.absent,yes="missing_capture",no=$steps.terminal_or_next);
+  let cursor_next = logic.choose_string@1.0.0(condition=$steps.absent,yes=$steps.cursor,no=$steps.next);
+  let moved = object.set_string@1.0.0(object=$inputs.state,field="cursor",value=$steps.cursor_next);
+  let saw = object.set_records@1.0.0(object=$steps.moved,field="visited",value=$steps.visited_next);
+  let kept = object.set_records@1.0.0(object=$steps.saw,field="positives",value=$steps.positives_next);
+  let state_next = object.set_string@1.0.0(object=$steps.kept,field="reason",value=$steps.reason);
+  let continuing = logic.equal_string@1.0.0(a=$steps.reason,b="");
+  let done = logic.not@1.0.0(a=$steps.continuing);
+  output state = $steps.state_next;
+  output done = $steps.done;
+}
+def local.walk_saved_capture@1.0.0 {
+  loom 1;
+  formula walk_saved_capture;
+  input capture: object;
+  let start = object.get_string@1.0.0(object=$inputs.capture,field="cursor");
+  let pages = object.get_records@1.0.0(object=$inputs.capture,field="pages");
+  let observations = object.get_records@1.0.0(object=$inputs.capture,field="observations");
+  let start_state = object.set_string@1.0.0(object={"visited":[],"positives":[],"reason":""},field="cursor",value=$steps.start);
+  iterate pagination limit 4 then local.saved_capture_round@1.0.0(state=$steps.start_state,pages=$steps.pages,observations=$steps.observations);
+  let state = object.get_object@1.0.0(object=$steps.pagination,field="state");
+  let done = object.get_bool@1.0.0(object=$steps.pagination,field="done");
+  let rounds = object.get_int64@1.0.0(object=$steps.pagination,field="iterations");
+  let state_reason = object.get_string@1.0.0(object=$steps.state,field="reason");
+  let reason = logic.choose_string@1.0.0(condition=$steps.done,yes=$steps.state_reason,no="limit");
+  let visited = object.get_records@1.0.0(object=$steps.state,field="visited");
+  let positives = object.get_records@1.0.0(object=$steps.state,field="positives");
+  let next = object.get_string@1.0.0(object=$steps.state,field="cursor");
+  output reason = $steps.reason;
+  output next_cursor = $steps.next;
+  output visited = $steps.visited;
+  output positives = $steps.positives;
+  output rounds = $steps.rounds;
+}
+def local.walk_source_a@1.0.0 {
+  loom 1;
+  formula walk_source_a;
+  input feeds: object;
+  let a = object.get_object@1.0.0(object=$inputs.feeds,field="a");
+  let walked = local.walk_saved_capture@1.0.0(capture=$steps.a);
+  output capture = $steps.walked;
+}
+def local.walk_source_b@1.0.0 {
+  loom 1;
+  formula walk_source_b;
+  input feeds: object;
+  let b = object.get_object@1.0.0(object=$inputs.feeds,field="b");
+  let walked = local.walk_saved_capture@1.0.0(capture=$steps.b);
+  output capture = $steps.walked;
+}
+entry {
+  loom 1;
+  formula compare_two_saved_catalog_captures;
+  input a_start: string;
+  input a_pages: records;
+  input a_observations: records;
+  input b_start: string;
+  input b_pages: records;
+  input b_observations: records;
+  let a = local.prepare_source_capture@1.0.0(start=$inputs.a_start,pages=$inputs.a_pages,observations=$inputs.a_observations);
+  let b = local.prepare_source_capture@1.0.0(start=$inputs.b_start,pages=$inputs.b_pages,observations=$inputs.b_observations);
+  let prepared_a = object.get_object@1.0.0(object=$steps.a,field="capture");
+  let prepared_b = object.get_object@1.0.0(object=$steps.b,field="capture");
+  let a_feed = object.set_object@1.0.0(object={},field="a",value=$steps.prepared_a);
+  let both = object.set_object@1.0.0(object=$steps.a_feed,field="b",value=$steps.prepared_b);
+  parallel sources workers 2 first local.walk_source_a@1.0.0 case source_b = local.walk_source_b@1.0.0(feeds=$steps.both);
+  let a_branch = object.get_object@1.0.0(object=$steps.sources,field="main");
+  let b_branch = object.get_object@1.0.0(object=$steps.sources,field="source_b");
+  let a_view = object.get_object@1.0.0(object=$steps.a_branch,field="capture");
+  let b_view = object.get_object@1.0.0(object=$steps.b_branch,field="capture");
+  output source_a = $steps.a_view;
+  output source_b = $steps.b_view;
+}

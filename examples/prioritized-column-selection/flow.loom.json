@@ -1,0 +1,1 @@
+{"schema":1,"name":"prioritized-column-selection","inputs":{"rows":"records"},"steps":[{"id":"reconciled","use":"records.coalesce_fields@1.0.0","with":{"fields":{"value":["manual","imported"]},"output":{"value":"reading"},"rows":{"ref":"inputs.rows"},"source":{"value":"read_from"}}}],"outputs":{"rows":{"ref":"steps.reconciled"}}}

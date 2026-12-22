@@ -1,0 +1,76 @@
+{
+  "required": [
+    {
+      "row": 2,
+      "field": "quantity",
+      "code": "null"
+    },
+    {
+      "row": 3,
+      "field": "id",
+      "code": "blank"
+    },
+    {
+      "row": 3,
+      "field": "quantity",
+      "code": "missing"
+    }
+  ],
+  "types": [
+    {
+      "row": 1,
+      "field": "quantity",
+      "code": "type_mismatch",
+      "actual": "string",
+      "expected": "int64"
+    },
+    {
+      "row": 2,
+      "field": "quantity",
+      "code": "type_mismatch",
+      "actual": "null",
+      "expected": "int64"
+    }
+  ],
+  "unexpected": [
+    {
+      "row": 3,
+      "field": "debug",
+      "code": "unexpected"
+    }
+  ],
+  "duplicates": [
+    {
+      "row": 1,
+      "field": "",
+      "code": "duplicate_key",
+      "first_row": 0
+    },
+    {
+      "row": 3,
+      "field": "id",
+      "code": "blank"
+    }
+  ],
+  "references": [
+    {
+      "row": 2,
+      "field": "country",
+      "code": "unmatched_reference"
+    }
+  ],
+  "profile": {
+    "rows": 4,
+    "missing": 1,
+    "null": 1,
+    "blank": 0,
+    "scalar_distinct": 2,
+    "kinds": {
+      "int64": 1,
+      "string": 1,
+      "bool": 0,
+      "array": 0,
+      "object": 0
+    }
+  }
+}

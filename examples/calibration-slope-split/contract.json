@@ -1,0 +1,6 @@
+{
+  "description":"Compare exact slope estimates against predeclared synthetic instrument slopes.",
+  "inputs":{"measurements":"records"},
+  "outputs":{"slope":"object"},
+  "allow":["metrics.linear_fit_int@1.0.0","metrics.theil_sen_slope_int@1.0.0","object.get_object@1.0.0"]
+}

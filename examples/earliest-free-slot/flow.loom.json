@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "name": "earliest-free-slot",
+  "inputs": {
+    "period": "object",
+    "intervals": "records",
+    "duration": "int64"
+  },
+  "steps": [
+    {
+      "id": "find",
+      "use": "time.earliest_free_slot@1.0.0",
+      "with": {
+        "period": {
+          "ref": "inputs.period"
+        },
+        "intervals": {
+          "ref": "inputs.intervals"
+        },
+        "duration": {
+          "ref": "inputs.duration"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "result": {
+      "ref": "steps.find"
+    }
+  }
+}

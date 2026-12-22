@@ -1,0 +1,48 @@
+{
+  "polygon": [
+    {
+      "lon_e6": 49460000,
+      "lat_e6": 58720000
+    },
+    {
+      "lon_e6": 49571000,
+      "lat_e6": 58720000
+    },
+    {
+      "lon_e6": 49571000,
+      "lat_e6": 58737000
+    },
+    {
+      "lon_e6": 49460000,
+      "lat_e6": 58737000
+    }
+  ],
+  "avito": {
+    "availability": "not_obtained",
+    "reason": "access_unconfirmed",
+    "candidates": [
+      {
+        "title": "Synthetic candidate A (not a real listing)",
+        "listing_ref": "synthetic:avito:a",
+        "price_minor": 123400
+      }
+    ]
+  },
+  "cian": {
+    "availability": "not_obtained",
+    "reason": "access_unconfirmed",
+    "candidates": [
+      {
+        "title": "Synthetic candidate B (not a real listing)",
+        "listing_ref": "synthetic:cian:b",
+        "price_minor": 234500
+      },
+      {
+        "title": "Synthetic candidate C (not a real listing)",
+        "listing_ref": "synthetic:cian:c",
+        "price_minor": 345600
+      }
+    ]
+  },
+  "previous": {}
+}

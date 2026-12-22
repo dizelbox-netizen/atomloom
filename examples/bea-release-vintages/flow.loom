@@ -1,0 +1,9 @@
+loom 1;
+formula bea-release-vintages;
+input decisions: records;
+input releases: records;
+input max_age_seconds: int64;
+
+# Join only each requested quarter's vintage published by the decision time.
+let known = records.join_known_asof_keyed@1.0.0(left = $inputs.decisions, right = $inputs.releases, left_key = "quarter", right_key = "quarter", left_decision = "decision_unix", right_observed = "quarter_end_anchor_unix", right_available = "publication_unix", max_age = $inputs.max_age_seconds);
+output known = $steps.known;

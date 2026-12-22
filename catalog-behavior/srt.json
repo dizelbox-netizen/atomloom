@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "prefix": "srt.",
+  "operations": [
+    {
+      "operation": "srt.decode@1.0.0",
+      "behavior": "Decodes ordered subtitle cues into integer millisecond ranges and literal cue text. CRLF becomes LF; text spacing and punctuation are preserved, and adjacent cues may touch.",
+      "limits": "Bounded SubRip subset: 256 KiB document, 1024 cues, 8 KiB and 64 nonblank lines per cue. Ordinals must be consecutive from 1 and time ranges must be positive and nonoverlapping; timestamps end at or before 99:59:59,999.",
+      "cases": [
+        {
+          "name": "crlf-touching-cues-and-literal-text",
+          "inputs": {
+            "text": "1\r\n00:00:59,999 --> 00:01:00,125\r\n  Café: ready? \r\n\tYes!\r\n\r\n2\r\n00:01:00,125 --> 00:01:02,000\r\nNext, please.\r\n"
+          },
+          "expect": [
+            {"start_ms":59999,"end_ms":60125,"text":"  Café: ready? \n\tYes!"},
+            {"start_ms":60125,"end_ms":62000,"text":"Next, please."}
+          ]
+        },
+        {
+          "name": "skipped-subtitle-ordinal",
+          "inputs": {
+            "text": "1\n00:00:01,000 --> 00:00:02,000\nFirst.\n\n3\n00:00:03,000 --> 00:00:04,000\nSecond.\n"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "srt.decode_timing_for_audit@1.0.0",
+      "behavior": "Projects strict SubRip cues to source ordinals and exact millisecond endpoints, in source order, without caption text. Individually valid cues may overlap or be out of chronological order.",
+      "limits": "Same 256 KiB document, 1024 cues, 8 KiB and 64 nonblank lines per cue limits and consecutive ordinals as srt.decode; requires positive intervals ending by 99:59:59,999.",
+      "cases": [
+        {
+          "name": "unordered-overlap-and-literal-bodies-projected",
+          "inputs": {
+            "text": "1\r\n00:00:00,100 --> 00:00:00,300\r\nSynthetic body one.\r\n\r\n2\r\n00:00:00,000 --> 00:00:00,200\r\nSynthetic body two.\r\n"
+          },
+          "expect": [
+            {"id":"1","start":100,"end":300},
+            {"id":"2","start":0,"end":200}
+          ]
+        },
+        {
+          "name": "blank-body-is-still-invalid",
+          "inputs": {"text": "1\n00:00:00,000 --> 00:00:00,001\n   \n"},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "srt.encode@1.0.0",
+      "behavior": "Encodes ordered cue records as LF-delimited subtitle blocks with generated ordinals and zero-padded clock timestamps. It preserves multiline cue text.",
+      "limits": "At most 1024 exact cue records, 256 KiB encoded bytes, and 8 KiB and 64 nonblank lines per cue. Integer millisecond ranges must be positive and nonoverlapping, ending at or before 99:59:59,999.",
+      "cases": [
+        {
+          "name": "hour-carry-and-multiline-text",
+          "inputs": {
+            "rows": [
+              {"start_ms":3599999,"end_ms":3600001,"text":"Start now.\nKeep  two spaces."},
+              {"start_ms":3661007,"end_ms":3662000,"text":"Done!"}
+            ]
+          },
+          "expect": "1\n00:59:59,999 --> 01:00:00,001\nStart now.\nKeep  two spaces.\n\n2\n01:01:01,007 --> 01:01:02,000\nDone!\n"
+        },
+        {
+          "name": "ordered-cues-overlap-by-one-ms",
+          "inputs": {
+            "rows": [
+              {"start_ms":25,"end_ms":1000,"text":"One."},
+              {"start_ms":999,"end_ms":1100,"text":"Two."}
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    }
+  ]
+}

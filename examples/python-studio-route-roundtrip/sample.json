@@ -1,0 +1,88 @@
+{
+  "before_indexes": [
+    {
+      "seq": 0,
+      "name": "ix",
+      "unique": 0,
+      "origin": "c",
+      "partial": 0,
+      "table": "t",
+      "column_count": 3
+    }
+  ],
+  "before_columns": [
+    {
+      "seqno": 0,
+      "cid": 1,
+      "name": "b",
+      "desc": 1,
+      "coll": "BINARY",
+      "key": 1,
+      "table": "t",
+      "index": "ix"
+    },
+    {
+      "seqno": 1,
+      "cid": 0,
+      "name": "a",
+      "desc": 0,
+      "coll": "RTRIM",
+      "key": 1,
+      "table": "t",
+      "index": "ix"
+    },
+    {
+      "seqno": 2,
+      "cid": -1,
+      "name": null,
+      "desc": 0,
+      "coll": "BINARY",
+      "key": 0,
+      "table": "t",
+      "index": "ix"
+    }
+  ],
+  "after_indexes": [
+    {
+      "seq": 0,
+      "name": "ix",
+      "unique": 1,
+      "origin": "c",
+      "partial": 0,
+      "table": "t",
+      "column_count": 3
+    }
+  ],
+  "after_columns": [
+    {
+      "seqno": 0,
+      "cid": 0,
+      "name": "a",
+      "desc": 1,
+      "coll": "NOCASE",
+      "key": 1,
+      "table": "t",
+      "index": "ix"
+    },
+    {
+      "seqno": 1,
+      "cid": 1,
+      "name": "b",
+      "desc": 0,
+      "coll": "BINARY",
+      "key": 1,
+      "table": "t",
+      "index": "ix"
+    },
+    {
+      "seqno": 2,
+      "cid": -1,
+      "name": null,
+      "desc": 0,
+      "coll": "BINARY",
+      "key": 0,
+      "table": "t",
+      "index": "ix"
+    }
+  ]
+}

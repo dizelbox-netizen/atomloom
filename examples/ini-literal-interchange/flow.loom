@@ -1,0 +1,7 @@
+loom 1;
+formula ini-literal-interchange;
+input ini_text: string;
+let entries = ini.decode_literal@1.0.0(text = $inputs.ini_text);
+let canonical = ini.encode_literal@1.0.0(entries = $steps.entries);
+output entries = $steps.entries;
+output canonical = $steps.canonical;

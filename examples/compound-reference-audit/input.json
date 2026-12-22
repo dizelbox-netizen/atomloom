@@ -1,0 +1,18 @@
+{
+  "children": [
+    {"site":"line|blue","revision":-9223372036854775808,"live":false},
+    {"site":"Север","revision":9223372036854775807,"live":true},
+    {"site":"Север","revision":9223372036854775807,"live":false},
+    {"revision":null,"live":true},
+    {"site":"Север","revision":null,"live":true},
+    {"site":"Север","revision":"9223372036854775807","live":true},
+    {"site":["Север"],"revision":9223372036854775807,"live":true}
+  ],
+  "references": [
+    {"site_code":"line|blue","release":-9223372036854775808,"enabled":false},
+    {"site_code":"line|blue","release":-9223372036854775808,"enabled":false},
+    {"site_code":"Север","release":9223372036854775807,"enabled":true},
+    {"site_code":"Север","release":"9223372036854775807","enabled":true}
+  ],
+  "witness_limit":8
+}

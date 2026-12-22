@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "case_id": "stock-a", "family": "shelf",
+      "input": {"state":"ready","available":10,"units":3},
+      "expected": {"decision":"reserve","queue":"picking"},
+      "must_review": false, "paths": [[]]
+    },
+    {
+      "case_id": "stock-b", "family": "closure",
+      "input": {"state":"blocked","available":5,"units":1},
+      "expected": {"decision":"review","queue":"manual"},
+      "must_review": true, "paths": [[]]
+    },
+    {
+      "case_id": "stock-c", "family": "shortage",
+      "input": {"state":" READY ","available":3,"units":4},
+      "expected": {"decision":"review","queue":"manual"},
+      "must_review": true, "paths": [[]]
+    },
+    {
+      "case_id": "stock-d", "family": "empty",
+      "input": {"state":"unknown","available":0,"units":2},
+      "expected": {"decision":"review","queue":"manual"},
+      "must_review": true, "paths": [[]]
+    }
+  ]
+}

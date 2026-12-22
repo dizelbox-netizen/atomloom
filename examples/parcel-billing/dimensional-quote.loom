@@ -1,0 +1,31 @@
+loom 1;
+formula dimensional-quote;
+input length_mm: int64;
+input width_mm: int64;
+input height_mm: int64;
+input actual_g: int64;
+input divisor_cm3_per_kg: int64;
+input max_length_mm: int64;
+input max_width_mm: int64;
+input max_height_mm: int64;
+input max_length_plus_girth_mm: int64;
+input bands: records;
+
+let size = parcel.dimension_check_mm@1.0.0(
+    length_mm = $inputs.length_mm, width_mm = $inputs.width_mm, height_mm = $inputs.height_mm,
+    max_length_mm = $inputs.max_length_mm, max_width_mm = $inputs.max_width_mm,
+    max_height_mm = $inputs.max_height_mm, max_length_plus_girth_mm = $inputs.max_length_plus_girth_mm);
+let accepted = object.get_bool@1.0.0(object = $steps.size, field = "accepted");
+let volume = parcel.volumetric_weight_g@1.0.0(
+    length_mm = $inputs.length_mm, width_mm = $inputs.width_mm,
+    height_mm = $inputs.height_mm, divisor_cm3_per_kg = $inputs.divisor_cm3_per_kg);
+let billable = parcel.billable_weight_g@1.0.0(
+    actual_g = $inputs.actual_g, volumetric_g = $steps.volume,
+    increment_g = 500, minimum_g = 1000, rounding = "up");
+assert price when $steps.accepted then parcel.weight_band_price@1.0.0(
+    billable_g = $steps.billable, bands = $inputs.bands);
+
+output dimensions = $steps.size;
+output volumetric_g = $steps.volume;
+output billable_g = $steps.billable;
+output price = $steps.price;

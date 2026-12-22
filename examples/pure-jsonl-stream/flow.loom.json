@@ -1,0 +1,1 @@
+{"schema":1,"name":"stream-readings","inputs":{"n":"int64"},"steps":[],"outputs":{"reading":{"ref":"inputs.n"}}}

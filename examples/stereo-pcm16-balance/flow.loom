@@ -1,0 +1,8 @@
+loom 1;
+formula stereo_pcm16_balance;
+input data:string;
+input window_frames:int64;
+let info = audio.wav_pcm16_info@1.0.0(data=$inputs.data);
+let balance = audio.wav_pcm16_stereo_balance_windows@1.0.0(data=$inputs.data,window_frames=$inputs.window_frames);
+output format = $steps.info;
+output windows = $steps.balance;

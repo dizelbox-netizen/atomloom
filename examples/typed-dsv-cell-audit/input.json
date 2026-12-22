@@ -1,0 +1,1 @@
+{"text":"id,note,units,ready\r\n0007,\"Ёж, North\r\nстрока\",01,TRUE\r\n\r\n0008,Мир,-9223372036854775808,false\r\n0009,Ёж,9223372036854775808,true\r\n","delimiter":"comma","schema":{"id":"string","note":"string","units":"int64","ready":"bool"},"example_limit":2}

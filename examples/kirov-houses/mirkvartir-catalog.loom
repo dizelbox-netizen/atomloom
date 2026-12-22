@@ -1,0 +1,42 @@
+loom 1;
+formula mirkvartir_catalog;
+input url: string;
+input html: string;
+input next_page_url: string;
+
+# Проверяем район по заголовку и сохраняем принадлежность ссылок карточкам.
+let heading_groups = html.select_groups@1.0.0(html = $inputs.html, group_selector = "html", descendant_selector = "h1");
+let headings = records.expand_array_field@1.0.0(rows = $steps.heading_groups, field = "items", item_field = "heading", index_field = "position");
+let region_headings = records.where_pointer_regex@1.0.0(rows = $steps.headings, pointer = "/heading/text", pattern = "Юрьянском районе");
+let heading_count = records.count@1.0.0(rows = $steps.region_headings);
+let correct_area = logic.greater@1.0.0(a = $steps.heading_count, b = 0);
+let articles = html.select_groups@1.0.0(html = $inputs.html, group_selector = "article", descendant_selector = "a");
+let links = records.expand_array_field@1.0.0(rows = $steps.articles, field = "items", item_field = "link", index_field = "position");
+
+# Метка населённого пункта и ссылка должны быть в одном article.
+let local_links = records.where_pointer_regex@1.0.0(rows = $steps.links, pointer = "/link/text", pattern = "(?i)(мурыгино|гирсово|пагинка|искра|сосновый бор|боярки|мурыгинское)");
+let local_articles = records.unique_by@1.0.0(rows = $steps.local_links, key = "index", policy = "first");
+let card_links = records.where_pointer_regex@1.0.0(rows = $steps.links, pointer = "/link/attributes/href", pattern = "^https://dom\\.mirkvartir\\.ru/[0-9]{7,20}/$");
+let first_cards = records.unique_by@1.0.0(rows = $steps.card_links, key = "index", policy = "first");
+let eligible_cards = records.join_semi@1.0.0(left = $steps.first_cards, left_keys = ["index"], right = $steps.local_articles, right_keys = ["index"]);
+let card_urls = records.collect_pointer_strings@1.0.0(rows = $steps.eligible_cards, pointer = "/link/attributes/href");
+assert extracted when $steps.correct_area then array.strip_string_prefix@1.0.0(items = $steps.card_urls, prefix = "https://dom.mirkvartir.ru");
+
+# Переходим только к заранее ожидаемой следующей странице, если ссылка есть в HTML.
+let safe_next = text.regex_capture@1.0.0(text = $inputs.next_page_url, pattern = "^https://dom\\.mirkvartir\\.ru(/[a-zA-Z0-9%+/_-]+\\?p=[1-9][0-9]{0,2})$", group = 0);
+let relative_next = text.regex_capture@1.0.0(text = $steps.safe_next, pattern = "^https://dom\\.mirkvartir\\.ru(/.+)$", group = 1);
+let relative_inside = text.concat@1.0.0(left = "a[href='", right = $steps.relative_next);
+let relative_selector = text.concat@1.0.0(left = $steps.relative_inside, right = "']");
+let absolute_inside = text.concat@1.0.0(left = "a[href='", right = $steps.safe_next);
+let absolute_selector = text.concat@1.0.0(left = $steps.absolute_inside, right = "']");
+let relative_groups = html.select_groups@1.0.0(html = $inputs.html, group_selector = "html", descendant_selector = $steps.relative_selector);
+let absolute_groups = html.select_groups@1.0.0(html = $inputs.html, group_selector = "html", descendant_selector = $steps.absolute_selector);
+let relatives = records.expand_array_field@1.0.0(rows = $steps.relative_groups, field = "items", item_field = "link", index_field = "position");
+let absolutes = records.expand_array_field@1.0.0(rows = $steps.absolute_groups, field = "items", item_field = "link", index_field = "position");
+let relative_urls = records.collect_pointer_strings@1.0.0(rows = $steps.relatives, pointer = "/link/attributes/href");
+let absolute_urls = records.collect_pointer_strings@1.0.0(rows = $steps.absolutes, pointer = "/link/attributes/href");
+let normalized_relative = array.prefix_strings@1.0.0(items = $steps.relative_urls, prefix = "https://dom.mirkvartir.ru");
+let permitted_next_urls = array.union@1.0.0(left = $steps.normalized_relative, right = $steps.absolute_urls);
+let next_url = array.last_string_or@1.0.0(items = $steps.permitted_next_urls, fallback = "");
+output paths = $steps.extracted;
+output next_url = $steps.next_url;

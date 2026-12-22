@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "inventory-event",
+  "inputs": {"item": "string", "quantity": "int64"},
+  "steps": [
+    {"id":"trimmed","use":"text.trim@1.0.0","with":{"text":{"ref":"inputs.item"}}}
+  ],
+  "outputs": {"item":{"ref":"steps.trimmed"},"quantity":{"ref":"inputs.quantity"}}
+}

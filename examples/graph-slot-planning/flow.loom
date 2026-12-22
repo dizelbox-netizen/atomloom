@@ -1,0 +1,9 @@
+loom 1;
+formula graph_slot_planning;
+input nodes: records;
+input edges: records;
+input slots: int64;
+let schedule = graph.list_schedule_int@1.0.0(nodes = $inputs.nodes, edges = $inputs.edges, slots = $inputs.slots);
+let lower_bound = graph.critical_path_int@1.0.0(nodes = $inputs.nodes, edges = $inputs.edges);
+output schedule = $steps.schedule;
+output critical_path = $steps.lower_bound;

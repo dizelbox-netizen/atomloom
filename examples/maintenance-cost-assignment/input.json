@@ -1,0 +1,1 @@
+{"jobs":["compressor","panel-test","vent-filter"],"slots":["09:00","10:00","11:00"],"eligibility":[{"left":"compressor","right":"09:00","cost":1},{"left":"compressor","right":"10:00","cost":2},{"left":"panel-test","right":"09:00","cost":2},{"left":"panel-test","right":"10:00","cost":90}]}

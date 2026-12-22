@@ -1,0 +1,28 @@
+{
+  "candidates": [
+    {
+      "name": "low-input",
+      "calls": 1,
+      "correct": 6
+    },
+    {
+      "name": "old",
+      "calls": 5,
+      "correct": 7
+    },
+    {
+      "name": "balanced",
+      "calls": 3,
+      "correct": 7
+    },
+    {
+      "name": "accurate",
+      "calls": 8,
+      "correct": 8
+    }
+  ],
+  "objectives": {
+    "calls": "min",
+    "correct": "max"
+  }
+}

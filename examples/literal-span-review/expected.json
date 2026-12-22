@@ -1,0 +1,13 @@
+{
+  "matches": [
+    {
+      "start_byte": 0,
+      "end_byte": 6
+    },
+    {
+      "start_byte": 9,
+      "end_byte": 15
+    }
+  ],
+  "redacted": "[x] / сыр"
+}

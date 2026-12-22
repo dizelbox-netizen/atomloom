@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "name": "markdown-structure",
+  "inputs": {
+    "text": "string"
+  },
+  "steps": [
+    {
+      "id": "headings",
+      "use": "markdown.headings@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        }
+      }
+    },
+    {
+      "id": "blocks",
+      "use": "markdown.code_blocks@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        }
+      }
+    },
+    {
+      "id": "sections",
+      "use": "markdown.sections@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        },
+        "level": {
+          "value": 1
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "headings": {
+      "ref": "steps.headings"
+    },
+    "blocks": {
+      "ref": "steps.blocks"
+    },
+    "sections": {
+      "ref": "steps.sections"
+    }
+  }
+}

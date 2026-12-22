@@ -1,0 +1,1 @@
+{"nodes":[{"id":"z","duration":7},{"id":"b","duration":4},{"id":"a","duration":4}],"edges":[],"slots":2,"intervals":[{"id":"z","slot":1,"start":0,"end":7},{"id":"a","slot":2,"start":0,"end":4},{"id":"b","slot":2,"start":4,"end":8}]}

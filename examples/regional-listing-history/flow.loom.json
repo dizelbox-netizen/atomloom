@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "name": "regional-listing-history",
+  "inputs": {
+    "previous": "object",
+    "scan1": "object",
+    "scan2": "object",
+    "scan3": "object",
+    "scan4": "object",
+    "scan5": "object"
+  },
+  "steps": [
+    {
+      "id": "reconcile1",
+      "use": "property.reconcile_scan@1.0.0",
+      "with": {
+        "previous": {
+          "ref": "inputs.previous"
+        },
+        "scan": {
+          "ref": "inputs.scan1"
+        }
+      }
+    },
+    {
+      "id": "state1",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.reconcile1"
+        },
+        "field": {
+          "value": "state"
+        }
+      }
+    },
+    {
+      "id": "reconcile2",
+      "use": "property.reconcile_scan@1.0.0",
+      "with": {
+        "previous": {
+          "ref": "steps.state1"
+        },
+        "scan": {
+          "ref": "inputs.scan2"
+        }
+      }
+    },
+    {
+      "id": "state2",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.reconcile2"
+        },
+        "field": {
+          "value": "state"
+        }
+      }
+    },
+    {
+      "id": "reconcile3",
+      "use": "property.reconcile_scan@1.0.0",
+      "with": {
+        "previous": {
+          "ref": "steps.state2"
+        },
+        "scan": {
+          "ref": "inputs.scan3"
+        }
+      }
+    },
+    {
+      "id": "state3",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.reconcile3"
+        },
+        "field": {
+          "value": "state"
+        }
+      }
+    },
+    {
+      "id": "reconcile4",
+      "use": "property.reconcile_scan@1.0.0",
+      "with": {
+        "previous": {
+          "ref": "steps.state3"
+        },
+        "scan": {
+          "ref": "inputs.scan4"
+        }
+      }
+    },
+    {
+      "id": "state4",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.reconcile4"
+        },
+        "field": {
+          "value": "state"
+        }
+      }
+    },
+    {
+      "id": "reconcile5",
+      "use": "property.reconcile_scan@1.0.0",
+      "with": {
+        "previous": {
+          "ref": "steps.state4"
+        },
+        "scan": {
+          "ref": "inputs.scan5"
+        }
+      }
+    },
+    {
+      "id": "state5",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.reconcile5"
+        },
+        "field": {
+          "value": "state"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "final": {
+      "ref": "steps.reconcile5"
+    },
+    "omission": {
+      "ref": "steps.reconcile3"
+    }
+  }
+}

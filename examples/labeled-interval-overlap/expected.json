@@ -1,0 +1,1 @@
+{"overlapping":[{"end":10,"left_id":"shift-a","right_id":"inspection","start":5},{"end":15,"left_id":"shift-b","right_id":"inspection","start":10},{"end":9223372036854775807,"left_id":"shift-b","right_id":"service","start":20}]}

@@ -1,0 +1,1 @@
+{"schema":1,"name":"report","inputs":{"samples":"array"},"steps":[{"id":"count","use":"metrics.threshold_count@1.0.0","with":{"samples":{"ref":"inputs.samples"},"threshold":{"value":5}}}],"outputs":{"counts":{"ref":"steps.count"}}}

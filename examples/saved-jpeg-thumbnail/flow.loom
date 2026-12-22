@@ -1,0 +1,8 @@
+loom 1;
+formula saved_jpeg_thumbnail;
+input jpeg_bytes: string;
+input max_width: int64;
+input max_height: int64;
+
+let thumbnail = image.jpeg_thumbnail_png@1.0.0(data = $inputs.jpeg_bytes, box_width = $inputs.max_width, box_height = $inputs.max_height);
+output thumbnail = $steps.thumbnail;

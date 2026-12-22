@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "latest_record_revisions",
+  "inputs": {"observations": "records"},
+  "steps": [{"id": "selected", "use": "records.latest_by@1.0.0",
+             "with": {"rows": {"ref": "inputs.observations"},
+                      "key": {"value": "listing_id"}, "revision": {"value": "revision"}}}],
+  "outputs": {"records": {"ref": "steps.selected"}}
+}

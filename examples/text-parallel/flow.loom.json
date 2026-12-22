@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "name": "text-parallel",
+  "inputs": {"left": "int64", "right": "int64"},
+  "steps": [
+    {
+      "id": "pair",
+      "use": "integer.add@1.0.0",
+      "with": {"left": {"ref": "inputs.left"}, "right": {"ref": "inputs.right"}},
+      "control": {"op": "parallel", "workers": 2, "cases": {"product": "integer.multiply@1.0.0"}}
+    }
+  ],
+  "outputs": {"math": {"ref": "steps.pair"}}
+}

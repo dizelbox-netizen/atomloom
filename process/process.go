@@ -37,6 +37,9 @@ type Run struct {
 	Due, Deadline, LeaseUntil time.Time
 	Error                     al.Code
 	Results                   []json.RawMessage
+	Event                     *EventGate     `json:"event_gate,omitempty"`
+	Worker                    *WorkerPayload `json:"worker,omitempty"`
+	GuardBinding              string         `json:"guard_binding,omitempty"`
 }
 
 type Host struct {
@@ -60,6 +63,14 @@ func read(s al.State, id string) (Run, error) {
 }
 
 func put(s *al.State, r *Run) error {
+	if r.Status == Succeeded || r.Status == Rejected || r.Status == Stopped {
+		if r.Event != nil {
+			r.Event.Input = nil
+		}
+		if r.Worker != nil {
+			r.Worker.Input = nil
+		}
+	}
 	r.Revision++
 	b, e := json.Marshal(r)
 	if e != nil {
@@ -123,6 +134,9 @@ func (h Host) Control(id string, rev uint64, target Status) (Run, error) {
 					target = Queued
 				}
 			case Approval, Reconciling, Waiting:
+				if r.Event != nil || r.Worker != nil {
+					return al.Reject(al.Denied)
+				}
 			default:
 				return al.Reject(al.Conflict)
 			}
@@ -136,7 +150,7 @@ func (h Host) Control(id string, rev uint64, target Status) (Run, error) {
 
 func (h Host) Wait(id string, rev uint64, due, deadline time.Time) (Run, error) {
 	return h.change(id, rev, func(r *Run) error {
-		if r.Status != Queued {
+		if r.Status != Queued || r.Event != nil || r.Worker != nil {
 			return al.Reject(al.Conflict)
 		}
 		r.Status = Waiting
@@ -146,25 +160,100 @@ func (h Host) Wait(id string, rev uint64, due, deadline time.Time) (Run, error) 
 	})
 }
 
+// Bind the trusted caller before any source or provider call. A different
+// subject, host or business operation would generate new provider keys for
+// the same page. Never infer an owner for a previously attempted legacy run.
+func (r *Run) bindGuard(p *al.Plan, l al.Limits) error {
+	if r.GuardBinding == "" {
+		if p.RequirePure() == nil || !slices.ContainsFunc(p.Explain().Nodes, func(n al.Node) bool {
+			return n.Atom.Effect == al.Write || n.Atom.Effect == al.External
+		}) {
+			return nil
+		}
+		if !r.LeaseUntil.IsZero() || r.Offset != 0 || len(r.Results) != 0 {
+			return al.Reject(al.Conflict)
+		}
+	}
+	binding := "simulation"
+	if l.Simulate == nil {
+		if l.Guard == nil {
+			return al.Reject(al.Denied)
+		}
+		id := l.Guard.Identity
+		if id.Subject == "" || id.Host == "" || id.Operation == "" {
+			return al.Reject(al.Denied)
+		}
+		// The logical run is fixed by Host.Tick, independent of the calling worker.
+		raw, _ := json.Marshal([]string{"page-guard/v1", r.ID, r.Hash, id.Subject, id.Host, id.Operation})
+		binding = fmt.Sprintf("%x", sha256.Sum256(raw))
+	}
+	if r.GuardBinding != "" && r.GuardBinding != binding {
+		return al.Reject(al.Denied)
+	}
+	r.GuardBinding = binding
+	return nil
+}
+
 // Source must return the same item for a given cursor across retries.
 type Source func(context.Context, int, string) (al.Inputs, string, error)
 
 func (h Host) Tick(ctx context.Context, id string, rev uint64, p *al.Plan, source Source, l al.Limits) (Run, error) {
+	return h.tick(ctx, id, rev, p, source, l, nil)
+}
+
+func (h Host) tick(ctx context.Context, id string, rev uint64, p *al.Plan, source Source, l al.Limits, worker WorkerExecutor) (Run, error) {
+	if p == nil {
+		return Run{}, al.Reject(al.Invalid)
+	}
+	// Keep the checked identity even if a source callback mutates the caller's guard.
+	if l.Guard != nil {
+		snapshot := *l.Guard
+		l.Guard = &snapshot
+	}
 	if l.Timeout <= 0 {
 		l.Timeout = 30 * time.Second
 	}
-	now := h.now()
+	if worker != nil && ctx.Err() != nil {
+		return Run{}, al.Reject(al.Canceled)
+	}
 	r, e := h.change(id, rev, func(r *Run) error {
+		now := h.now()
+		if worker != nil && ctx.Err() != nil {
+			return al.Reject(al.Canceled)
+		}
 		if r.Hash != p.Hash() {
 			return al.Reject(al.Version)
 		}
-		if r.Status == Waiting && !r.Deadline.IsZero() && !now.Before(r.Deadline) {
+		if (r.Worker != nil) != (worker != nil) {
+			return al.Reject(al.Denied)
+		}
+		if r.Worker != nil {
+			if e := checkPurePlan(p); e != nil {
+				return e
+			}
+		} else if r.Event != nil {
+			if source != nil {
+				return al.Reject(al.Denied)
+			}
+			if e := checkPurePlan(p); e != nil {
+				return e
+			}
+		} else if source == nil {
+			return al.Reject(al.Invalid)
+		}
+		awaitingEvent := r.Event != nil && r.Event.ID == ""
+		if r.Status == Waiting && (r.Event == nil || awaitingEvent) && !r.Deadline.IsZero() && !now.Before(r.Deadline) {
 			r.Status = Rejected
 			r.Error = al.Limit
 			return nil
 		}
-		if r.Status != Queued && !(r.Status == Waiting && !r.Due.IsZero() && !now.Before(r.Due)) && !(r.Status == Running && !now.Before(r.LeaseUntil)) {
+		if awaitingEvent || r.Status != Queued && !(r.Status == Waiting && !r.Due.IsZero() && !now.Before(r.Due)) && !(r.Status == Running && !now.Before(r.LeaseUntil)) {
 			return al.Reject(al.Conflict)
+		}
+		if r.Event == nil && r.Worker == nil {
+			if err := r.bindGuard(p, l); err != nil {
+				return err
+			}
 		}
 		if r.Remaining <= 0 {
 			r.Status = Rejected
@@ -181,27 +270,41 @@ func (h Host) Tick(ctx context.Context, id string, rev uint64, p *al.Plan, sourc
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.Timeout)
 	defer cancel()
-	in, cursor, err := source(ctx, r.Offset, r.Cursor)
 	var out al.Inputs
-	if err == nil {
-		if l.Guard != nil {
-			g := *l.Guard
-			g.Identity.Run = id
-			g.Identity.Operation = fmt.Sprintf("%s/%s/%d", g.Identity.Operation, id, r.Offset)
-			prior := g.Policy
-			g.Policy = func(c context.Context, q al.Request) al.Decision {
-				current, e := h.Get(id)
-				if e != nil || current.Revision != r.Revision || current.Status != Running || prior == nil || !h.now().Before(current.LeaseUntil) {
-					return al.Deny
-				}
-				return prior(c, q)
-			}
-			l.Guard = &g
+	var cursor string
+	var err error
+	if worker != nil {
+		out, err = runWorker(ctx, p, r, worker)
+	} else {
+		var in al.Inputs
+		if r.Event != nil {
+			in, cursor, err = eventInput(r)
+			l.Guard = nil
+			l.Checkpoint = nil
+			l.Simulate = nil
+			l.OnSimulation = nil
+		} else {
+			in, cursor, err = source(ctx, r.Offset, r.Cursor)
 		}
-		l.Clock = h.Clock
-		out, err = p.Execute(ctx, in, l)
+		if err == nil {
+			if l.Guard != nil {
+				g := *l.Guard
+				g.Identity.Run = id
+				g.Identity.Operation = fmt.Sprintf("%s/%s/%d", g.Identity.Operation, id, r.Offset)
+				h.fenceGuard(r, &g)
+				l.Guard = &g
+			}
+			l.Clock = h.Clock
+			out, err = p.Execute(ctx, in, l)
+		}
 	}
 	return h.change(id, r.Revision, func(x *Run) error {
+		if !h.now().Before(x.LeaseUntil) {
+			return al.Reject(al.Conflict)
+		}
+		if worker != nil && ctx.Err() != nil {
+			return al.Reject(al.Canceled)
+		}
 		x.Error = ""
 		x.Status = Queued
 		if err != nil {

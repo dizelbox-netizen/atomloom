@@ -1,0 +1,28 @@
+{
+  "max_age": 70,
+  "decisions": [
+    {"id":"before_future","series":"A","decision_at":149},
+    {"id":"before_backfill","series":"B","decision_at":104},
+    {"id":"stable","series":"C","decision_at":105,"note":"fixture annotation not included in evidence"},
+    {"id":"at_initial","series":"A","decision_at":110},
+    {"id":"before_revision","series":"A","decision_at":119},
+    {"id":"at_revision","series":"A","decision_at":120},
+    {"id":"at_backfill","series":"B","decision_at":105},
+    {"id":"at_future","series":"A","decision_at":150},
+    {"id":"last_fresh","series":"A","decision_at":200},
+    {"id":"expired","series":"A","decision_at":201}
+  ],
+  "original_releases":[
+    {"series":"B","observed_at":95,"published_at":130,"source_id":"B-late","value":6},
+    {"series":"A","observed_at":100,"published_at":110,"source_id":"A-first","value":7},
+    {"series":"C","observed_at":90,"published_at":105,"source_id":"C-first","value":2}
+  ],
+  "updated_releases":[
+    {"series":"A","observed_at":130,"published_at":150,"source_id":"A-later","value":9},
+    {"series":"B","observed_at":95,"published_at":105,"source_id":"B-backfill","value":5},
+    {"series":"C","observed_at":90,"published_at":105,"source_id":"C-first","value":2},
+    {"series":"A","observed_at":100,"published_at":120,"source_id":"A-corrected","value":7},
+    {"series":"A","observed_at":100,"published_at":110,"source_id":"A-first","value":7},
+    {"series":"B","observed_at":95,"published_at":130,"source_id":"B-late","value":6}
+  ]
+}

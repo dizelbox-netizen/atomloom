@@ -1,0 +1,33 @@
+{
+  "levels": [
+    {
+      "start_frame": 0,
+      "end_frame": 2,
+      "sample_count": 4,
+      "sum_squares": 0,
+      "peak_abs": 0
+    },
+    {
+      "start_frame": 2,
+      "end_frame": 4,
+      "sample_count": 4,
+      "sum_squares": 2147418138,
+      "peak_abs": 32768
+    },
+    {
+      "start_frame": 4,
+      "end_frame": 5,
+      "sample_count": 2,
+      "sum_squares": 25,
+      "peak_abs": 5
+    }
+  ],
+  "clip_base64": "UklGRiwAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YQgAAAAAgP9/AwD8/w==",
+  "selected": {
+    "start_frame": 2,
+    "end_frame": 4,
+    "sample_count": 4,
+    "sum_squares": 2147418138,
+    "peak_abs": 32768
+  }
+}

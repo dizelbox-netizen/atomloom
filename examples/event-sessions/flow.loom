@@ -1,0 +1,8 @@
+loom 1;
+formula event-sessions;
+input ticks: array;
+input max_gap: int64;
+let sessions = time.session_windows@1.0.0(ticks = $inputs.ticks, max_gap = $inputs.max_gap);
+let gaps = time.event_gaps@1.0.0(ticks = $inputs.ticks, max_gap = $inputs.max_gap);
+output sessions = $steps.sessions;
+output gaps = $steps.gaps;

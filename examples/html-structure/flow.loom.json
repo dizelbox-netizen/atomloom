@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "name": "html-structure",
+  "inputs": {
+    "html": "string"
+  },
+  "steps": [
+    {
+      "id": "selected",
+      "use": "html.select_elements@1.0.0",
+      "with": {
+        "html": {
+          "ref": "inputs.html"
+        },
+        "selector": {
+          "value": "main > article.featured[data-kind=\"manual\"]"
+        }
+      }
+    },
+    {
+      "id": "metadata",
+      "use": "html.document_metadata@1.0.0",
+      "with": {
+        "html": {
+          "ref": "inputs.html"
+        }
+      }
+    },
+    {
+      "id": "outline",
+      "use": "html.outline@1.0.0",
+      "with": {
+        "html": {
+          "ref": "inputs.html"
+        }
+      }
+    },
+    {
+      "id": "table",
+      "use": "html.table_grid@1.0.0",
+      "with": {
+        "html": {
+          "ref": "inputs.html"
+        },
+        "index": {
+          "value": 0
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "selected": {
+      "ref": "steps.selected"
+    },
+    "metadata": {
+      "ref": "steps.metadata"
+    },
+    "outline": {
+      "ref": "steps.outline"
+    },
+    "table": {
+      "ref": "steps.table"
+    }
+  }
+}

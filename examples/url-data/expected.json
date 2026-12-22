@@ -1,0 +1,26 @@
+{
+  "resolved": "https://docs.example/guide?tag=a+b#section",
+  "parts": {
+    "scheme": "https",
+    "host": "docs.example",
+    "port": "",
+    "path": "/guide",
+    "query": "tag=a+b",
+    "fragment": "section"
+  },
+  "pairs": [
+    {
+      "key": "tag",
+      "value": "a b"
+    },
+    {
+      "key": "tag",
+      "value": "c/d"
+    },
+    {
+      "key": "empty",
+      "value": ""
+    }
+  ],
+  "reencoded": "tag=a+b&tag=c%2Fd&empty="
+}

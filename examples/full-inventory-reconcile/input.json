@@ -1,0 +1,1 @@
+{"expected":[{"warehouse":"demo-a","sku":"0007","quantity":4},{"warehouse":"demo-b","sku":"0007","quantity":0}],"observations":[{"depot":"demo-a","product":"0007","on_hand":3},{"depot":"demo-a","product":"0008","on_hand":2}]}

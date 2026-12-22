@@ -1,0 +1,27 @@
+loom bundle 1;
+def local.above_level@1.0.0 {
+  loom 1;
+  formula above_level;
+  input item: object;
+  input threshold: int64;
+  let peak = object.get_int64@1.0.0(object = $inputs.item, field = "peak_abs");
+  let above = logic.greater@1.0.0(a = $steps.peak, b = $inputs.threshold);
+  output yes = $steps.above;
+}
+entry {
+  loom 1;
+  formula clip_first_loud_window;
+  input data: string;
+  input window_frames: int64;
+  input threshold: int64;
+  let levels = audio.wav_pcm16_window_levels@1.0.0(data = $inputs.data, window_frames = $inputs.window_frames);
+  find first then local.above_level@1.0.0(items = $steps.levels, threshold = $inputs.threshold);
+  let found = object.get_bool@1.0.0(object = $steps.first, field = "found");
+  assert chosen when $steps.found then object.get_object@1.0.0(object = $steps.first, field = "item");
+  let start = object.get_int64@1.0.0(object = $steps.chosen, field = "start_frame");
+  let end = object.get_int64@1.0.0(object = $steps.chosen, field = "end_frame");
+  let clip = audio.wav_pcm16_clip@1.0.0(data = $inputs.data, start_frame = $steps.start, end_frame = $steps.end);
+  output levels = $steps.levels;
+  output selected = $steps.chosen;
+  output clip_base64 = $steps.clip;
+}

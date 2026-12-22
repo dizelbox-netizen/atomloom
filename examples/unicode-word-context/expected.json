@@ -1,0 +1,55 @@
+{
+  "spans": [
+    {
+      "word": "Ёж",
+      "start_byte": 2,
+      "end_byte": 6
+    },
+    {
+      "word": "é",
+      "start_byte": 9,
+      "end_byte": 12
+    },
+    {
+      "word": "Ёж",
+      "start_byte": 14,
+      "end_byte": 18
+    },
+    {
+      "word": "猫42",
+      "start_byte": 21,
+      "end_byte": 26
+    }
+  ],
+  "frequency": [
+    {
+      "word": "é",
+      "count": 1
+    },
+    {
+      "word": "Ёж",
+      "count": 2
+    },
+    {
+      "word": "猫42",
+      "count": 1
+    }
+  ],
+  "windows": [
+    {
+      "text": "Ёж» é",
+      "start_byte": 2,
+      "end_byte": 12
+    },
+    {
+      "text": "é  Ёж",
+      "start_byte": 9,
+      "end_byte": 18
+    },
+    {
+      "text": "Ёж!\r\n猫42",
+      "start_byte": 14,
+      "end_byte": 26
+    }
+  ]
+}

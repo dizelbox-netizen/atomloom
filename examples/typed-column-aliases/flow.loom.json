@@ -1,0 +1,1 @@
+{"schema":1,"name":"typed-column-aliases","inputs":{"aliases":"records","rows":"records"},"steps":[{"id":"mapped","use":"records.map_value_aliases@1.0.0","with":{"aliases":{"ref":"inputs.aliases"},"field":{"value":"code"},"missing":{"value":"omit"},"output":{"value":"label"},"rows":{"ref":"inputs.rows"}}}],"outputs":{"rows":{"ref":"steps.mapped"}}}

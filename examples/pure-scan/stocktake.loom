@@ -1,0 +1,18 @@
+loom bundle 1;
+def local.add_row@1.0.0 {
+  loom 1;
+  formula add_row;
+  input item: object;
+  input state: int64;
+  let amount = object.get_int64@1.0.0(object = $inputs.item, field = "amount");
+  let next = integer.add@1.0.0(left = $inputs.state, right = $steps.amount);
+  output total = $steps.next;
+}
+entry {
+  loom 1;
+  formula stocktake_history;
+  input rows: records;
+  input initial: int64;
+  scan balances then local.add_row@1.0.0(items = $inputs.rows, state = $inputs.initial);
+  output balances = $steps.balances;
+}

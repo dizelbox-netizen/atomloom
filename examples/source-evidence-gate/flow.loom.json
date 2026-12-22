@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "name": "source-evidence-gate",
+  "inputs": {
+    "policy": "string",
+    "manifest": "string",
+    "manifest_sha256": "string",
+    "evidence": "records"
+  },
+  "steps": [
+    {
+      "id": "inventory",
+      "use": "source.inventory@1.0.0",
+      "with": {
+        "policy": {
+          "ref": "inputs.policy"
+        },
+        "manifest": {
+          "ref": "inputs.manifest"
+        },
+        "manifest_sha256": {
+          "ref": "inputs.manifest_sha256"
+        },
+        "evidence": {
+          "ref": "inputs.evidence"
+        }
+      }
+    },
+    {
+      "id": "ready_count",
+      "use": "object.get_int64@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.inventory"
+        },
+        "field": {
+          "value": "ready"
+        }
+      }
+    },
+    {
+      "id": "has_ready",
+      "use": "logic.greater@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.ready_count"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "inventory": {
+      "ref": "steps.inventory"
+    },
+    "has_ready": {
+      "ref": "steps.has_ready"
+    }
+  }
+}

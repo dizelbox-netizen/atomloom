@@ -1,0 +1,27 @@
+loom 1;
+formula kirov_houses;
+# Studio подставляет готовые карточки двух источников и прошлый реестр.
+# Studio показывает четыре подформулы чтения и разбора перед этой сверкой.
+input candidates: records;
+input previous: records;
+input polygon: array;
+
+let in_polygon = geo.filter_polygon_e6@1.0.0(rows = $inputs.candidates, polygon = $inputs.polygon);
+let unique_previous = records.unique_by@1.0.0(rows = $inputs.previous, key = "id", policy = "error");
+let together = records.concat@1.0.0(rows = $steps.unique_previous, more = $steps.in_polygon);
+let latest = records.unique_by@1.0.0(rows = $steps.together, key = "id", policy = "last");
+let listings = records.sort_by@1.0.0(rows = $steps.latest, key = "id");
+# Для каждой нынешней записи найдём прежнюю; без пары поле before равно null.
+let aligned = records.align_left_by@1.0.0(rows = $steps.listings, lookup = $steps.unique_previous, key = "id", row_field = "after", lookup_field = "before");
+let added_or_changed = records.where_fields_differ@1.0.0(rows = $steps.aligned, first = "before", second = "after");
+# Удаление означает отсутствие в новом реестре, а не отсутствие в выдаче.
+let removed = records.difference_by@1.0.0(rows = $steps.unique_previous, exclude = $steps.listings, key = "id");
+let removed_pairs = records.align_left_by@1.0.0(rows = $steps.removed, lookup = [], key = "id", row_field = "before", lookup_field = "after");
+let changes = records.concat@1.0.0(rows = $steps.added_or_changed, more = $steps.removed_pairs);
+
+# Необязательное предметное правило: предложить пары по адресам.
+let groups = kirov.group_addresses@1.0.0(listings = $steps.listings);
+output groups = $steps.groups;
+output listings = $steps.listings;
+output changes = $steps.changes;
+output observed = $steps.in_polygon;

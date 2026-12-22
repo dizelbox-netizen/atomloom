@@ -1,0 +1,5 @@
+loom 1;
+formula pinned-map;
+input rows: records;
+map looked_up workers 2 batch 2 then local.mapper.item@1.0.0(items = $inputs.rows);
+output checked = $steps.looked_up;

@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "name": "text-normalization",
+  "inputs": {
+    "label": "string"
+  },
+  "steps": [
+    {
+      "id": "lower",
+      "use": "text.lower@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.label"
+        }
+      }
+    },
+    {
+      "id": "tokens",
+      "use": "text.regex_replace_literal@1.0.0",
+      "with": {
+        "text": {
+          "ref": "steps.lower"
+        },
+        "pattern": {
+          "value": "[\\s,;]+"
+        },
+        "replacement": {
+          "value": "|"
+        }
+      }
+    },
+    {
+      "id": "parts",
+      "use": "text.split_exact@1.0.0",
+      "with": {
+        "text": {
+          "ref": "steps.tokens"
+        },
+        "separator": {
+          "value": "|"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "canonical": {
+      "ref": "steps.tokens"
+    },
+    "parts": {
+      "ref": "steps.parts"
+    }
+  }
+}

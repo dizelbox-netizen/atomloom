@@ -1,0 +1,7 @@
+loom 1;
+formula release-aware-monitoring;
+input decisions: records;
+input revisions: records;
+input max_age: int64;
+let known = records.join_known_asof_keyed@1.0.0(left = $inputs.decisions, right = $inputs.revisions, left_key = "sensor", right_key = "sensor", left_decision = "decision", right_observed = "observed", right_available = "available", max_age = $inputs.max_age);
+output known = $steps.known;

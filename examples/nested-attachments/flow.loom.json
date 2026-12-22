@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "name": "nested-attachments",
+  "inputs": {
+    "cards": "records"
+  },
+  "steps": [
+    {
+      "id": "expanded",
+      "use": "records.expand_array_field@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.cards"
+        },
+        "field": {
+          "value": "photos"
+        },
+        "item_field": {
+          "value": "url"
+        },
+        "index_field": {
+          "value": "position"
+        }
+      }
+    },
+    {
+      "id": "index",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.expanded"
+        },
+        "columns": {
+          "value": {
+            "card_id": "id",
+            "url": "url",
+            "position": "position"
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "attachments": {
+      "ref": "steps.index"
+    }
+  }
+}

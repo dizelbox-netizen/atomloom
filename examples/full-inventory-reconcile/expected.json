@@ -1,0 +1,32 @@
+{
+  "comparison": [
+    {
+      "left": {
+        "warehouse": "demo-a",
+        "sku": "0007",
+        "quantity": 4
+      },
+      "right": {
+        "depot": "demo-a",
+        "product": "0007",
+        "on_hand": 3
+      }
+    },
+    {
+      "left": {
+        "warehouse": "demo-b",
+        "sku": "0007",
+        "quantity": 0
+      },
+      "right": null
+    },
+    {
+      "left": null,
+      "right": {
+        "depot": "demo-a",
+        "product": "0008",
+        "on_hand": 2
+      }
+    }
+  ]
+}

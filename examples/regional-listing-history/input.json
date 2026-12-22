@@ -1,0 +1,128 @@
+{
+  "previous": {
+    "source": "synthetic-listings",
+    "scope": "Киров; квартиры; продажа",
+    "captured_at": null,
+    "listings": []
+  },
+  "scan1": {
+    "source": "synthetic-listings",
+    "scope": "Киров; квартиры; продажа",
+    "captured_at": 100,
+    "complete": true,
+    "listings": [
+      {
+        "external_id": "B",
+        "title": "Киров, квартира Б",
+        "price": {
+          "currency": "RUB",
+          "minor": 510000000
+        },
+        "status": "active",
+        "photo_ref": "demo-photo-B"
+      },
+      {
+        "external_id": "A",
+        "title": "Киров, квартира А",
+        "price": {
+          "currency": "RUB",
+          "minor": 660000000
+        },
+        "status": "active",
+        "photo_ref": "demo-photo-A"
+      }
+    ]
+  },
+  "scan2": {
+    "source": "synthetic-listings",
+    "scope": "Киров; квартиры; продажа",
+    "captured_at": 200,
+    "complete": false,
+    "listings": [
+      {
+        "external_id": "A",
+        "title": "Киров, квартира А",
+        "price": {
+          "currency": "RUB",
+          "minor": 650000000
+        },
+        "status": "active",
+        "photo_ref": "demo-photo-A"
+      }
+    ]
+  },
+  "scan3": {
+    "source": "synthetic-listings",
+    "scope": "Киров; квартиры; продажа",
+    "captured_at": 300,
+    "complete": true,
+    "listings": [
+      {
+        "external_id": "A",
+        "title": "Киров, квартира А",
+        "price": {
+          "currency": "RUB",
+          "minor": 650000000
+        },
+        "status": "active",
+        "photo_ref": "demo-photo-A"
+      }
+    ]
+  },
+  "scan4": {
+    "source": "synthetic-listings",
+    "scope": "Киров; квартиры; продажа",
+    "captured_at": 400,
+    "complete": true,
+    "listings": [
+      {
+        "external_id": "A",
+        "title": "Киров, квартира А",
+        "price": {
+          "currency": "RUB",
+          "minor": 650000000
+        },
+        "status": "active",
+        "photo_ref": "demo-photo-A"
+      },
+      {
+        "external_id": "B",
+        "title": "Киров, квартира Б",
+        "price": {
+          "currency": "RUB",
+          "minor": 515000000
+        },
+        "status": "active",
+        "photo_ref": "demo-photo-B"
+      }
+    ]
+  },
+  "scan5": {
+    "source": "synthetic-listings",
+    "scope": "Киров; квартиры; продажа",
+    "captured_at": 500,
+    "complete": true,
+    "listings": [
+      {
+        "external_id": "A",
+        "title": "Киров, квартира А",
+        "price": {
+          "currency": "RUB",
+          "minor": 650000000
+        },
+        "status": "active",
+        "photo_ref": "demo-photo-A"
+      },
+      {
+        "external_id": "B",
+        "title": "Киров, квартира Б",
+        "price": {
+          "currency": "RUB",
+          "minor": 515000000
+        },
+        "status": "sold_confirmed",
+        "photo_ref": "demo-photo-B"
+      }
+    ]
+  }
+}

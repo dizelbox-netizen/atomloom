@@ -1,0 +1,63 @@
+loom bundle 1;
+
+# Decoder ordinals are one-based: segment <= 512, so group keys cannot overlap.
+def local.gpx_transform_prepare@1.0.0 {
+  loom 1;
+  formula gpx_transform_prepare;
+  input item: object;
+  let track = object.get_int64@1.0.0(object = $inputs.item, field = "track");
+  let segment = object.get_int64@1.0.0(object = $inputs.item, field = "segment");
+  let track_block = integer.multiply@1.0.0(left = $steps.track, right = 512);
+  let segment_key = integer.add@1.0.0(left = $steps.track_block, right = $steps.segment);
+  let point = object.remove@1.0.0(object = $inputs.item, fields = ["track","segment","index","at"]);
+  let grouped = object.set_int64@1.0.0(object = $inputs.item, field = "segment_key", value = $steps.segment_key);
+  let ready = object.set_object@1.0.0(object = $steps.grouped, field = "point", value = $steps.point);
+  output row = $steps.ready;
+}
+
+def local.gpx_transform_edge@1.0.0 {
+  loom 1;
+  formula gpx_transform_edge;
+  input item: object;
+  let prior = object.get_object@1.0.0(object = $inputs.item, field = "prior");
+  let point = object.get_object@1.0.0(object = $inputs.item, field = "point");
+  let metres = geo.great_circle_m_e6@1.0.0(first = $steps.prior, second = $steps.point);
+  output metres = $steps.metres;
+}
+
+def local.gpx_transform_zero@1.0.0 {
+  loom 1;
+  formula gpx_transform_zero;
+  input item: object;
+  let zero = integer.add@1.0.0(left = 0, right = 0);
+  output metres = $steps.zero;
+}
+
+def local.gpx_transform_inbound@1.0.0 {
+  loom 1;
+  formula gpx_transform_inbound;
+  input item: object;
+  let has_prior = logic.has@1.0.0(object = $inputs.item, field = "prior");
+  if edge when $steps.has_prior then local.gpx_transform_edge@1.0.0 else local.gpx_transform_zero@1.0.0(item = $inputs.item);
+  let metres = object.get_int64@1.0.0(object = $steps.edge, field = "metres");
+  let row = object.set_int64@1.0.0(object = $inputs.item, field = "metres", value = $steps.metres);
+  output inspected = $steps.row;
+}
+
+entry {
+  loom 1;
+  formula saved_gpx_segment_summary_transform;
+  input text: string;
+  let points = gpx.decode_trackpoints_e6@1.0.0(text = $inputs.text);
+  let point_count = records.count@1.0.0(rows = $steps.points);
+  let within_recipe_cap = logic.less@1.0.0(a = $steps.point_count, b = 129);
+  assert bounded_points when $steps.within_recipe_cap then records.project@1.0.0(rows = $steps.points, columns = ["track","segment","index","at","lat_e6","lon_e6"]);
+  transform keyed_points then local.gpx_transform_prepare@1.0.0(items = $steps.bounded_points);
+  let lagged = records.group_lag@1.0.0(rows = $steps.keyed_points, key = "segment_key", field = "point", output = "prior", offset = 1);
+  transform point_lengths then local.gpx_transform_inbound@1.0.0(items = $steps.lagged);
+  let segment_stats = records.group_stats_int@1.0.0(rows = $steps.point_lengths, key = "segment_key", field = "metres");
+  let segment_labels = records.unique_by@1.0.0(rows = $steps.keyed_points, key = "segment_key", policy = "first");
+  let aligned = records.join_inner@1.0.0(left = $steps.segment_labels, right_keys = ["key"], right = $steps.segment_stats, left_keys = ["segment_key"]);
+  let summary = records.project_pointers@1.0.0(rows = $steps.aligned, columns = {"track":"/left/track","segment":"/left/segment","point_count":"/right/count","length_m":"/right/sum"}, missing = "error");
+  output segments = $steps.summary;
+}

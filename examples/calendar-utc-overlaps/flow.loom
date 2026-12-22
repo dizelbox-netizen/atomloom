@@ -1,0 +1,44 @@
+loom bundle 1;
+def calendar.utc_interval_row@1.0.0 {
+  loom 1;
+  formula utc_interval_row;
+  input item: object;
+  let id = object.get_string@1.0.0(object = $inputs.item, field = "id");
+  let start_text = object.get_string@1.0.0(object = $inputs.item, field = "start");
+  let end_text = object.get_string@1.0.0(object = $inputs.item, field = "end");
+  let start = time.rfc3339_to_unix@1.0.0(time = $steps.start_text);
+  let end = time.rfc3339_to_unix@1.0.0(time = $steps.end_text);
+  output id = $steps.id;
+  output start = $steps.start;
+  output end = $steps.end;
+}
+entry {
+  loom 1;
+  formula calendar_utc_overlaps;
+  input left_ics: string;
+  input right_ics: string;
+  let left_all = calendar.decode_ics@1.0.0(text = $inputs.left_ics);
+  let right_all = calendar.decode_ics@1.0.0(text = $inputs.right_ics);
+  let left_utc = records.where_equal@1.0.0(rows = $steps.left_all, field = "kind", equals = "utc");
+  let right_utc = records.where_equal@1.0.0(rows = $steps.right_all, field = "kind", equals = "utc");
+  let left_days = records.where_equal@1.0.0(rows = $steps.left_all, field = "kind", equals = "all_day");
+  let right_days = records.where_equal@1.0.0(rows = $steps.right_all, field = "kind", equals = "all_day");
+  let left_ids = records.rename_field@1.0.0(rows = $steps.left_utc, from = "uid", to = "id");
+  let right_ids = records.rename_field@1.0.0(rows = $steps.right_utc, from = "uid", to = "id");
+  map left_windows workers 2 batch 256 then calendar.utc_interval_row@1.0.0(items = $steps.left_ids);
+  map right_windows workers 2 batch 256 then calendar.utc_interval_row@1.0.0(items = $steps.right_ids);
+  let left_native = records.collect_pointer_objects@1.0.0(rows = $steps.left_windows, pointer = "/value", skip_null = false);
+  let right_native = records.collect_pointer_objects@1.0.0(rows = $steps.right_windows, pointer = "/value", skip_null = false);
+  let left_ordered = records.order_by@1.0.0(rows = $steps.left_native, order = [{"field":"start","kind":"int64","direction":"asc","nulls":"error"}]);
+  let right_ordered = records.order_by@1.0.0(rows = $steps.right_native, order = [{"field":"start","kind":"int64","direction":"asc","nulls":"error"}]);
+  let overlaps = time.pair_all_interval_overlaps@1.0.0(left = $steps.left_ordered, right = $steps.right_ordered);
+  let left_original = records.project_pointers@1.0.0(rows = $steps.left_ids, columns = {"id":"/id","start":"/start","end":"/end"}, missing = "error");
+  let right_original = records.project_pointers@1.0.0(rows = $steps.right_ids, columns = {"id":"/id","start":"/start","end":"/end"}, missing = "error");
+  let left_excluded = records.count@1.0.0(rows = $steps.left_days);
+  let right_excluded = records.count@1.0.0(rows = $steps.right_days);
+  output overlaps_unix_seconds = $steps.overlaps;
+  output left_utc_source = $steps.left_original;
+  output right_utc_source = $steps.right_original;
+  output excluded_left_all_day = $steps.left_excluded;
+  output excluded_right_all_day = $steps.right_excluded;
+}

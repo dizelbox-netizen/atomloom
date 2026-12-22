@@ -1,0 +1,8 @@
+loom 1;
+formula review_saved_observation_revisions;
+input rows:records;
+input cutoff:int64;
+let known = records.observation_revision_history_int@1.0.0(rows=$inputs.rows,cutoff=$inputs.cutoff);
+let revised = records.where_equal@1.0.0(rows=$steps.known,field="status",equals="revised");
+output known=$steps.known;
+output revised=$steps.revised;

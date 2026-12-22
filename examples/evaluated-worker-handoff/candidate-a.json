@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "name": "all-currently-open",
+  "inputs": {"before": "records", "now": "records"},
+  "steps": [
+    {
+      "id": "open",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {"ref": "inputs.now"},
+        "field": {"value": "status"},
+        "equals": {"value": "open"}
+      }
+    },
+    {
+      "id": "size",
+      "use": "records.count@1.0.0",
+      "with": {"rows": {"ref": "steps.open"}}
+    }
+  ],
+  "outputs": {"items": {"ref": "steps.open"}, "count": {"ref": "steps.size"}}
+}

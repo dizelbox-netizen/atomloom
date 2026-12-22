@@ -1,0 +1,6 @@
+{
+  "description": "List items open now that were not open before. Match by exact ID, include reopened items, exclude still-open and now-closed items. Preserve the order and complete records from the current snapshot. Return the rows and the number of rows.",
+  "inputs": {"before": "records", "now": "records"},
+  "outputs": {"items": "records", "count": "int64"},
+  "allow": ["records.where_equal@1.0.0", "records.difference_by@1.0.0", "records.count@1.0.0"]
+}

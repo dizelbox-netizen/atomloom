@@ -1,0 +1,44 @@
+[
+  {
+    "case_id": "flat-train-1",
+    "family": "train-1",
+    "input": {
+      "base": {
+        "currency": "USD",
+        "minor": 7
+      },
+      "fee": {
+        "currency": "USD",
+        "minor": 3
+      },
+      "units": 4
+    },
+    "expected": {
+      "result": {
+        "currency": "USD",
+        "minor": 31
+      }
+    }
+  },
+  {
+    "case_id": "flat-train-2",
+    "family": "train-2",
+    "input": {
+      "base": {
+        "currency": "USD",
+        "minor": 12
+      },
+      "fee": {
+        "currency": "USD",
+        "minor": -2
+      },
+      "units": 3
+    },
+    "expected": {
+      "result": {
+        "currency": "USD",
+        "minor": 34
+      }
+    }
+  }
+]

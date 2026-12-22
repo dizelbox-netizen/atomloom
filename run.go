@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,12 +37,17 @@ func (p *Plan) Run(ctx context.Context, in Inputs) (Inputs, error) {
 }
 
 func copyValue(x any) (any, int, error) {
-	b, e := json.Marshal(x)
-	if e != nil {
-		return nil, 0, Reject(Invalid)
+	v, b, err := encodeValue(x)
+	return v, len(b), err
+}
+
+func encodeValue(x any) (any, []byte, error) {
+	b, err := json.Marshal(x)
+	if err != nil {
+		return nil, nil, Reject(Invalid)
 	}
-	v, e := Decode(b)
-	return v, len(b), e
+	v, err := Decode(b)
+	return v, b, err
 }
 
 func resolve(a Args, v Inputs) Inputs {
@@ -66,7 +72,169 @@ func invoke(ctx context.Context, a Atom, in Inputs) (v any, err error) {
 	return a.Run(ctx, in)
 }
 
+// RunStats contains aggregate counters from one successful measured pure
+// execution. It reports neither result values nor inputs, labels, or timings.
+type RunStats struct {
+	// StepBudgetUsed includes logical calls such as nested dispatches and cache hits.
+	StepBudgetUsed int64 `json:"step_budget_used"`
+	// NativeCalls counts actual pure handler dispatches, including failed attempts
+	// when an otherwise successful plan handles the failure.
+	NativeCalls int64 `json:"native_calls"`
+	// CacheHits counts completed logical calls served from the per-run cache.
+	CacheHits int64 `json:"cache_hits"`
+	// OutputByteBudgetUsed includes charged serialized outputs (including hits
+	// and the final result). It is not a count of input bytes or memory.
+	OutputByteBudgetUsed int64 `json:"output_byte_budget_used"`
+}
+
+type executionMeasurement struct {
+	nativeCalls atomic.Int64
+	cacheHits   atomic.Int64
+	stats       RunStats
+}
+
+// Measure runs a pure plan with numeric bounds and returns only its aggregate
+// counters, never the result. It rejects effectful targets and host hooks or
+// resume state before dispatch. Failures return a zero RunStats.
+func (p *Plan) Measure(ctx context.Context, in Inputs, l Limits) (RunStats, error) {
+	_, stats, err := p.ExecuteMeasured(ctx, in, l)
+	return stats, err
+}
+
+// ExecuteMeasured executes a capability-free pure plan once and returns both
+// its outputs and aggregate counters. It forbids host hooks and resume state,
+// and discards outputs and counters after any failure.
+func (p *Plan) ExecuteMeasured(ctx context.Context, in Inputs, l Limits) (Inputs, RunStats, error) {
+	if p == nil {
+		return nil, RunStats{}, Reject(Invalid)
+	}
+	if l.Checkpoint != nil || l.Guard != nil || l.Simulate != nil || l.OnStep != nil ||
+		l.OnSimulation != nil || l.Clock != nil || l.Jitter != nil {
+		return nil, RunStats{}, Reject(Denied)
+	}
+	if err := p.RequirePure(); err != nil {
+		return nil, RunStats{}, err
+	}
+	var measured executionMeasurement
+	out, err := p.executePlan(ctx, in, l, executionOptions{measured: &measured})
+	if err != nil {
+		return nil, RunStats{}, err
+	}
+	return out, measured.stats, nil
+}
+
+// PreviewStepValue reports a completed flat step. JSON is a detached,
+// compact exact JSON value only when Status is "shown"; JSON "null" is present.
+type PreviewStepValue struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	JSON   string `json:"json,omitempty"`
+}
+
+const (
+	maxPreviewValueSteps  = 64
+	maxPreviewValueBytes  = 4 << 10
+	maxPreviewValuesBytes = 32 << 10
+)
+
+type stepValuePreview struct {
+	rows []PreviewStepValue
+	used int
+}
+
+// ExecutePreviewValues runs a flat capability-free pure plan exactly once.
+// No host hooks or checkpoint state are permitted. It returns no partial
+// outputs or values on failure; intentional privacy redaction is not performed.
+func (p *Plan) ExecutePreviewValues(ctx context.Context, in Inputs, l Limits) (Inputs, []PreviewStepValue, error) {
+	if err := p.RequirePure(); err != nil {
+		return nil, nil, err
+	}
+	if l.Checkpoint != nil || l.Guard != nil || l.Simulate != nil || l.OnStep != nil ||
+		l.OnSimulation != nil || l.Clock != nil || l.Jitter != nil {
+		return nil, nil, Reject(Denied)
+	}
+	if len(p.order) > maxPreviewValueSteps {
+		return nil, nil, Reject(Limit)
+	}
+	for _, s := range p.order {
+		if s.Control != nil || p.blocks[s.ID].targets["main"].plan != nil {
+			return nil, nil, Reject(Denied)
+		}
+	}
+	values := &stepValuePreview{rows: make([]PreviewStepValue, 0, len(p.order))}
+	out, err := p.executePlan(ctx, in, l, executionOptions{previewValues: values})
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, values.rows, nil
+}
+
+func (v *stepValuePreview) capture(id string, value any) {
+	row := PreviewStepValue{ID: id, Status: "unavailable"}
+	// The runtime has already normalized and charged this value against its
+	// output-byte budget. Re-encoding does not rerun a handler or see its objects.
+	if v.used == maxPreviewValuesBytes {
+		row.Status = "budget_exhausted"
+	} else if data, err := json.Marshal(value); err == nil {
+		switch {
+		case len(data) > maxPreviewValueBytes:
+			row.Status = "too_large"
+		case len(data) > maxPreviewValuesBytes-v.used:
+			row.Status = "budget_exhausted"
+		default:
+			row.Status, row.JSON = "shown", string(data)
+			v.used += len(data)
+		}
+	}
+	v.rows = append(v.rows, row)
+}
+
+// PreviewIFBranch identifies the native arm that successfully executed in a
+// top-level IF. It contains compiled names only, not inputs or runtime paths.
+type PreviewIFBranch struct {
+	ID        string `json:"id"`
+	Arm       string `json:"arm"`
+	Operation string `json:"operation"`
+}
+
+// ExecutePreviewIF runs one capability-free flat plan of native lets and IFs.
+// Both arms are verified before execution. No host hooks or checkpoint state
+// are accepted, and a failed execution returns no partial results or receipts.
+func (p *Plan) ExecutePreviewIF(ctx context.Context, in Inputs, l Limits) (Inputs, []PreviewIFBranch, error) {
+	if err := p.RequirePure(); err != nil {
+		return nil, nil, err
+	}
+	if l.Checkpoint != nil || l.Guard != nil || l.Simulate != nil || l.OnStep != nil ||
+		l.OnSimulation != nil || l.Clock != nil || l.Jitter != nil {
+		return nil, nil, Reject(Denied)
+	}
+	if len(p.order) > maxPreviewValueSteps {
+		return nil, nil, Reject(Limit)
+	}
+	for _, step := range p.order {
+		block := p.blocks[step.ID]
+		if step.Control != nil && block.ctrl.Op != "if" {
+			return nil, nil, Reject(Denied)
+		}
+		for _, target := range block.targets {
+			if target.plan != nil || target.b.atom == nil {
+				return nil, nil, Reject(Denied)
+			}
+		}
+	}
+	arms := make([]PreviewIFBranch, 0, len(p.order))
+	output, err := p.executePlan(ctx, in, l, executionOptions{previewIF: &arms})
+	if err != nil {
+		return nil, nil, err
+	}
+	return output, arms, nil
+}
+
 func (p *Plan) Execute(ctx context.Context, in Inputs, l Limits) (Inputs, error) {
+	return p.executePlan(ctx, in, l, executionOptions{})
+}
+
+func (p *Plan) executePlan(ctx context.Context, in Inputs, l Limits, opts executionOptions) (Inputs, error) {
 	if l.Steps <= 0 {
 		l.Steps = 100000
 	}
@@ -90,7 +258,7 @@ func (p *Plan) Execute(ctx context.Context, in Inputs, l Limits) (Inputs, error)
 	if l.Retries == 0 {
 		l.Retries = 32
 	}
-	r := &execution{hash: p.Hash(), limits: l, slots: make(chan struct{}, l.Workers-1)}
+	r := &execution{hash: p.Hash(), limits: l, slots: make(chan struct{}, l.Workers-1), executionOptions: opts}
 	if cp := l.Checkpoint; cp != nil {
 		var identity Identity
 		if l.Guard != nil {
@@ -109,7 +277,19 @@ func (p *Plan) Execute(ctx context.Context, in Inputs, l Limits) (Inputs, error)
 		r.retries.Store(cp.Retries)
 		defer func() { cp.Steps = r.steps.Load(); cp.Bytes = r.bytes.Load(); cp.Retries = r.retries.Load() }()
 	}
-	return p.run(ctx, in, r, "")
+	out, err := p.run(ctx, in, r, "")
+	if (opts.journal != nil || opts.previewDetail != nil) && ctx.Err() != nil {
+		return nil, Reject(Canceled)
+	}
+	if measured := opts.measured; err == nil && measured != nil {
+		measured.stats = RunStats{
+			StepBudgetUsed:       r.steps.Load(),
+			NativeCalls:          measured.nativeCalls.Load(),
+			CacheHits:            measured.cacheHits.Load(),
+			OutputByteBudgetUsed: r.bytes.Load(),
+		}
+	}
+	return out, err
 }
 
 func (p *Plan) prepareInputs(in Inputs) (Inputs, error) {
@@ -151,9 +331,16 @@ func (p *Plan) run(ctx context.Context, in Inputs, r *execution, prefix string) 
 			continue
 		}
 		if ctx.Err() != nil {
+			if p.blocks[s.ID].ctrl.Op == "timeout" {
+				return nil, fault(Canceled, "run", prefix+s.ID, "operation canceled")
+			}
 			return nil, Reject(Canceled)
 		}
-		y, err := r.execute(ctx, p.blocks[s.ID], prefix+s.ID, resolve(s.With, v))
+		topID := ""
+		if prefix == "" && (r.previewIF != nil || r.journal != nil || r.previewDetail != nil) {
+			topID = s.ID
+		}
+		y, err := r.execute(ctx, p.blocks[s.ID], prefix+s.ID, topID, resolve(s.With, v))
 		if err != nil {
 			return nil, fault(CodeOf(err), "run", prefix+s.ID, "operation failed")
 		}
@@ -164,10 +351,24 @@ func (p *Plan) run(ctx context.Context, in Inputs, r *execution, prefix string) 
 				if e != nil {
 					return nil, Reject(Invalid)
 				}
+				// An aggregate may exceed the decoder's depth or size limits
+				// even when each individual result fits. Never publish a
+				// prefix that the next advance cannot decode.
+				if r.journal != nil && j+1 < len(p.order) {
+					if _, e := Decode(data); e != nil {
+						return nil, e
+					}
+				}
 				cp.Results = append(cp.Results, data)
+			}
+			if r.previewValues != nil {
+				r.previewValues.capture(s.ID, y)
 			}
 			if r.limits.OnStep != nil {
 				r.limits.OnStep(s.ID, j+1, len(p.order))
+			}
+			if r.journal != nil && j+1 < len(p.order) {
+				return nil, nil
 			}
 		}
 	}
@@ -178,7 +379,7 @@ func (p *Plan) run(ctx context.Context, in Inputs, r *execution, prefix string) 
 	if err != nil {
 		return nil, err
 	}
-	if r.spend(n) != nil {
+	if r.spend(ctx, n) != nil {
 		return nil, Reject(Limit)
 	}
 	return out.(Inputs), nil

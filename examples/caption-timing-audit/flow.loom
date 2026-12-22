@@ -1,0 +1,71 @@
+loom bundle 1;
+def local.forward_cue_pair@1.0.0 {
+  loom 1;
+  formula forward_cue_pair;
+  input item: object;
+  let left_id = object.get_string@1.0.0(object = $inputs.item, field = "left_id");
+  let right_id = object.get_string@1.0.0(object = $inputs.item, field = "right_id");
+  let left = integer.parse_decimal@1.0.0(text = $steps.left_id);
+  let right = integer.parse_decimal@1.0.0(text = $steps.right_id);
+  let keep = logic.less@1.0.0(a = $steps.left, b = $steps.right);
+  output keep = $steps.keep;
+}
+def local.internal_gap@1.0.0 {
+  loom 1;
+  formula internal_gap;
+  input item: object;
+  let start = object.get_int64@1.0.0(object = $inputs.item, field = "start");
+  let end = object.get_int64@1.0.0(object = $inputs.item, field = "end");
+  let has_previous = logic.greater@1.0.0(a = $steps.start, b = 0);
+  let has_next = logic.less@1.0.0(a = $steps.end, b = 360000000);
+  let keep = logic.and@1.0.0(a = $steps.has_previous, b = $steps.has_next);
+  output keep = $steps.keep;
+}
+def local.gap_duration@1.0.0 {
+  loom 1;
+  formula gap_duration;
+  input item: object;
+  input state: object;
+  let start_ms = object.get_int64@1.0.0(object = $inputs.item, field = "start");
+  let end_ms = object.get_int64@1.0.0(object = $inputs.item, field = "end");
+  let reverse_start = integer.multiply@1.0.0(left = $steps.start_ms, right = -1);
+  let duration_ms = integer.add@1.0.0(left = $steps.end_ms, right = $steps.reverse_start);
+  let start = object.set_int64@1.0.0(object = {}, field = "start_ms", value = $steps.start_ms);
+  let ends = object.set_int64@1.0.0(object = $steps.start, field = "end_ms", value = $steps.end_ms);
+  let row = object.set_int64@1.0.0(object = $steps.ends, field = "duration_ms", value = $steps.duration_ms);
+  output row = $steps.row;
+}
+entry {
+  loom 1;
+  formula caption_timing_audit;
+  input srt: string;
+  input short_gap_ms: int64;
+  let limit_positive = logic.greater@1.0.0(a = $inputs.short_gap_ms, b = 0);
+  let limit_bounded = logic.less@1.0.0(a = $inputs.short_gap_ms, b = 360000001);
+  let limit_good = logic.and@1.0.0(a = $steps.limit_positive, b = $steps.limit_bounded);
+  assert limit_ok when $steps.limit_good then integer.add@1.0.0(left = $inputs.short_gap_ms, right = -1);
+  let cues = srt.decode_timing_for_audit@1.0.0(text = $inputs.srt);
+  let cue_count = records.count@1.0.0(rows = $steps.cues);
+  let bounded = logic.less@1.0.0(a = $steps.cue_count, b = 17);
+  assert cues_ok when $steps.bounded then records.sort_by@1.0.0(rows = $steps.cues, key = "start");
+  let all_pairs = time.pair_all_interval_overlaps@1.0.0(left = $steps.cues_ok, right = $steps.cues_ok);
+  filter once then local.forward_cue_pair@1.0.0(items = $steps.all_pairs);
+  let paired = records.rename_field@1.0.0(rows = $steps.once, from = "start", to = "start_ms");
+  let paired_ends = records.rename_field@1.0.0(rows = $steps.paired, from = "end", to = "end_ms");
+  let overlaps = records.rename_field@1.0.0(rows = $steps.paired_ends, from = "duration", to = "duration_ms");
+  let timing = records.project@1.0.0(rows = $steps.cues_ok, columns = ["start","end"]);
+  let covered = time.interval_union@1.0.0(intervals = $steps.timing);
+  let uncovered = time.interval_subtract@1.0.0(base = [{"start":0,"end":360000000}], remove = $steps.covered);
+  filter internal then local.internal_gap@1.0.0(items = $steps.uncovered);
+  scan gap_values then local.gap_duration@1.0.0(items = $steps.internal, state = {});
+  let gap_wire = json.encode_array@1.0.0(value = $steps.gap_values);
+  let gap_rows = json.decode_records@1.0.0(text = $steps.gap_wire);
+  let short = records.where_int_range@1.0.0(rows = $steps.gap_rows, field = "duration_ms", lower = 0, upper = $steps.limit_ok);
+  let overlap_count = records.count@1.0.0(rows = $steps.overlaps);
+  let short_gap_count = records.count@1.0.0(rows = $steps.short);
+  output cue_count = $steps.cue_count;
+  output overlap_count = $steps.overlap_count;
+  output short_gap_count = $steps.short_gap_count;
+  output overlaps_ms = $steps.overlaps;
+  output short_gaps_ms = $steps.short;
+}

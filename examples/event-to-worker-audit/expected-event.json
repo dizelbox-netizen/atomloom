@@ -1,0 +1,9 @@
+{
+  "review":[
+    {"scope":"alpha","id":"review-a","first_seen":-9223372036854775808,"last_seen":-9223372036854775808,"complete_misses_after_seen":1,"partial_misses_after_seen":0,"latest_report_at":9223372036854775807,"latest_evidence":"not_seen_complete"},
+    {"scope":"alpha","id":"review-b","first_seen":-9223372036854775808,"last_seen":-9223372036854775808,"complete_misses_after_seen":1,"partial_misses_after_seen":0,"latest_report_at":9223372036854775807,"latest_evidence":"not_seen_complete"}
+  ],
+  "unknown":[
+    {"scope":"beta","id":"uncertain-c","first_seen":3,"last_seen":3,"complete_misses_after_seen":0,"partial_misses_after_seen":1,"latest_report_at":9,"latest_evidence":"unknown_partial"}
+  ]
+}

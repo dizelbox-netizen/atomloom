@@ -1,0 +1,59 @@
+loom bundle 1;
+
+def local.review_wall_occurrence@1.0.0 {
+  loom 1;
+  formula review_wall_occurrence;
+  input item:object;
+  input fold_policy:string;
+  input gap_policy:string;
+
+  let status = object.get_string@1.0.0(object=$inputs.item,field="status");
+  let candidates = object.get_array@1.0.0(object=$inputs.item,field="utc_minutes");
+  let gap = logic.equal_string@1.0.0(a=$steps.status,b="nonexistent");
+  let fold = logic.equal_string@1.0.0(a=$steps.status,b="ambiguous");
+  let reject_gap = logic.equal_string@1.0.0(a=$inputs.gap_policy,b="reject");
+  let reject_fold = logic.equal_string@1.0.0(a=$inputs.fold_policy,b="reject");
+  let deny_gap = logic.and@1.0.0(a=$steps.gap,b=$steps.reject_gap);
+  let deny_fold = logic.and@1.0.0(a=$steps.fold,b=$steps.reject_fold);
+  let denied = logic.or@1.0.0(a=$steps.deny_gap,b=$steps.deny_fold);
+  let allowed = logic.not@1.0.0(a=$steps.denied);
+
+  let earlier = logic.equal_string@1.0.0(a=$inputs.fold_policy,b="earlier");
+  let later = logic.equal_string@1.0.0(a=$inputs.fold_policy,b="later");
+  let use_earlier = logic.and@1.0.0(a=$steps.fold,b=$steps.earlier);
+  let use_later = logic.and@1.0.0(a=$steps.fold,b=$steps.later);
+  let first = array.take@1.0.0(items=$steps.candidates,count=1);
+  let reversed = array.reverse@1.0.0(items=$steps.candidates);
+  let last = array.take@1.0.0(items=$steps.reversed,count=1);
+  let forward = array.choose@1.0.0(condition=$steps.use_earlier,yes=$steps.first,no=$steps.candidates);
+  let selected = array.choose@1.0.0(condition=$steps.use_later,yes=$steps.last,no=$steps.forward);
+  assert reviewed when $steps.allowed then object.set_array@1.0.0(object=$inputs.item,field="selected_utc_minutes",value=$steps.selected);
+  let decision = logic.choose_string@1.0.0(condition=$steps.gap,yes="skipped_gap",no="proposed");
+  let row = object.set_string@1.0.0(object=$steps.reviewed,field="decision",value=$steps.decision);
+  output row = $steps.row;
+}
+
+entry {
+  loom 1;
+  formula recurring_wall_minute_review;
+  input dtstart:string;
+  input window_start:string;
+  input window_end:string;
+  input schedule:object;
+  input exclude:array;
+  input minute_of_day:int64;
+  input utc_offsets:records;
+  input fold_policy:string;
+  input gap_policy:string;
+
+  let fold_known = logic.in@1.0.0(text=$inputs.fold_policy,set=["earlier","later","both","reject"]);
+  let gap_known = logic.in@1.0.0(text=$inputs.gap_policy,set=["skip","reject"]);
+  let policy_known = logic.and@1.0.0(a=$steps.fold_known,b=$steps.gap_known);
+  assert occurrences when $steps.policy_known then civil.recurrence_dates@1.0.0(dtstart=$inputs.dtstart,window_start=$inputs.window_start,window_end=$inputs.window_end,schedule=$inputs.schedule,exclude=$inputs.exclude);
+  let count = records.count@1.0.0(rows=$steps.occurrences);
+  let within_recipe_cap = logic.less@1.0.0(a=$steps.count,b=65);
+  assert dates when $steps.within_recipe_cap then records.collect_pointer_strings@1.0.0(rows=$steps.occurrences,pointer="/date");
+  let evidence = civil.resolve_wall_minutes@1.0.0(dates=$steps.dates,minute_of_day=$inputs.minute_of_day,utc_offsets=$inputs.utc_offsets);
+  transform review then local.review_wall_occurrence@1.0.0(items=$steps.evidence,fold_policy=$inputs.fold_policy,gap_policy=$inputs.gap_policy);
+  output review = $steps.review;
+}

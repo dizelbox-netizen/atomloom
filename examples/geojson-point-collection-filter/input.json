@@ -1,0 +1,4 @@
+{
+  "polygon_text": "{\"type\":\"Polygon\",\"coordinates\":[[[-80.000003,12.000001],[-79.000001,12.000001],[-79.000001,13.000002],[-80.000003,13.000002],[-80.000003,12.000001]]]}",
+  "points_text": "{\"features\":[{\"id\":\"00042\",\"properties\":null,\"type\":\"Feature\",\"geometry\":{\"coordinates\":[-80.000003,12.500000],\"type\":\"Point\"}},{\"id\":\"miss\",\"properties\":{},\"type\":\"Feature\",\"geometry\":{\"coordinates\":[-80.000004,12.500000],\"type\":\"Point\"}},{\"id\":\"A-point\",\"properties\":{},\"type\":\"Feature\",\"geometry\":{\"coordinates\":[-79.500000,12.500001],\"type\":\"Point\"}},{\"id\":\"a-point\",\"properties\":null,\"type\":\"Feature\",\"geometry\":{\"coordinates\":[-79.000001,13.000002],\"type\":\"Point\"}}],\"type\":\"FeatureCollection\"}"
+}

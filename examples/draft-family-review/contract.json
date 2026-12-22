@@ -1,0 +1,6 @@
+{
+  "description": "Review selection stability for two fixed local predicates",
+  "inputs": {"x": "int64"},
+  "outputs": {"ok": "bool"},
+  "allow": ["logic.less@1.0.0"]
+}

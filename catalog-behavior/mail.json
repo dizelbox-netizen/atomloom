@@ -1,0 +1,121 @@
+{
+  "schema": 1,
+  "prefix": "mail.",
+  "operations": [
+    {
+      "operation": "mail.decode_plain_text_body@1.0.0",
+      "behavior": "Returns only the literal body of an explicit single-part UTF-8 or US-ASCII text/plain message. The separator, charset and transfer rules are validated without exposing headers or diagnostics data.",
+      "limits": "1 MiB source, bounded header scan, 256 KiB body; default or explicit 7bit, explicit 8bit, or strict bounded canonical base64. Unsupported attachments and duplicate controls fail closed.",
+      "cases": [
+        {
+          "name": "exact-base64-utf8-and-mixed-body-line-endings",
+          "inputs": {"message":"Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n0JTQvtC8DQpPSwo="},
+          "expect": "Дом\r\nOK\n"
+        },
+        {
+          "name": "duplicate-transfer-encoding-rejected",
+          "inputs": {"message":"Content-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\ncontent-transfer-encoding: 8BIT\n\nSynthetic body"},
+          "error_code": "conflict"
+        }
+      ]
+    },
+    {
+      "operation": "mail.header_values@1.0.0",
+      "behavior": "Reads selected metadata from the supplied header section only. Names are case-insensitive; results follow requested-name order and preserve repeated values in source order. Folded lines are joined with a space without decoding encoded words. Address fields and the body are not returned.",
+      "limits": "At most 1 MiB supplied text, 32 KiB header prefix, 256 physical header lines of up to 998 bytes each, 128 fields, and 4 KiB per unfolded value. Request up to five distinct names from subject, date, message-id, mime-version and content-type. A blank separator and consistent LF or CRLF are required; repeated Content-Type is a conflict.",
+      "cases": [
+        {
+          "name": "requested-order-folded-and-repeated-values",
+          "inputs": {
+            "message": "Subject:  Atelier\r\n\tproduction  notes \r\nFrom: placeholder@example.invalid\r\nMessage-ID: <mock-42@example.invalid>\r\nsUbJeCT: Follow-up: completed\r\n\r\nSubject: this is not a header\nFrom: body-placeholder@example.invalid",
+            "names": ["MESSAGE-ID", "Subject", "MIME-Version"]
+          },
+          "expect": [
+            {"name":"message-id","value":"<mock-42@example.invalid>"},
+            {"name":"subject","value":"Atelier production  notes"},
+            {"name":"subject","value":"Follow-up: completed"}
+          ]
+        },
+        {
+          "name": "requested-recipient-header-outside-allowlist",
+          "inputs": {
+            "message": "Subject: Synthetic dispatch\nCc: role@example.invalid\n\nNot a parsed field.",
+            "names": ["subject", "cC"]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "mail.declared_media_type@1.0.0",
+      "behavior": "Returns only the normalized declared Content-Type media token, without parameters. An absent header returns null even if the message body resembles a Content-Type header.",
+      "limits": "At most 1 MiB supplied text, 32 KiB header prefix, 256 physical header lines of up to 998 bytes each, 128 fields, and 4 KiB per unfolded value. Requires a blank separator and consistent LF or CRLF. Rejects duplicate declarations rather than selecting one. Does not inspect body content.",
+      "cases": [
+        {
+          "name": "absent-type-body-has-header-like-line",
+          "inputs": {
+            "message": "Date: synthetic-fixture-date\nMIME-Version: 1.0\nSubject: Receipt sample\n\nContent-Type: application/receipt-sample; sample=yes\r\nbody text"
+          },
+          "expect": {"media_type":null}
+        },
+        {
+          "name": "duplicate-identical-media-declaration",
+          "inputs": {
+            "message": "Content-Type: application/example; label=sample\r\ncOnTeNt-TyPe: application/example;\r\n\tlabel=sample\r\n\r\nignored"
+          },
+          "error_code": "conflict"
+        }
+      ]
+    },
+    {
+      "operation": "mail.multipart_inventory@1.0.0",
+      "behavior": "Inventories the ordered declared media type, disposition and byte size of raw parts of an explicit saved multipart/mixed message without returning contents.",
+      "limits": "Strict 1 MiB message, at most 32 non-nested parts and 256 KiB raw per part. Boundaries and top/leaf declarations are checked; the transfer body is not decoded or verified.",
+      "cases": [
+        {
+          "name": "only-raw-size-and-media",
+          "inputs": {
+            "message": "Content-Type: multipart/mixed; boundary=sample\r\n\r\n--sample\r\nContent-Type: text/plain\r\n\r\nhi\r\n--sample--\r\n"
+          },
+          "expect": [
+            {
+              "media_type": "text/plain",
+              "disposition": null,
+              "raw_body_bytes": 2
+            }
+          ]
+        },
+        {
+          "name": "missing-closing-boundary",
+          "inputs": {
+            "message": "Content-Type: multipart/mixed; boundary=sample\n\n--sample\nContent-Type: text/plain\n\nnot-projected\n"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "mail.encode_plain_report_eml@1.0.0",
+      "behavior": "Builds a local plain MIME artifact with exact subject and canonical CRLF body, without address headers or delivery.",
+      "limits": "160 UTF-8 bytes for subject, 64 KiB canonical body and 100 KiB wire; rejects disallowed controls.",
+      "cases": [
+        {
+          "name": "canonical-literal-plain-report",
+          "inputs": {
+            "subject": "Report",
+            "body": "A\nB"
+          },
+          "expect": "Subject: =?UTF-8?B?UmVwb3J0?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\nQQ0KQg==\r\n"
+        },
+        {
+          "name": "invalid-subject-control",
+          "inputs": {
+            "subject": "Report\nNext line",
+            "body": ""
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    }
+  ]
+}

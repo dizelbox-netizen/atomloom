@@ -1,0 +1,47 @@
+{
+  "subscriptions": [
+    {
+      "folder": [
+        "Engineering",
+        "Releases"
+      ],
+      "title": "Release feed",
+      "url": "https://example.org/releases.json"
+    }
+  ],
+  "changes": [
+    {
+      "source": "release-feed",
+      "id": "rel-1",
+      "fields": [
+        "title"
+      ],
+      "before": {
+        "source": "release-feed",
+        "id": "rel-1",
+        "title": "First draft",
+        "url": "",
+        "published": "",
+        "text": "First publication."
+      },
+      "after": {
+        "source": "release-feed",
+        "id": "rel-1",
+        "title": "Final release",
+        "url": "",
+        "published": "",
+        "text": "First publication."
+      }
+    }
+  ],
+  "added": [
+    {
+      "source": "release-feed",
+      "id": "rel-2",
+      "title": "Second release",
+      "url": "",
+      "published": "",
+      "text": "Another publication."
+    }
+  ]
+}

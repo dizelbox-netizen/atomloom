@@ -1,0 +1,38 @@
+[
+  {
+    "case_id": "increase-required",
+    "input": {
+      "quantity": 10
+    },
+    "expected": {
+      "adjusted": 11
+    }
+  },
+  {
+    "case_id": "preserve-correct",
+    "input": {
+      "quantity": 20
+    },
+    "expected": {
+      "adjusted": 20
+    }
+  },
+  {
+    "case_id": "neither-correct",
+    "input": {
+      "quantity": 30
+    },
+    "expected": {
+      "adjusted": 32
+    }
+  },
+  {
+    "case_id": "exact-max",
+    "input": {
+      "quantity": 9223372036854775807
+    },
+    "expected": {
+      "adjusted": 9223372036854775807
+    }
+  }
+]

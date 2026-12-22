@@ -1,0 +1,11 @@
+loom 1;
+formula avito-cian-kir-apartment-sale-preview;
+
+input feeds: object;
+parallel paired workers 2 first local.kirmarket.avito@1.0.0 case cian = local.kirmarket.cian@1.0.0(feeds = $inputs.feeds);
+let avito_branch = object.get_object@1.0.0(object = $steps.paired, field = "main");
+let cian_branch = object.get_object@1.0.0(object = $steps.paired, field = "cian");
+let avito = object.get_object@1.0.0(object = $steps.avito_branch, field = "view");
+let cian = object.get_object@1.0.0(object = $steps.cian_branch, field = "view");
+output avito = $steps.avito;
+output cian = $steps.cian;

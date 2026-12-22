@@ -1,0 +1,1 @@
+{"schema":1,"name":"compound-column-count","inputs":{"rows":"records"},"steps":[{"id":"counted","use":"records.group_count_compound@1.0.0","with":{"keys":{"value":["site","revision"]},"rows":{"ref":"inputs.rows"}}}],"outputs":{"groups":{"ref":"steps.counted"}}}

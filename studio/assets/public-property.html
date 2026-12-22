@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Открытая недвижимость · AtomLoom Studio</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script defer src="/public-property.js"></script>
+</head>
+<body>
+  <header class="page-header"><div class="shell heading">
+    <div><p class="eyebrow">ATOMLOOM STUDIO · ЖИВОЙ ИСТОЧНИК</p><h1>Недвижимость Балтимора</h1></div>
+    <a href="/#catalog">← Каталог формул</a>
+  </div></header>
+  <main class="shell">
+    <section class="panel" aria-labelledby="run-title">
+      <h2 id="run-title">Обновить реестр объектов</h2>
+      <p>После нажатия кнопки формула прочитает официальный открытый список объектов, доступных для торгов. Новый реестр использует городской сервер <code>egis.baltimorecity.gov</code>. Входные файлы и авторизация не нужны.</p>
+      <p class="hint">Это пример для Балтимора, не поиск по Кировской области. Источник не даёт цен и фотографий. Если объект исчез из списка, это не означает, что он продан.</p>
+      <button type="button" class="primary" id="property-run" disabled>Запустить и обновить реестр</button>
+      <p id="property-status" role="status" aria-live="polite">С этой страницы формулу ещё не запускали.</p>
+      <ol id="property-progress" aria-label="Подтверждённые шаги" aria-live="polite" hidden></ol>
+      <noscript>Для кнопки запуска нужен JavaScript.</noscript>
+      <div id="property-result" hidden>
+        <h3>Объекты в актуальной выдаче</h3>
+        <ul id="property-rows"></ul>
+        <details><summary>Полный результат (JSON)</summary><pre id="property-json" tabindex="0"></pre></details>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="saved-title">
+      <h2 id="saved-title">Сохранённый реестр</h2>
+      <p class="hint">Данные последнего успешного запуска и история изменений. Просмотр читает только файл на этом Mac, без обращения к городскому API.</p>
+      <button type="button" id="property-read-saved" disabled>Показать сохранённое</button>
+      <p id="property-saved-status" role="status" aria-live="polite"></p>
+      <p id="property-last-run" hidden></p>
+      <div id="property-saved-result" hidden>
+        <h3>Последний сохранённый список</h3>
+        <ul id="property-saved-rows"></ul>
+        <h3>История изменений</h3>
+        <ol id="property-saved-history"></ol>
+        <details><summary>Сохранённые данные (JSON)</summary><pre id="property-saved-json" tabindex="0"></pre></details>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="formula-title">
+      <h2 id="formula-title">Формула и порядок выполнения</h2>
+      <ol>
+        <li><code>baltimore.open_bid</code> читает и проверяет ответ городского API.</li>
+        <li><code>records.snapshot_diff</code> сравнивает список с прошлым по идентификатору объекта. Этот шаг ждёт первый.</li>
+        <li>Studio сохраняет новый список и историю изменений в локальный JSON, общий с CLI.</li>
+      </ol>
+      <details open><summary>Исходник (.loom)</summary><pre tabindex="0"><code>ATOMLOOM_PUBLIC_FORMULA</code></pre></details>
+      <p class="hint">Вход: предыдущий список, который Studio берёт из реестра (пустой в первый раз). Выход: <code>listings</code> и <code>changes</code>. Этот сетевой пример закреплён за одним источником; просмотр и обычный редактор его не запускают.</p>
+    </section>
+  </main>
+</body>
+</html>

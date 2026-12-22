@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {
+      "path": "notes.txt",
+      "kind": "file",
+      "compressed_bytes": 25,
+      "uncompressed_bytes": 25
+    },
+    {
+      "path": "data/empty.txt",
+      "kind": "file",
+      "compressed_bytes": 0,
+      "uncompressed_bytes": 0
+    }
+  ],
+  "text": "AtomLoom synthetic note.\n",
+  "roundtrip": "AtomLoom synthetic note.\n"
+}

@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "name": "json-paths",
+  "inputs": {
+    "document": "object"
+  },
+  "steps": [
+    {
+      "id": "original",
+      "use": "json.pointer_get@1.0.0",
+      "with": {
+        "document": {
+          "ref": "inputs.document"
+        },
+        "pointer": {
+          "value": "/a~1b/~0ticket/0/n"
+        }
+      }
+    },
+    {
+      "id": "explicit_null",
+      "use": "json.pointer_get@1.0.0",
+      "with": {
+        "document": {
+          "ref": "inputs.document"
+        },
+        "pointer": {
+          "value": "/a~1b/~0ticket/1/n"
+        }
+      }
+    },
+    {
+      "id": "updated",
+      "use": "json.pointer_replace@1.0.0",
+      "with": {
+        "document": {
+          "ref": "inputs.document"
+        },
+        "pointer": {
+          "value": "/a~1b/~0ticket/1/n"
+        },
+        "replacement": {
+          "value": {
+            "value": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "trimmed",
+      "use": "json.pointer_remove@1.0.0",
+      "with": {
+        "document": {
+          "ref": "steps.updated"
+        },
+        "pointer": {
+          "value": "/a~1b/~0ticket/0"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "original": {
+      "ref": "steps.original"
+    },
+    "explicit_null": {
+      "ref": "steps.explicit_null"
+    },
+    "updated": {
+      "ref": "steps.updated"
+    },
+    "trimmed": {
+      "ref": "steps.trimmed"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "name": "text-step-timeout",
+  "inputs": {"value": "int64"},
+  "steps": [
+    {
+      "id": "checked",
+      "use": "integer.add@1.0.0",
+      "control": {"op": "timeout", "timeout_ms": 1000},
+      "with": {"left": {"ref": "inputs.value"}, "right": {"value": 0}}
+    }
+  ],
+  "outputs": {"result": {"ref": "steps.checked"}}
+}

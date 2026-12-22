@@ -1,0 +1,12 @@
+{
+  "description": "Compare two synthetic quantity adjustments.",
+  "inputs": {
+    "quantity": "int64"
+  },
+  "outputs": {
+    "adjusted": "int64"
+  },
+  "allow": [
+    "integer.add@1.0.0"
+  ]
+}

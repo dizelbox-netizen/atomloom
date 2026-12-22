@@ -1,0 +1,17 @@
+loom bundle 1;
+def local.keep@1.0.0 {
+  loom 1;
+  formula keep_nonzero;
+  input item: object;
+  let count = object.get_int64@1.0.0(object = $inputs.item, field = "count");
+  let zero = logic.equal_int64@1.0.0(a = $steps.count, b = 0);
+  let keep = logic.not@1.0.0(a = $steps.zero);
+  output keep = $steps.keep;
+}
+entry {
+  loom 1;
+  formula filter_records;
+  input rows: records;
+  filter kept then local.keep@1.0.0(items = $inputs.rows);
+  output kept = $steps.kept;
+}

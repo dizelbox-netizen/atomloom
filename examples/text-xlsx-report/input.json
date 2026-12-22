@@ -1,0 +1,8 @@
+{
+  "sheet":"Сверка",
+  "columns":["identifier","note","literal","status"],
+  "rows":[
+    {"identifier":"0009007199254740993","note":" Дом ","literal":"=1+2","status":""},
+    {"identifier":"9223372036854775807","note":"Данные & <text>","literal":"https://example.invalid/label","status":null}
+  ]
+}

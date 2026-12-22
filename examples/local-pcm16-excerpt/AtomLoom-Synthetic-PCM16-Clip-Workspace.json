@@ -1,0 +1,6 @@
+{
+  "format": "atomloom.studio.workspace",
+  "version": 1,
+  "formula": "loom 1;\nformula local_pcm16_excerpt;\ninput data: string;\ninput start_frame: int64;\ninput end_frame: int64;\nlet source = audio.wav_pcm16_info@1.0.0(data = $inputs.data);\nlet clip = audio.wav_pcm16_clip@1.0.0(data = $inputs.data, start_frame = $inputs.start_frame, end_frame = $inputs.end_frame);\nlet excerpt = audio.wav_pcm16_info@1.0.0(data = $steps.clip);\noutput source = $steps.source;\noutput clip_base64 = $steps.clip;\noutput excerpt = $steps.excerpt;\n",
+  "inputs": "{\n  \"data\": \"UklGRjgAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YRQAAAAAgP9/av+WAAAA////fwCA/v8FAA==\",\n  \"start_frame\": 1,\n  \"end_frame\": 4\n}\n"
+}

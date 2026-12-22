@@ -1,0 +1,119 @@
+def local.batch_check_metadata@1.0.0 {
+  loom 1;
+  formula batch_check_metadata;
+  input item: object;
+  let keys = object.keys@1.0.0(object = $inputs.item);
+  let named = array.string_records@1.0.0(items = $steps.keys, field = "key");
+  let field_count = records.count@1.0.0(rows = $steps.named);
+  let exact_fields = logic.equal_int64@1.0.0(a = $steps.field_count, b = 4);
+  assert source when $steps.exact_fields then object.get_string@1.0.0(object = $inputs.item, field = "source");
+  let id = object.get_string@1.0.0(object = $inputs.item, field = "id");
+  let url = object.get_string@1.0.0(object = $inputs.item, field = "url");
+  let html = object.get_string@1.0.0(object = $inputs.item, field = "html");
+  let html_empty = logic.equal_string@1.0.0(a = $steps.html, b = "");
+  let has_html = logic.not@1.0.0(a = $steps.html_empty);
+  let source_m2 = logic.equal_string@1.0.0(a = $steps.source, b = "m2bomber");
+  let source_mir = logic.equal_string@1.0.0(a = $steps.source, b = "mirkvartir");
+  let url_m2 = text.regex_match@1.0.0(text = $steps.url, pattern = "^https://ru\\.m2bomber\\.com/obj/[0-9]{3,20}/view/house-sell/[a-z0-9-]+/[a-z0-9-]+/?$");
+  let url_mir = text.regex_match@1.0.0(text = $steps.url, pattern = "^https://dom\\.mirkvartir\\.ru/[0-9]{7,20}/$");
+  let valid_m2 = logic.and@1.0.0(a = $steps.source_m2, b = $steps.url_m2);
+  let valid_mir = logic.and@1.0.0(a = $steps.source_mir, b = $steps.url_mir);
+  let matching_source = logic.or@1.0.0(a = $steps.valid_m2, b = $steps.valid_mir);
+  assert digits when $steps.matching_source then text.regex_capture@1.0.0(text = $steps.url, pattern = "^https://(?:ru\\.m2bomber\\.com/obj/|dom\\.mirkvartir\\.ru/)([0-9]{3,20})/", group = 1);
+  let source_prefix = text.concat@1.0.0(left = $steps.source, right = ":");
+  let expected = text.concat@1.0.0(left = $steps.source_prefix, right = $steps.digits);
+  let same_id = logic.equal_string@1.0.0(a = $steps.id, b = $steps.expected);
+  let ready = logic.and@1.0.0(a = $steps.same_id, b = $steps.has_html);
+  assert checked when $steps.ready then logic.not@1.0.0(a = false);
+  output checked = $steps.checked;
+}
+def local.batch_m2@1.0.0 {
+  loom 1;
+  formula batch_m2;
+  input url: string;
+  input html: string;
+  let value = local.m2_card@1.0.0(url = $inputs.url, html = $inputs.html);
+  output envelope = $steps.value;
+}
+def local.batch_mir@1.0.0 {
+  loom 1;
+  formula batch_mir;
+  input url: string;
+  input html: string;
+  let value = local.mir_card@1.0.0(url = $inputs.url, html = $inputs.html);
+  let envelope = object.get_object@1.0.0(object = $steps.value, field = "result");
+  output envelope = $steps.envelope;
+}
+def local.batch_reject@1.0.0 {
+  loom 1;
+  formula batch_reject;
+  input url: string;
+  input html: string;
+  assert impossible when false then object.set_string@1.0.0(object = {}, field = "url", value = $inputs.url);
+  output envelope = $steps.impossible;
+}
+def local.batch_parse_item@1.0.0 {
+  loom 1;
+  formula batch_parse_item;
+  input item: object;
+  let source = object.get_string@1.0.0(object = $inputs.item, field = "source");
+  let id = object.get_string@1.0.0(object = $inputs.item, field = "id");
+  let url = object.get_string@1.0.0(object = $inputs.item, field = "url");
+  let html = object.get_string@1.0.0(object = $inputs.item, field = "html");
+  switch parsed when $steps.source default local.batch_reject@1.0.0
+    case m2bomber = local.batch_m2@1.0.0
+    case mirkvartir = local.batch_mir@1.0.0(url = $steps.url, html = $steps.html);
+  let envelope = object.get_object@1.0.0(object = $steps.parsed, field = "envelope");
+  let record = json.pointer_get@1.0.0(document = $steps.envelope, pointer = "/record");
+  let kind = object.get_string@1.0.0(object = $steps.record, field = "kind");
+  let positive = logic.equal_string@1.0.0(a = $steps.kind, b = "object");
+  let status = logic.choose_string@1.0.0(condition = $steps.positive, yes = "observed", no = "no_positive_observation");
+  let identified = object.set_string@1.0.0(object = {}, field = "id", value = $steps.id);
+  let attributed = object.set_string@1.0.0(object = $steps.identified, field = "source", value = $steps.source);
+  let report = object.set_string@1.0.0(object = $steps.attributed, field = "state", value = $steps.status);
+  output card = $steps.report;
+  output envelope = $steps.envelope;
+}
+entry {
+  loom 1;
+  formula kirov_saved_card_batch_v1;
+  input cards: records;
+  input previous: records;
+  input polygon: array;
+  let count = records.count@1.0.0(rows = $inputs.cards);
+  let upper = logic.less@1.0.0(a = $steps.count, b = 9);
+  let nonempty = logic.greater@1.0.0(a = $steps.count, b = 0);
+  let bounded = logic.and@1.0.0(a = $steps.upper, b = $steps.nonempty);
+  assert small when $steps.bounded then records.where_pointer_byte_limit@1.0.0(rows = $inputs.cards, pointer = "/html", max_bytes = 32768);
+  let small_count = records.count@1.0.0(rows = $steps.small);
+  let all_small = logic.equal_int64@1.0.0(a = $steps.small_count, b = $steps.count);
+  assert cards_ready when $steps.all_small then logic.not@1.0.0(a = false);
+  let prior_count = records.count@1.0.0(rows = $inputs.previous);
+  let prior_bounded = logic.less@1.0.0(a = $steps.prior_count, b = 257);
+  assert prior_ready when $steps.prior_bounded then records.unique_by@1.0.0(rows = $inputs.previous, key = "id", policy = "error");
+  map validated_prior workers 1 batch 32 then local.kirov_validate_record@1.0.0(items = $steps.prior_ready);
+  map preflight workers 1 batch 8 then local.batch_check_metadata@1.0.0(items = $inputs.cards) after cards_ready;
+  map parsed workers 2 batch 4 then local.batch_parse_item@1.0.0(items = $inputs.cards) after preflight, validated_prior;
+  let source_outcomes = records.collect_pointer_objects@1.0.0(rows = $steps.parsed, pointer = "/value/card", skip_null = false);
+  let positives = records.collect_pointer_objects@1.0.0(rows = $steps.parsed, pointer = "/value/envelope/record", skip_null = true);
+  let unique = records.unique_by@1.0.0(rows = $steps.positives, key = "id", policy = "error");
+  let current = geo.filter_polygon_e6@1.0.0(rows = $steps.unique, polygon = $inputs.polygon);
+  let prior = geo.filter_polygon_e6@1.0.0(rows = $steps.prior_ready, polygon = $inputs.polygon);
+  let new = records.difference_by@1.0.0(rows = $steps.current, exclude = $steps.prior, key = "id");
+  let unobserved = records.difference_by@1.0.0(rows = $steps.prior, exclude = $steps.current, key = "id");
+  let pairs = records.join_inner@1.0.0(left = $steps.prior, right = $steps.current, left_keys = ["id"], right_keys = ["id"]);
+  let prices = records.project_pointers@1.0.0(rows = $steps.pairs, columns = {"id":"/left/id","source":"/left/source","before_price_rub":"/left/price_rub","after_price_rub":"/right/price_rub"}, missing = "error");
+  let price_changes = records.where_fields_differ@1.0.0(rows = $steps.prices, first = "before_price_rub", second = "after_price_rub");
+  let retained = records.difference_by@1.0.0(rows = $steps.prior_ready, exclude = $steps.current, key = "id");
+  let joined = records.concat@1.0.0(rows = $steps.retained, more = $steps.current);
+  let next_count = records.count@1.0.0(rows = $steps.joined);
+  let next_bounded = logic.less@1.0.0(a = $steps.next_count, b = 257);
+  assert next_snapshot when $steps.next_bounded then records.unique_by@1.0.0(rows = $steps.joined, key = "id", policy = "error");
+  let coverage = object.get_string@1.0.0(object = {"scope":"partial_saved_cards"}, field = "scope");
+  output coverage = $steps.coverage;
+  output card_outcomes = $steps.source_outcomes;
+  output new = $steps.new;
+  output price_changes = $steps.price_changes;
+  output unobserved = $steps.unobserved;
+  output next_snapshot = $steps.next_snapshot;
+}

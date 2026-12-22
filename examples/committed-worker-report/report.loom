@@ -1,0 +1,6 @@
+loom 1;
+formula worker-public-report;
+input result: object;
+let count = object.get_int64@1.0.0(object = $inputs.result, field = "count");
+let publication = object.set_int64@1.0.0(object = {}, field = "count", value = $steps.count);
+output report = $steps.publication;

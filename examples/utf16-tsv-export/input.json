@@ -1,0 +1,1 @@
+{"rows":[{"asset":7,"note":"Сигнал\t\"A\"\n🌱","ready":true,"reading":9223372036854775807},{"asset":8,"note":"","ready":false,"reading":-9223372036854775808}],"columns":["asset","note","ready","reading"],"schema":{"asset":"int64","note":"string","ready":"bool","reading":"int64"},"endian":"little","bom":"emit"}

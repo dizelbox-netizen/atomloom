@@ -1,0 +1,162 @@
+{
+  "schema": 1,
+  "prefix": "money.",
+  "operations": [
+    {
+      "operation": "money.add@1.0.0",
+      "behavior": "Combines two signed amounts in the same currency.",
+      "limits": "Rejects differing currencies and results outside signed int64.",
+      "cases": [
+        {
+          "name": "exact-above-javascript-safe-integer",
+          "inputs": {"left":{"currency":"USD","minor":9007199254740992},"right":{"currency":"USD","minor":1}},
+          "expect": {"currency":"USD","minor":9007199254740993}
+        },
+        {
+          "name": "different-currencies-even-at-zero",
+          "inputs": {"left":{"currency":"USD","minor":0},"right":{"currency":"EUR","minor":0}},
+          "error_code": "invalid_input"
+        },
+        {
+          "name": "single-unit-overflow",
+          "inputs": {"left":{"currency":"USD","minor":9223372036854775807},"right":{"currency":"USD","minor":1}},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "money.subtract@1.0.0",
+      "behavior": "Subtracts the right amount from the left, preserving the currency.",
+      "limits": "Both amounts must have the same currency and the result must fit signed int64.",
+      "cases": [
+        {
+          "name": "refund-exceeds-charge",
+          "inputs": {"left":{"currency":"USD","minor":14},"right":{"currency":"USD","minor":19}},
+          "expect": {"currency":"USD","minor":-5}
+        },
+        {
+          "name": "negative-overflow",
+          "inputs": {"left":{"currency":"USD","minor":-9223372036854775808},"right":{"currency":"USD","minor":1}},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "money.compare@1.0.0",
+      "behavior": "Returns -1, 0 or 1 according to the order of two signed amounts.",
+      "limits": "No conversion between currency identifiers.",
+      "cases": [
+        {
+          "name": "opposite-extremes",
+          "inputs": {"left":{"currency":"USD","minor":9223372036854775807},"right":{"currency":"USD","minor":-9223372036854775808}},
+          "expect": 1
+        },
+        {
+          "name": "equal-refunds",
+          "inputs": {"left":{"currency":"USD","minor":-3},"right":{"currency":"USD","minor":-3}},
+          "expect": 0
+        },
+        {
+          "name": "different-currencies",
+          "inputs": {"left":{"currency":"USD","minor":5},"right":{"currency":"EUR","minor":4}},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "money.multiply@1.0.0",
+      "behavior": "Scales a signed amount by an integer factor.",
+      "limits": "The exact result must fit signed int64.",
+      "cases": [
+        {
+          "name": "reverse-quantity",
+          "inputs": {"amount":{"currency":"USD","minor":17},"factor":-5},
+          "expect": {"currency":"USD","minor":-85}
+        },
+        {
+          "name": "negated-minimum-cannot-fit",
+          "inputs": {"amount":{"currency":"USD","minor":-9223372036854775808},"factor":-1},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "money.sum@1.0.0",
+      "behavior": "Adds entries in one declared currency and checks the final sum.",
+      "limits": "At most 16384 entries in one currency. Intermediate integer sums can exceed int64.",
+      "cases": [
+        {
+          "name": "intermediate-overflow-cancels",
+          "inputs": {"amounts":[{"currency":"USD","minor":9223372036854775807},{"currency":"USD","minor":21},{"currency":"USD","minor":-22}],"currency":"USD"},
+          "expect": {"currency":"USD","minor":9223372036854775806}
+        },
+        {
+          "name": "empty-in-declared-currency",
+          "inputs": {"amounts":[],"currency":"EUR"},
+          "expect": {"currency":"EUR","minor":0}
+        },
+        {
+          "name": "one-wrong-currency",
+          "inputs": {"amounts":[{"currency":"USD","minor":3},{"currency":"EUR","minor":7}],"currency":"USD"},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "money.totals_by_currency@1.0.0",
+      "behavior": "Returns exact subtotals in ascending currency order.",
+      "limits": "At most 16384 money entries. Overflow in any currency rejects the entire result.",
+      "cases": [
+        {
+          "name": "currency-sorted-refunds",
+          "inputs": {"amounts":[{"currency":"USD","minor":6},{"currency":"EUR","minor":12},{"currency":"USD","minor":-1},{"currency":"EUR","minor":-13}]},
+          "expect": [{"currency":"EUR","minor":-1},{"currency":"USD","minor":5}]
+        },
+        {
+          "name": "one-subtotal-overflows",
+          "inputs": {"amounts":[{"currency":"EUR","minor":40},{"currency":"USD","minor":9223372036854775807},{"currency":"USD","minor":1}]},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "money.scale@1.0.0",
+      "behavior": "Applies the exact ratio and rounds once to minor units.",
+      "limits": "Denominator must be positive. Rounding is toward_zero, half_away or half_even.",
+      "cases": [
+        {
+          "name": "half-even-negative-tie",
+          "inputs": {"amount":{"currency":"USD","minor":-15},"numerator":1,"denominator":6,"rounding":"half_even"},
+          "expect": {"currency":"USD","minor":-2}
+        },
+        {
+          "name": "half-away-negative-tie",
+          "inputs": {"amount":{"currency":"USD","minor":-15},"numerator":1,"denominator":6,"rounding":"half_away"},
+          "expect": {"currency":"USD","minor":-3}
+        },
+        {
+          "name": "zero-denominator",
+          "inputs": {"amount":{"currency":"USD","minor":12},"numerator":2,"denominator":0,"rounding":"toward_zero"},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "money.allocate@1.0.0",
+      "behavior": "Distributes minor units by largest remainder, with ties assigned to earlier weights. Refunds preserve sign.",
+      "limits": "From 1 to 4096 nonnegative integer weights with at least one positive weight.",
+      "cases": [
+        {
+          "name": "refund-remainder-tie-with-zero",
+          "inputs": {"amount":{"currency":"USD","minor":-11},"weights":[1,0,1,1]},
+          "expect": [{"currency":"USD","minor":-4},{"currency":"USD","minor":0},{"currency":"USD","minor":-4},{"currency":"USD","minor":-3}]
+        },
+        {
+          "name": "no-positive-weight",
+          "inputs": {"amount":{"currency":"USD","minor":0},"weights":[0,0]},
+          "error_code": "invalid_input"
+        }
+      ]
+    }
+  ]
+}

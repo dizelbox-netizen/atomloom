@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "name": "add-one",
+  "inputs": {
+    "n": "int64"
+  },
+  "steps": [
+    {
+      "id": "calibrated",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.n"
+        },
+        "right": {
+          "value": 1
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "result": {
+      "ref": "steps.calibrated"
+    }
+  }
+}

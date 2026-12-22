@@ -1,0 +1,23 @@
+{
+  "info": {
+    "columns": [
+      "id",
+      "active",
+      "note"
+    ],
+    "rows": 2
+  },
+  "verified": "id,active,note\r\n9223372036854775807,true,\"запись, ok\"\r\n-9223372036854775808,false,\"two\nlines\"\r\n",
+  "typed": [
+    {
+      "id": 9223372036854775807,
+      "active": true,
+      "note": "запись, ok"
+    },
+    {
+      "id": -9223372036854775808,
+      "active": false,
+      "note": "two\nlines"
+    }
+  ]
+}

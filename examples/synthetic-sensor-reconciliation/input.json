@@ -1,0 +1,52 @@
+{
+  "left": [
+    {
+      "t": 12,
+      "actual": 90
+    },
+    {
+      "t": 5,
+      "actual": 91
+    },
+    {
+      "t": 28,
+      "actual": 95
+    },
+    {
+      "t": 30,
+      "actual": 97
+    }
+  ],
+  "right": [
+    {
+      "observed": 4,
+      "reference": 90
+    },
+    {
+      "observed": 10,
+      "reference": 92
+    },
+    {
+      "observed": 13,
+      "reference": 500
+    },
+    {
+      "observed": 29,
+      "reference": 96
+    }
+  ],
+  "pairs": [
+    {
+      "actual": 90,
+      "reference": 92
+    },
+    {
+      "actual": 91,
+      "reference": 90
+    },
+    {
+      "actual": 97,
+      "reference": 96
+    }
+  ]
+}

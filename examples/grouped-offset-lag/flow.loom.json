@@ -1,0 +1,1 @@
+{"schema":1,"name":"grouped-offset-lag","inputs":{"rows":"records"},"steps":[{"id":"lagged","use":"records.group_lag@1.0.0","with":{"field":{"value":"value"},"key":{"value":"group"},"offset":{"value":1},"output":{"value":"prior"},"rows":{"ref":"inputs.rows"}}}],"outputs":{"rows":{"ref":"steps.lagged"}}}

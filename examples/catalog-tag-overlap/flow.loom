@@ -1,0 +1,7 @@
+loom 1;
+formula catalog-tag-overlap;
+input rows: records;
+input query: array;
+input limit: int64;
+let ranked = records.rank_tag_overlap@1.0.0(rows = $inputs.rows, query = $inputs.query, limit = $inputs.limit);
+output ranked = $steps.ranked;

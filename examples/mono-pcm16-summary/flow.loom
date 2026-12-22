@@ -1,0 +1,5 @@
+loom 1;
+formula mono_pcm16_summary;
+input data: string;
+let result = audio.wav_pcm16_mono_summary@1.0.0(data = $inputs.data);
+output metrics = $steps.result;

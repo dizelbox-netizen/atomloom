@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "name": "tar-inspection",
+  "inputs": {
+    "data": "string",
+    "path": "string"
+  },
+  "steps": [
+    {
+      "id": "entries",
+      "use": "archive.tar_list@1.0.0",
+      "with": {
+        "data": {
+          "ref": "inputs.data"
+        }
+      }
+    },
+    {
+      "id": "summary",
+      "use": "archive.tar_read_text@1.0.0",
+      "with": {
+        "data": {
+          "ref": "inputs.data"
+        },
+        "path": {
+          "ref": "inputs.path"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "entries": {
+      "ref": "steps.entries"
+    },
+    "summary": {
+      "ref": "steps.summary"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+loom 1;
+formula typed-column-aliases;
+input rows: records;
+input aliases: records;
+let mapped = records.map_value_aliases@1.0.0(rows = $inputs.rows, aliases = $inputs.aliases, field = "code", output = "label", missing = "omit");
+output rows = $steps.mapped;

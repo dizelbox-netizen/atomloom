@@ -1,0 +1,16 @@
+{
+  "records": [
+    {
+      "id": "A",
+      "status": "ready"
+    },
+    {
+      "id": "B",
+      "status": null
+    },
+    {
+      "id": "C",
+      "status": ""
+    }
+  ]
+}

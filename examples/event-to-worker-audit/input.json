@@ -1,0 +1,9 @@
+{
+  "subjects":[{"scope":"alpha","id":"review-a"},{"scope":"alpha","id":"review-b"},{"scope":"beta","id":"uncertain-c"},{"scope":"alpha","id":"never-d"}],
+  "reports":[
+    {"scope":"alpha","at":9223372036854775807,"complete":true,"seen":[]},
+    {"scope":"beta","at":9,"complete":false,"seen":[]},
+    {"scope":"alpha","at":-9223372036854775808,"complete":false,"seen":["review-a","review-b"]},
+    {"scope":"beta","at":3,"complete":true,"seen":["uncertain-c"]}
+  ]
+}

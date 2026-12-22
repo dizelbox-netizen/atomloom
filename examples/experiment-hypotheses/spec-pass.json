@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "dataset": "scanner",
+  "revision": "v1",
+  "validation_sha256": "380c7fe219797d55311b173007a6ca1a7b8d12912ce5cbb31ab6df468dc19efe",
+  "holdout_sha256": "de1055f74a5b0615f0f93b2fc95d775abb08705b52a13e367d2c8bc244a5a016",
+  "cutoff_unix": 100,
+  "min_correct": 2,
+  "contract": {
+    "description": "Calibrate crate scanner",
+    "inputs": {
+      "n": "int64"
+    },
+    "outputs": {
+      "result": "int64"
+    },
+    "allow": [
+      "integer.multiply@1.0.0",
+      "integer.add@1.0.0"
+    ]
+  }
+}

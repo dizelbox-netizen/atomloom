@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "kind": "synthetic-fixture-approval",
+  "job": "approved-b",
+  "goal_sha256": "fcd6095274ecedecc334dbc0dfbc2f1148bd654ff46dbd90d5c14f03cf2a3f1e",
+  "oracle_sha256": "9c30b61d593b38bbbe2feddeb20a1f1d5222eb5b7abdbba84ecc8fa218cf6099",
+  "candidate_sha256": "f0ff778bb5bb06c0820a588aee0652c5ea5deec1c13d8f16f2d34dd9b918df46",
+  "job_fixture_sha256": "88b0205d35cfa56015a6ca1fd0cde4e5962c81492ab24a01a356dfe63dbe8e2c"
+}

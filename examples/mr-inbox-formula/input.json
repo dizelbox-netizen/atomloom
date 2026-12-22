@@ -1,0 +1,53 @@
+{
+  "links": [
+    "https://git.example.invalid/team/demo/-/merge_requests/2"
+  ],
+  "origin": "https://git.example.invalid",
+  "resolved_project_path": "team/demo",
+  "rule": {
+    "id": "review-a",
+    "revision": 1,
+    "enabled": true,
+    "source": "demo-dm",
+    "sender": "peer",
+    "instance": "git-demo",
+    "project": 1,
+    "target": "main",
+    "reviewer": "reviewer-demo",
+    "expires_ms": 2000
+  },
+  "event": {
+    "id": "event-a",
+    "rule_id": "review-a",
+    "rule_revision": 1,
+    "authenticated": true,
+    "direct": true,
+    "source": "demo-dm",
+    "sender": "peer",
+    "instance": "git-demo",
+    "project": 1,
+    "iid": 2,
+    "observed_head": "1111111111111111111111111111111111111111"
+  },
+  "current": {
+    "verified": true,
+    "instance": "git-demo",
+    "project": 1,
+    "iid": 2,
+    "head": "1111111111111111111111111111111111111111",
+    "target": "main",
+    "state": "open",
+    "draft": false,
+    "ready": true,
+    "observed_ms": 1000,
+    "now_ms": 1001
+  },
+  "prior": {
+    "instance": "git-demo",
+    "project": 1,
+    "iid": 2,
+    "head": "1111111111111111111111111111111111111111",
+    "reviewer": "reviewer-demo",
+    "state": "none"
+  }
+}

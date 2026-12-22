@@ -1,0 +1,113 @@
+[
+  {
+    "case_id": "D1",
+    "family": "fictional-sensor-a",
+    "input": {
+      "decisions": [
+        {
+          "id": "D1",
+          "sensor": "sensor-a",
+          "at": 10
+        }
+      ],
+      "releases": [
+        {
+          "sensor": "sensor-a",
+          "observed": 5,
+          "available": 12,
+          "level": 85
+        },
+        {
+          "sensor": "sensor-a",
+          "observed": 5,
+          "available": 7,
+          "level": 40
+        }
+      ]
+    },
+    "expected": {
+      "results": [
+        {
+          "id": "D1",
+          "sensor": "sensor-a",
+          "at": 10,
+          "needs_inspection": false
+        }
+      ]
+    }
+  },
+  {
+    "case_id": "D2",
+    "family": "fictional-sensor-b",
+    "input": {
+      "decisions": [
+        {
+          "id": "D2",
+          "sensor": "sensor-b",
+          "at": 10
+        }
+      ],
+      "releases": [
+        {
+          "sensor": "sensor-b",
+          "observed": 5,
+          "available": 10,
+          "level": 76
+        },
+        {
+          "sensor": "sensor-b",
+          "observed": 5,
+          "available": 7,
+          "level": 40
+        }
+      ]
+    },
+    "expected": {
+      "results": [
+        {
+          "id": "D2",
+          "sensor": "sensor-b",
+          "at": 10,
+          "needs_inspection": true
+        }
+      ]
+    }
+  },
+  {
+    "case_id": "D3",
+    "family": "fictional-sensor-c",
+    "input": {
+      "decisions": [
+        {
+          "id": "D3",
+          "sensor": "sensor-c",
+          "at": 9
+        }
+      ],
+      "releases": [
+        {
+          "sensor": "sensor-c",
+          "observed": 4,
+          "available": 11,
+          "level": 30
+        },
+        {
+          "sensor": "sensor-c",
+          "observed": 4,
+          "available": 5,
+          "level": 82
+        }
+      ]
+    },
+    "expected": {
+      "results": [
+        {
+          "id": "D3",
+          "sensor": "sensor-c",
+          "at": 9,
+          "needs_inspection": true
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,1 @@
+{"schema":1,"name":"weighted-batch-summary","inputs":{"rows":"records"},"steps":[{"id":"means","use":"records.group_weighted_mean_int@1.0.0","with":{"key":{"value":"batch"},"rows":{"ref":"inputs.rows"},"value":{"value":"measurement"},"weight":{"value":"units"}}}],"outputs":{"means":{"ref":"steps.means"}}}

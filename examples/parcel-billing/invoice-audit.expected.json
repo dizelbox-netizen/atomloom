@@ -1,0 +1,6 @@
+{
+  "volumetric_g": 68,
+  "billable_g": 2500,
+  "due": {"currency": "USD", "minor": 1035},
+  "invoiced_minus_due": {"currency": "USD", "minor": 90}
+}

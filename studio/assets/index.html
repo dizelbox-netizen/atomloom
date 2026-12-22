@@ -1,0 +1,1424 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>AtomLoom Studio</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script id="embedded-example-data" type="application/json">ATOMLOOM_EMBEDDED_EXAMPLE_DATA</script>
+  <script id="lab-tune-example" type="application/json">ATOMLOOM_LAB_TUNE_EXAMPLE</script>
+  <script id="lab-split-example" type="application/json">ATOMLOOM_LAB_SPLIT_EXAMPLE</script>
+  <script id="lab-editor-example" type="application/json">ATOMLOOM_LAB_EDITOR_EXAMPLE</script>
+  <script defer src="/studio.js"></script>
+</head>
+<body>
+  <header class="page-header studio-header" lang="ru">
+    <div class="shell heading">
+      <div class="studio-brand">
+        <span class="studio-mark" aria-hidden="true">A</span>
+        <div><p class="eyebrow">ATOMLOOM</p><h1>Studio</h1></div>
+      </div>
+      <span class="local-tag">Локальный запуск</span>
+    </div>
+  </header>
+  <main class="shell studio-shell" data-view="catalog">
+    <noscript>Для интерактивного редактора нужен JavaScript.</noscript>
+    <nav class="studio-nav" aria-label="Разделы Studio" lang="ru">
+      <a href="#catalog" data-studio-nav="catalog" aria-current="page">Каталог</a>
+      <a href="#editor" data-studio-nav="editor">Редактор</a>
+      <a href="#compose" data-studio-nav="compose">Конструктор</a>
+      <a href="#results" data-studio-nav="results">Карта и результат</a>
+      <a href="#sources" data-studio-nav="sources">Источники</a>
+    </nav>
+    <section id="catalog" class="studio-catalog" aria-labelledby="catalog-title" lang="ru">
+      <div class="studio-hero">
+        <div>
+          <p class="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</p>
+          <h2 id="catalog-title">От формулы к результату</h2>
+          <p>Открой готовую формулу или собери свою. Проверь, откуда берутся данные, что делает каждый атом и что получится на выходе.</p>
+        </div>
+        <a class="studio-cta" href="#compose">Собрать формулу <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="studio-lanes" aria-label="Этапы работы">
+        <div><b>01</b><strong>Вход</strong><span>Определи имена и типы данных</span></div>
+        <div><b>02</b><strong>Атомы</strong><span>Соедини операции и проверь зависимости</span></div>
+        <div><b>03</b><strong>Результат</strong><span>Явно запусти и посмотри, что вернулось</span></div>
+      </div>
+      <div class="studio-catalog-head">
+        <div><h2>Библиотека формул</h2><p class="hint">Встроенные примеры. Открытие только загружает код и входы, не запускает их.</p></div>
+        <div class="studio-search catalog-filters" role="group" aria-label="Фильтры библиотеки">
+          <label>Тематика<select id="studio-library-theme"><option value="">Все тематики</option></select></label>
+          <label>Найти формулу<input id="studio-library-search" type="search" maxlength="128" placeholder="Например, реестр" autocomplete="off"></label>
+          <button id="studio-library-clear" type="button" disabled>Сбросить фильтры</button>
+        </div>
+      </div>
+      <p id="studio-library-count" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+      <div id="studio-formula-cards" class="studio-cards"></div>
+      <div data-managed-gallery-v1>
+        <p id="studio-managed-gallery-status" class="hint" role="status"></p>
+        <button id="studio-managed-gallery-next" type="button" hidden>Ещё формулы</button>
+      </div>
+      <p id="studio-library-empty" class="hint" hidden>Совпадений нет. Измените запрос, выберите другую тематику или сбросьте фильтры.</p>
+      <details class="studio-atom-catalog" id="studio-atom-catalog">
+        <summary>Каталог атомов</summary>
+        <p id="studio-atom-topic-help" class="hint">Тематика подставляет часть имени атома. Её можно изменить или ввести свой запрос. Нажмите «Найти атомы», чтобы обновить список. «Подробнее об атоме» показывает точную версию и типы для чистых атомов, если их сведения доступны в каталоге. Формула не меняется. Поиск ничего не запускает.</p>
+        <form id="studio-atom-search" class="studio-atom-filters">
+          <label>Тематика<select id="studio-atom-topic" aria-describedby="studio-atom-topic-help">
+            <option value="">Любая / свой запрос</option>
+            <option value="mail.">Сохранённые письма · mail.</option>
+            <option value="geo.">География и координаты · geo.</option>
+            <option value="records.">Таблицы и записи · records.</option>
+            <option value="time.">Время и интервалы · time.</option>
+            <option value="money.">Точные суммы · money.</option>
+            <option value="csv.">Табличный формат CSV · csv.</option>
+            <option value="xml.">Документы XML · xml.</option>
+          </select></label>
+          <label>Имя или версия<input id="studio-atom-text" type="search" maxlength="128" placeholder="geo." autocomplete="off"></label>
+          <label>Входы по имени и типу<input id="studio-atom-input" type="text" maxlength="256" placeholder="rows:records" autocomplete="off"></label>
+          <label>Результат<select id="studio-atom-output">
+            <option value="">Любой тип</option>
+            <option>records</option><option>object</option><option>array</option><option>string</option>
+            <option>int64</option><option>bool</option><option>money</option><option>null</option>
+          </select></label>
+          <button type="submit">Найти атомы</button>
+        </form>
+        <p id="studio-atom-status" class="hint" aria-live="polite"></p>
+        <ul id="studio-atom-results" class="studio-atom-results"></ul>
+        <div class="studio-atom-pages">
+          <button id="studio-atom-previous" type="button" disabled>Назад</button>
+          <button id="studio-atom-next" type="button" disabled>Дальше</button>
+        </div>
+      </details>
+      <details class="studio-atom-catalog" id="hub-review-viewer">
+        <summary>Открыть отчёт о пакете Hub</summary>
+        <p class="hint">Откройте JSON команды <code>hub-pack-review</code>, <code>compare-hub-pack-reviews</code> или <code>compare-hub-pack-operation</code> с профилем <code>v1</code>. Для первого можно отдельно сверить байты целевого пакета. Studio не разбирает пакет, не устанавливает его и не запускает операции.</p>
+        <form id="hub-review-form">
+          <label for="hub-review-file">Отчёт Hub (JSON, до 512 КиБ)</label>
+          <input id="hub-review-file" type="file" accept=".json,application/json" required>
+          <label for="hub-review-pin">Независимый SHA-256 отчёта (необязательно)</label>
+          <input id="hub-review-pin" type="text" minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+          <label for="hub-review-pack">Целевой пакет для сверки байтов (необязательно, до 1 МиБ)</label>
+          <input id="hub-review-pack" type="file">
+          <button id="hub-review-open" type="submit">Открыть отчёт Hub</button>
+        </form>
+        <p class="hint" id="hub-review-status" role="status"></p>
+        <section id="hub-review-result" aria-label="Содержимое отчёта Hub" hidden>
+          <p>Совпадение SHA-256 означает совпадение байтов, а не подпись или происхождение. Содержимое файлов зависимостей здесь не сверяется.</p>
+          <dl id="hub-review-target" class="fingerprint"></dl>
+          <h3>Зависимости в отчёте</h3>
+          <ul id="hub-review-deps"></ul>
+          <label for="hub-review-operation">Операция и её типы</label>
+          <select id="hub-review-operation"></select>
+          <dl id="hub-review-ports" class="fingerprint"></dl>
+        </section>
+        <section id="hub-review-comparison" aria-label="Сравнение отчётов Hub" hidden>
+          <h3>Сравнение отчётов Hub</h3>
+          <p class="hint">Показаны только отмеченные в файле различия. Studio не пересчитывает их, не проверяет происхождение отчётов и не подтверждает совместимость или безопасность. SHA-256 обозначает байты файлов, а не подпись.</p>
+          <dl id="hub-review-compare-facts" class="fingerprint"></dl>
+          <div class="author-field">
+            <label for="hub-review-compare-op">Изменившаяся операция</label>
+            <select id="hub-review-compare-op"></select>
+          </div>
+          <ul id="hub-review-compare-op-reasons"></ul>
+          <div class="author-field">
+            <label for="hub-review-compare-dep">Изменившаяся зависимость</label>
+            <select id="hub-review-compare-dep"></select>
+          </div>
+          <ul id="hub-review-compare-dep-reasons"></ul>
+        </section>
+        <section id="hub-review-regression" aria-labelledby="hub-review-regression-title" hidden>
+          <h3 id="hub-review-regression-title">Результаты проверки операции Hub</h3>
+          <p class="hint">Показаны результаты только для случаев из отчёта. Studio не запускает операции и не подтверждает совместимость версий или происхождение отчёта.</p>
+          <dl id="hub-review-regression-facts" class="fingerprint"></dl>
+          <div class="author-field">
+            <label for="hub-review-regression-case">Случай (отсчёт с 0)</label>
+            <select id="hub-review-regression-case"></select>
+          </div>
+          <dl id="hub-review-regression-outcomes" class="fingerprint" aria-live="polite"></dl>
+        </section>
+      </details>
+      <div class="studio-catalog-head studio-drafts-head">
+        <div><h2>Мои черновики</h2><p class="hint">Текст формулы хранится в этом браузере. Входные файлы и результаты сюда не сохраняются.</p></div>
+      </div>
+      <div id="studio-saved-cards" class="studio-cards"></div>
+      <p id="studio-saved-empty" class="hint">Чтобы добавить черновик, открой редактор и нажми «Сохранить в каталог».</p>
+    </section>
+    <section class="panel listing-sources" lang="ru" aria-labelledby="listing-sources-heading">
+      <p class="studio-warning"><strong>Источники не подключены.</strong> Автоматическое получение объявлений о домах не подключено. Локальная формула сверки домов по полигону находится в Каталоге. Ниже отдельный сценарий импорта квартир.</p>
+      <h2 id="listing-sources-heading">Авито + Циан: квартиры на продажу в Кирове</h2>
+      <p id="listing-sources-help" class="hint">Выберите две разрешённые локальные JSON-выгрузки. Форма не входит в аккаунты, не открывает сайты и не скачивает фотографии. Запуск только читает файлы и возвращает результат, не записывая реестр.</p>
+      <form id="listing-sources-form" aria-describedby="listing-sources-help">
+        <div class="listing-sources-files">
+          <div>
+            <label for="listing-sources-avito">JSON-выгрузка Авито</label>
+            <input id="listing-sources-avito" type="file" accept=".json,application/json" required>
+          </div>
+          <div>
+            <label for="listing-sources-cian">JSON-выгрузка Циан</label>
+            <input id="listing-sources-cian" type="file" accept=".json,application/json" required>
+          </div>
+        </div>
+        <p class="hint">Каждый снимок содержит <code>source</code>, <code>scope</code>, <code>captured_at</code> и <code>rows</code>. Перед запуском убедитесь, что у вас есть право использовать обе выгрузки.</p>
+        <div class="listing-sources-previous">
+          <label for="listing-sources-previous">Предыдущее состояние обеих веток (необязательно)</label>
+          <input id="listing-sources-previous" type="file" accept=".json,application/json">
+          <p class="hint">Для первого запуска оставьте пустым. Для сравнения выберите сохранённое состояние предыдущего запуска.</p>
+        </div>
+        <div class="actions">
+          <button id="listing-sources-run" type="submit" class="primary" disabled>Запустить формулу</button>
+          <button id="listing-sources-describe" type="button">Показать формулу и формат файлов</button>
+          <button id="listing-sources-cancel" type="button" disabled>Отменить запрос</button>
+        </div>
+      </form>
+      <p id="listing-sources-status" class="status" role="status" aria-live="polite" aria-atomic="true">Нет разрешённых входных данных. Запуск недоступен, пока не выбраны обе выгрузки.</p>
+      <p id="listing-sources-error" class="error" role="alert" hidden></p>
+      <details id="listing-sources-progress" hidden>
+        <summary>Завершённые шаги формулы</summary>
+        <p class="hint">Показаны только фактически завершённые шаги верхнего уровня. Шаг <code>paired</code> завершается после обеих параллельных веток; ход внутри веток здесь не показан.</p>
+        <ol id="listing-sources-progress-steps"></ol>
+      </details>
+      <details id="listing-sources-formula-panel" hidden>
+        <summary>Исполняемая формула и формат входа</summary>
+        <p id="listing-sources-scope" class="hint"></p>
+        <label for="listing-sources-formula">Редактируемая копия формулы (.loom)</label>
+        <textarea id="listing-sources-formula" rows="11" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+        <div class="actions">
+          <button id="listing-sources-check-draft" type="button">Проверить черновик без запуска</button>
+          <button id="listing-sources-download-draft" type="button">Скачать черновик (.loom)</button>
+        </div>
+        <p class="hint">Черновик не меняет проверенную формулу кнопки запуска. Проверка не читает файлы и не выполняет шаги.</p>
+        <p id="listing-sources-draft-status" class="hint" role="status"></p>
+        <pre id="listing-sources-draft-graph" aria-label="Входы, шаги и выходы проверенного черновика" tabindex="0" hidden></pre>
+        <pre id="listing-sources-shape" aria-label="Формат входа" tabindex="0"></pre>
+      </details>
+      <section id="listing-sources-result-panel" aria-labelledby="listing-sources-result-heading" hidden>
+        <h3 id="listing-sources-result-heading">Фактический JSON-результат</h3>
+        <pre id="listing-sources-result" aria-label="Фактический JSON-результат" tabindex="0"></pre>
+        <button id="listing-sources-save" type="button" disabled>Сохранить состояние для следующего запуска</button>
+      </section>
+    </section>
+    <div class="workspace" id="studio-workspace">
+      <section class="panel" id="studio-editor-panel" aria-labelledby="editor-heading">
+        <h2 id="editor-heading">Редактор формулы</h2>
+        <p class="studio-panel-lead">Входы и код можно изменить независимо. Проверка не запускает формулу.</p>
+        <div class="studio-save-box" lang="ru">
+          <label for="studio-draft-name">Название своего черновика</label>
+          <input id="studio-draft-name" type="text" maxlength="64" placeholder="Например, проверка прайса" autocomplete="off">
+          <div class="actions"><button id="studio-save-draft" type="button">Сохранить в каталог</button><button id="studio-export-draft" type="button">Скачать текст формулы</button></div>
+          <p id="studio-draft-message" class="hint" role="status"></p>
+          <details>
+            <summary>Перенести формулу вместе со входами</summary>
+            <p class="hint">Файл содержит исходник и входной JSON, включая всё, что вы туда вставили. Не передавайте файл с секретами или закрытыми данными.</p>
+            <button id="studio-export-workspace" type="button">Скачать формулу и входы</button>
+            <label for="studio-import-workspace">Открыть файл формулы и входов</label>
+            <input id="studio-import-workspace" type="file" accept=".json,application/json">
+            <p id="studio-workspace-message" class="hint" role="status"></p>
+            <fieldset id="studio-workspace-pair">
+              <legend>Открыть два отдельных файла</legend>
+              <label for="studio-workspace-pair-source">Формула (.loom или .json)</label>
+              <input id="studio-workspace-pair-source" type="file" accept=".loom,.json,application/json">
+              <label for="studio-workspace-pair-inputs">Входы (JSON)</label>
+              <input id="studio-workspace-pair-inputs" type="file" accept=".json,application/json">
+              <button id="studio-workspace-pair-open" type="button" disabled>Открыть формулу и входы</button>
+              <p id="studio-workspace-pair-message" class="hint" role="status"></p>
+            </fieldset>
+          </details>
+        </div>
+        <form id="editor-form">
+          <div class="example-controls">
+            <label for="builtin-example">Built-in preview example</label>
+            <p id="builtin-example-cue" class="hint">Choose an example, select Load selected example, then select Preview.</p>
+            <select id="builtin-example" aria-describedby="builtin-example-cue builtin-example-help">
+              <option value="unicode">Unicode text: trim and count</option>
+              <option value="int64">Exact int64: advance inventory count</option>
+              <option value="money">Money: split minor units fairly</option>
+              <option value="sqlite-prepare-batch">Подготовить запросы SQLite</option>
+              <option value="dsv-delimiter-audit">Проверить разделители табличного файла</option>
+              <option value="delimited-table-transfer">Преобразовать TSV в таблицу с точкой с запятой</option>
+              <option value="column-text-audit">Проверить качество текста в столбцах</option>
+              <option value="png-contact-sheet">Собрать сетку из PNG</option>
+              <option value="png-preparation">Повернуть, обрезать и вписать PNG</option>
+              <option value="png-pixel-crop">Обрезать PNG по координатам</option>
+              <option value="raster-pixel-resize">Уменьшить PNG и проверить размер</option>
+
+              <option value="typed-column-aliases">Сопоставить коды без преобразования типов</option>
+              <option value="nested-record-projection">Извлечь и проверить вложенные поля</option>
+              <option value="explicit-decimal-import">Прочитать десятичное число без округления</option>
+              <option value="declared-api-field-diff">Сравнить поля контракта API</option>
+              <option value="grouped-export-fill">Заполнить пропуски внутри групп</option>
+              <option value="pure-scan">Показать остаток после каждой операции</option>
+              <option value="pure-fold">Посчитать остаток по журналу операций</option>
+              <option value="text-filter">Отфильтровать записи по правилу</option>
+              <option value="kirov-observation-reconcile">Сверить наблюдения о домах внутри полигона</option>
+              <option value="kirov-saved-card-batch">Сверить пакет сохранённых карточек</option>
+              <option value="kirov-two-card-replay">Сопоставить две учебные HTML-карточки домов</option>
+              <option value="zip-text-bundle">Собрать ZIP из текстовых записей</option>
+              <option value="if-branch-report">Увидеть выполненную ветвь IF</option>
+              <option value="calendar-utc-overlaps">Найти пересечения событий в UTC</option>
+              <option value="geojson-point-collection-filter">Отобрать точки из двух файлов GeoJSON</option>
+              <option value="geojson-polygon-filter">Отобрать записи по полигону GeoJSON</option>
+              <option value="ini-snapshot-summary">Сравнить два локальных снимка INI</option>
+              <option value="locked-mcp-studio">Проверить превышение мощности</option>
+
+              <option value="release-aware-monitoring">Сверка версий на момент решения</option>
+              <option value="calendar-export">Скачать локальный календарь в ICS</option>
+              <option value="xlsx-csv-reconcile">Сверить лист XLSX с учётным CSV</option>
+              <option value="libreoffice-worksheet">Выбрать лист по имени из XLSX LibreOffice</option>
+              <option value="sparse-worksheet-pivot">Собрать строки из разреженных ячеек листа</option>
+              <option value="sparse-worksheet">Прочитать ячейки одного листа из ZIP</option>
+              <option value="typed-xml-export">Экспортировать записи в XML</option>
+              <option value="utf16-tsv-export">Скачать TSV в UTF-16</option>
+              <option value="utf16-tsv-import">Импортировать TSV в UTF-16</option>
+
+              <option value="event-sessions">Сгруппировать события по паузам</option>
+              <option value="invoice-total">Посчитать счёт с доставкой</option>
+              <option value="source-coverage">Проверить дубли по источникам</option>
+              <option value="lab-frontier">Сравнить результаты проверок формул</option>
+              <option value="capacity-grid">Подобрать мощность без дефицита</option>
+              <option value="fixedwidth-audit">Fixed-width audit: records and diagnostics</option>
+              <option value="inventory-loss">Падение запаса: текстовая формула (.loom)</option>
+              <option value="address-pair-review">Совпадения адресов и координат (без сайтов)</option>
+              <option value="address-key-review">Ключ адреса из открытых атомов</option>
+              <option value="scheduled-capacity">Workload with changing capacity</option>
+              <option value="weighted-capacity">Capacity over time: demand and violations</option>
+              <option value="listings-html-workflow">Listing registry: HTML cards and price history</option>
+              <option value="house-polygon-registry">Дома в заданном полигоне: локальная сверка</option>
+              <option value="kirov-live">Дома в Кировской области: рабочий реестр</option>
+              <option value="house-kirov-prepared">Дома: черновик с неполными снимками</option>
+              <option value="new-open-items">Newly open items: compare two task lists</option>
+            </select>
+            <p id="builtin-example-help" class="hint"></p>
+            <button type="button" id="load-example">Load selected example</button>
+            <button type="button" id="open-kirov-local-replay" hidden>Открыть единую локальную формулу</button>
+            <button type="button" id="undo-kirov-local-replay" hidden>Вернуть формулу и входы до загрузки</button>
+            <p id="kirov-local-replay-status" class="hint" role="status"></p>
+            <details id="kirov-local-stage" hidden>
+              <summary>Подставить локальные карточки и границу</summary>
+              <p class="hint">Два сохранённых HTML-файла и их канонические адреса. Адреса не открываются. Файлы: строгий UTF-8, до 256 КиБ каждый; общий запрос до 1 МиБ, подготовленный JSON до 512 КиБ. Частичные наблюдения не означают продажу или удаление. Подстановка не запускает формулу.</p>
+              <label for="kirov-stage-m2-url">Канонический адрес карточки M2Bomber</label>
+              <input id="kirov-stage-m2-url" type="text" maxlength="2048" autocomplete="off" spellcheck="false">
+              <label for="kirov-stage-m2-html">Локальный HTML M2Bomber</label>
+              <input id="kirov-stage-m2-html" type="file" accept=".html,.htm,text/html">
+              <label for="kirov-stage-mir-url">Канонический адрес карточки МирКвартир</label>
+              <input id="kirov-stage-mir-url" type="text" maxlength="2048" autocomplete="off" spellcheck="false">
+              <label for="kirov-stage-mir-html">Локальный HTML МирКвартир</label>
+              <input id="kirov-stage-mir-html" type="file" accept=".html,.htm,text/html">
+              <label for="kirov-stage-previous">Предыдущие наблюдения (JSON)</label>
+              <input id="kirov-stage-previous" type="file" accept=".json,application/json">
+              <label><input id="kirov-stage-no-previous" type="checkbox"> Предыдущих наблюдений нет</label>
+              <label for="kirov-stage-polygon">Граница E6 из локального JSON</label>
+              <input id="kirov-stage-polygon" type="file" accept=".json,application/json">
+              <label for="kirov-stage-polygon-text">Или вставьте JSON границы E6</label>
+              <textarea id="kirov-stage-polygon-text" rows="3" spellcheck="false" autocomplete="off"></textarea>
+              <button type="button" id="kirov-stage-apply">Подставить локальные данные</button>
+              <button type="button" id="kirov-stage-undo" hidden>Вернуть предыдущие входы</button>
+              <p id="kirov-stage-status" class="hint" role="status"></p>
+            </details>
+            <details id="kirov-private-panel" hidden lang="ru">
+              <summary>Сверить две сохранённые карточки</summary>
+              <p id="kirov-private-help" class="hint">Выберите по одному сохранённому HTML из M2Bomber и МирКвартир (UTF-8, до 32 КиБ каждый), JSON границы E6 (до 16 КиБ) и предыдущий снимок (до 256 КиБ) либо явно начните без него. Адреса нужны для проверки карточек и не открываются. Суммарно: до 512 КиБ входного JSON и до 1 МиБ вместе с формулой после экранирования.</p>
+              <p class="hint">«Подставить файлы» читает их в этой вкладке. Только «Сверить локальные карточки» отправляет HTML и JSON в локальный Studio на 127.0.0.1. HTML не отображается, не сохраняется и не попадает в экспорт рабочей области. Обычный Preview использует JSON из редактора.</p>
+              <label for="kirov-private-m2-url">Канонический адрес M2Bomber</label>
+              <input id="kirov-private-m2-url" type="text" maxlength="256" autocomplete="off" spellcheck="false">
+              <label for="kirov-private-m2-html">Сохранённый HTML M2Bomber</label>
+              <input id="kirov-private-m2-html" type="file" accept=".html,.htm,text/html">
+              <label for="kirov-private-mir-url">Канонический адрес МирКвартир</label>
+              <input id="kirov-private-mir-url" type="text" maxlength="256" autocomplete="off" spellcheck="false">
+              <label for="kirov-private-mir-html">Сохранённый HTML МирКвартир</label>
+              <input id="kirov-private-mir-html" type="file" accept=".html,.htm,text/html">
+              <p class="hint">Фото не скачиваются. Можно приложить по одному локальному PNG на карточку (до 128 КиБ, до 1024 × 1024). PNG не отправляются даже в локальный Studio. В снимке с фото сохраняется до восьми привязок; при следующей сверке выберите этот снимок, чтобы не потерять предыдущие фото.</p>
+              <label for="kirov-private-m2-png">Локальный PNG для M2Bomber (необязательно)</label>
+              <input id="kirov-private-m2-png" type="file" accept=".png,image/png">
+              <label for="kirov-private-mir-png">Локальный PNG для МирКвартир (необязательно)</label>
+              <input id="kirov-private-mir-png" type="file" accept=".png,image/png">
+              <label for="kirov-private-polygon">Граница E6 (JSON)</label>
+              <input id="kirov-private-polygon" type="file" accept=".json,application/json">
+              <label for="kirov-private-prior">Предыдущий снимок (JSON: обычный до 256 КиБ, с фото до 2 МиБ)</label>
+              <input id="kirov-private-prior" type="file" accept=".json,application/json">
+              <label><input id="kirov-private-initial" type="checkbox"> Начать без предыдущего снимка</label>
+              <button id="kirov-private-apply" type="button" aria-describedby="kirov-private-help" disabled>Подставить файлы</button>
+              <button id="kirov-private-run" type="submit" value="preview-kirov-private" disabled>Сверить локальные карточки</button>
+              <button id="kirov-private-discard" type="button" disabled>Убрать локальные файлы и результат</button>
+              <p id="kirov-private-status" class="hint" role="status"></p>
+              <section id="kirov-private-summary" aria-label="Сводка локальных карточек" hidden>
+                <p id="kirov-private-summary-scope" class="hint"></p>
+                <ul id="kirov-private-outcomes"></ul>
+                <div id="kirov-private-summary-groups"></div>
+                <p class="hint">Снимок может содержать адреса, цены и ссылки на источники. Сохраните его в личную папку. Для повторной сверки явно выберите его как предыдущий снимок. Studio не обновляет реестр.</p>
+                <button id="kirov-private-download" type="button" hidden disabled>Скачать приватный снимок</button>
+                <button id="kirov-private-photo-state" type="button" hidden disabled>Скачать снимок с фото для следующей сверки (JSON)</button>
+                <button id="kirov-private-photo-report" type="button" hidden disabled>Скачать отчёт с фото для просмотра без сети (HTML)</button>
+              </section>
+            </details>
+            <details id="kirov-snapshot-viewer" hidden lang="ru">
+              <summary>Посмотреть сохранённый снимок</summary>
+              <p class="hint">Файл читается только в этой вкладке и не подставляется в формулу. Это записи из прошлого снимка, а не текущая доступность, список продаж или доказательство полноты.</p>
+              <label for="kirov-snapshot-file">Приватный снимок Studio (JSON, до 256 КиБ)</label>
+              <input id="kirov-snapshot-file" type="file" accept=".json,application/json">
+              <button id="kirov-snapshot-open" type="button" disabled>Открыть снимок локально</button>
+              <p id="kirov-snapshot-status" class="hint" role="status"></p>
+              <div id="kirov-snapshot-table" class="record-table-region" tabindex="0" role="region" aria-label="Записи из снимка" hidden>
+                <table>
+                  <caption>Источник, ID и цена в сохранённом снимке</caption>
+                  <thead><tr><th scope="col">Источник</th><th scope="col">ID</th><th scope="col">Цена</th></tr></thead>
+                  <tbody id="kirov-snapshot-rows"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+          <div class="editor-field">
+            <label for="formula">Формула (.loom или JSON)</label>
+            <p id="formula-help" class="hint">Проверка и запуск поддерживают .loom и JSON. Редактор блоков открывает .loom. Чистый JSON он преобразует в .loom без запуска, после проверки, что план не изменился.</p>
+            <button type="button" id="visual-loom-from-editor">Редактировать блоки формулы</button>
+            <button type="button" id="kirov-detach" hidden>Редактировать отдельную формулу сверки</button>
+            <button type="button" id="studio-kirov-format" hidden>Показать исходный JSON</button>
+            <textarea id="formula" name="formula" rows="22" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="formula-help" required></textarea>
+          </div>
+          <div class="editor-field" id="studio-input-field">
+            <label for="inputs">Sample inputs JSON</label>
+            <p id="inputs-help" class="hint">Preview runs the formula. Check sample types validates the JSON inputs without running steps. Inspect checks the formula only and makes the local text-file option available for string inputs.</p>
+            <details id="studio-listing-jpeg-stage" hidden lang="ru">
+              <summary>Подставить JPEG для выбранной карточки</summary>
+              <p id="studio-listing-jpeg-help" class="hint">Выберите JPEG до 256 КиБ и нажмите «Подставить на один запуск». Фото остаётся в памяти этой вкладки, пока вы не нажмёте обычную кнопку Preview; только тогда оно отправится в локальную Studio. Редактор входов и файл формулы не изменятся. Связь с карточкой задаёт её ID во входном JSON.</p>
+              <input id="studio-listing-jpeg-file" type="file" accept=".jpg,.jpeg,image/jpeg" hidden>
+              <button type="button" id="studio-listing-jpeg-pick" aria-describedby="studio-listing-jpeg-help" disabled>Выбрать локальный JPEG</button>
+              <button type="button" id="studio-listing-jpeg-apply" disabled>Подставить на один запуск</button>
+              <button type="button" id="studio-listing-jpeg-discard" disabled>Убрать подстановку</button>
+              <p id="studio-listing-jpeg-status" class="hint" role="status"></p>
+            </details>
+            <details id="studio-same-photo-stage" hidden lang="ru">
+              <summary>Подставить две сохранённые карточки и два JPEG</summary>
+              <p class="hint">Оставьте во входном JSON один и тот же ID объявления, точные URL каждой карточки и общий полигон. HTML до 32 КиБ, JPEG до 256 КиБ на файл; весь образец до 512 КиБ. Используйте только свои разрешённые файлы. «Подставить» читает файлы в память вкладки. Только обычный Preview отправит их в локальную Studio на один запуск; подстановка не попадёт в редактор или экспорт.</p>
+              <label>До: HTML <input id="studio-same-photo-before-html" type="file" accept=".html,.htm,text/html"></label>
+              <label>До: JPEG <input id="studio-same-photo-before-jpeg" type="file" accept=".jpg,.jpeg,image/jpeg"></label>
+              <label>После: HTML <input id="studio-same-photo-after-html" type="file" accept=".html,.htm,text/html"></label>
+              <label>После: JPEG <input id="studio-same-photo-after-jpeg" type="file" accept=".jpg,.jpeg,image/jpeg"></label>
+              <button id="studio-same-photo-apply" type="button" disabled>Подставить на один запуск</button>
+              <button id="studio-same-photo-discard" type="button" disabled>Убрать подстановку</button>
+              <p id="studio-same-photo-status" role="status"></p>
+            </details>
+            <aside id="studio-house-input-help" class="studio-warning" hidden lang="ru">
+              <strong>Дома в заданном полигоне: свои входы, ручной запуск.</strong>
+              Поля: polygon, avito, cian, previous. Площадки не подключены; издатель данных предоставляет два снимка.
+              Для первого запуска previous — пустой объект. Пустой редактор входа не запускает формулу.
+              <p id="studio-house-prepared-note" class="hint" hidden>
+                <strong>Предзаполнено:</strong> приблизительный контур Мурыгино — Гирсово — Искра — Пагинка-9.
+                Циан: два непроверенных кандидата из поискового индекса. Авито: снимок не получен.
+                Ручной запуск покажет диагностику; найденное в индексе не станет подтверждённой записью реестра.
+              </p>
+              <button type="button" id="studio-house-use-prepared">Подставить готовый контур и диагностику</button>
+              <label for="studio-house-input-file">Открыть входной JSON со своими снимками</label>
+              <input id="studio-house-input-file" type="file" accept=".json,application/json">
+            </aside>
+            <div id="studio-sample-rename" hidden lang="ru">
+              <button id="studio-sample-rename-key" type="button">Переименовать ключ в примере JSON</button>
+              <button id="studio-sample-rename-undo" type="button" hidden>Отменить переименование ключа в примере</button>
+              <p id="studio-sample-rename-status" class="hint" role="status"></p>
+            </div>
+            <details id="studio-gpx-file" hidden lang="ru">
+              <summary>Подставить один локальный GPX</summary>
+              <p class="hint">Строгий GPX 1.1 в UTF-8, до 256 КиБ и 128 точек. Подстановка остаётся только в этой вкладке; файл отправляется локальному Studio один раз кнопкой Preview, не меняя учебный JSON.</p>
+              <label for="studio-gpx-picker">Локальный GPX</label>
+              <input id="studio-gpx-picker" type="file" accept=".gpx">
+              <button id="studio-gpx-stage" type="button" disabled>Подставить GPX</button>
+              <button id="studio-gpx-discard" type="button" disabled>Убрать подстановку GPX</button>
+              <p id="studio-gpx-status" role="status"></p>
+            </details>
+            <details id="studio-epub-stage" hidden lang="ru">
+              <summary>Подставить локальный EPUB</summary>
+              <p>Файл до 192 КиБ передаётся как Base64 во вход archive_base64 только при следующем Preview. Поле JSON и рабочая область не изменяются.</p>
+              <label for="studio-epub-picker">Локальный файл</label>
+              <input id="studio-epub-picker" type="file">
+              <button id="studio-epub-apply" type="button" disabled>Подставить EPUB</button>
+              <button id="studio-epub-discard" type="button" disabled>Убрать подстановку</button>
+              <p id="studio-epub-status" role="status"></p>
+            </details>
+            <details id="studio-jpeg-stage" hidden lang="ru">
+              <summary>Подставить локальный JPEG</summary>
+              <p class="hint" id="studio-jpeg-help">Один JPEG до 256 КиБ. Подстановка только читает файл в этой вкладке. Кнопка проверки отправляет его в локальный Studio. Отчёт показывает размеры и тег ориентации, если он есть. Изображение не отображается, не поворачивается и не добавляется в рабочую область.</p>
+              <label for="studio-jpeg-file">Файл JPEG</label>
+              <input id="studio-jpeg-file" type="file" accept=".jpg,.jpeg,image/jpeg">
+              <button id="studio-jpeg-apply" type="button" aria-describedby="studio-jpeg-help" disabled>Подставить JPEG</button>
+              <button id="studio-jpeg-discard" type="button" disabled>Отменить подстановку или проверку JPEG</button>
+              <button id="studio-jpeg-run" type="button" aria-describedby="studio-jpeg-help" disabled>Проверить геометрию JPEG</button>
+              <p id="studio-jpeg-status" class="hint" role="status"></p>
+              <pre id="studio-jpeg-result" aria-label="Размеры и ориентация JPEG" tabindex="0" hidden></pre>
+            </details>
+            <details id="studio-srt-stage" hidden lang="ru">
+              <summary>Подставить локальный SRT</summary>
+              <p class="hint" id="studio-srt-help">Файл UTF-8 до 128 КиБ. Подстановка ничего не отправляет. Только «Проверить подставленный SRT» передаёт файл в локальный Studio. Лимиты JSON: 512 КиБ для входов, 1 МиБ для запроса. Учебный JSON и рабочая область не меняются. Результат содержит только тайминги и счётчики; воспроизведения нет.</p>
+              <label for="studio-srt-file">Файл SRT</label>
+              <input id="studio-srt-file" type="file" accept=".srt">
+              <label for="studio-srt-gap">Короткая пауза: строго меньше (мс)</label>
+              <input id="studio-srt-gap" type="text" inputmode="numeric" maxlength="19" value="200" autocomplete="off">
+              <label for="studio-srt-limit">Максимум примеров пересечений (0–64)</label>
+              <input id="studio-srt-limit" type="text" inputmode="numeric" maxlength="2" value="2" autocomplete="off">
+              <button id="studio-srt-apply" type="button" aria-describedby="studio-srt-help" disabled>Подставить SRT</button>
+              <button id="studio-srt-discard" type="button" disabled>Отменить подстановку или проверку SRT</button>
+              <button id="studio-srt-run" type="button" aria-describedby="studio-srt-help" disabled>Проверить подставленный SRT</button>
+              <p id="studio-srt-status" class="hint" role="status"></p>
+              <pre id="studio-srt-result" aria-label="Статистика таймингов SRT" tabindex="0" hidden></pre>
+            </details>
+            <details id="studio-stereo-stage" hidden lang="ru">
+              <summary>Подставить локальный стерео WAV</summary>
+              <p class="hint" id="studio-stereo-help">Один стерео WAV PCM16 до 192 КиБ и не более 512 окон. Подстановка читает файл в этой вкладке. Только «Проверить стерео WAV» передаёт его в локальный Studio. Если окон слишком много, увеличьте окно. Звук не проигрывается, файл не добавляется в рабочую область.</p>
+              <label for="studio-stereo-file">Файл стерео WAV</label>
+              <input id="studio-stereo-file" type="file" accept=".wav,audio/wav,audio/wave">
+              <label for="studio-stereo-width">Размер окна (кадры)</label>
+              <input id="studio-stereo-width" type="text" inputmode="numeric" maxlength="6" value="2" autocomplete="off">
+              <button id="studio-stereo-apply" type="button" disabled>Подставить стерео WAV</button>
+              <button id="studio-stereo-discard" type="button" disabled>Отменить подстановку или проверку</button>
+              <button id="studio-stereo-run" type="button" aria-describedby="studio-stereo-help" disabled>Проверить стерео WAV</button>
+              <p id="studio-stereo-status" class="hint" role="status"></p>
+              <pre id="studio-stereo-result" aria-label="Точные статистики стерео WAV" tabindex="0" hidden></pre>
+            </details>
+            <details id="studio-wav-mono-stage" hidden lang="ru">
+              <summary>Подставить один локальный WAV</summary>
+              <p id="studio-wav-mono-help" class="hint">Файл до 192 КиБ включительно. Подстановка читает файл в этой вкладке и проверяет сигнатуру RIFF/WAVE; она ничего не отправляет. Только «Проверить подставленный WAV» передаёт файл в локальный Studio и проверяет строгий профиль PCM16 моно. Учебный JSON не меняется; звука не будет.</p>
+              <label for="studio-wav-mono-file">Локальный WAV</label>
+              <input id="studio-wav-mono-file" type="file" accept=".wav,audio/wav,audio/x-wav">
+              <button id="studio-wav-mono-apply" type="button" aria-describedby="studio-wav-mono-help" disabled>Подставить WAV</button>
+              <button id="studio-wav-mono-discard" type="button" disabled>Убрать подстановку WAV</button>
+              <button id="studio-wav-mono-run" value="preview-wav-mono" type="submit" aria-describedby="studio-wav-mono-help" disabled>Проверить подставленный WAV</button>
+              <p id="studio-wav-mono-status" class="hint" role="status"></p>
+              <pre id="studio-wav-mono-result" aria-label="Статистика WAV" tabindex="0" hidden></pre>
+            </details>
+            <details id="studio-png-pair" hidden lang="ru">
+              <summary>Подставить два локальных PNG</summary>
+              <p id="studio-png-pair-help" class="hint">Выберите файлы «До» и «После», до 180 КиБ каждый. Подстановка проверит сигнатуры PNG и оставит файлы в этой вкладке. Только кнопка «Сравнить подставленные PNG» отправляет их в локальный Studio на полную проверку. Исходный JSON и рабочая область не меняются.</p>
+              <label for="studio-png-pair-before">До (PNG)</label>
+              <input id="studio-png-pair-before" type="file" accept=".png,image/png">
+              <label for="studio-png-pair-after">После (PNG)</label>
+              <input id="studio-png-pair-after" type="file" accept=".png,image/png">
+              <button id="studio-png-pair-stage" type="button" aria-describedby="studio-png-pair-help" disabled>Подставить оба PNG</button>
+              <button id="studio-png-pair-discard" type="button" disabled>Убрать подстановку PNG</button>
+              <button id="studio-png-pair-run" value="preview-png-pair" type="submit" aria-describedby="studio-png-pair-help" disabled>Сравнить подставленные PNG</button>
+              <p id="studio-png-pair-status" class="hint" role="status"></p>
+            </details>
+            <details id="studio-sample-text-file" hidden lang="ru">
+              <summary id="studio-sample-file-title">Подставить текст из файла</summary>
+              <p id="studio-sample-text-hint" class="hint">Выберите существующий текстовый вход и локальный файл UTF-8 до 256 КиБ. Остальной JSON не изменится. Формула не запускается. Для своей формулы текст можно подставить только на следующий обычный Preview. Исходный JSON и экспорт рабочей области сохранят прежние входы.</p>
+              <p id="studio-sample-json-hint" class="hint" hidden>Выберите вход и файл UTF-8 до 256 КиБ с одним JSON-объектом или массивом нужного типа. Остальные поля не изменятся. Формула не запускается.</p>
+              <label id="studio-sample-port-label" for="studio-sample-text-port">Вход формулы</label>
+              <select id="studio-sample-text-port"></select>
+              <label id="studio-sample-file-label" for="studio-sample-text-picker">Файл UTF-8</label>
+              <p id="studio-sample-png-hint" class="hint" hidden>Проверяется сигнатура PNG. Полная проверка изображения выполняется только после нажатия Preview.</p>
+              <p id="studio-sample-utf16-hint" class="hint" hidden>Файл до 256 КиБ. Порядок байтов и наличие BOM задаются во входном JSON и проверяются только при Preview. Подстановка не декодирует файл и не запускает формулу.</p>
+              <p id="studio-sample-worksheet-hint" class="hint" hidden>Файл ZIP до 192 КиБ. Укажите точное имя записи worksheet_member во входном JSON. Подстановка проверяет только сигнатуру; архив и лист проверяются при Preview. Это не открытие всей книги Excel.</p>
+              <p id="studio-sample-warehouse-csv-hint" class="hint" hidden>Локальный CSV UTF-8 до 128 КиБ. Подстановка не отправляет файл и не меняет его переносы строк. Только ручной Preview проверяет заголовок sku,description,quantity,location и типы, затем формирует XLSX.</p>
+              <p id="studio-sample-wav-hint" class="hint" hidden>Локальный PCM16 WAV до 192 КиБ. Подстановка проверяет только заголовок RIFF/WAVE и оставляет байты в этой вкладке. Полная проверка и обрезка выполняются только кнопкой Preview. Никакой записи или воспроизведения.</p>
+              <p id="studio-sample-jpeg-hint" class="hint" hidden>JPEG до 256 КиБ. Подстановка не отправляет файл. Только Preview передаёт его локальной Studio. Скачанный файл рабочей области будет содержать это фото во входах.</p>
+              <p id="studio-sample-odt-hint" class="hint" hidden>Локальный ODT до 192 КиБ. Подстановка проверяет только сигнатуру ZIP и оставляет байты во входном JSON этой вкладки. Только ручной Preview передаёт файл в локальный Studio и проверяет профиль прямых абзацев. Не показывайте промежуточные значения для конфиденциальных документов.</p>
+              <p id="studio-sample-docx-hint" class="hint" hidden>Локальный DOCX до 192 КиБ на файл и до 512 КиБ для всего входного JSON. Если есть входы «До» и «После», выберите и подставьте каждый отдельно. Подстановка проверяет только сигнатуру ZIP и оставляет байты во входном JSON этой вкладки. Только ручной Preview передаёт файл в локальный Studio и проверяет профиль прямых абзацев. Не показывайте промежуточные значения для конфиденциальных документов.</p>
+              <p id="studio-sample-xlsx-hint" class="hint" hidden>Локальный XLSX до 192 КиБ. Имя листа задаётся отдельно во входе sheet_name; начальный пример — «Сверка». Подстановка проверяет только сигнатуру ZIP и не отправляет файл. Только Preview передаёт его в локальную Studio. При Preview проверяется ограниченный формат экспорта LibreOffice; формулы и макросы не выполняются.</p>
+              <p id="studio-sample-three-csv-hint" class="hint" hidden>Выберите роль каждого снимка и подставьте CSV по одному (до 256 КиБ каждый, до 512 КиБ на входной JSON). Подстановка не отправляет файл. Только Preview передаёт выбранные данные локальной Studio и проверяет заголовки и типы. Файл рабочей области будет содержать подставленные CSV.</p>
+              <p id="studio-sample-csv-hint" class="hint" hidden>Локальный CSV в строгом UTF-8 до 256 КиБ. Заменится только ledger_csv. Подстановка не отправляет файл. Только Preview передаёт его в локальную Studio и проверяет заголовок и типы. Скачанная рабочая область включает оба подставленных файла.</p>
+              <p id="studio-sample-geojson-hint" class="hint" hidden>Выберите локальный GeoJSON: полигон до 32 КиБ или коллекцию точек до 64 КиБ, строгий UTF-8. Другой вход не изменится. Формат проверяется при Preview.</p>
+              <p id="studio-sample-ini-hint" class="hint" hidden>Выберите один из двух снимков и подставьте его из локального INI-файла в строгом UTF-8 до 128 КиБ. Другой снимок не изменится. Проверка формата INI выполняется при Preview, не при подстановке.</p>
+              <input id="studio-sample-text-picker" type="file">
+              <div id="studio-sample-tiles-picker-panel" hidden>
+                <label for="studio-sample-tiles-picker">Файлы PNG</label>
+                <input id="studio-sample-tiles-picker" type="file" accept=".png,image/png" multiple>
+                <p class="hint">До 16 файлов по 256 КиБ. Проверьте порядок плиток ниже. Studio принимает до 512 КиБ входного JSON с Base64. Размеры должны совпадать; они проверяются только при Preview.</p>
+                <ol id="studio-sample-tiles-order" aria-label="Порядок плиток"></ol>
+              </div>
+              <button id="studio-sample-text-apply" type="button" disabled>Подставить текст файла во вход</button>
+              <button id="studio-discard-string-overlay" type="button" hidden>Удалить подстановку</button>
+              <button id="studio-sample-text-undo" type="button" hidden>Отменить подстановку файла</button>
+              <p id="studio-sample-text-status" class="hint" role="status"></p>
+            </details>
+            <details id="studio-history-capture" hidden lang="ru">
+              <summary>Подставить следующий снимок</summary>
+              <p class="hint">Выберите локальный JSON с полями cards и captured_at (от 1 до 8 карточек, до 256 КиБ). Время должно быть позже времени в сохранённом состоянии и в тех же единицах. Состояние не изменится.</p>
+              <p class="hint">Подставленный HTML попадёт во входы и в экспорт рабочей области. До отдельного нажатия Preview файлы никуда не передаются и формула не запускается.</p>
+              <label for="studio-history-capture-file">Файл следующего снимка</label>
+              <input id="studio-history-capture-file" type="file" accept=".json,application/json">
+              <button id="studio-history-capture-prepare" type="button" disabled>Проверить структуру файла</button>
+              <button id="studio-history-capture-apply" type="button" disabled>Подставить карточки и время</button>
+              <p id="studio-history-capture-status" class="hint" role="status"></p>
+            </details>
+            <textarea id="inputs" name="inputs" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="inputs-help"></textarea>
+          </div>
+          <p id="studio-kirov-help" class="studio-warning" hidden>В одном .loom находятся главная формула запуска, обе ветки разбора и сверка. «Редактировать блоки .loom» открывает любой раздел этого же документа. Обход страниц и очереди карточек заданы в формуле. Запись видна отдельным шагом; путь к файлу защищён. Параллельный запуск виден отдельным блоком. Оболочка проверяет область чтения и передаёт фактические метрики. Проверка не открывает сайты.</p>
+          <div class="actions">
+            <button type="submit" value="kirov-execute" class="primary" hidden>Запустить и обновить реестр</button>
+            <button type="submit" value="kirov-saved" hidden>Показать сохранённое</button>
+            <button type="submit" value="inspect" aria-controls="studio-inspector">Инспектировать формулу</button>
+            <button type="submit" value="check-formula" hidden>Проверить без запуска</button>
+            <button type="submit" value="check-inputs">Check sample types</button>
+            <button type="submit" value="preview" class="primary">Preview</button>
+            <button type="submit" value="preview-if" aria-describedby="preview-if-help studio-preview-mode-notice">Запустить и показать ветви IF</button>
+            <button type="submit" value="preview-values" aria-describedby="preview-values-help studio-preview-mode-notice">Запустить и показать значения шагов</button>
+            <button type="submit" value="preview-stream" aria-describedby="preview-live-help">Preview with live progress</button>
+            <button type="submit" value="measure" aria-describedby="measure-help">Measure pure run</button>
+            <button type="button" id="cancel-preview" disabled>Cancel request</button>
+          </div>
+          <p id="studio-preview-mode-notice" class="hint" role="status" lang="ru" hidden></p>
+          <section id="studio-inspector" aria-labelledby="studio-inspector-heading" tabindex="-1" hidden>
+            <h3 id="studio-inspector-heading">Полная формула и параметры</h3>
+            <p id="studio-inspector-summary" class="hint"></p>
+            <div id="studio-inspected-pin" lang="ru" hidden>
+              <label for="studio-inspected-pin-value">SHA-256 плана из этой инспекции</label>
+              <input id="studio-inspected-pin-value" type="text" readonly spellcheck="false" autocomplete="off" aria-describedby="studio-inspected-pin-help">
+              <button id="studio-inspected-pin-copy" type="button">Скопировать SHA-256</button>
+              <p id="studio-inspected-pin-help" class="hint">Это отпечаток текущей компиляции, а не независимое подтверждение или разрешение на запуск.</p>
+              <p id="studio-inspected-pin-status" class="hint" role="status"></p>
+              <details id="studio-worker-job">
+                <summary>Подготовить задание Worker</summary>
+                <p class="hint">По кнопке исходник и входы из редактора отправятся только в локальную Studio. Временные подстановки не входят в задание. Скачанный JSON содержит входные данные и литералы формулы. Храните его приватно.</p>
+                <label for="studio-worker-job-id">ID задания</label>
+                <input id="studio-worker-job-id" type="text" maxlength="64" autocomplete="off" spellcheck="false">
+                <label for="studio-worker-job-attempts">Число попыток (1–16)</label>
+                <input id="studio-worker-job-attempts" type="number" min="1" max="16" step="1" value="1">
+                <button id="studio-worker-job-prepare" type="button" disabled>Проверить и подготовить без запуска</button>
+                <p id="studio-worker-job-status" class="hint" role="status"></p>
+                <pre id="studio-worker-job-identity"></pre>
+                <button id="studio-worker-job-download" type="button" hidden disabled>Скачать приватное задание JSON</button>
+              </details>
+            </div>
+            <div id="studio-inspector-acquisition"></div>
+            <div id="studio-inspector-inputs"></div>
+            <details id="studio-inspector-source" hidden>
+              <summary>Полный исполняемый текст</summary>
+              <pre id="studio-inspector-code" tabindex="0"></pre>
+            </details>
+            <h4>Операторы и их параметры</h4>
+            <ol id="studio-inspector-steps" class="steps"></ol>
+            <div id="studio-inspector-outputs"></div>
+            <div id="studio-inspector-data"></div>
+            <details id="studio-output-draft-panel" hidden lang="ru">
+              <summary>Выделить выход в отдельную формулу</summary>
+              <p id="studio-output-draft-help" class="hint">Studio скомпилирует отдельный .loom с выбранным выходом, нужными шагами и их зависимостями. Исходная формула и пример входов не меняются. Ничего не запускается и не публикуется.</p>
+              <p class="hint">Используемые литералы остаются в черновике, комментарии не переносятся. Проверки, не связанные с выбранным выходом, могут исчезнуть; это не доказательство равнозначности. Проверьте текст перед передачей файла.</p>
+              <div class="author-field">
+                <label for="studio-output-draft-output">Выход черновика</label>
+                <select id="studio-output-draft-output"></select>
+              </div>
+              <div class="author-field">
+                <label for="studio-output-draft-name">Новое имя формулы</label>
+                <input id="studio-output-draft-name" type="text" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="caption_overlap_only">
+              </div>
+              <button id="studio-output-draft-build" type="button" aria-describedby="studio-output-draft-help" disabled>Собрать черновик без запуска</button>
+              <p id="studio-output-draft-status" class="hint" role="status"></p>
+              <section id="studio-output-draft-result" aria-label="Компилируемый черновик" hidden>
+                <p id="studio-output-draft-counts"></p>
+                <p class="status">SHA-256 плана черновика: <code id="studio-output-draft-plan"></code></p>
+                <pre id="studio-output-draft-text" aria-label="Текст черновика Loom" tabindex="0"></pre>
+                <button id="studio-output-draft-download" type="button" disabled>Скачать черновик .loom</button>
+              </section>
+            </details>
+            <details id="studio-local-app" hidden lang="ru">
+              <summary>Экспорт в локальный JSON API</summary>
+              <p class="hint" id="studio-local-app-help">Один метод <code>POST /api/run</code> вернёт выбранный выход. В файле останется вся формула, включая литералы и другие объявления. Пример входных данных не отправляется и не попадает в файл. Эта кнопка не запускает формулу и не открывает сервер.</p>
+              <p class="hint" id="studio-local-app-bundle" hidden>Для текстового .loom-пакета проверяются все подформулы, в том числе в ветках. Манифест сохраняет достижимые объявления и их литералы, но метод возвращает только выбранный выход главной формулы. Манифест не подтверждает права доступа.</p>
+              <p class="status">SHA-256 плана после компиляции: <code id="studio-local-app-plan"></code></p>
+              <label for="studio-local-app-output">Выход метода</label>
+              <select id="studio-local-app-output"><option value="">Выберите выход</option></select>
+              <button type="button" id="studio-local-app-download" aria-describedby="studio-local-app-help" disabled>Скачать манифест локального API</button>
+              <p id="studio-local-app-status" class="hint" role="status"></p>
+            </details>
+          </section>
+          <section id="studio-step-detail" aria-labelledby="studio-step-detail-heading" hidden lang="ru">
+            <h3 id="studio-step-detail-heading">Проверить значения выбранного шага</h3>
+            <p id="studio-step-detail-help" class="hint">Вся формула выполнится один раз. Здесь появятся только фактические входы и результат выбранного шага. Значения не маскируются: не запускайте с секретами. В текстовом .loom-пакете доступны только обычные шаги главной формулы, а не вызовы подформул.</p>
+            <label for="studio-step-detail-select">Шаг</label>
+            <select id="studio-step-detail-select"><option value="">Выберите шаг</option></select>
+            <button type="submit" value="preview-step-detail" id="studio-step-detail-run" aria-describedby="studio-step-detail-help" disabled>Запустить и посмотреть шаг</button>
+            <p id="studio-step-detail-status" class="hint" role="status"></p>
+            <div id="studio-step-detail-values" hidden>
+              <button type="button" id="studio-step-detail-json-view" hidden>Читаемый JSON</button>
+              <h4>Фактические входы</h4><pre id="studio-step-detail-args" tabindex="0"></pre>
+              <h4>Результат шага</h4><pre id="studio-step-detail-result" tabindex="0"></pre>
+            </div>
+          </section>
+          <section id="studio-chart-layout" aria-labelledby="studio-chart-layout-heading" hidden lang="ru">
+            <h3 id="studio-chart-layout-heading">Диаграмма по выходу формулы</h3>
+            <p id="studio-chart-layout-help" class="hint">Формула запустится один раз по кнопке. Studio рисует диаграмму по числовой схеме шага; точные значения приведены в таблице.</p>
+            <label for="studio-chart-layout-output">Выход диаграммы</label>
+            <select id="studio-chart-layout-output"></select>
+            <button type="submit" value="preview-chart-layout" id="studio-chart-layout-run" aria-describedby="studio-chart-layout-help" disabled>Построить диаграмму</button>
+            <p id="studio-chart-layout-status" class="hint" role="status"></p>
+            <div id="studio-chart-layout-result" hidden>
+              <h4 id="studio-chart-layout-title"></h4>
+              <canvas id="studio-chart-layout-canvas" width="1" height="1" aria-hidden="true"></canvas>
+              <div class="record-table-region" role="region" aria-label="Точные значения диаграммы" tabindex="0">
+                <table>
+                  <caption>Точные значения диаграммы</caption>
+                  <thead><tr><th scope="col">Категория</th><th scope="col">Значение</th></tr></thead>
+                  <tbody id="studio-chart-layout-rows"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+          <p id="preview-if-help" class="hint">Только обычная формула с операциями и IF, без вложенных блоков. Для каждого IF показывается только выполненная ветвь и операция, без значения условия.</p>
+          <p id="preview-values-help" class="hint">Только обычная формула без вложенных блоков. Значения могут содержать чувствительные данные; не запускайте с секретами. Показываются только значения результатов шагов, без маскирования.</p>
+          <p id="preview-live-help" class="hint">Watch top-level steps finish as one pure preview runs. A step can include parallel work; branches are not displayed separately.</p>
+          <section id="live-preview" aria-labelledby="live-preview-heading" hidden>
+            <h3 id="live-preview-heading">Ход предпросмотра</h3>
+            <p id="live-preview-status" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+            <ol id="live-preview-steps"></ol>
+          </section>
+          <p class="trace-option" id="preview-trace-option"><label><input id="preview-trace" type="checkbox" aria-describedby="preview-trace-help"> Show completed steps in Preview</label></p>
+          <p id="preview-trace-help" class="hint">Shows actual logical step completions, not branch selections or native calls. Preview runs the pure formula once.</p>
+          <p id="measure-help" class="hint">Measure runs the pure formula once with these sample inputs. It shows workload counters, not results or elapsed time.</p>
+          <p id="preview-request-status" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div class="file-controls">
+            <label for="import-file">Открыть .loom или JSON</label>
+            <input id="import-file" type="file" accept=".loom,.json,text/plain,application/json">
+            <div class="actions">
+              <button type="button" id="restore-demo">Restore demo</button>
+              <button type="button" id="undo-visual" aria-describedby="undo-help" disabled>Undo last visual edit</button>
+              <button type="button" id="download" disabled>Download canonical JSON</button>
+              <button type="button" id="select-canonical" disabled>Select canonical JSON to copy</button>
+            </div>
+            <details id="canonical-text-panel" hidden>
+              <summary>Canonical JSON text</summary>
+              <label for="canonical-text">Canonical JSON (read-only)</label>
+              <textarea id="canonical-text" rows="7" readonly spellcheck="false" aria-describedby="canonical-copy-status"></textarea>
+              <p id="canonical-copy-status" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+            </details>
+            <p id="undo-help" class="hint">One step, in this tab only. Editing the formula by hand, importing, or loading an example clears the undo.</p>
+          </div>
+        </form>
+        <details id="sample-builder">
+          <summary>Build typed sample inputs</summary>
+          <p class="hint">Inspect the formula or create a typed formula to load its input types. Applying replaces only the sample inputs JSON.</p>
+          <form id="sample-form" hidden>
+            <fieldset id="sample-ports">
+              <legend>Sample values</legend>
+              <div id="sample-fields"></div>
+              <p id="sample-int-help" class="hint" hidden>Enter a decimal integer from −9223372036854775808 to 9223372036854775807. No plus sign, leading zeros, or negative zero.</p>
+            </fieldset>
+            <button form="editor-form" type="submit" value="sample-fields">Load sample values from JSON</button>
+            <button id="sample-apply" type="submit">Apply typed sample</button>
+          </form>
+          <section id="sample-schema-guide" aria-labelledby="sample-schema-heading" hidden>
+            <h4 id="sample-schema-heading">Required sample input shape</h4>
+            <p class="hint">Use these exact names in one JSON object. Examples show the type only; a step can impose stricter rules.</p>
+            <dl id="sample-schema-ports"></dl>
+            <button id="focus-raw-sample" type="button">Go to Sample inputs JSON</button>
+          </section>
+          <form id="mixed-int64-form" hidden lang="ru">
+            <h4>Изменить одно целое число во входе</h4>
+            <p class="hint">Можно заменить существующий int64, не переписывая остальной JSON. Studio проверит выбранное число, но не проверит строки и другие поля. Для проверки всех типов нажмите Check sample types.</p>
+            <label for="mixed-int64-port">Целочисленное поле</label>
+            <select id="mixed-int64-port" required></select>
+            <label for="mixed-int64-value">Новое целое число</label>
+            <input id="mixed-int64-value" type="text" inputmode="text" maxlength="20" autocomplete="off" spellcheck="false" required disabled>
+            <button id="mixed-int64-apply" type="submit" disabled>Заменить только это число</button>
+          </form>
+          <p id="mixed-int64-status" class="hint" role="status" lang="ru"></p>
+          <p id="sample-builder-status" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+          <p id="sample-builder-error" class="error" role="alert" hidden></p>
+        </details>
+        <p id="status" class="status" role="status" aria-live="polite" aria-atomic="true">Demo loaded. Inspect or preview to begin.</p>
+      </section>
+      <section class="panel" aria-labelledby="analysis-heading" id="analysis-panel">
+        <section class="authoring" aria-labelledby="author-heading" id="author-panel">
+          <h2 id="author-heading">Визуальный конструктор</h2>
+          <section id="compose-overview" lang="ru" aria-label="Формула по шагам">
+            <div>
+              <select id="compose-example" aria-label="Формула из библиотеки"><option value="" disabled>Мой черновик</option></select>
+              <p id="compose-description"></p>
+            </div>
+            <div id="compose-flow"></div>
+            <p id="compose-status" class="hint" role="status"></p>
+            <div class="compose-line">
+              <button type="button" id="compose-edit" class="primary">Изменить шаги</button>
+              <button type="button" id="compose-new">Новая формула</button>
+              <a href="#editor">Открыть исходник →</a>
+            </div>
+          </section>
+          <details id="compose-tools" lang="ru">
+          <summary>Редактор блоков и дополнительные инструменты</summary>
+          <section id="visual-loom" aria-labelledby="visual-loom-heading">
+            <h3 id="visual-loom-heading">Редактор блоков .loom</h3>
+            <p class="hint">Входы, шаги и выходы берутся из исполняемого исходника. Правки проверяются без запуска.</p>
+            <button type="button" id="visual-loom-open">Открыть блоки формулы</button>
+            <p class="hint" role="status" id="visual-loom-status"></p>
+            <button type="button" id="visual-inventory-open">Показать все операции и ветки</button>
+            <p class="hint" role="status" id="visual-inventory-status"></p>
+            <div id="visual-inventory-result" hidden></div>
+            <div id="visual-loom-workspace" hidden>
+              <label id="visual-loom-section-select" hidden>Раздел единой формулы <select id="visual-loom-section"></select></label>
+              <div id="visual-call-context" hidden>
+                <p id="visual-call-trail" class="status" aria-live="polite"></p>
+                <button type="button" id="visual-call-back">Назад к вызову</button>
+              </div>
+              <div id="visual-loom-rows"></div>
+              <form id="visual-loom-typed-input" class="visual-block" hidden>
+                <h4>Добавить типизированный вход</h4>
+                <label for="visual-loom-input-name">Имя нового входа</label>
+                <input id="visual-loom-input-name" type="text" maxlength="64" autocomplete="off" spellcheck="false">
+                <label for="visual-loom-input-kind">Тип нового входа</label>
+                <select id="visual-loom-input-kind"></select>
+                <p class="hint">Добавляется обязательный вход. Входной JSON остаётся прежним: впишите значение вручную и проверьте типы.</p>
+                <button type="submit">Добавить вход</button>
+                <p id="visual-loom-input-status" class="hint" role="status"></p>
+              </form>
+              <details id="visual-loom-add">
+                <summary>Добавить блок</summary>
+                <label for="visual-loom-role">Тип блока</label>
+                <select id="visual-loom-role"><option value="step">Шаг</option><option value="input">Вход</option><option value="output">Выход</option></select>
+                <label for="visual-loom-catalog">Атом из библиотеки (для нового шага)</label>
+                <select id="visual-loom-catalog"></select>
+                <label for="visual-loom-statement">Новый блок</label>
+                <textarea id="visual-loom-statement" rows="3" spellcheck="false"></textarea>
+                <button type="button" id="visual-loom-insert">Добавить в формулу</button>
+              </details>
+            </div>
+          </section>
+          <p class="studio-panel-lead">Создай формулу, выбери атом, свяжи вход и выход. Результат сборки попадает в редактор.</p>
+          <details id="lab-demo">
+            <summary>Проверить две версии формулы в Lab</summary>
+            <p class="hint">Сравнение формул реестра на пяти встроенных тестах, в том числе с запоздавшими обновлениями. Рабочий реестр не меняется.</p>
+            <button id="run-revision-lab" type="button">Сравнить на 5 тестах</button>
+            <p id="revision-lab-status" role="status" class="hint"></p>
+            <ul id="revision-lab-result" hidden></ul>
+          </details>
+          <details id="schedule-preview-panel">
+            <summary>Проверить интервальное расписание</summary>
+            <p class="hint">Все числа в одинаковых единицах. Расчёт включает указанный момент, не читает часы и ничего не запускает.</p>
+            <form id="schedule-preview-form">
+              <label for="schedule-next_due">Ближайший необработанный слот</label>
+              <input id="schedule-next_due" type="text" maxlength="20" value="9007199254740993" required>
+              <label for="schedule-as_of">Момент проверки</label>
+              <input id="schedule-as_of" type="text" maxlength="20" value="9007199254741003" required>
+              <label for="schedule-period">Интервал</label>
+              <input id="schedule-period" type="text" maxlength="20" value="2" required>
+              <label for="schedule-max_slots">Максимум слотов</label>
+              <input id="schedule-max_slots" type="text" maxlength="20" value="2" required>
+              <label for="schedule-policy">Политика</label>
+              <select id="schedule-policy">
+                <option value="catch_up">Догнать по порядку</option>
+                <option value="skip">Взять только последний</option>
+              </select>
+              <button type="submit">Рассчитать слоты</button>
+            </form>
+            <p id="schedule-preview-status" class="hint" role="status"></p>
+            <pre id="schedule-preview-result" aria-label="Результат проверки расписания" hidden></pre>
+          </details>
+          <details id="checkpoint-preflight">
+            <summary>Проверить формулу для запуска с сохранением прогресса</summary>
+            <p class="hint">В редакторе нажмите Inspect, скопируйте SHA-256 из инспекции и вставьте его сюда вручную. Если нужен независимо проверенный план, вставьте заранее полученный SHA-256. Используйте учебные входы из редактора. Формула и текущий JSON передаются только в локальный Studio. Проверка создаёт пробное состояние в памяти, не выполняет шаги и не сохраняет файлы.</p>
+            <form id="checkpoint-preflight-form">
+              <label for="checkpoint-preflight-pin">SHA-256 проверенного плана</label>
+              <input id="checkpoint-preflight-pin" required type="text" minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <details>
+                <summary>Лимиты пробной проверки</summary>
+                <label for="checkpoint-preflight-steps">Шаги</label>
+                <input id="checkpoint-preflight-steps" type="number" required min="1" max="100000" value="1000">
+                <label for="checkpoint-preflight-bytes">Байты результата</label>
+                <input id="checkpoint-preflight-bytes" type="number" required min="1" max="1048576" value="65536">
+                <label for="checkpoint-preflight-retries">Повторные попытки</label>
+                <input id="checkpoint-preflight-retries" type="number" required min="1" max="32" value="2">
+                <label for="checkpoint-preflight-timeout_ms">Тайм-аут на продолжение, мс</label>
+                <input id="checkpoint-preflight-timeout_ms" type="number" required min="1" max="30000" value="2000">
+                <label for="checkpoint-preflight-workers">Параллельные ветви</label>
+                <input id="checkpoint-preflight-workers" type="number" required min="1" max="128" value="1">
+              </details>
+              <button type="submit" id="checkpoint-preflight-check">Проверить без запуска</button>
+            </form>
+            <p id="checkpoint-preflight-status" class="hint" role="status"></p>
+            <section id="checkpoint-preflight-handoff" aria-labelledby="checkpoint-preflight-handoff-heading" hidden lang="ru">
+              <h4 id="checkpoint-preflight-handoff-heading">Продолжить через локальный CLI</h4>
+              <p id="checkpoint-preflight-handoff-plan" class="status"></p>
+              <p id="checkpoint-preflight-handoff-limits" class="hint"></p>
+              <p class="hint">Сохраняйте файлы отдельно и только для себя: в исходнике и входах могут быть личные данные. Studio не запускает команды, не готовит nonce и не создаёт хранилище.</p>
+              <div class="actions">
+                <button type="button" id="checkpoint-preflight-handoff-source" disabled>Скачать проверенный исходник</button>
+                <button type="button" id="checkpoint-preflight-handoff-inputs" disabled>Скачать проверенные входы</button>
+              </div>
+              <details id="checkpoint-preflight-handoff-guide">
+                <summary>Команды для ручного запуска</summary>
+                <p class="hint">Замените обозначения на свои пути, ID, SHA-256 плана и показанные лимиты. Для новой задачи отдельно подготовьте свежий приватный файл NONCE_FILE: ровно 64 строчные шестнадцатеричные цифры без перевода строки. Сверьте результат review и подставьте выданный SHA-256 задачи вместо TASK_SHA256. Используйте доверенный CLI на поддерживаемой платформе и своё приватное хранилище.</p>
+                <label for="checkpoint-preflight-handoff-commands">Шаблон команд (не запускается в Studio)</label>
+                <textarea id="checkpoint-preflight-handoff-commands" rows="6" readonly spellcheck="false">atomloom checkpoint-task-review FLOW_FILE --id RUN_ID --expect-plan PLAN_SHA256 --input INPUT_FILE --nonce-file NONCE_FILE --steps LIMIT_STEPS --bytes LIMIT_BYTES --retries LIMIT_RETRIES --timeout-ms LIMIT_TIMEOUT_MS --workers LIMIT_WORKERS
+atomloom checkpoint-task-start FLOW_FILE --id RUN_ID --expect-plan PLAN_SHA256 --input INPUT_FILE --nonce-file NONCE_FILE --steps LIMIT_STEPS --bytes LIMIT_BYTES --retries LIMIT_RETRIES --timeout-ms LIMIT_TIMEOUT_MS --workers LIMIT_WORKERS --store PRIVATE_STORE --expect-task TASK_SHA256
+atomloom checkpoint-task-status --id RUN_ID --store PRIVATE_STORE --expect-plan PLAN_SHA256 --expect-task TASK_SHA256
+atomloom checkpoint-task-advance FLOW_FILE --id RUN_ID --store PRIVATE_STORE --expect-plan PLAN_SHA256 --expect-task TASK_SHA256 --revision CURRENT_REVISION
+atomloom checkpoint-task-result --id RUN_ID --store PRIVATE_STORE --expect-plan PLAN_SHA256 --expect-task TASK_SHA256 --revision FINAL_REVISION</textarea>
+                <p class="hint">Review и start не выполняют шаги; start сохраняет начальное состояние. Advance выполняет следующий шаг верхнего уровня. После прерванного ответа сначала проверьте ревизию через status; result читайте после завершения.</p>
+              </details>
+            </section>
+          </details>
+          <details id="worker-receipt-viewer">
+            <summary>Открыть отчёт о задаче Worker</summary>
+            <p class="hint">Выберите исходный JSON команды <code>queue-job-status</code> (до 4 КиБ), не файл состояния. Studio читает файл в этой вкладке и не обращается к очереди. Наступление срока не подтверждает запуск или безопасность повтора.</p>
+            <form id="worker-receipt-form">
+              <label for="worker-receipt-file">Отчёт о задаче (JSON)</label>
+              <input id="worker-receipt-file" type="file" accept=".json,application/json" required>
+              <label for="worker-receipt-pin">Независимый SHA-256 файла (необязательно)</label>
+              <input id="worker-receipt-pin" type="text" minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <button type="submit">Открыть отчёт о задаче</button>
+            </form>
+            <p id="worker-receipt-status" class="hint" role="status">Отчёт ещё не открыт.</p>
+            <dl id="worker-receipt-values" aria-label="Состояние задачи из отчёта" hidden></dl>
+          </details>
+          <details id="watch-report-viewer">
+            <summary>Открыть отчёт о слотах Watch</summary>
+            <p class="hint">Выберите только JSON команды <code>watch --inspect-report</code> (до 4 КиБ), не файл состояния. Файл читается в этой вкладке. Метод не запускает задачи и не показывает результаты формулы.</p>
+            <form id="watch-report-form">
+              <label for="watch-report-file">Отчёт Watch (JSON)</label>
+              <input id="watch-report-file" type="file" accept=".json,application/json" required>
+              <label for="watch-report-pin">Независимый SHA-256 файла (необязательно)</label>
+              <input id="watch-report-pin" type="text" minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <button type="submit" id="watch-report-open">Открыть отчёт Watch</button>
+            </form>
+            <p id="watch-report-status" class="hint" role="status"></p>
+            <section id="watch-report-result" aria-label="Снимок расписания Watch" hidden>
+              <p>Это расчёт по последней зафиксированной записи, а не состояние на дату в прошлом, проверка свежести или подтверждение запуска.</p>
+              <dl id="watch-report-values"></dl>
+            </section>
+          </details>
+          <details id="studio-api-pair">
+            <summary>Собрать локальный API из двух рабочих областей</summary>
+            <p class="hint">Выберите два исходных файла JSON, скачанных из Studio без правок (до 4 МиБ каждый). Укажите независимо полученные SHA-256 файлов и проверенных планов. Передаются только формулы, имена методов, выходы и SHA-256 планов. Примеры входов не отправляются. Литералы внутри формул остаются в манифесте. Метод не запускает формулы и не открывает сервер.</p>
+            <form id="studio-api-pair-form">
+              <label for="studio-api-pair-name">Имя приложения</label>
+              <input id="studio-api-pair-name" type="text" maxlength="32" pattern="[a-z][a-z0-9_]{0,31}" required autocomplete="off" spellcheck="false">
+              <fieldset>
+                <legend>Метод A</legend>
+                <label for="studio-api-pair-a-file">Рабочая область A (JSON)</label>
+                <input id="studio-api-pair-a-file" type="file" accept=".json,application/json" required>
+                <label for="studio-api-pair-a-sha">SHA-256 точного файла A</label>
+                <input id="studio-api-pair-a-sha" type="text" required maxlength="64" minlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="studio-api-pair-a-plan">SHA-256 проверенного плана A</label>
+                <input id="studio-api-pair-a-plan" type="text" required maxlength="64" minlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="studio-api-pair-a-method">Имя метода A</label>
+                <input id="studio-api-pair-a-method" type="text" maxlength="32" pattern="[a-z][a-z0-9_]{0,31}" required autocomplete="off" spellcheck="false">
+                <label for="studio-api-pair-a-output">Выход формулы A</label>
+                <input id="studio-api-pair-a-output" type="text" maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\-]{0,63}" required autocomplete="off" spellcheck="false">
+              </fieldset>
+              <fieldset>
+                <legend>Метод B</legend>
+                <label for="studio-api-pair-b-file">Рабочая область B (JSON)</label>
+                <input id="studio-api-pair-b-file" type="file" accept=".json,application/json" required>
+                <label for="studio-api-pair-b-sha">SHA-256 точного файла B</label>
+                <input id="studio-api-pair-b-sha" type="text" required maxlength="64" minlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="studio-api-pair-b-plan">SHA-256 проверенного плана B</label>
+                <input id="studio-api-pair-b-plan" type="text" required maxlength="64" minlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="studio-api-pair-b-method">Имя метода B</label>
+                <input id="studio-api-pair-b-method" type="text" maxlength="32" pattern="[a-z][a-z0-9_]{0,31}" required autocomplete="off" spellcheck="false">
+                <label for="studio-api-pair-b-output">Выход формулы B</label>
+                <input id="studio-api-pair-b-output" type="text" maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\-]{0,63}" required autocomplete="off" spellcheck="false">
+              </fieldset>
+              <button type="submit" id="studio-api-pair-build">Собрать манифест API</button>
+              <button type="button" id="studio-api-pair-cancel" disabled>Отменить сборку</button>
+            </form>
+            <p id="studio-api-pair-status" class="hint" role="status"></p>
+            <section id="studio-api-pair-contracts" aria-label="Типы запросов и ответов" hidden></section>
+            <button type="button" id="studio-api-pair-download" disabled hidden>Скачать манифест двух методов</button>
+          </details>
+          <details id="studio-locked-api">
+            <summary>Контракт проверенного локального API</summary>
+            <p class="hint">Выберите манифест и файл фиксации (lock) в UTF-8, до 256 КиБ каждый. Введите заранее проверенный SHA-256 файла фиксации. Studio сверит точные файлы и покажет схему одного метода. Сервер не запускается, запрос к методу не отправляется, редактор не меняется.</p>
+            <form id="studio-locked-api-form">
+              <label for="studio-locked-api-manifest">Манифест приложения (.json)</label>
+              <input id="studio-locked-api-manifest" type="file" accept=".json,application/json" required>
+              <label for="studio-locked-api-lock">Файл фиксации (lock)</label>
+              <input id="studio-locked-api-lock" type="file" accept=".json,.lock,application/json" required>
+              <label for="studio-locked-api-sha">SHA-256 файла фиксации</label>
+              <input id="studio-locked-api-sha" type="text" required minlength="64" maxlength="64" autocomplete="off" spellcheck="false">
+              <label for="studio-locked-api-method">Метод</label>
+              <select id="studio-locked-api-method" required><option value="">Выберите метод</option><option value="GET">GET</option><option value="POST">POST</option></select>
+              <label for="studio-locked-api-path">Точный путь метода</label>
+              <input id="studio-locked-api-path" type="text" required maxlength="200" autocomplete="off" spellcheck="false" placeholder="/api/run">
+              <button type="submit" id="studio-locked-api-open">Открыть контракт</button>
+            </form>
+            <p id="studio-locked-api-status" class="hint" role="status"></p>
+            <section id="studio-locked-api-result" aria-label="Контракт метода" hidden>
+              <h4 id="studio-locked-api-route"></h4>
+              <p id="studio-locked-api-meta" class="status"></p>
+              <h4>Схема запроса</h4>
+              <pre id="studio-locked-api-input" tabindex="0"></pre>
+              <section id="studio-locked-api-request-object" aria-labelledby="studio-locked-api-request-object-heading" hidden>
+                <h4 id="studio-locked-api-request-object-heading">Поля закрытого объекта запроса</h4>
+                <p>Вход: <code id="studio-locked-api-request-object-port"></code></p>
+                <p class="hint">Лишние поля внутри объекта запрещены. Остальные входы см. в схеме запроса. Данные не проверялись.</p>
+                <ul id="studio-locked-api-request-object-fields" class="port-list"></ul>
+              </section>
+              <section id="studio-locked-api-object" aria-labelledby="studio-locked-api-object-heading" hidden>
+                <h4 id="studio-locked-api-object-heading">Поля закрытого ответа</h4>
+                <p class="hint">Лишние поля запрещены. Если допускается null, поле всё равно обязательно.</p>
+                <ul id="studio-locked-api-object-fields" class="port-list"></ul>
+              </section>
+              <h4>Схема выбранного ответа</h4>
+              <pre id="studio-locked-api-output" tabindex="0"></pre>
+              <section id="studio-locked-api-sample-panel" aria-labelledby="studio-locked-api-sample-heading" hidden>
+                <h4 id="studio-locked-api-sample-heading">Проверка входа без запуска</h4>
+                <p class="hint">Выбор файла ничего не отправляет. По кнопке JSON уйдёт только в локальную Studio для проверки. Файл может содержать личные данные.</p>
+                <form id="studio-locked-api-sample-form">
+                  <label for="studio-locked-api-sample">Файл с примером JSON, до 256 КиБ</label>
+                  <input id="studio-locked-api-sample" type="file" accept=".json,application/json" required>
+                  <button id="studio-locked-api-sample-check" type="submit" disabled>Проверить без запуска</button>
+                </form>
+                <p id="studio-locked-api-sample-status" class="hint" role="status"></p>
+              </section>
+            </section>
+          </details>
+          <details id="studio-locked-compare">
+            <summary>Сравнить контракты локального API</summary>
+            <p class="hint">Выберите две пары файлов: манифест и lock. Для каждой пары укажите независимый SHA-256 файла lock. Studio проверит один и тот же метод в обеих парах без запуска. Совпадение схем и планов не доказывает совместимость или одинаковое поведение.</p>
+            <form id="studio-locked-compare-form">
+              <fieldset>
+                <legend>Вариант A</legend>
+                <label for="studio-locked-compare-a-manifest">Манифест A (до 256 КиБ)</label>
+                <input id="studio-locked-compare-a-manifest" type="file" accept=".json,application/json" required>
+                <label for="studio-locked-compare-a-lock">Lock A (до 256 КиБ)</label>
+                <input id="studio-locked-compare-a-lock" type="file" accept=".json,.lock,application/json" required>
+                <label for="studio-locked-compare-a-pin">Независимый SHA-256 файла lock A</label>
+                <input id="studio-locked-compare-a-pin" type="text" required maxlength="64" minlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              </fieldset>
+              <fieldset>
+                <legend>Вариант B</legend>
+                <label for="studio-locked-compare-b-manifest">Манифест B (до 256 КиБ)</label>
+                <input id="studio-locked-compare-b-manifest" type="file" accept=".json,application/json" required>
+                <label for="studio-locked-compare-b-lock">Lock B (до 256 КиБ)</label>
+                <input id="studio-locked-compare-b-lock" type="file" accept=".json,.lock,application/json" required>
+                <label for="studio-locked-compare-b-pin">Независимый SHA-256 файла lock B</label>
+                <input id="studio-locked-compare-b-pin" type="text" required maxlength="64" minlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              </fieldset>
+              <label for="studio-locked-compare-method">Метод в обоих манифестах</label>
+              <select id="studio-locked-compare-method" required><option value="">Выберите метод</option><option value="GET">GET</option><option value="POST">POST</option></select>
+              <label for="studio-locked-compare-path">Путь в обоих манифестах</label>
+              <input id="studio-locked-compare-path" type="text" required maxlength="200" autocomplete="off" spellcheck="false" placeholder="/api/run">
+              <button type="submit" id="studio-locked-compare-open">Сравнить контракты</button>
+              <button type="button" id="studio-locked-compare-cancel" disabled>Отменить сравнение</button>
+            </form>
+            <p id="studio-locked-compare-status" class="hint" role="status"></p>
+            <dl id="studio-locked-compare-result" aria-label="Результат сравнения контрактов" hidden></dl>
+          </details>
+          <details id="lab-replay-editor">
+            <summary>Проверить формулу на сохранённом наборе тестов</summary>
+            <p class="hint">Lab использует формулу из редактора, а не его пример входов. Выберите контракт и файл тестов в UTF-8. Введите два SHA-256 из доверенного источника: проверенного плана и точных байтов файла тестов. Никакого запуска до нажатия кнопки.</p>
+            <div aria-label="Учебный набор AtomLoom">
+              <p class="hint">Встроенный учебный набор использует только синтетические данные из examples/pinned-formula-replay. Его контрольные суммы не применяются к вашим тестам.</p>
+              <button type="button" id="lab-replay-stock-load">Подставить учебный набор</button>
+              <div id="lab-replay-stock-ready" hidden>
+                <p class="hint">Учебная формула загружена в редактор. Ваш пример входов и поля ручной проверки не менялись. В наборе один точный ответ, одно расхождение и один отказ.</p>
+                <dl>
+                  <dt>SHA-256 учебного плана</dt><dd><code id="lab-replay-stock-plan"></code></dd>
+                  <dt>SHA-256 точного учебного файла тестов</dt><dd><code id="lab-replay-stock-pin"></code></dd>
+                </dl>
+                <button type="button" id="lab-replay-stock-run">Запустить учебный набор</button>
+              </div>
+            </div>
+            <form id="lab-replay-form">
+              <label for="lab-replay-contract">Контракт чистых атомов (.json, до 64 КиБ)</label>
+              <input id="lab-replay-contract" type="file" accept=".json,application/json" required>
+              <label for="lab-replay-cases">Тесты с ожидаемыми результатами (.json, до 256 КиБ)</label>
+              <input id="lab-replay-cases" type="file" accept=".json,application/json" required>
+              <label for="lab-replay-plan">SHA-256 проверенного плана</label>
+              <input id="lab-replay-plan" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <label for="lab-replay-pin">SHA-256 точных байтов файла тестов</label>
+              <input id="lab-replay-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <button id="lab-replay-run" type="submit">Запустить набор тестов</button>
+            </form>
+            <p id="lab-replay-status" class="hint" role="status" aria-live="polite"></p>
+            <section id="lab-replay-evidence" hidden aria-label="Итог запуска тестов"></section>
+          </details>
+          <details id="lab-materialization-panel" lang="ru">
+            <summary>Проверить воспроизведение набора тестов</summary>
+            <p class="hint" id="lab-materialization-help">Нужна чистая формула в редакторе с единственным выходом cases:records. Выберите отдельный файл её входных данных и отдельно проверенный файл ожидаемых тестов. Пример входов из редактора не используется.</p>
+            <p class="hint">Три SHA-256 возьмите из результатов независимой проверки. SHA-256 плана относится к скомпилированной формуле, а не к байтам исходника; для двух файлов сверяются точные байты. Совпадение не подтверждает происхождение, проверку автором или пригодность набора.</p>
+            <p class="hint">До нажатия кнопки файлы не читаются. Только после локальной сверки SHA-256 их байты и формула отправятся в локальный Studio на один запуск. Файлы не сохраняются, наружу не отправляются. Общий лимит запроса после экранирования — 1 МиБ.</p>
+            <form id="lab-materialization-form">
+              <label for="lab-materialization-input">Входные данные для формулы (JSON, UTF-8, до 256 КиБ)</label>
+              <input id="lab-materialization-input" type="file" accept=".json,application/json" required>
+              <label for="lab-materialization-cases">Ожидаемый набор тестов (JSON, UTF-8, до 256 КиБ)</label>
+              <input id="lab-materialization-cases" type="file" accept=".json,application/json" required>
+              <label for="lab-materialization-plan">SHA-256 проверенного плана</label>
+              <input id="lab-materialization-plan" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <label for="lab-materialization-input-pin">SHA-256 входных данных</label>
+              <input id="lab-materialization-input-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <label for="lab-materialization-cases-pin">SHA-256 ожидаемых тестов</label>
+              <input id="lab-materialization-cases-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <button id="lab-materialization-run" type="submit" aria-describedby="lab-materialization-help">Запустить материализацию и сверить набор</button>
+              <button id="lab-materialization-cancel" type="button" disabled>Отменить проверку</button>
+            </form>
+            <p id="lab-materialization-status" class="hint" role="status"></p>
+            <p id="lab-materialization-result" role="status" hidden></p>
+          </details>
+          <details id="lab-behavior-viewer">
+            <summary>Открыть отчёт Lab</summary>
+            <p class="hint">Выберите исходный JSON команды <code>audit-validation-behavior</code>, <code>audit-draft-relations</code>, <code>scored-experiment-verify-groups</code>, <code>confirm-draft-shortlist</code>, <code>confirm-frozen-draft-shortlist</code>, <code>compare-drafts-split</code> или <code>audit-int-literal-grid</code> (до 8 КиБ). Файл остаётся в этой вкладке. Тесты не запускаются, формула не меняется.</p>
+            <p class="hint">Нет файла отчёта? Откройте ниже «Сравнить свои формулы в Lab». Просмотр отчёта не утверждает и не публикует формулы.</p>
+            <form id="lab-behavior-form">
+              <label for="lab-behavior-file">Файл отчёта JSON</label>
+              <input id="lab-behavior-file" type="file" accept=".json,application/json" required>
+              <label for="lab-behavior-pin">Независимый SHA-256 файла (для аудита двух настроек обязателен)</label>
+              <input id="lab-behavior-pin" type="text" minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <label for="lab-behavior-frozen-pin">Независимый SHA-256 зафиксированного списка (необязательно)</label>
+              <input id="lab-behavior-frozen-pin" type="text" minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false" aria-describedby="lab-behavior-frozen-help">
+              <p id="lab-behavior-frozen-help" class="hint">Для отчёта о зафиксированном списке укажите оба SHA-256 из независимой записи. Studio сверяет отпечаток списка в отчёте, а сам файл списка не открывает.</p>
+              <button type="submit">Открыть отчёт</button>
+            </form>
+            <p id="lab-behavior-status" class="hint" role="status" aria-live="polite">Отчёт ещё не открыт.</p>
+            <section id="lab-behavior-result" hidden aria-label="Итог наблюдений"></section>
+          </details>
+          <details id="lab-compare-editor">
+            <summary>Сравнить свои формулы в Lab</summary>
+            <p class="hint">Задай две формулы, один контракт и одинаковые тесты с ожидаемым результатом. Lab запускает только разрешённые чистые атомы. Он не сохраняет и не публикует формулы.</p>
+            <button id="load-lab-pair" type="button">Подставить пример реестра</button>
+            <button id="load-lab-split" type="button">Подставить пример двух наборов</button>
+            <form id="lab-pair-form">
+              <label for="lab-pair-incumbent">Текущая формула (.loom или JSON)</label>
+              <textarea id="lab-pair-incumbent" rows="6" required spellcheck="false"></textarea>
+              <label for="lab-pair-candidate">Новая формула (.loom или JSON)</label>
+              <textarea id="lab-pair-candidate" rows="6" required spellcheck="false"></textarea>
+              <label for="lab-pair-contract">Контракт: типы и разрешённые атомы (JSON)</label>
+              <textarea id="lab-pair-contract" rows="5" required spellcheck="false"></textarea>
+              <label id="lab-pair-cases-label" for="lab-pair-cases">Тесты: входы и ожидаемые результаты (JSON)</label>
+              <textarea id="lab-pair-cases" rows="8" required spellcheck="false"></textarea>
+              <label><input id="lab-pair-split" type="checkbox"> Сравнить раздельно: регрессии и новые тесты</label>
+              <fieldset id="lab-pair-split-fields" hidden disabled>
+                <legend>Раздельная проверка</legend>
+                <p class="hint">Возьми SHA-256 плана из ранее проверенной версии. Для обоих наборов укажи case_id, family, input и expected. Наборы не должны делить идентификаторы, семейства или одинаковые входы. Lab не может подтвердить, что данные действительно новые.</p>
+                <label for="lab-pair-pin">SHA-256 проверенного плана текущей формулы</label>
+                <input id="lab-pair-pin" required maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="lab-pair-fresh">Новые тесты (JSON)</label>
+                <textarea id="lab-pair-fresh" rows="8" required spellcheck="false"></textarea>
+              </fieldset>
+              <label><input id="lab-pair-details" type="checkbox"> Показать причины по тестам вместо счётчиков вызовов</label>
+              <button id="run-lab-pair" type="submit">Сравнить свои формулы</button>
+            </form>
+            <p id="lab-pair-status" role="status" class="hint"></p>
+            <ul id="lab-pair-result" hidden></ul>
+          </details>
+          <details id="lab-tune-editor">
+            <summary>Подобрать целый параметр в Lab</summary>
+            <p class="hint">Укажите один целочисленный литерал в обычной формуле без вложенных разделов (.loom или JSON), варианты и проверочные примеры. SHA-256 исходника должен соответствовать точному вставленному тексту. Lab проверяет только заданные примеры и не заменяет формулу.</p>
+            <button id="lab-tune-load" type="button">Подставить пример порога</button>
+            <form id="lab-tune-form">
+              <label for="lab-tune-incumbent">Текущая формула</label>
+              <textarea id="lab-tune-incumbent" rows="6" required spellcheck="false"></textarea>
+              <label for="lab-tune-file">SHA-256 исходника</label>
+              <input id="lab-tune-file" required maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <label for="lab-tune-plan">SHA-256 проверенного плана</label>
+              <input id="lab-tune-plan" required maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <label for="lab-tune-request">Контракт, параметр, варианты и проверочные примеры (JSON)</label>
+              <textarea id="lab-tune-request" rows="8" required spellcheck="false"></textarea>
+              <button id="lab-tune-run" type="submit">Проверить варианты</button>
+            </form>
+            <p id="lab-tune-status" class="hint" role="status"></p>
+            <ul id="lab-tune-result" hidden></ul>
+            <div id="lab-tune-draft" hidden>
+              <p>SHA-256 плана черновика: <code id="lab-tune-draft-plan"></code></p>
+              <label for="lab-tune-document">Черновик для проверки (JSON)</label>
+              <textarea id="lab-tune-document" rows="6" readonly spellcheck="false"></textarea>
+              <button id="lab-tune-copy" type="button">Скопировать черновик</button>
+              <p id="lab-tune-copy-status" class="hint" role="status"></p>
+            </div>
+          </details>
+          <details id="starter-panel">
+            <summary>Создать формулу</summary>
+            <p class="hint">Задайте входные данные и один результат. Затем добавьте шаги.</p>
+            <form id="starter-form">
+              <fieldset id="starter-details">
+                <legend>Новая формула</legend>
+                <div class="author-field">
+                  <label for="starter-name">Название формулы</label>
+                  <input id="starter-name" type="text" required maxlength="64" autocomplete="off" spellcheck="false">
+                </div>
+                <div id="starter-rows"></div>
+                <button type="button" id="starter-add">Добавить вход</button>
+                <div class="author-field">
+                  <label for="starter-output">Имя первого результата</label>
+                  <input id="starter-output" type="text" required maxlength="64" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="author-field">
+                  <label for="starter-source">Источник первого результата</label>
+                  <select id="starter-source" required></select>
+                </div>
+                <button type="submit" id="starter-create" class="primary">Создать в редакторе</button>
+              </fieldset>
+            </form>
+          </details>
+          <details id="listing-recipe">
+            <summary>Собрать выгрузку объявлений</summary>
+            <p class="hint">Enter the seven headers from an approved offline CSV in their original order. Map each property field to one header. Studio does not read the CSV, visit listing sites, or update a registry when building the formula.</p>
+            <form id="listing-recipe-form">
+              <fieldset>
+                <legend>Export headers in original order</legend>
+                <div id="listing-recipe-headers"></div>
+              </fieldset>
+              <fieldset>
+                <legend>Domain field mapping</legend>
+                <div id="listing-recipe-mappings"></div>
+              </fieldset>
+              <button type="submit" id="listing-recipe-build">Build formula</button>
+            </form>
+            <p id="listing-recipe-status" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+            <p id="listing-recipe-error" class="error" role="alert" hidden></p>
+            <section id="listing-recipe-review" aria-labelledby="listing-recipe-heading" hidden>
+              <h3 id="listing-recipe-heading">Listing formula candidate</h3>
+              <p>Coverage: <strong>Partial only</strong>. An unseen listing is not marked missing or sold. Local preview only; no registry writes.</p>
+              <p>Compiled plan SHA-256: <code id="listing-recipe-hash" class="listing-recipe-hash"></code></p>
+              <dl id="listing-recipe-facts"></dl>
+              <button type="button" id="listing-recipe-load">Load listing formula into editor</button>
+            </section>
+          </details>
+          <details id="receipt-inspector">
+            <summary>Проверить черновик и подтверждение</summary>
+            <p class="hint">Choose the receipt profile and both local files. Enter each SHA-256 pin independently from a source you trust. Studio checks local bytes and receipt binding; it does not rerun the holdout, approve a formula, or verify publisher identity.</p>
+            <form id="receipt-inspect-form">
+              <fieldset id="receipt-inspect-details">
+                <legend>Files and independent pins</legend>
+                <div class="author-field">
+                  <label for="receipt-profile">Receipt profile</label>
+                  <select id="receipt-profile">
+                    <option value="inspect_guarded_pair">Guarded pair</option>
+                    <option value="inspect_fanout">Fanout</option>
+                    <option value="inspect_expression">Backward expression</option>
+                  </select>
+                </div>
+                <div class="author-field">
+                  <label for="receipt-artifact-file">Frozen draft file</label>
+                  <input id="receipt-artifact-file" type="file" accept=".json,application/json" required>
+                </div>
+                <div class="author-field">
+                  <label for="receipt-artifact-pin">Frozen draft SHA-256</label>
+                  <input id="receipt-artifact-pin" type="text" required maxlength="64" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="author-field">
+                  <label for="receipt-evidence-file">Passing receipt file</label>
+                  <input id="receipt-evidence-file" type="file" accept=".json,application/json" required>
+                </div>
+                <div class="author-field">
+                  <label for="receipt-evidence-pin">Passing receipt SHA-256</label>
+                  <input id="receipt-evidence-pin" type="text" required maxlength="64" autocomplete="off" spellcheck="false">
+                </div>
+                <button type="submit" id="inspect-receipt">Check local draft and receipt</button>
+              </fieldset>
+            </form>
+            <p id="receipt-inspect-status" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+            <p id="receipt-inspect-error" class="error" role="alert" hidden></p>
+            <section id="receipt-evidence" aria-labelledby="receipt-heading" hidden>
+              <h4 id="receipt-heading">Local checksum match</h4>
+              <dl id="receipt-facts"></dl>
+              <button type="button" id="receipt-load">Load checked formula into editor</button>
+            </section>
+          </details>
+          <h3 class="author-step-heading">Добавить шаг</h3>
+          <p class="hint">Выберите атом. Для каждого параметра укажите источник данных или постоянное значение.</p>
+          <button type="button" id="discover-atoms">Выбрать атом</button>
+          <form id="author-form" hidden>
+            <div class="author-field">
+              <label for="author-atom">Атом</label>
+              <select id="author-atom" required></select>
+            </div>
+            <fieldset id="author-details" hidden>
+              <legend id="author-operation-label">Параметры шага</legend>
+              <div class="author-field">
+                <label for="author-step">Имя шага</label>
+                <input id="author-step" type="text" required maxlength="64" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="author-field">
+                <label for="author-output">Имя результата</label>
+                <input id="author-output" type="text" required maxlength="64" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="author-field">
+                <label for="author-timeout">Лимит времени в мс</label>
+                <input id="author-timeout" type="text" inputmode="numeric" maxlength="32" autocomplete="off" spellcheck="false" aria-describedby="author-timeout-help">
+                <p id="author-timeout-help" class="hint">От 1 до 30 000 мс. Оставьте поле пустым, если ограничение не нужно.</p>
+              </div>
+              <div id="author-bindings"></div>
+              <button type="submit" id="author-submit" class="primary">Добавить шаг</button>
+            </fieldset>
+          </form>
+          <h3 class="author-step-heading">Задать результат</h3>
+          <p class="hint">Выберите входное значение или последний шаг ветки. Существующие результаты сохранятся.</p>
+          <button type="button" id="discover-output-sources">Выбрать источник</button>
+          <form id="output-map-form" hidden>
+            <fieldset id="output-map-details">
+              <legend>Новый результат</legend>
+              <div class="author-field">
+                <label for="output-map-name">Имя нового результата</label>
+                <input id="output-map-name" type="text" required maxlength="64" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="author-field">
+                <label for="output-map-source">Источник результата</label>
+                <select id="output-map-source" required></select>
+              </div>
+              <button type="submit" id="output-map-add" class="primary">Добавить результат</button>
+            </fieldset>
+          </form>
+          <p id="author-status" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+          <p id="author-error" class="error" role="alert" hidden></p>
+          </details>
+        </section>
+        <div id="studio-results-panel">
+        <h2 id="analysis-heading">Карта и результат</h2>
+        <p id="empty" class="hint">Inspect or preview a valid formula to see its compilation order.</p>
+        <div id="analysis" hidden>
+          <dl class="fingerprint">
+            <dt>Plan fingerprint</dt>
+            <dd><code id="hash"></code></dd>
+          </dl>
+          <div class="trace-controls">
+            <label for="output-trace">Trace output dependencies (static)</label>
+            <select id="output-trace" aria-describedby="output-trace-help"></select>
+            <p id="output-trace-help" class="hint">Shows static dependencies. After a traced Preview, the selected output may also show its direct producer’s completion. This does not confirm which branches ran.</p>
+            <p id="output-trace-status" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+          </div>
+          <details id="studio-contract" hidden lang="ru">
+            <summary>Контракт входа и выхода (JSON Schema)</summary>
+            <p class="hint">Показывает обязательные поля и типы без запуска. Для произвольных объектов поля не выводятся автоматически.</p>
+            <label for="studio-contract-text">Точный JSON контракта</label>
+            <textarea id="studio-contract-text" rows="12" readonly spellcheck="false"></textarea>
+            <details id="studio-authored-input-schema" hidden>
+              <summary>Подробная схема входа реестра домов</summary>
+              <p class="hint">Отдельно описаны вершины, снимки, причины недоступности и сохранённая история. Это проверка структуры, а не доступ к сайтам.</p>
+              <label for="studio-authored-input-text">JSON Schema вложенных полей</label>
+              <textarea id="studio-authored-input-text" rows="16" readonly spellcheck="false"></textarea>
+            </details>
+          </details>
+          <div class="map">
+            <section class="map-stage" aria-labelledby="inputs-heading">
+              <h3 id="inputs-heading">Inputs</h3>
+              <ul id="graph-inputs" class="port-list"></ul>
+            </section>
+            <section class="map-stage" aria-labelledby="steps-heading">
+              <h3 id="steps-heading">Steps in execution order</h3>
+              <ol id="graph-steps" class="steps"></ol>
+            </section>
+            <section class="map-stage" aria-labelledby="outputs-heading">
+              <h3 id="outputs-heading">Outputs</h3>
+              <ul id="graph-outputs" class="port-list"></ul>
+            </section>
+          </div>
+        </div>
+        <div id="error-panel" class="error" role="alert" hidden>
+          <h3>Could not complete the request</h3>
+          <p id="error"></p>
+          <button type="button" id="error-jump" hidden>Go to editor</button>
+        </div>
+        <section id="measure-result" aria-labelledby="measure-result-heading" hidden>
+          <h3 id="measure-result-heading">Measured workload</h3>
+          <p class="hint">Counters for one pure run. Cache hits count logical calls served from that run’s cache. Charged output bytes are not memory usage.</p>
+          <dl id="measure-counters"></dl>
+        </section>
+        <section class="result" aria-labelledby="result-heading">
+          <h3 id="result-heading">Preview result</h3>
+          <p id="result-placeholder" class="hint">Run Preview to see the output JSON.</p>
+          <p id="studio-house-run-summary" class="studio-warning" role="status" hidden lang="ru"></p>
+          <section id="kirov-local-summary" aria-labelledby="kirov-local-summary-heading" hidden lang="ru">
+            <h4 id="kirov-local-summary-heading">Сверка сохранённых карточек</h4>
+            <p id="kirov-local-summary-scope" class="hint"></p>
+            <div id="kirov-local-summary-groups"></div>
+          </section>
+          <section id="studio-dual-capture-summary" aria-labelledby="studio-dual-capture-heading" hidden lang="ru">
+            <h4 id="studio-dual-capture-heading">Два сохранённых каталога</h4>
+            <p class="hint">Сводка только по переданным снимкам. Сайты не открывались.</p>
+            <ul>
+              <li id="studio-dual-capture-a"></li>
+              <li id="studio-dual-capture-b"></li>
+            </ul>
+          </section>
+          <details id="preview-if-branches" hidden>
+            <summary>Выполненные ветви IF</summary>
+            <p id="preview-if-status" class="hint"></p>
+            <ol id="preview-if-list"></ol>
+          </details>
+          <details id="preview-step-values" hidden>
+            <summary>Значения шагов этого запуска</summary>
+            <p id="preview-step-values-status" class="hint"></p>
+            <ol id="preview-step-values-list"></ol>
+          </details>
+          <details id="preview-completion" hidden>
+            <summary>Completed steps from this preview</summary>
+            <p id="preview-completion-status" class="hint"></p>
+            <ol id="preview-completion-steps"></ol>
+          </details>
+          <section id="studio-kirov-cards" aria-labelledby="studio-kirov-cards-heading" hidden>
+            <h4 id="studio-kirov-cards-heading">Объявления в реестре</h4>
+            <p id="studio-kirov-cards-note" class="hint" role="status"></p>
+            <div id="studio-kirov-card-list" class="studio-cards"></div>
+            <button id="studio-kirov-card-more" type="button" hidden>Показать ещё</button>
+          </section>
+          <details id="studio-slot-timeline" hidden lang="ru">
+            <summary>График запланированных интервалов</summary>
+            <p class="hint">Свободный слот получает первая готовая задача в лексикографическом порядке. Это не поиск кратчайшего расписания. Критический путь даёт нижнюю границу по зависимостям, а не обещание срока.</p>
+            <p id="studio-slot-status" role="status"></p>
+            <div id="studio-slot-table" class="record-table-region" tabindex="0" role="region" aria-label="Таблица интервалов"><table>
+              <caption>Интервалы: начало включительно, конец не включён</caption>
+              <thead><tr><th scope="col">Задача</th><th scope="col">Слот</th><th scope="col">Начало</th><th scope="col">Конец</th></tr></thead>
+              <tbody id="studio-slot-rows"></tbody>
+            </table></div>
+            <p id="studio-slot-guide" class="hint" hidden>Полосы относительные, в порядке таблицы. Короткий интервал может выглядеть как отметка в один пиксель. Точные значения в таблице.</p>
+            <canvas id="studio-slot-canvas" width="256" height="1" aria-hidden="true" hidden></canvas>
+          </details>
+          <section id="kirov-history-changes" aria-labelledby="kirov-history-changes-heading" hidden lang="ru">
+            <h4 id="kirov-history-changes-heading">Изменения по сохранённым карточкам</h4>
+            <p class="hint">Проверены только переданные карточки. Сохранённая запись не означает, что дом продан или объявление удалено.</p>
+            <p id="kirov-history-changes-empty" class="hint" hidden>Новых записей, изменений цен и оставшихся без наблюдения записей нет.</p>
+            <div id="kirov-history-changes-table" class="record-table-region" role="region" aria-label="Новые записи, цены и причины сохранения" tabindex="0" hidden>
+              <table>
+                <thead><tr><th scope="col">Источник</th><th scope="col">ID</th><th scope="col">Итог сверки</th><th scope="col">Цена</th></tr></thead>
+                <tbody id="kirov-history-changes-rows"></tbody>
+              </table>
+            </div>
+          </section>
+          <section id="record-preview" aria-labelledby="record-preview-heading" hidden>
+            <h4 id="record-preview-heading">Record tables</h4>
+            <p class="hint">Tables show small, rectangular record outputs with simple values. The complete result is in the raw JSON below.</p>
+            <div id="record-preview-tables"></div>
+          </section>
+          <button type="button" id="select-preview" hidden>Select preview JSON to copy</button>
+          <button type="button" id="download-preview" hidden>Скачать результат JSON</button>
+          <button type="button" id="download-preview-stock-svg" hidden>Скачать график (.svg)</button>
+          <button type="button" id="download-preview-plain-text" hidden disabled>Скачать текстовый выход (.txt)</button>
+          <button type="button" id="download-preview-png" hidden disabled>Скачать PNG</button>
+          <button type="button" id="download-preview-png-pair-mask" hidden disabled>Скачать маску изменений PNG</button>
+          <button type="button" id="download-preview-tsv" hidden disabled>Скачать TSV</button>
+          <button type="button" id="download-preview-zip" hidden disabled>Скачать ZIP</button>
+          <button type="button" id="download-preview-docx" hidden disabled>Скачать DOCX</button>
+          <button type="button" id="download-preview-eml" hidden disabled>Скачать EML</button>
+          <button type="button" id="download-preview-xlsx" hidden disabled>Скачать XLSX</button>
+          <button type="button" id="download-preview-wav" hidden disabled>Скачать WAV</button>
+          <button type="button" id="download-preview-xml" hidden disabled>Скачать XML</button>
+          <button type="button" id="download-preview-ics" hidden disabled>Скачать ICS</button>
+          <button type="button" id="download-preview-geojson-points" hidden disabled>Скачать отобранные точки (.geojson)</button>
+          <button type="button" id="download-kirov-next-snapshot" hidden disabled>Скачать снимок для следующего запуска</button>
+          <button type="button" id="download-preview-polygon" hidden disabled>Скачать полигон E6 (JSON)</button>
+          <details id="studio-selected-xlsx" hidden>
+            <summary>Скачать XLSX из результата</summary>
+            <label>Выход <select id="studio-selected-xlsx-output"></select></label>
+            <p class="hint">Формат: XLSX. Проверяются размер и сигнатура, а не безопасность или происхождение файла. Studio не открывает файл.</p>
+            <button type="button" id="studio-selected-xlsx-download" disabled>Скачать выбранный выход (.xlsx)</button>
+            <p id="studio-selected-xlsx-status" class="hint" role="status"></p>
+          </details>
+          <p id="preview-copy-status" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
+          <details id="studio-carry" hidden>
+            <summary>Перенести результат во вход</summary>
+            <label>Выход последнего Preview <select id="studio-carry-output"></select></label>
+            <label>Вход для следующего запуска <select id="studio-carry-input"></select></label>
+            <p id="studio-carry-kind" class="hint"></p>
+            <button id="studio-carry-apply" type="button" disabled>Подставить значение во вход</button>
+            <p id="studio-carry-status" class="hint" role="status"></p>
+          </details>
+          <button id="apply-next-state" type="button" hidden aria-describedby="next-state-status">Перенести next_state во вход state</button>
+          <p id="next-state-status" class="hint" role="status"></p>
+          <figure id="studio-listing-thumbnail" aria-labelledby="studio-listing-thumbnail-caption" hidden lang="ru">
+            <canvas id="studio-listing-thumbnail-canvas" width="1" height="1" role="img"
+              aria-labelledby="studio-listing-thumbnail-caption"></canvas>
+            <figcaption id="studio-listing-thumbnail-caption"></figcaption>
+            <p class="hint">Связь с карточкой задана выбранным ID. Studio не проверяет, что изображено на снимке.</p>
+          </figure>
+          <details id="studio-selected-table" hidden>
+            <summary>Таблица выбранного выхода</summary>
+            <label>Выход с записями <select id="studio-selected-table-output"></select></label>
+            <button id="studio-selected-table-show" type="button" disabled>Показать таблицу</button>
+            <p id="studio-selected-table-status" class="hint" role="status"></p>
+            <div id="studio-selected-table-region" class="record-table-region" tabindex="0" role="region" aria-label="Таблица выбранного выхода" hidden></div>
+          </details>
+          <pre id="result" tabindex="0" aria-label="Preview result JSON" aria-describedby="preview-copy-status" hidden></pre>
+        </section>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

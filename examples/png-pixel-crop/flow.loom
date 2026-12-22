@@ -1,0 +1,9 @@
+loom 1;
+formula png-pixel-crop;
+input data: string;
+input x: int64;
+input y: int64;
+input width: int64;
+input height: int64;
+let crop = image.crop_png@1.0.0(data = $inputs.data, x = $inputs.x, y = $inputs.y, width = $inputs.width, height = $inputs.height);
+output png = $steps.crop;

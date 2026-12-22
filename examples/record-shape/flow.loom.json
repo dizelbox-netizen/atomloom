@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "name": "record-shape",
+  "inputs": {
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "filled",
+      "use": "records.fill_missing@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "defaults": {
+          "value": {
+            "note": {
+              "source": "fallback"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "clean",
+      "use": "records.drop_columns@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.filled"
+        },
+        "columns": {
+          "value": [
+            "obsolete"
+          ]
+        },
+        "missing": {
+          "value": "ignore"
+        }
+      }
+    },
+    {
+      "id": "shaped",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.clean"
+        },
+        "columns": {
+          "value": {
+            "left": "right",
+            "right": "left",
+            "note": "note",
+            "copy_right": "right"
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "clean": {
+      "ref": "steps.clean"
+    },
+    "shaped": {
+      "ref": "steps.shaped"
+    }
+  }
+}

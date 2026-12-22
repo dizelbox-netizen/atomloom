@@ -1,0 +1,7 @@
+loom 1;
+formula reconcile_saved_stock_movements;
+input opening:records;
+input movements:records;
+input closing:records;
+let audit = records.audit_rollforward_int@1.0.0(opening=$inputs.opening,movements=$inputs.movements,closing=$inputs.closing);
+output audit=$steps.audit;

@@ -1,0 +1,5 @@
+{
+  "opml": "<opml version=\"2.0\"><head><title>Subscriptions</title></head><body><outline text=\"Engineering\"><outline text=\"Releases\"><outline text=\"Release feed\" type=\"rss\" xmlUrl=\"https://example.org/releases.json\"/></outline></outline></body></opml>",
+  "before": "{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"Releases\",\"items\":[{\"id\":\"rel-1\",\"title\":\"First draft\",\"content_text\":\"First publication.\"}]}",
+  "after": "{\"version\":\"https://jsonfeed.org/version/1.1\",\"title\":\"Releases\",\"items\":[{\"id\":\"rel-1\",\"title\":\"Final release\",\"content_text\":\"First publication.\"},{\"id\":\"rel-2\",\"title\":\"Second release\",\"content_text\":\"Another publication.\"}]}"
+}

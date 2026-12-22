@@ -1,0 +1,19 @@
+{
+  "description": "Fictional sensing: review issued inspection decision",
+  "inputs": {
+    "decisions": "records",
+    "releases": "records"
+  },
+  "outputs": {
+    "results": "records"
+  },
+  "allow": [
+    "logic.greater@1.0.0",
+    "object.get_int64@1.0.0",
+    "object.get_object@1.0.0",
+    "object.set_bool@1.0.0",
+    "records.join_known_asof_keyed@1.0.0",
+    "records.join_left@1.0.0",
+    "records.latest_by@1.0.0"
+  ]
+}

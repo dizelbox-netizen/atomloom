@@ -1,0 +1,38 @@
+{
+  "before": [
+    {
+      "id": 9223372036854775807,
+      "name": "retained",
+      "details": {
+        "state": "ok"
+      }
+    },
+    {
+      "id": 2,
+      "name": "change",
+      "detail": null
+    },
+    {
+      "id": -7,
+      "name": "remove"
+    }
+  ],
+  "after": [
+    {
+      "id": 8,
+      "name": "add",
+      "count": 3
+    },
+    {
+      "id": 9223372036854775807,
+      "name": "retained",
+      "details": {
+        "state": "ok"
+      }
+    },
+    {
+      "id": 2,
+      "name": "change"
+    }
+  ]
+}

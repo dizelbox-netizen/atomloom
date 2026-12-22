@@ -1,4 +1,4 @@
-// Package webdata provides bounded HTML processing and an opt-in HTTP reader.
+// Package webdata provides bounded document processing and an opt-in HTTP reader.
 package webdata
 
 import (
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	al "github.com/dizelbox-netizen/atomloom"
+	"github.com/dizelbox-netizen/atomloom/provenance"
 	"golang.org/x/net/html"
 )
 
@@ -113,18 +114,94 @@ func Feed(src string, page, pages int64) (any, error) {
 }
 
 func Register(r *al.Registry) error {
+	if e := provenance.Register(r); e != nil {
+		return e
+	}
+	if e := registerURLData(r); e != nil {
+		return e
+	}
+	if err := registerHTMLCards(r); err != nil {
+		return err
+	}
+	if e := registerStructuredFields(r); e != nil {
+		return e
+	}
+	if e := registerHTMLSelectGroups(r); e != nil {
+		return e
+	}
+	if e := registerHTMLSelect(r); e != nil {
+		return e
+	}
+	if e := registerOpenAPIDeclared(r); e != nil {
+		return e
+	}
+	if e := registerStaticTable(r); e != nil {
+		return e
+	}
+	if e := registerHTMLDocument(r); e != nil {
+		return e
+	}
 	if e := r.Register(al.Func{Descriptor: al.Spec{Name: "html.extract", Version: "1.0.0", Inputs: al.Ports{"html": al.String}, Output: al.Object, Effect: al.Pure}, Apply: func(_ context.Context, i al.Inputs) (any, error) { return Extract(i["html"].(string)) }}); e != nil {
 		return e
 	}
-	return r.Register(al.Func{Descriptor: al.Spec{Name: "html.feed", Version: "1.0.0", Inputs: al.Ports{"html": al.String, "page": al.Int, "pages": al.Int}, Output: al.Records, Effect: al.Pure}, Apply: func(_ context.Context, i al.Inputs) (any, error) {
+	if e := r.Register(al.Func{Descriptor: al.Spec{Name: "html.feed", Version: "1.0.0", Inputs: al.Ports{"html": al.String, "page": al.Int, "pages": al.Int}, Output: al.Records, Effect: al.Pure}, Apply: func(_ context.Context, i al.Inputs) (any, error) {
 		return Feed(i["html"].(string), i["page"].(int64), i["pages"].(int64))
-	}})
+	}}); e != nil {
+		return e
+	}
+	if e := registerXMLFeeds(r); e != nil {
+		return e
+	}
+	if e := registerSavedEntityTags(r); e != nil {
+		return e
+	}
+	if e := registerSavedContentDisposition(r); e != nil {
+		return e
+	}
+	if e := registerSavedContentRange(r); e != nil {
+		return e
+	}
+	if e := registerLinkHeader(r); e != nil {
+		return e
+	}
+	if e := registerCacheControl(r); e != nil {
+		return e
+	}
+	if e := registerSavedPlist(r); e != nil {
+		return e
+	}
+	if e := registerRetryAfter(r); e != nil {
+		return e
+	}
+	if e := registerSitemap(r); e != nil {
+		return e
+	}
+	if e := registerGPX(r); e != nil {
+		return e
+	}
+	if e := registerEPUBSpine(r); e != nil {
+		return e
+	}
+	if e := registerWorksheet(r); e != nil {
+		return e
+	}
+	if e := registerWorksheetResolve(r); e != nil {
+		return e
+	}
+	if e := registerWorksheetODS(r); e != nil {
+		return e
+	}
+	if e := registerWorksheetExported(r); e != nil {
+		return e
+	}
+	return registerRecordFeeds(r)
 }
 
 // Reader pins approved HTTPS origins to host-supplied public IPs. It never uses a proxy.
 type Reader struct {
 	origins map[string]netip.Addr
 	test    http.RoundTripper
+	scoped  bool
 }
 
 func NewReader(origins map[string]netip.Addr) *Reader {
@@ -138,7 +215,7 @@ func NewReader(origins map[string]netip.Addr) *Reader {
 }
 
 func TestReader(origin string, rt http.RoundTripper) *Reader {
-	return &Reader{map[string]netip.Addr{origin: {}}, rt}
+	return &Reader{origins: map[string]netip.Addr{origin: {}}, test: rt}
 }
 
 func (r *Reader) allowed(u *url.URL) bool {
@@ -150,11 +227,19 @@ func (r *Reader) allowed(u *url.URL) bool {
 }
 
 func (r *Reader) Get(ctx context.Context, raw string) (string, error) {
+	if r.scoped {
+		// A retained registry never holds the URL, response or credentials.
+		get, ok := ctx.Value(r).(scopedGET)
+		if !ok {
+			return "", al.Reject(al.Denied)
+		}
+		return get(ctx, raw)
+	}
 	u, e := url.Parse(raw)
 	if e != nil || !r.allowed(u) {
 		return "", al.Reject(al.Denied)
 	}
-	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, MaxResponseHeaderBytes: 32768, DisableKeepAlives: true}
+	tr := readerTransport()
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, e := net.SplitHostPort(addr)
 		if e != nil {
@@ -180,9 +265,20 @@ func (r *Reader) Get(ctx context.Context, raw string) (string, error) {
 	if r.test != nil {
 		client.Transport = r.test
 	}
-	req, e := http.NewRequestWithContext(ctx, "GET", raw, nil)
+	return requestText(ctx, &client, raw, "")
+}
+
+func readerTransport() *http.Transport {
+	return &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, MaxResponseHeaderBytes: 32768, DisableKeepAlives: true}
+}
+
+func requestText(ctx context.Context, client *http.Client, raw, bearer string) (string, error) {
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if e != nil {
 		return "", al.Reject(al.Invalid)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	resp, e := client.Do(req)
 	if e != nil {

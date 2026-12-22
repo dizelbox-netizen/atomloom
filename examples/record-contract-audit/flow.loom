@@ -1,0 +1,10 @@
+loom 1;
+formula review_saved_record_contract;
+input rows:records;
+input presence_rules:records;
+input integer_rules:records;
+input witness_limit:int64;
+let presence = quality.audit_presence_rules@1.0.0(rows=$inputs.rows,rules=$inputs.presence_rules,witness_limit=$inputs.witness_limit);
+let arithmetic = quality.audit_int_relations@1.0.0(rows=$inputs.rows,rules=$inputs.integer_rules,witness_limit=$inputs.witness_limit);
+output presence=$steps.presence;
+output arithmetic=$steps.arithmetic;

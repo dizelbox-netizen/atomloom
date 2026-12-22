@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "name": "synthetic-review-queue-preview",
+  "inputs": {"items": "records"},
+  "steps": [
+    {
+      "id": "candidates",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {"ref": "inputs.items"},
+        "field": {"value": "status"},
+        "equals": {"value": "needs_review"}
+      }
+    },
+    {
+      "id": "count",
+      "use": "records.count@1.0.0",
+      "with": {"rows": {"ref": "steps.candidates"}}
+    }
+  ],
+  "outputs": {
+    "candidates": {"ref": "steps.candidates"},
+    "count": {"ref": "steps.count"}
+  }
+}

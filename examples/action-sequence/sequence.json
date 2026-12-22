@@ -1,0 +1,218 @@
+{
+  "schema": 1,
+  "stages": [
+    {
+      "id": "finish",
+      "profile": "browser",
+      "document": {
+        "schema": 1,
+        "name": "finish-item",
+        "inputs": {
+          "url": "string",
+          "label": "string",
+          "expected": "string"
+        },
+        "steps": [
+          {
+            "id": "page",
+            "use": "browser.open_page@1.0.0",
+            "with": {
+              "url": {
+                "ref": "inputs.url"
+              }
+            }
+          },
+          {
+            "id": "ready",
+            "use": "browser.button_ready@1.0.0",
+            "with": {
+              "url": {
+                "ref": "steps.page"
+              },
+              "selector": {
+                "value": "#finish"
+              },
+              "text": {
+                "ref": "inputs.label"
+              }
+            }
+          },
+          {
+            "id": "submit",
+            "use": "browser.click_if@1.0.0",
+            "with": {
+              "url": {
+                "ref": "steps.page"
+              },
+              "selector": {
+                "value": "#finish"
+              },
+              "text": {
+                "ref": "inputs.label"
+              },
+              "enabled": {
+                "ref": "steps.ready"
+              }
+            }
+          },
+          {
+            "id": "check",
+            "use": "browser.text_matches@1.0.0",
+            "depends_on": [
+              "submit"
+            ],
+            "with": {
+              "url": {
+                "ref": "steps.page"
+              },
+              "selector": {
+                "value": "#state"
+              },
+              "text": {
+                "ref": "inputs.expected"
+              }
+            }
+          }
+        ],
+        "outputs": {
+          "verified": {
+            "ref": "steps.check"
+          },
+          "delivery": {
+            "ref": "steps.submit"
+          }
+        }
+      },
+      "input": {
+        "url": "http://127.0.0.1:9167/item",
+        "label": "Finish",
+        "expected": "Done"
+      }
+    },
+    {
+      "id": "record",
+      "profile": "http-action",
+      "document": {
+        "schema": 1,
+        "name": "record-completion",
+        "inputs": {
+          "confirmed": "bool",
+          "url": "string",
+          "update": "string"
+        },
+        "steps": [
+          {
+            "id": "before",
+            "use": "http.get@1.0.0",
+            "with": {
+              "url": {
+                "ref": "inputs.url"
+              }
+            }
+          },
+          {
+            "id": "pending",
+            "use": "logic.equal_string@1.0.0",
+            "with": {
+              "a": {
+                "ref": "steps.before"
+              },
+              "b": {
+                "value": "pending"
+              }
+            }
+          },
+          {
+            "id": "enabled",
+            "use": "logic.and@1.0.0",
+            "with": {
+              "a": {
+                "ref": "steps.pending"
+              },
+              "b": {
+                "ref": "inputs.confirmed"
+              }
+            }
+          },
+          {
+            "id": "submit",
+            "use": "http.post_json_if@1.0.0",
+            "with": {
+              "url": {
+                "ref": "inputs.update"
+              },
+              "body": {
+                "value": {
+                  "state": "done"
+                }
+              },
+              "enabled": {
+                "ref": "steps.enabled"
+              }
+            }
+          },
+          {
+            "id": "after",
+            "use": "http.get@1.0.0",
+            "with": {
+              "url": {
+                "ref": "inputs.url"
+              }
+            },
+            "depends_on": [
+              "submit"
+            ]
+          },
+          {
+            "id": "verify",
+            "use": "logic.equal_string@1.0.0",
+            "with": {
+              "a": {
+                "ref": "steps.after"
+              },
+              "b": {
+                "value": "done"
+              }
+            }
+          }
+        ],
+        "outputs": {
+          "verified": {
+            "ref": "steps.verify"
+          },
+          "delivery": {
+            "ref": "steps.submit"
+          }
+        }
+      },
+      "input": {
+        "confirmed": true,
+        "url": "https://status.example.invalid/item/1",
+        "update": "https://status.example.invalid/item/1/status"
+      },
+      "bind": {
+        "confirmed": {
+          "stage": "finish",
+          "output": "verified"
+        }
+      },
+      "gets": [
+        {
+          "step": "before",
+          "url": "https://status.example.invalid/item/1"
+        },
+        {
+          "step": "after",
+          "url": "https://status.example.invalid/item/1"
+        }
+      ],
+      "post": {
+        "step": "submit",
+        "url": "https://status.example.invalid/item/1/status",
+        "body": {
+          "state": "done"
+        }
+      }
+    }
+  ]
+}

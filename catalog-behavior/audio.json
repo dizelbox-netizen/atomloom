@@ -1,0 +1,293 @@
+{
+  "schema": 1,
+  "prefix": "audio.",
+  "operations": [
+    {
+      "operation": "audio.wav_pcm16_clip@1.0.0",
+      "behavior": "Returns an exact nonempty half-open frame clip, retaining stored channel order and sample rate.",
+      "limits": "Canonical two-chunk 16-bit PCM profile, 8000–192000 Hz, decoded 1 MiB.",
+      "cases": [
+        {
+          "name": "second-frame",
+          "inputs": {
+            "data": "UklGRiwAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YQgAAAAAgP9/AAD0AQ==",
+            "start_frame": 1,
+            "end_frame": 2
+          },
+          "expect": "UklGRigAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YQQAAAAAAPQB"
+        },
+        {
+          "name": "empty-range",
+          "inputs": {
+            "data": "UklGRiwAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YQgAAAAAgP9/AAD0AQ==",
+            "start_frame": 1,
+            "end_frame": 1
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "audio.wav_pcm16_info@1.0.0",
+      "behavior": "Describes the supplied PCM stream without exposing raw samples.",
+      "limits": "Canonical two-chunk 16-bit PCM profile, 8000–192000 Hz, decoded 1 MiB.",
+      "cases": [
+        {
+          "name": "stereo-header",
+          "inputs": {
+            "data": "UklGRiwAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YQgAAAAAgP9/AAD0AQ=="
+          },
+          "expect": {
+            "channels": 2,
+            "rate_hz": 48000,
+            "frames": 2,
+            "bits_per_sample": 16
+          }
+        },
+        {
+          "name": "malformed-base64",
+          "inputs": {
+            "data": "not-wav"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "audio.wav_pcm16_mono_summary@1.0.0",
+      "behavior": "Returns exact whole-file mono sample bounds, sum, peak, duration ratio and full-scale counts.",
+      "limits": "Canonical two-chunk 16-bit PCM profile, 8000–192000 Hz, decoded 1 MiB. Rejects stereo.",
+      "cases": [
+        {
+          "name": "negative-full-scale",
+          "inputs": {
+            "data": "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0YQIAAAAAgA=="
+          },
+          "expect": {
+            "rate_hz": 48000,
+            "sample_count": 1,
+            "duration_seconds": {
+              "numerator": 1,
+              "denominator": 48000
+            },
+            "first_sample": -32768,
+            "last_sample": -32768,
+            "min_sample": -32768,
+            "max_sample": -32768,
+            "peak_abs": 32768,
+            "sample_sum": -32768,
+            "negative_full_scale_count": 1,
+            "positive_full_scale_count": 0
+          }
+        },
+        {
+          "name": "stereo-not-mono",
+          "inputs": {
+            "data": "UklGRiwAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YQgAAAAAgP9/AAD0AQ=="
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "audio.wav_pcm16_quiet_runs@1.0.0",
+      "behavior": "Returns maximal half-open quiet frame runs for which every channel is at or below the inclusive absolute threshold; the peak is exact across the run.",
+      "limits": "Canonical two-chunk mono or stereo PCM16 WAV, 8000–192000 Hz, decoded 1 MiB; threshold 0–32768, min_frames 1–524266, at most 4096 qualifying runs.",
+      "cases": [
+        {
+          "name": "authored-stereo-three-runs",
+          "inputs": {
+            "data": "UklGRlQAAABXQVZFZm10IBAAAAABAAIAQB8AAAB9AAAEABAAZGF0YTAAAAAEAAAAAAD8/wUAAAAAAAAAAIAAAAQAAQAAAAMAAAD8/wAABgAEAAAAAAAAAAAA/P8=",
+            "threshold_abs": 4,
+            "min_frames": 2
+          },
+          "expect": [
+            {
+              "start_frame": 0,
+              "end_frame": 2,
+              "peak_abs": 4
+            },
+            {
+              "start_frame": 5,
+              "end_frame": 8,
+              "peak_abs": 4
+            },
+            {
+              "start_frame": 9,
+              "end_frame": 12,
+              "peak_abs": 4
+            }
+          ]
+        },
+        {
+          "name": "negative-full-scale-admitted-at-boundary",
+          "inputs": {
+            "data": "UklGRlQAAABXQVZFZm10IBAAAAABAAIAQB8AAAB9AAAEABAAZGF0YTAAAAAEAAAAAAD8/wUAAAAAAAAAAIAAAAQAAQAAAAMAAAD8/wAABgAEAAAAAAAAAAAA/P8=",
+            "threshold_abs": 32768,
+            "min_frames": 1
+          },
+          "expect": [
+            {
+              "start_frame": 0,
+              "end_frame": 12,
+              "peak_abs": 32768
+            }
+          ]
+        },
+        {
+          "name": "no-long-enough-quiet-run",
+          "inputs": {
+            "data": "UklGRlQAAABXQVZFZm10IBAAAAABAAIAQB8AAAB9AAAEABAAZGF0YTAAAAAEAAAAAAD8/wUAAAAAAAAAAIAAAAQAAQAAAAMAAAD8/wAABgAEAAAAAAAAAAAA/P8=",
+            "threshold_abs": 0,
+            "min_frames": 2
+          },
+          "expect": []
+        },
+        {
+          "name": "threshold-above-absolute-full-scale",
+          "inputs": {
+            "data": "UklGRlQAAABXQVZFZm10IBAAAAABAAIAQB8AAAB9AAAEABAAZGF0YTAAAAAEAAAAAAD8/wUAAAAAAAAAAIAAAAQAAQAAAAMAAAD8/wAABgAEAAAAAAAAAAAA/P8=",
+            "threshold_abs": 32769,
+            "min_frames": 2
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "audio.wav_pcm16_stereo_balance_windows@1.0.0",
+      "behavior": "Separate exact peaks, energies and full-scale counts in stored channel order; compares to unscaled sum-signal energy across half-open frame windows.",
+      "limits": "Canonical two-chunk 16-bit PCM profile, 8000–192000 Hz, decoded 1 MiB. Stereo only; positive width up to 262133; at most 4096 windows, including a final partial window.",
+      "cases": [
+        {
+          "name": "signs-cancellation-tail",
+          "inputs": {
+            "data": "UklGRjgAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YRQAAAAAgP9//3//f+gDGPwAAAAAAAD0AQ==",
+            "window_frames": 2
+          },
+          "expect": [
+            {
+              "start_frame": 0,
+              "end_frame": 2,
+              "channels": [
+                {
+                  "peak_abs": 32768,
+                  "sum_squares": 2147418113,
+                  "negative_full_scale_count": 1,
+                  "positive_full_scale_count": 1
+                },
+                {
+                  "peak_abs": 32767,
+                  "sum_squares": 2147352578,
+                  "negative_full_scale_count": 0,
+                  "positive_full_scale_count": 2
+                }
+              ],
+              "sum_signal_squares": 4294705157
+            },
+            {
+              "start_frame": 2,
+              "end_frame": 4,
+              "channels": [
+                {
+                  "peak_abs": 1000,
+                  "sum_squares": 1000000,
+                  "negative_full_scale_count": 0,
+                  "positive_full_scale_count": 0
+                },
+                {
+                  "peak_abs": 1000,
+                  "sum_squares": 1000000,
+                  "negative_full_scale_count": 0,
+                  "positive_full_scale_count": 0
+                }
+              ],
+              "sum_signal_squares": 0
+            },
+            {
+              "start_frame": 4,
+              "end_frame": 5,
+              "channels": [
+                {
+                  "peak_abs": 0,
+                  "sum_squares": 0,
+                  "negative_full_scale_count": 0,
+                  "positive_full_scale_count": 0
+                },
+                {
+                  "peak_abs": 500,
+                  "sum_squares": 250000,
+                  "negative_full_scale_count": 0,
+                  "positive_full_scale_count": 0
+                }
+              ],
+              "sum_signal_squares": 250000
+            }
+          ]
+        },
+        {
+          "name": "empty-stereo",
+          "inputs": {
+            "data": "UklGRiQAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YQAAAAA=",
+            "window_frames": 2
+          },
+          "expect": []
+        },
+        {
+          "name": "mono-not-stereo",
+          "inputs": {
+            "data": "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0YQIAAAAAgA==",
+            "window_frames": 2
+          },
+          "error_code": "invalid_input"
+        },
+        {
+          "name": "zero-width",
+          "inputs": {
+            "data": "UklGRiwAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YQgAAAAAgP9/AAD0AQ==",
+            "window_frames": 0
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "audio.wav_pcm16_window_levels@1.0.0",
+      "behavior": "Reports pooled peak and exact sum of squared samples for each half-open frame window.",
+      "limits": "Canonical two-chunk 16-bit PCM profile, 8000–192000 Hz, decoded 1 MiB. At most 4096 windows.",
+      "cases": [
+        {
+          "name": "pool-both-channels",
+          "inputs": {
+            "data": "UklGRiwAAABXQVZFZm10IBAAAAABAAIAgLsAAADuAgAEABAAZGF0YQgAAAAAgP9/AAD0AQ==",
+            "window_frames": 1
+          },
+          "expect": [
+            {
+              "start_frame": 0,
+              "end_frame": 1,
+              "peak_abs": 32768,
+              "sample_count": 2,
+              "sum_squares": 2147418113
+            },
+            {
+              "start_frame": 1,
+              "end_frame": 2,
+              "peak_abs": 500,
+              "sample_count": 2,
+              "sum_squares": 250000
+            }
+          ]
+        },
+        {
+          "name": "malformed-base64",
+          "inputs": {
+            "data": "not-wav",
+            "window_frames": 1
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    }
+  ]
+}

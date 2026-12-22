@@ -1,0 +1,44 @@
+{
+  "same": {
+    "current_listing_refs": [
+      {
+        "id": "m2bomber:00000000000000000061",
+        "source": "m2bomber"
+      },
+      {
+        "id": "mirkvartir:00000000000000000061",
+        "source": "mirkvartir"
+      }
+    ],
+    "same_prepared_png_bytes": true,
+    "same_supplied_jpeg_bytes": true
+  },
+  "other": {
+    "current_listing_refs": [
+      {
+        "id": "m2bomber:00000000000000000061",
+        "source": "m2bomber"
+      },
+      {
+        "id": "mirkvartir:00000000000000000061",
+        "source": "mirkvartir"
+      }
+    ],
+    "same_prepared_png_bytes": false,
+    "same_supplied_jpeg_bytes": false
+  },
+  "comment": {
+    "current_listing_refs": [
+      {
+        "id": "m2bomber:00000000000000000061",
+        "source": "m2bomber"
+      },
+      {
+        "id": "mirkvartir:00000000000000000061",
+        "source": "mirkvartir"
+      }
+    ],
+    "same_prepared_png_bytes": true,
+    "same_supplied_jpeg_bytes": false
+  }
+}

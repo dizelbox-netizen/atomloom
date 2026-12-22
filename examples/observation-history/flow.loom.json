@@ -1,0 +1,1 @@
+{"schema":1,"name":"observation-history","inputs":{"reports":"records","subjects":"records"},"steps":[{"id":"audited","use":"records.observation_history@1.0.0","with":{"reports":{"ref":"inputs.reports"},"subjects":{"ref":"inputs.subjects"}}}],"outputs":{"evidence":{"ref":"steps.audited"}}}

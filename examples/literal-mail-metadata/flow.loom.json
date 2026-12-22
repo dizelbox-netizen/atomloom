@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "name": "literal-mail-metadata",
+  "inputs": {
+    "message": "string",
+    "names": "array"
+  },
+  "steps": [
+    {
+      "id": "headers",
+      "use": "mail.header_values@1.0.0",
+      "with": {
+        "message": {
+          "ref": "inputs.message"
+        },
+        "names": {
+          "ref": "inputs.names"
+        }
+      }
+    },
+    {
+      "id": "metadata",
+      "use": "mail.declared_media_type@1.0.0",
+      "with": {
+        "message": {
+          "ref": "inputs.message"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "headers": {
+      "ref": "steps.headers"
+    },
+    "metadata": {
+      "ref": "steps.metadata"
+    }
+  }
+}

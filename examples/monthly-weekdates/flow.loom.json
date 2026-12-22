@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "name": "monthly_reporting_dates",
+  "inputs": {
+    "year": "int64",
+    "month": "int64",
+    "weekday": "int64"
+  },
+  "steps": [
+    {
+      "id": "days",
+      "use": "civil.month_weekdates@1.0.0",
+      "with": {
+        "year": {
+          "ref": "inputs.year"
+        },
+        "month": {
+          "ref": "inputs.month"
+        },
+        "weekday": {
+          "ref": "inputs.weekday"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "report_dates": {
+      "ref": "steps.days"
+    }
+  }
+}

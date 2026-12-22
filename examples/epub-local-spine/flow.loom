@@ -1,0 +1,29 @@
+loom 1;
+formula epub-local-spine;
+input archive_base64: string;
+input chapter_id: string;
+
+# Bind the OPF to the exact declaration in this archive, not a caller-supplied XML pair.
+let container = archive.zip_read_text@1.0.0(data = $inputs.archive_base64, path = "META-INF/container.xml");
+let rootfiles = xml.attribute_rows@1.0.0(text = $steps.container, path = [
+  {"namespace":"urn:oasis:names:tc:opendocument:xmlns:container","local":"container"},
+  {"namespace":"urn:oasis:names:tc:opendocument:xmlns:container","local":"rootfiles"},
+  {"namespace":"urn:oasis:names:tc:opendocument:xmlns:container","local":"rootfile"}
+], columns = [{"field":"member_path","namespace":"","local":"full-path"}]);
+let rootfile_count = records.count@1.0.0(rows = $steps.rootfiles);
+let single_rootfile = logic.equal_int64@1.0.0(a = $steps.rootfile_count, b = 1);
+assert opf_paths when $steps.single_rootfile then records.collect_pointer_strings@1.0.0(rows = $steps.rootfiles, pointer = "/member_path");
+let opf_member = array.last_string_or@1.0.0(items = $steps.opf_paths, fallback = "");
+let package_xml = archive.zip_read_text@1.0.0(data = $inputs.archive_base64, path = $steps.opf_member);
+let spine = epub.spine_members@1.0.0(container = $steps.container, package = $steps.package_xml);
+
+let selected = records.where_equal@1.0.0(rows = $steps.spine, field = "id", equals = $inputs.chapter_id);
+let selected_count = records.count@1.0.0(rows = $steps.selected);
+let single_selected = logic.equal_int64@1.0.0(a = $steps.selected_count, b = 1);
+assert chapter_paths when $steps.single_selected then records.collect_pointer_strings@1.0.0(rows = $steps.selected, pointer = "/member_path");
+let chapter_member = array.last_string_or@1.0.0(items = $steps.chapter_paths, fallback = "");
+let chapter_xhtml = archive.zip_read_text@1.0.0(data = $inputs.archive_base64, path = $steps.chapter_member);
+output opf_member = $steps.opf_member;
+output spine = $steps.spine;
+output chapter_member = $steps.chapter_member;
+output chapter_xhtml = $steps.chapter_xhtml;

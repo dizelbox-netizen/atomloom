@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "name": "literal-span-review",
+  "inputs": {
+    "text": "string",
+    "needle": "string",
+    "marker": "string",
+    "selected": "records"
+  },
+  "steps": [
+    {
+      "id": "matches",
+      "use": "text.find_literal_spans@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        },
+        "needle": {
+          "ref": "inputs.needle"
+        }
+      }
+    },
+    {
+      "id": "selected_redaction",
+      "use": "text.redact_spans@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        },
+        "marker": {
+          "ref": "inputs.marker"
+        },
+        "spans": {
+          "ref": "inputs.selected"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "matches": {
+      "ref": "steps.matches"
+    },
+    "redacted": {
+      "ref": "steps.selected_redaction"
+    }
+  }
+}

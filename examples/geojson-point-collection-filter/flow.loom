@@ -1,0 +1,10 @@
+loom 1;
+formula geojson-point-collection-filter;
+input points_text: string;
+input polygon_text: string;
+let polygon = geo.decode_polygon_geojson_e6@1.0.0(text = $inputs.polygon_text);
+let points = geo.decode_points_geojson_e6@1.0.0(text = $inputs.points_text);
+let matching = geo.filter_polygon_e6@1.0.0(rows = $steps.points, polygon = $steps.polygon);
+let exported = geo.encode_points_geojson_e6@1.0.0(rows = $steps.matching);
+output selected = $steps.matching;
+output collection = $steps.exported;

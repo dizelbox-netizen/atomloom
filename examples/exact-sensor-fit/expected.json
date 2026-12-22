@@ -1,0 +1,21 @@
+{
+  "population": {
+    "numerator": "1",
+    "denominator": "1"
+  },
+  "sample": {
+    "numerator": "3",
+    "denominator": "2"
+  },
+  "fit": {
+    "count": 3,
+    "slope": {
+      "numerator": "3",
+      "denominator": "2"
+    },
+    "intercept": {
+      "numerator": "2",
+      "denominator": "3"
+    }
+  }
+}

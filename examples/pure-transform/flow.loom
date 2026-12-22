@@ -1,0 +1,21 @@
+loom bundle 1;
+def local.normalize_row@1.0.0 {
+  loom 1;
+  formula normalize_row;
+  input item:object;
+  input batch_label:string;
+  let original = object.get_string@1.0.0(object=$inputs.item,field="description");
+  let cleaned = text.trim@1.0.0(text=$steps.original);
+  let with_description = object.set_string@1.0.0(object=$inputs.item,field="description",value=$steps.cleaned);
+  let marked = object.set_string@1.0.0(object=$steps.with_description,field="batch",value=$inputs.batch_label);
+  output row = $steps.marked;
+}
+entry {
+  loom 1;
+  formula normalize_inventory_rows;
+  input csv:string;
+  input batch_label:string;
+  let data = csv.decode_typed@1.0.0(text=$inputs.csv,schema={"id":"int64","description":"string"});
+  transform ready then local.normalize_row@1.0.0(items=$steps.data,batch_label=$inputs.batch_label);
+  output rows = $steps.ready;
+}

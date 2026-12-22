@@ -1,0 +1,23 @@
+{
+  "samples": [
+    {
+      "at": 0,
+      "value": 100
+    },
+    {
+      "at": 3,
+      "value": 102
+    },
+    {
+      "at": 6,
+      "value": 103
+    },
+    {
+      "at": 9,
+      "value": 104
+    }
+  ],
+  "target": 100,
+  "allowance": 1,
+  "threshold": 6
+}

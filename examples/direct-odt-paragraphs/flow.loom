@@ -1,0 +1,8 @@
+loom 1;
+formula offline_odt_text;
+input odt_base64: string;
+let content = archive.zip_read_text@1.0.0(data = $inputs.odt_base64, path = "content.xml");
+let paragraphs = odf.direct_text_paragraphs@1.0.0(text = $steps.content);
+let count = records.count@1.0.0(rows = $steps.paragraphs);
+output paragraphs = $steps.paragraphs;
+output count = $steps.count;

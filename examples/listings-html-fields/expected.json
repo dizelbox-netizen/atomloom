@@ -1,0 +1,16 @@
+{
+  "cards": [
+    {
+      "external_id": "b",
+      "title": "Дом у реки",
+      "price_minor_text": "9007199254740993",
+      "listing_ref": "/listings/b",
+      "photo_ref": "/photos/b.png"
+    },
+    {
+      "external_id": "a",
+      "title": "Участок в Кирове",
+      "price_minor_text": "510000000"
+    }
+  ]
+}

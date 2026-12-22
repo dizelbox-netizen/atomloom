@@ -1,0 +1,31 @@
+loom bundle 1;
+
+def local.rebuild_case@1.0.0 {
+  loom 1;
+  formula rebuild_case;
+  input item:object;
+  let source = object.get_object@1.0.0(object=$inputs.item,field="left");
+  let known = object.get_object@1.0.0(object=$inputs.item,field="right");
+  let reading = object.get_int64@1.0.0(object=$steps.known,field="value");
+  let id = object.get_string@1.0.0(object=$steps.source,field="id");
+  let labelled = object.get_bool@1.0.0(object=$steps.source,field="needs_service");
+  let inputs = object.set_int64@1.0.0(object={},field="reading",value=$steps.reading);
+  let expected = object.set_bool@1.0.0(object={},field="needs_service",value=$steps.labelled);
+  let keyed = object.set_string@1.0.0(object={},field="case_id",value=$steps.id);
+  let bound = object.set_object@1.0.0(object=$steps.keyed,field="input",value=$steps.inputs);
+  let result = object.set_object@1.0.0(object=$steps.bound,field="expected",value=$steps.expected);
+  output row = $steps.result;
+}
+
+entry {
+  loom 1;
+  formula reproduce_equipment_cases;
+  input decisions:records;
+  input releases:records;
+  input max_age:int64;
+  let known = records.join_known_asof_keyed@1.0.0(
+    left=$inputs.decisions,right=$inputs.releases,left_key="unit",right_key="unit",
+    left_decision="at",right_observed="observed",right_available="available",max_age=$inputs.max_age);
+  transform rows then local.rebuild_case@1.0.0(items=$steps.known);
+  output cases = $steps.rows;
+}

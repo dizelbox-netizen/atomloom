@@ -1,0 +1,1 @@
+[{"case_id":"prior","family":"historical","input":{"samples":[6,7,8]},"expected":{"counts":{"good":2,"total":3}}}]

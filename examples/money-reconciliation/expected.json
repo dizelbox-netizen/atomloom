@@ -1,0 +1,55 @@
+{
+  "subtotal": {
+    "currency": "USD",
+    "minor": 777
+  },
+  "gross": {
+    "currency": "USD",
+    "minor": 877
+  },
+  "discount": {
+    "currency": "USD",
+    "minor": 110
+  },
+  "net": {
+    "currency": "USD",
+    "minor": 767
+  },
+  "adjustment": {
+    "currency": "USD",
+    "minor": 0
+  },
+  "adjusted": {
+    "currency": "USD",
+    "minor": 767
+  },
+  "comparison": 1,
+  "unmatched": {
+    "currency": "USD",
+    "minor": 7
+  },
+  "allocation": [
+    {
+      "currency": "USD",
+      "minor": 256
+    },
+    {
+      "currency": "USD",
+      "minor": 256
+    },
+    {
+      "currency": "USD",
+      "minor": 255
+    }
+  ],
+  "ledger_by_currency": [
+    {
+      "currency": "EUR",
+      "minor": 97
+    },
+    {
+      "currency": "USD",
+      "minor": 760
+    }
+  ]
+}

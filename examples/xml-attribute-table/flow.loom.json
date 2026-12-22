@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "name": "xml_status_table",
+  "inputs": {
+    "xml": "string"
+  },
+  "steps": [
+    {
+      "id": "rows",
+      "use": "xml.attribute_rows@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.xml"
+        },
+        "path": {
+          "value": [
+            {
+              "namespace": "urn:demo:records",
+              "local": "items"
+            },
+            {
+              "namespace": "urn:demo:records",
+              "local": "item"
+            }
+          ]
+        },
+        "columns": {
+          "value": [
+            {
+              "field": "id",
+              "namespace": "",
+              "local": "id"
+            },
+            {
+              "field": "status",
+              "namespace": "urn:demo:review",
+              "local": "status"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "records": {
+      "ref": "steps.rows"
+    }
+  }
+}

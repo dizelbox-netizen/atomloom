@@ -1,0 +1,15 @@
+loom 1;
+formula historical_archive_impact;
+input decisions: records;
+input original_releases: records;
+input updated_releases: records;
+input max_age: int64;
+
+let old_match = records.join_known_asof_keyed@1.0.0(left = $inputs.decisions, right = $inputs.original_releases, left_key = "series", right_key = "series", left_decision = "decision_at", right_observed = "observed_at", right_available = "published_at", max_age = $inputs.max_age);
+let new_match = records.join_known_asof_keyed@1.0.0(left = $inputs.decisions, right = $inputs.updated_releases, left_key = "series", right_key = "series", left_decision = "decision_at", right_observed = "observed_at", right_available = "published_at", max_age = $inputs.max_age);
+let old_evidence = records.project_pointers@1.0.0(rows = $steps.old_match, columns = {"id":"/left/id","series":"/left/series","decision_at":"/left/decision_at","release":"/right"}, missing = "error");
+let new_evidence = records.project_pointers@1.0.0(rows = $steps.new_match, columns = {"id":"/left/id","series":"/left/series","decision_at":"/left/decision_at","release":"/right"}, missing = "error");
+let revised = records.snapshot_diff@1.0.0(before = $steps.old_evidence, after = $steps.new_evidence, key = "id");
+output original = $steps.old_evidence;
+output updated = $steps.new_evidence;
+output changed = $steps.revised;

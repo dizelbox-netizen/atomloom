@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "name": "typed-record-order",
+  "inputs": {
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "ordered",
+      "use": "records.order_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "order": {
+          "value": [
+            {
+              "field": "score",
+              "kind": "int64",
+              "direction": "desc",
+              "nulls": "last"
+            },
+            {
+              "field": "label",
+              "kind": "string",
+              "direction": "asc",
+              "nulls": "error"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ranks",
+      "use": "records.dense_rank_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "order": {
+          "value": [
+            {
+              "field": "score",
+              "kind": "int64",
+              "direction": "desc",
+              "nulls": "last"
+            },
+            {
+              "field": "label",
+              "kind": "string",
+              "direction": "asc",
+              "nulls": "error"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "partitions",
+      "use": "records.partition_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "keys": {
+          "value": [
+            {
+              "field": "group",
+              "kind": "string"
+            },
+            {
+              "field": "score",
+              "kind": "int64"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "ordered": {
+      "ref": "steps.ordered"
+    },
+    "ranks": {
+      "ref": "steps.ranks"
+    },
+    "partitions": {
+      "ref": "steps.partitions"
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "window": {
+    "start": 0,
+    "end": 10
+  },
+  "demands": [
+    {
+      "start": 0,
+      "end": 7,
+      "units": 4
+    },
+    {
+      "start": 4,
+      "end": 10,
+      "units": 3
+    }
+  ],
+  "default_capacity": 3,
+  "overrides": [
+    {
+      "start": 5,
+      "end": 8,
+      "capacity": 5
+    },
+    {
+      "start": 2,
+      "end": 5,
+      "capacity": 1
+    }
+  ]
+}

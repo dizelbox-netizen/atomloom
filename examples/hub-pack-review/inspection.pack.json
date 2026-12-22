@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "local.review@1.0.0",
+  "operations": {
+    "local.review.count_csv@1.0.0": {
+      "schema": 1, "name": "count-csv", "inputs": {"csv": "string"},
+      "steps": [
+        {"id":"rows","use":"csv.decode_typed@1.0.0","with":{"text":{"ref":"inputs.csv"},"schema":{"value":{"label":"string"}}}},
+        {"id":"count","use":"records.count@1.0.0","with":{"rows":{"ref":"steps.rows"}}}
+      ],
+      "outputs": {"count":{"ref":"steps.count"}}
+    },
+    "local.review.describe_amount@1.0.0": {
+      "schema": 1, "name": "describe-amount", "inputs": {"item": "object"},
+      "steps": [
+        {"id":"amount","use":"local.mapper.item@1.0.0","with":{"item":{"ref":"inputs.item"}}},
+        {"id":"marked","use":"object.set_string@1.0.0","with":{"object":{"ref":"steps.amount"},"field":{"value":"origin"},"value":{"value":"withheld-formula-literal"}}}
+      ],
+      "outputs": {"record":{"ref":"steps.marked"}}
+    }
+  }
+}

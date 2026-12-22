@@ -1,0 +1,9 @@
+loom 1;
+formula snapshot-field-summary;
+input before: records;
+input after: records;
+input key: string;
+input fields: array;
+let changes = records.snapshot_diff@1.0.0(before = $inputs.before, after = $inputs.after, key = $inputs.key);
+let summarized = records.snapshot_field_summary@1.0.0(changes = $steps.changes, fields = $inputs.fields);
+output summary = $steps.summarized;

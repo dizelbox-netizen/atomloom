@@ -1,0 +1,1 @@
+{"columns":["asset","reading","ready","note"],"schema":{"asset":"int64","reading":"int64","ready":"bool","note":"string"},"key":"asset","fields":["note","reading","ready"]}

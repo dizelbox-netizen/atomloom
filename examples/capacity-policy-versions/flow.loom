@@ -1,0 +1,36 @@
+loom bundle 1;
+# Учебный склад: во второй версии 20 мест оставляют в резерве.
+def local.capacity@1.0.0 {
+  loom 1;
+  formula standard_capacity;
+  input requested:int64;
+  let over = logic.greater@1.0.0(a=$inputs.requested,b=100);
+  output over_limit=$steps.over;
+  output limit=100;
+}
+def local.capacity@2.0.0 {
+  loom 1;
+  formula reserve_capacity;
+  input requested:int64;
+  let over = logic.greater@1.0.0(a=$inputs.requested,b=80);
+  output over_limit=$steps.over;
+  output limit=80;
+}
+# Третья версия отдаёт пояснение вместо числа: это другой контракт.
+def local.capacity@3.0.0 {
+  loom 1;
+  formula descriptive_capacity;
+  input requested:int64;
+  let over = logic.greater@1.0.0(a=$inputs.requested,b=80);
+  output over_limit=$steps.over;
+  output limit="80 мест";
+}
+entry {
+  loom 1;
+  formula review_capacity_policy;
+  input requested:int64;
+  let baseline = local.capacity@1.0.0(requested=$inputs.requested);
+  let trial = local.capacity@1.0.0(requested=$inputs.requested);
+  output baseline=$steps.baseline;
+  output trial=$steps.trial;
+}

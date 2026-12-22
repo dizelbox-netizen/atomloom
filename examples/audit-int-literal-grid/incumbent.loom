@@ -1,0 +1,8 @@
+loom 1;
+formula two_channel_gate;
+input x:int64;
+input y:int64;
+let left=logic.greater@1.0.0(a=$inputs.x,b=-1);
+let right=logic.greater@1.0.0(a=$inputs.y,b=-1);
+let pass=logic.and@1.0.0(a=$steps.left,b=$steps.right);
+output pass=$steps.pass;

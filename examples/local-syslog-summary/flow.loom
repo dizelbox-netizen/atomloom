@@ -1,0 +1,13 @@
+loom 1;
+formula local-syslog-summary;
+input text: string;
+input first_unix_second: int64;
+input last_unix_second: int64;
+let rows = logs.decode_syslog@1.0.0(text = $inputs.text);
+let in_window = records.where_int_range@1.0.0(rows = $steps.rows, field = "at", lower = $inputs.first_unix_second, upper = $inputs.last_unix_second);
+let groups = records.group_count_compound@1.0.0(rows = $steps.in_window, keys = ["app","facility","severity"]);
+let parsed = records.count@1.0.0(rows = $steps.rows);
+let counted = records.count@1.0.0(rows = $steps.in_window);
+output groups = $steps.groups;
+output parsed = $steps.parsed;
+output counted = $steps.counted;

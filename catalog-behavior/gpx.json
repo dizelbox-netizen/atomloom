@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "prefix": "gpx.",
+  "operations": [
+    {
+      "operation": "gpx.decode_trackpoints_e6@1.0.0",
+      "behavior": "Reads strict saved GPX 1.1 track points from supplied XML, preserving ordinal gaps and exact microdegrees; absent timestamps are null, supported UTC times canonicalized.",
+      "limits": "256 KiB XML; at most 64 tracks, 512 cumulative segments, 4096 cumulative points. Latitude [-90,90], longitude [-180,180), six fractional coordinate digits, UTC Z or +00:00. No routes, waypoints, extensions, file or network effects.",
+      "cases": [
+        {
+          "name": "empty-segment-and-absent-time",
+          "inputs": {
+            "text": "<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" version=\"1.1\" creator=\"Ledger\"><trk><trkseg/><trkseg><trkpt lat=\"0.000001\" lon=\"-180\"><time>2025-12-31T12:00:00.1200+00:00</time></trkpt><trkpt lat=\"-90\" lon=\"179.999999\"/></trkseg></trk></gpx>"
+          },
+          "expect": [
+            {
+              "track": 1,
+              "segment": 2,
+              "index": 1,
+              "lat_e6": 1,
+              "lon_e6": -180000000,
+              "at": "2025-12-31T12:00:00.12Z"
+            },
+            {
+              "track": 1,
+              "segment": 2,
+              "index": 2,
+              "lat_e6": -90000000,
+              "lon_e6": 179999999,
+              "at": null
+            }
+          ]
+        },
+        {
+          "name": "non-utc-time-fails-closed",
+          "inputs": {
+            "text": "<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" version=\"1.1\" creator=\"Ledger\"><trk><trkseg/><trkseg><trkpt lat=\"0.000001\" lon=\"-180\"><time>2025-12-31T12:00:00.1200+03:00</time></trkpt><trkpt lat=\"-90\" lon=\"179.999999\"/></trkseg></trk></gpx>"
+          },
+          "error_code": "invalid_input"
+        },
+        {
+          "name": "positive-antimeridian-excluded",
+          "inputs": {
+            "text": "<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" version=\"1.1\" creator=\"Ledger\"><trk><trkseg/><trkseg><trkpt lat=\"0.000001\" lon=\"180\"><time>2025-12-31T12:00:00.1200+00:00</time></trkpt><trkpt lat=\"-90\" lon=\"179.999999\"/></trkseg></trk></gpx>"
+          },
+          "error_code": "invalid_input"
+        },
+        {
+          "name": "duplicate-time-fails-closed",
+          "inputs": {
+            "text": "<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" version=\"1.1\" creator=\"Ledger\"><trk><trkseg/><trkseg><trkpt lat=\"0.000001\" lon=\"-180\"><time>2025-12-31T12:00:00.1200+00:00</time><time>2025-12-31T12:00:01Z</time></trkpt><trkpt lat=\"-90\" lon=\"179.999999\"/></trkseg></trk></gpx>"
+          },
+          "error_code": "invalid_input"
+        },
+        {
+          "name": "namespace-is-not-local-name-only",
+          "inputs": {
+            "text": "<gpx xmlns=\"urn:not-gpx\" version=\"1.1\" creator=\"Ledger\"><trk><trkseg/><trkseg><trkpt lat=\"0.000001\" lon=\"-180\"><time>2025-12-31T12:00:00.1200+00:00</time></trkpt><trkpt lat=\"-90\" lon=\"179.999999\"/></trkseg></trk></gpx>"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    }
+  ]
+}

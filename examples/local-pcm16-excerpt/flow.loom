@@ -1,0 +1,11 @@
+loom 1;
+formula local_pcm16_excerpt;
+input data: string;
+input start_frame: int64;
+input end_frame: int64;
+let source = audio.wav_pcm16_info@1.0.0(data = $inputs.data);
+let clip = audio.wav_pcm16_clip@1.0.0(data = $inputs.data, start_frame = $inputs.start_frame, end_frame = $inputs.end_frame);
+let excerpt = audio.wav_pcm16_info@1.0.0(data = $steps.clip);
+output source = $steps.source;
+output clip_base64 = $steps.clip;
+output excerpt = $steps.excerpt;

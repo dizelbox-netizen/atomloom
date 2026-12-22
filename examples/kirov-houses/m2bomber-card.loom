@@ -1,0 +1,73 @@
+loom 1;
+formula m2bomber_card;
+input url: string;
+input html: string;
+
+# Идентификатор объекта берём из ожидаемого адреса карточки.
+let object_id = text.regex_capture@1.0.0(text = $inputs.url, pattern = "^https://ru\\.m2bomber\\.com/obj/([0-9]{3,20})/view/house-sell/[a-z0-9-]+/[a-z0-9-]+/?$", group = 1);
+
+# Отдельные CSS-селекторы для каждого поля.
+let canonical_nodes = html.select_elements@1.0.0(html = $inputs.html, selector = "meta[property='og:url'][content]");
+let title_nodes = html.select_elements@1.0.0(html = $inputs.html, selector = "meta[property='og:title'][content]");
+let latitude_nodes = html.select_elements@1.0.0(html = $inputs.html, selector = "meta[property='place:location:latitude'][content]");
+let longitude_nodes = html.select_elements@1.0.0(html = $inputs.html, selector = "meta[property='place:location:longitude'][content]");
+let address_nodes = html.select_elements@1.0.0(html = $inputs.html, selector = "address.fullcard-address");
+let description_nodes = html.select_elements@1.0.0(html = $inputs.html, selector = ".fullcard-desc");
+let price_nodes = html.select_elements@1.0.0(html = $inputs.html, selector = "#fullPriceValueHolder");
+
+let canonical_values = records.collect_pointer_strings@1.0.0(rows = $steps.canonical_nodes, pointer = "/attributes/content");
+let title_values = records.collect_pointer_strings@1.0.0(rows = $steps.title_nodes, pointer = "/attributes/content");
+let latitude_values = records.collect_pointer_strings@1.0.0(rows = $steps.latitude_nodes, pointer = "/attributes/content");
+let longitude_values = records.collect_pointer_strings@1.0.0(rows = $steps.longitude_nodes, pointer = "/attributes/content");
+let address_values = records.collect_pointer_strings@1.0.0(rows = $steps.address_nodes, pointer = "/text");
+let description_values = records.collect_pointer_strings@1.0.0(rows = $steps.description_nodes, pointer = "/text");
+let price_values = records.collect_pointer_strings@1.0.0(rows = $steps.price_nodes, pointer = "/text");
+
+let canonical = array.last_string_or@1.0.0(items = $steps.canonical_values, fallback = "");
+let title = array.last_string_or@1.0.0(items = $steps.title_values, fallback = "");
+let latitude = array.last_string_or@1.0.0(items = $steps.latitude_values, fallback = "");
+let longitude = array.last_string_or@1.0.0(items = $steps.longitude_values, fallback = "");
+let address = array.last_string_or@1.0.0(items = $steps.address_values, fallback = "");
+let description_text = array.last_string_or@1.0.0(items = $steps.description_values, fallback = "");
+let price_text = array.last_string_or@1.0.0(items = $steps.price_values, fallback = "");
+
+# Проверяем URL, вид объекта и область до выдачи результата.
+let same_card = logic.equal_string@1.0.0(a = $steps.canonical, b = $inputs.url);
+let a_house = text.regex_match@1.0.0(text = $steps.title, pattern = "(?i)(^|[^\\pL])(дом|дача|коттедж|таунхаус)([^\\pL]|$)");
+let in_region = text.contains@1.0.0(text = $steps.address, part = "Кировская область");
+let address_and_title = logic.and@1.0.0(a = $steps.a_house, b = $steps.in_region);
+let valid_page = logic.and@1.0.0(a = $steps.same_card, b = $steps.address_and_title);
+let description = text.truncate_runes@1.0.0(text = $steps.description_text, limit = 500);
+
+# Цена в рублях, координаты в миллионных долях градуса.
+let price_digits = text.regex_capture@1.0.0(text = $steps.price_text, pattern = "^([0-9 ]+) ?₽$", group = 1);
+let price_normalized = text.replace@1.0.0(text = $steps.price_digits, old = " ", new = "");
+let price_rub = integer.parse_decimal@1.0.0(text = $steps.price_normalized);
+let positive_price = logic.greater@1.0.0(a = $steps.price_rub, b = 0);
+let valid_card = logic.and@1.0.0(a = $steps.valid_page, b = $steps.positive_price);
+let lat_e6 = number.round_scaled@1.0.0(text = $steps.latitude, scale = 1000000, max_abs = 90);
+let lon_e6 = number.round_scaled@1.0.0(text = $steps.longitude, scale = 1000000, max_abs = 180);
+
+# Только ссылки галереи этой карточки; картинки этот шаг не скачивает.
+let photo_nodes = html.select_elements@1.0.0(html = $inputs.html, selector = "a[data-fancybox='gallery'][href]");
+let gallery_start = text.concat@1.0.0(left = "^/storage/obj/", right = $steps.object_id);
+let gallery_pattern = text.concat@1.0.0(left = $steps.gallery_start, right = "/image-by-hash/[^?#%.]*(\\.[^?#%.]+)*\\.?$");
+let gallery_nodes = records.where_pointer_regex@1.0.0(rows = $steps.photo_nodes, pointer = "/attributes/href", pattern = $steps.gallery_pattern);
+let short_links = records.where_pointer_byte_limit@1.0.0(rows = $steps.gallery_nodes, pointer = "/attributes/href", max_bytes = 229);
+let photo_refs = records.collect_pointer_strings@1.0.0(rows = $steps.short_links, pointer = "/attributes/href");
+let unique_photos = array.distinct@1.0.0(items = $steps.photo_refs);
+let selected_photos = array.take@1.0.0(items = $steps.unique_photos, count = 8);
+let photos = array.prefix_strings@1.0.0(items = $steps.selected_photos, prefix = "https://ru.m2bomber.com");
+
+# Собираем запись; выход появляется только при успешной проверке.
+let listing_id = text.concat@1.0.0(left = "m2bomber:", right = $steps.object_id);
+let identified = object.set_string@1.0.0(object = {"source":"m2bomber","status":"observed"}, field = "id", value = $steps.listing_id);
+let linked = object.set_string@1.0.0(object = $steps.identified, field = "url", value = $inputs.url);
+let named = object.set_string@1.0.0(object = $steps.linked, field = "title", value = $steps.title);
+let located = object.set_string@1.0.0(object = $steps.named, field = "address", value = $steps.address);
+let described = object.set_string@1.0.0(object = $steps.located, field = "description", value = $steps.description);
+let priced = object.set_int64@1.0.0(object = $steps.described, field = "price_rub", value = $steps.price_rub);
+let north = object.set_int64@1.0.0(object = $steps.priced, field = "lat_e6", value = $steps.lat_e6);
+let east = object.set_int64@1.0.0(object = $steps.north, field = "lon_e6", value = $steps.lon_e6);
+assert extracted when $steps.valid_card then object.set_array@1.0.0(object = $steps.east, field = "photos", value = $steps.photos);
+output record = $steps.extracted;

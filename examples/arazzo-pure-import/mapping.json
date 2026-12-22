@@ -1,0 +1,4 @@
+{
+  "sum": "integer.add@1.0.0",
+  "double": "integer.multiply@1.0.0"
+}

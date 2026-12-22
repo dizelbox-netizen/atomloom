@@ -1,0 +1,20 @@
+{
+  "a_start":"https://a.example.test/p1",
+  "a_pages":[
+    {"cursor":"https://a.example.test/p1","link":"<https://a.example.test/p2>; rel=\"next\"; title=\"Page 2, archived\""},
+    {"cursor":"https://a.example.test/p2","link":"<https://a.example.test/p1>; rel=\"next\""}
+  ],
+  "a_observations":[
+    {"cursor":"https://a.example.test/p2","id":"a2","price":1500000},
+    {"cursor":"https://a.example.test/p1","id":"a1","price":9223372036854775807}
+  ],
+  "b_start":"https://b.example.test/p1",
+  "b_pages":[
+    {"cursor":"https://b.example.test/p1","link":"<https://b.example.test/p2>; rel=\"prev next\""},
+    {"cursor":"https://b.example.test/p2","link":"<https://b.example.test/p1>; rel=\"prev\""}
+  ],
+  "b_observations":[
+    {"cursor":"https://b.example.test/p1","id":"b1","price":42},
+    {"cursor":"https://b.example.test/p2","id":"b2","price":750000}
+  ]
+}

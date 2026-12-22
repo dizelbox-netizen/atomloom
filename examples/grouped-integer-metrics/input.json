@@ -1,0 +1,28 @@
+{
+  "rows": [
+    {
+      "group": 1,
+      "value": 9223372036854775807
+    },
+    {
+      "group": "1",
+      "value": 8
+    },
+    {
+      "group": 1,
+      "value": 1
+    },
+    {
+      "group": null,
+      "value": 0
+    },
+    {
+      "group": "1",
+      "value": 2
+    },
+    {
+      "group": 1,
+      "value": -1
+    }
+  ]
+}

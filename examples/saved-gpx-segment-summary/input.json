@@ -1,0 +1,3 @@
+{
+  "text": "<?xml version='1.0' encoding='utf-8'?>\n<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" version=\"1.1\" creator=\"AtomLoom Synthetic Segment Gallery\">\n  <trk>\n    <trkseg />\n    <trkseg>\n      <trkpt lat=\"0\" lon=\"0\">\n        <time>2025-01-02T00:00:00+00:00</time>\n      </trkpt>\n      <trkpt lat=\"0\" lon=\"1\">\n        <time>2025-01-01T00:00:00Z</time>\n      </trkpt>\n    </trkseg>\n    <trkseg>\n      <trkpt lat=\"65\" lon=\"120\" />\n    </trkseg>\n  </trk>\n  <trk>\n    <trkseg>\n      <trkpt lat=\"0\" lon=\"179.999\" />\n      <trkpt lat=\"0\" lon=\"-179.999\" />\n    </trkseg>\n  </trk>\n</gpx>\n"
+}

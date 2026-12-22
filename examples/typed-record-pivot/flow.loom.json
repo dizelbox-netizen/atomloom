@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "name": "typed-record-pivot",
+  "inputs": {
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "long",
+      "use": "records.unpivot_fields@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "keys": {
+          "value": [
+            "id"
+          ]
+        },
+        "fields": {
+          "value": [
+            "jan",
+            "feb"
+          ]
+        }
+      }
+    },
+    {
+      "id": "wide",
+      "use": "records.pivot_fields@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.long"
+        },
+        "keys": {
+          "value": [
+            "id"
+          ]
+        },
+        "fields": {
+          "value": [
+            "jan",
+            "feb"
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "long": {
+      "ref": "steps.long"
+    },
+    "wide": {
+      "ref": "steps.wide"
+    }
+  }
+}

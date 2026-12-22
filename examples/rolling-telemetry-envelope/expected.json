@@ -1,0 +1,22 @@
+{
+  "windows": [
+    {
+      "start": 0,
+      "end": 3,
+      "min": -1,
+      "max": 8
+    },
+    {
+      "start": 1,
+      "end": 4,
+      "min": -1,
+      "max": 8
+    },
+    {
+      "start": 2,
+      "end": 5,
+      "min": 0,
+      "max": 8
+    }
+  ]
+}

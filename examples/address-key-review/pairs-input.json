@@ -1,0 +1,17 @@
+{
+  "polygon": [
+    {"lon_e6": 99000, "lat_e6": 99000}, {"lon_e6": 102000, "lat_e6": 99000},
+    {"lon_e6": 102000, "lat_e6": 102000}, {"lon_e6": 99000, "lat_e6": 102000}
+  ],
+  "lon_tolerance_e6": 80,
+  "lat_tolerance_e6": 80,
+  "rows": [
+    {"id":"listing_a","source":"source_A","address":"Учебная местность, ул. Берёзовая, 12/2","lon_e6":100000,"lat_e6":100000},
+    {"id":"listing_b","source":"source_B","address":"Березовая улица, д. 12/2","lon_e6":100080,"lat_e6":100010},
+    {"id":"listing_outside","source":"source_B","address":"Березовая улица, д. 12/2","lon_e6":106000,"lat_e6":100010},
+    {"id":"no_address_number","source":"source_B","address":"ул. Берёзовая","lon_e6":100020,"lat_e6":100010},
+    {"id":"ambiguous_first","source":"source_A","address":"ул. Берёзовая, 13","lon_e6":100000,"lat_e6":100000},
+    {"id":"ambiguous_second","source":"source_A","address":"ул. Берёзовая, 13","lon_e6":100001,"lat_e6":100001},
+    {"id":"ambiguous_third","source":"source_B","address":"Березовая, д. 13","lon_e6":100002,"lat_e6":100002}
+  ]
+}

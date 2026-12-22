@@ -1,0 +1,14 @@
+{
+  "parts": [
+    {
+      "media_type": "text/plain",
+      "disposition": null,
+      "raw_body_bytes": 26
+    },
+    {
+      "media_type": "application/octet-stream",
+      "disposition": "attachment",
+      "raw_body_bytes": 10
+    }
+  ]
+}

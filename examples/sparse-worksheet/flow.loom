@@ -1,0 +1,7 @@
+loom 1;
+formula sparse-worksheet;
+input archive_base64: string;
+input worksheet_member: string;
+let xml = archive.zip_read_text@1.0.0(data = $inputs.archive_base64, path = $inputs.worksheet_member);
+let cells = worksheet.decode_sparse@1.0.0(text = $steps.xml);
+output cells = $steps.cells;

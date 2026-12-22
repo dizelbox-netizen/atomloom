@@ -1,0 +1,13 @@
+{
+  "subjects":[{"scope":"north","id":"A"},{"scope":"north","id":"B"},{"scope":"south","id":"A"},{"scope":"west","id":"C"},{"scope":"east","id":"D"}],
+  "reports":[
+    {"scope":"north","at":9223372036854775807,"complete":false,"seen":[]},
+    {"scope":"north","at":2,"complete":false,"seen":["A"]},
+    {"scope":"north","at":-9223372036854775808,"complete":false,"seen":["A","untracked"]},
+    {"scope":"north","at":0,"complete":true,"seen":[]},
+    {"scope":"north","at":3,"complete":true,"seen":[]},
+    {"scope":"north","at":-1,"complete":false,"seen":[]},
+    {"scope":"south","at":3,"complete":true,"seen":["A"]},
+    {"scope":"east","at":-8,"complete":true,"seen":[]}
+  ]
+}

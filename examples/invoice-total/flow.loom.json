@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "name": "invoice_total",
+  "inputs": {"unit_price": "money", "quantity": "int64", "shipping": "money"},
+  "steps": [
+    {"id": "subtotal", "use": "money.multiply@1.0.0",
+     "with": {"amount": {"ref": "inputs.unit_price"}, "factor": {"ref": "inputs.quantity"}}},
+    {"id": "total", "use": "money.add@1.0.0",
+     "with": {"left": {"ref": "steps.subtotal"}, "right": {"ref": "inputs.shipping"}}}
+  ],
+  "outputs": {"subtotal": {"ref": "steps.subtotal"}, "total": {"ref": "steps.total"}}
+}

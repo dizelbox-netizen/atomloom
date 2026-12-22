@@ -1,0 +1,22 @@
+{
+  "seeds": [{"token":"raw.csv"},{"token":"owner-confirmation"}],
+  "rules": [
+    {"rule":"needs-legacy","token":"normalized"},
+    {"rule":"from-csv","token":"normalized"},
+    {"rule":"another-csv-path","token":"normalized"},
+    {"rule":"check","token":"validated"},
+    {"rule":"make-export","token":"exportable"},
+    {"rule":"left-cycle","token":"cycle-left"},
+    {"rule":"right-cycle","token":"cycle-right"}
+  ],
+  "prerequisites": [
+    {"rule":"needs-legacy","token":"legacy.xlsx"},
+    {"rule":"from-csv","token":"raw.csv"},
+    {"rule":"another-csv-path","token":"raw.csv"},
+    {"rule":"check","token":"normalized"},
+    {"rule":"check","token":"owner-confirmation"},
+    {"rule":"make-export","token":"validated"},
+    {"rule":"left-cycle","token":"cycle-right"},
+    {"rule":"right-cycle","token":"cycle-left"}
+  ]
+}

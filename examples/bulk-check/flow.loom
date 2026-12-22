@@ -1,0 +1,9 @@
+loom 1;
+formula bulk-check;
+
+input rows: records;
+let uniq = records.unique_by@1.0.0(rows = $inputs.rows, key = "id", policy = "first");
+map results workers 3 batch 2 collect then sample.check@1.0.0(items = $steps.uniq);
+let errors = sample.errors@1.0.0(rows = $steps.results);
+output results = $steps.results;
+output errors = $steps.errors;

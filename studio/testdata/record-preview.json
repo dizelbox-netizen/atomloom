@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "name": "record-preview",
+  "inputs": {},
+  "steps": [],
+  "outputs": {
+    "ledger": {
+      "value": [
+        {"record":"<em>North</em> «Склад»","count":9223372036854775807,"ready":true,"note":null},
+        {"record":"South & Dock","count":-9223372036854775808,"ready":false,"note":"ok"}
+      ]
+    },
+    "nested": {"value": [{"record":"nested","details":{"priority":1}}]},
+    "ragged": {"value": [{"one":"a"},{"two":"b"}]}
+  }
+}

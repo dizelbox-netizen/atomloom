@@ -1,0 +1,28 @@
+{
+  "caption": "Read & review",
+  "columns": [
+    {
+      "key": "count",
+      "label": "Count",
+      "kind": "int64"
+    },
+    {
+      "key": "note",
+      "label": "Note",
+      "kind": "string"
+    }
+  ],
+  "rows": [
+    {
+      "count": 9223372036854775807,
+      "note": "<b>literal</b>"
+    },
+    {
+      "count": -9223372036854775808
+    },
+    {
+      "count": 0,
+      "note": null
+    }
+  ]
+}

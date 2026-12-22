@@ -1,0 +1,21 @@
+loom 1;
+formula scheduled_capacity;
+input window: object;
+input demands: records;
+input default_capacity: int64;
+input overrides: records;
+
+let profile = time.scheduled_capacity_profile@1.0.0(
+  window = $inputs.window,
+  demands = $inputs.demands,
+  default_capacity = $inputs.default_capacity,
+  overrides = $inputs.overrides
+);
+let totals = time.scheduled_capacity_totals@1.0.0(
+  window = $inputs.window,
+  demands = $inputs.demands,
+  default_capacity = $inputs.default_capacity,
+  overrides = $inputs.overrides
+);
+output profile = $steps.profile;
+output totals = $steps.totals;

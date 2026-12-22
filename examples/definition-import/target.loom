@@ -1,0 +1,12 @@
+loom bundle 1;
+def local.capacity@1.0.0 {
+  loom 1;
+  formula original_capacity;
+  output units=4;
+}
+entry {
+  loom 1;
+  formula current_report;
+  let capacity=local.capacity@1.0.0();
+  output result=$steps.capacity;
+}

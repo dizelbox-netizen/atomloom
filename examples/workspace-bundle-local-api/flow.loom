@@ -1,0 +1,27 @@
+loom bundle 1;
+def local.reviewed_amount@1.0.0 {
+  loom 1;
+  formula reviewed_amount;
+  input count: int64;
+  let amount = integer.add@1.0.0(left=$inputs.count,right=7);
+  output amount=$steps.amount;
+}
+def local.reviewed_label@1.0.0 {
+  loom 1;
+  formula reviewed_label;
+  input label: string;
+  let normalized = text.lower@1.0.0(text=$inputs.label);
+  output label=$steps.normalized;
+}
+entry {
+  loom 1;
+  formula reviewed_route;
+  input count:int64;
+  input label:string;
+  let value=local.reviewed_amount@1.0.0(count=$inputs.count);
+  let private=local.reviewed_label@1.0.0(label=$inputs.label);
+  let amount=object.get_int64@1.0.0(object=$steps.value,field="amount");
+  output amount=$steps.amount;
+  output unrelated=$steps.private;
+  output declared_note="reachable source literal retained";
+}

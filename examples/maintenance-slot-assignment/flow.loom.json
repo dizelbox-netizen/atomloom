@@ -1,0 +1,1 @@
+{"schema":1,"name":"maintenance_slot_assignment","inputs":{"eligibility":"records","jobs":"array","slots":"array"},"steps":[{"id":"assignment","use":"graph.bipartite_match@1.0.0","with":{"edges":{"ref":"inputs.eligibility"},"left":{"ref":"inputs.jobs"},"right":{"ref":"inputs.slots"}}}],"outputs":{"assignment":{"ref":"steps.assignment"}}}

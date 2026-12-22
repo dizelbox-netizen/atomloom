@@ -1,0 +1,71 @@
+[
+  {
+    "case_id": "public-trace-1",
+    "family": "preview",
+    "steps": [
+      {
+        "id": "trim_1",
+        "use": "text.trim@1.0.0",
+        "bindings": {
+          "text": "inputs.text"
+        }
+      },
+      {
+        "id": "count_1",
+        "use": "text.rune_count@1.0.0",
+        "bindings": {
+          "text": "steps.trim_1"
+        }
+      }
+    ],
+    "outputs": {
+      "count": "steps.count_1"
+    }
+  },
+  {
+    "case_id": "public-trace-2",
+    "family": "index",
+    "steps": [
+      {
+        "id": "trim_2",
+        "use": "text.trim@1.0.0",
+        "bindings": {
+          "text": "inputs.text"
+        }
+      },
+      {
+        "id": "count_2",
+        "use": "text.rune_count@1.0.0",
+        "bindings": {
+          "text": "steps.trim_2"
+        }
+      }
+    ],
+    "outputs": {
+      "count": "steps.count_2"
+    }
+  },
+  {
+    "case_id": "public-trace-3",
+    "family": "search",
+    "steps": [
+      {
+        "id": "trim_3",
+        "use": "text.trim@1.0.0",
+        "bindings": {
+          "text": "inputs.text"
+        }
+      },
+      {
+        "id": "count_3",
+        "use": "text.rune_count@1.0.0",
+        "bindings": {
+          "text": "steps.trim_3"
+        }
+      }
+    ],
+    "outputs": {
+      "count": "steps.count_3"
+    }
+  }
+]

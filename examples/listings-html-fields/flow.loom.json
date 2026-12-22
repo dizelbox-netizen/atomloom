@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "name": "listings-html-fields",
+  "inputs": {
+    "html": "string"
+  },
+  "steps": [
+    {
+      "id": "cards",
+      "use": "html.card_fields@1.0.0",
+      "with": {
+        "html": {
+          "ref": "inputs.html"
+        },
+        "card_selector": {
+          "value": "article.listing"
+        },
+        "fields": {
+          "value": [
+            {
+              "name": "external_id",
+              "selector": "[data-id]",
+              "attribute": "data-id",
+              "required": true
+            },
+            {
+              "name": "title",
+              "selector": ".details h2",
+              "required": true
+            },
+            {
+              "name": "price_minor_text",
+              "selector": ".price",
+              "attribute": "data-minor",
+              "required": true
+            },
+            {
+              "name": "listing_ref",
+              "selector": "a.ref",
+              "attribute": "href",
+              "required": false
+            },
+            {
+              "name": "photo_ref",
+              "selector": "img.photo",
+              "attribute": "src",
+              "required": false
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "cards": {
+      "ref": "steps.cards"
+    }
+  }
+}

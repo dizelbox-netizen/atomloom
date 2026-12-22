@@ -1,0 +1,12 @@
+{
+  "spread": {
+    "count": 5,
+    "q1": -3,
+    "median": 1,
+    "q3": 8,
+    "iqr": 11,
+    "mad": 7
+  },
+  "weighted50": 4,
+  "weighted51": 7
+}

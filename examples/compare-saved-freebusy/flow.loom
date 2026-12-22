@@ -1,0 +1,36 @@
+loom bundle 1;
+def local.blocking_declarations@1.0.0 {
+  loom 1;
+  formula blocking_declarations;
+  input text: string;
+  let declared = calendar.decode_ics_freebusy@1.0.0(text = $inputs.text);
+  let busy = records.where_equal@1.0.0(rows = $steps.declared, field = "kind", equals = "busy");
+  let unavailable = records.where_equal@1.0.0(rows = $steps.declared, field = "kind", equals = "busy_unavailable");
+  let selected = records.concat@1.0.0(rows = $steps.busy, more = $steps.unavailable);
+  let selected_intervals = records.project@1.0.0(rows = $steps.selected, columns = ["start", "end"]);
+  let intervals = time.interval_union@1.0.0(intervals = $steps.selected_intervals);
+  let tentative = records.where_equal@1.0.0(rows = $steps.declared, field = "kind", equals = "busy_tentative");
+  let excluded_count = records.count@1.0.0(rows = $steps.tentative);
+  output intervals = $steps.intervals;
+  output excluded_count = $steps.excluded_count;
+}
+entry {
+  loom 1;
+  formula compare_two_saved_blocking_exports;
+  input left_ics: string;
+  input right_ics: string;
+  let left = local.blocking_declarations@1.0.0(text = $inputs.left_ics);
+  let right = local.blocking_declarations@1.0.0(text = $inputs.right_ics);
+  let left_ranges = object.get_records@1.0.0(object = $steps.left, field = "intervals");
+  let right_ranges = object.get_records@1.0.0(object = $steps.right, field = "intervals");
+  let left_count = object.get_int64@1.0.0(object = $steps.left, field = "excluded_count");
+  let right_count = object.get_int64@1.0.0(object = $steps.right, field = "excluded_count");
+  let both = time.interval_intersection@1.0.0(left = $steps.left_ranges, right = $steps.right_ranges);
+  let left_only = time.interval_subtract@1.0.0(base = $steps.left_ranges, remove = $steps.right_ranges);
+  let right_only = time.interval_subtract@1.0.0(base = $steps.right_ranges, remove = $steps.left_ranges);
+  output declared_by_both = $steps.both;
+  output declared_only_on_left = $steps.left_only;
+  output declared_only_on_right = $steps.right_only;
+  output excluded_tentative_left = $steps.left_count;
+  output excluded_tentative_right = $steps.right_count;
+}

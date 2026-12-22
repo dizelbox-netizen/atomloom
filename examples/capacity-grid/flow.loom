@@ -1,0 +1,33 @@
+loom bundle 1;
+def planning.score_capacity@1.0.0 {
+  loom 1;
+  formula score_capacity;
+  input item: object;
+  input window: object;
+  input demand: records;
+  input overrides: records;
+  let capacity = object.get_int64@1.0.0(object = $inputs.item, field = "value");
+  let totals = time.scheduled_capacity_totals@1.0.0(window = $inputs.window, demands = $inputs.demand, default_capacity = $steps.capacity, overrides = $inputs.overrides);
+  let shortage = object.get_string@1.0.0(object = $steps.totals, field = "shortage_unit_ticks");
+  let idle = object.get_string@1.0.0(object = $steps.totals, field = "idle_unit_ticks");
+  output capacity = $steps.capacity;
+  output shortage = $steps.shortage;
+  output idle = $steps.idle;
+}
+entry {
+  loom 1;
+  formula plan_capacity;
+  input start: int64;
+  input step: int64;
+  input count: int64;
+  input window: object;
+  input demand: records;
+  input overrides: records;
+  let grid = integer.series_records@1.0.0(start = $inputs.start, step = $inputs.step, count = $inputs.count);
+  map evaluations workers 3 batch 4 then planning.score_capacity@1.0.0(items = $steps.grid, window = $inputs.window, demand = $inputs.demand, overrides = $inputs.overrides);
+  let options = records.collect_pointer_objects@1.0.0(rows = $steps.evaluations, pointer = "/value", skip_null = false);
+  let feasible = records.where_equal@1.0.0(rows = $steps.options, field = "shortage", equals = "0");
+  let ranked = records.sort_by@1.0.0(rows = $steps.feasible, key = "capacity");
+  output options = $steps.options;
+  output feasible_in_capacity_order = $steps.ranked;
+}

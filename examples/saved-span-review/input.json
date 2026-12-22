@@ -1,0 +1,41 @@
+{
+  "earlier": [
+    {
+      "trace_id": "batch",
+      "span_id": "a",
+      "parent_id": "root",
+      "start": 1,
+      "end": 6
+    },
+    {
+      "trace_id": "batch",
+      "span_id": "b",
+      "parent_id": "root",
+      "start": 4,
+      "end": 8
+    },
+    {
+      "trace_id": "batch",
+      "span_id": "lookup",
+      "parent_id": "b",
+      "start": 4,
+      "end": 5
+    }
+  ],
+  "later": [
+    {
+      "trace_id": "batch",
+      "span_id": "root",
+      "parent_id": null,
+      "start": 0,
+      "end": 10
+    },
+    {
+      "trace_id": "batch",
+      "span_id": "c",
+      "parent_id": "root",
+      "start": 8,
+      "end": 9
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "matching": {
+    "decision": "eligible",
+    "reason": "rule_matched"
+  },
+  "wrong_sender": {
+    "decision": "deny",
+    "reason": "rule_scope_mismatch"
+  },
+  "new_revision": {
+    "decision": "manual",
+    "reason": "head_not_current"
+  },
+  "retry": {
+    "decision": "deny",
+    "reason": "already_applied"
+  }
+}

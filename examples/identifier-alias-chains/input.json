@@ -1,0 +1,1 @@
+{"aliases":[{"from":"0007","to":"legacy-east"},{"from":7,"to":-9223372036854775808},{"from":"legacy-east","to":"station-east"},{"from":"L-7","to":"legacy-east"},{"from":-9223372036854775808,"to":9223372036854775807},{"from":"Экран","to":"Экран-NG"},{"from":"é","to":"composed"},{"from":"é","to":"decomposed"}]}

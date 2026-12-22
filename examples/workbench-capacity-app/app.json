@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "name": "workbench-capacity-app",
+  "operations": {
+    "demo.capacity.profile@1.0.0": {
+      "schema": 1,
+      "name": "profile",
+      "inputs": {"window": "object", "demands": "records"},
+      "steps": [
+        {
+          "id": "segments",
+          "use": "time.weighted_overlap_profile@1.0.0",
+          "with": {"window": {"ref": "inputs.window"}, "demands": {"ref": "inputs.demands"}}
+        }
+      ],
+      "outputs": {"rows": {"ref": "steps.segments"}}
+    },
+    "demo.capacity.violations@1.0.0": {
+      "schema": 1,
+      "name": "violations",
+      "inputs": {"window": "object", "demands": "records", "capacity": "int64"},
+      "steps": [
+        {
+          "id": "segments",
+          "use": "time.capacity_violations@1.0.0",
+          "with": {
+            "window": {"ref": "inputs.window"}, "demands": {"ref": "inputs.demands"},
+            "capacity": {"ref": "inputs.capacity"}
+          }
+        }
+      ],
+      "outputs": {"rows": {"ref": "steps.segments"}}
+    }
+  },
+  "routes": [
+    {"method": "POST", "path": "/api/profile", "use": "demo.capacity.profile@1.0.0", "format": "json", "output": "rows"},
+    {"method": "POST", "path": "/api/violations", "use": "demo.capacity.violations@1.0.0", "format": "json", "output": "rows"}
+  ]
+}

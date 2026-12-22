@@ -1,0 +1,74 @@
+{
+  "classifications": [
+    {
+      "row": {
+        "id": "shared",
+        "lon_e6": 49008000,
+        "lat_e6": 58005000
+      },
+      "matched_areas": [
+        "west",
+        "east"
+      ],
+      "excluded_by_holes": []
+    },
+    {
+      "row": {
+        "id": "hole_inside",
+        "lon_e6": 49004000,
+        "lat_e6": 58004000
+      },
+      "matched_areas": [
+        "east"
+      ],
+      "excluded_by_holes": [
+        "west"
+      ]
+    },
+    {
+      "row": {
+        "id": "hole_boundary",
+        "lon_e6": 49006000,
+        "lat_e6": 58004000
+      },
+      "matched_areas": [
+        "east"
+      ],
+      "excluded_by_holes": [
+        "west"
+      ]
+    },
+    {
+      "row": {
+        "id": "outer_boundary",
+        "lon_e6": 49000000,
+        "lat_e6": 58005000
+      },
+      "matched_areas": [
+        "west"
+      ],
+      "excluded_by_holes": []
+    },
+    {
+      "row": {
+        "id": "hole_only",
+        "lon_e6": 49003000,
+        "lat_e6": 58003000
+      },
+      "matched_areas": [],
+      "excluded_by_holes": [
+        "west"
+      ]
+    },
+    {
+      "row": {
+        "id": "outside",
+        "lon_e6": 49015000,
+        "lat_e6": 58005000
+      },
+      "matched_areas": [],
+      "excluded_by_holes": []
+    }
+  ],
+  "inspected": 6
+}

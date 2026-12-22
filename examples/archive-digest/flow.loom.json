@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "name": "archive-digest",
+  "inputs": {
+    "zip": "string",
+    "path": "string"
+  },
+  "steps": [
+    {
+      "id": "entries",
+      "use": "archive.zip_list@1.0.0",
+      "with": {
+        "data": {
+          "ref": "inputs.zip"
+        }
+      }
+    },
+    {
+      "id": "text",
+      "use": "archive.zip_read_text@1.0.0",
+      "with": {
+        "data": {
+          "ref": "inputs.zip"
+        },
+        "path": {
+          "ref": "inputs.path"
+        }
+      }
+    },
+    {
+      "id": "gzip",
+      "use": "archive.gzip_encode_text@1.0.0",
+      "with": {
+        "text": {
+          "ref": "steps.text"
+        }
+      }
+    },
+    {
+      "id": "roundtrip",
+      "use": "archive.gzip_decode_text@1.0.0",
+      "with": {
+        "data": {
+          "ref": "steps.gzip"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "entries": {
+      "ref": "steps.entries"
+    },
+    "text": {
+      "ref": "steps.text"
+    },
+    "roundtrip": {
+      "ref": "steps.roundtrip"
+    }
+  }
+}

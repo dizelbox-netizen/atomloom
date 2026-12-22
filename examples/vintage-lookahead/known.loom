@@ -1,0 +1,21 @@
+loom bundle 1;
+def local.vintage_decision@1.0.0 {
+  loom 1;
+  formula vintage_decision;
+  input item:object;
+  let decision=object.get_object@1.0.0(object=$inputs.item,field="left");
+  let reading=object.get_object@1.0.0(object=$inputs.item,field="right");
+  let level=object.get_int64@1.0.0(object=$steps.reading,field="level");
+  let inspect=logic.greater@1.0.0(a=$steps.level,b=59);
+  let row=object.set_bool@1.0.0(object=$steps.decision,field="needs_inspection",value=$steps.inspect);
+  output row=$steps.row;
+}
+entry {
+  loom 1;
+  formula review_saved_sensor;
+  input decisions:records;
+  input releases:records;
+  let joined=records.join_known_asof_keyed@1.0.0(left=$inputs.decisions,right=$inputs.releases,left_key="sensor",right_key="sensor",left_decision="at",right_observed="observed",right_available="available",max_age=30);
+  transform tagged then local.vintage_decision@1.0.0(items=$steps.joined);
+  output results=$steps.tagged;
+}

@@ -1,0 +1,38 @@
+loom bundle 1;
+def local.maintenance_event@1.0.0 {
+  loom 1;
+  formula maintenance_event;
+  input item: object;
+  input series: string;
+  input summary: string;
+  let start = object.get_string@1.0.0(object = $inputs.item, field = "id");
+  let end = civil.add_days@1.0.0(date = $steps.start, days = 1);
+  let suffix = text.concat@1.0.0(left = "@", right = $steps.start);
+  let uid = text.concat@1.0.0(left = $inputs.series, right = $steps.suffix);
+  let event_uid = object.set_string@1.0.0(object = {"kind":"all_day"}, field = "uid", value = $steps.uid);
+  let event_start = object.set_string@1.0.0(object = $steps.event_uid, field = "start", value = $steps.start);
+  let event_end = object.set_string@1.0.0(object = $steps.event_start, field = "end", value = $steps.end);
+  let event = object.set_string@1.0.0(object = $steps.event_end, field = "summary", value = $inputs.summary);
+  output event = $steps.event;
+}
+entry {
+  loom 1;
+  formula maintenance_calendar_export;
+  input dtstart: string;
+  input window_start: string;
+  input window_end: string;
+  input schedule: object;
+  input holidays: array;
+  input series: string;
+  input summary: string;
+  input dtstamp: string;
+  let valid_series = text.regex_match@1.0.0(text = $inputs.series, pattern = "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$");
+  assert schedule_dates when $steps.valid_series then civil.recurrence_dates@1.0.0(dtstart = $inputs.dtstart, window_start = $inputs.window_start, window_end = $inputs.window_end, schedule = $inputs.schedule, exclude = $inputs.holidays);
+  let dates_with_id = records.rename_field@1.0.0(rows = $steps.schedule_dates, from = "date", to = "id");
+  map expanded workers 1 batch 16 then local.maintenance_event@1.0.0(items = $steps.dates_with_id, series = $inputs.series, summary = $inputs.summary);
+  let events = records.collect_pointer_objects@1.0.0(rows = $steps.expanded, pointer = "/value/event", skip_null = false);
+  let calendar = calendar.encode_ics@1.0.0(events = $steps.events, dtstamp = $inputs.dtstamp);
+  let event_count = records.count@1.0.0(rows = $steps.events);
+  output ics = $steps.calendar;
+  output count = $steps.event_count;
+}

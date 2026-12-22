@@ -6,6 +6,9 @@ compares snapshots of a queue. It selects open rows in both snapshots,
 subtracts the previous IDs from the current ones, and counts the result.
 A reopened item is included. The order comes from the current snapshot.
 
+For a compact authoring format that produces the same document and plan,
+see [Text formulas](text-formulas.md).
+
 ## Load and check
 
 ```go
@@ -89,3 +92,24 @@ items. Nested calls share the same worker slots, deadline and counters.
 These counters measure serialized results and calls. They do not impose a
 hard process memory limit or preempt arbitrary Go code. Use bounded pages
 and process isolation for large or untrusted workloads.
+
+
+## Export the input and output contract
+
+`atomloom contract FORMULA.json` (or `atomloom contract-text FORMULA.loom`)
+compiles a formula without running it and reports its name and exact plan hash
+with separate `input_schema` and `output_schema` documents in
+[JSON Schema 2020-12](https://json-schema.org/draft/2020-12/json-schema-validation).
+Both commands accept the same pinned `--pack FILE SHA256` options as other
+formula commands and never accept an input data file.
+
+Each named port is required, including a port of kind `null`; unexpected
+top-level properties are refused by the schema. The projection preserves signed
+64-bit bounds as exact decimal JSON numbers. Generic object and array contents
+are not inferred; records are arrays of objects, and money has exact integer
+minor units and a three-letter uppercase currency code. This is a structural
+interface, not a full emulation of the native decoder or atom semantics.
+Use an exact-capable JSON/parser stack for int64; ordinary JavaScript Number
+cannot preserve all such values. The native validator still checks raw JSON
+integer spelling, duplicate keys, byte limits and all other runtime constraints.
+Compiled contract generation never evaluates a step or authorizes an effect.

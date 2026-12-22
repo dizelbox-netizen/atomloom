@@ -1,0 +1,25 @@
+{
+  "rows": [
+    {
+      "site": "Å",
+      "sign": "-07",
+      "qty": " 12"
+    },
+    {
+      "site": "B2",
+      "sign": "+03",
+      "qty": " 09"
+    }
+  ],
+  "issues": [
+    {
+      "line": 1,
+      "reason": "split_utf8",
+      "field": "site"
+    },
+    {
+      "line": 2,
+      "reason": "width_mismatch"
+    }
+  ]
+}

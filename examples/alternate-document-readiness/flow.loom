@@ -1,0 +1,99 @@
+loom bundle 1;
+
+# Both record kinds use the same deliberately small, literal token alphabet.
+def local.document_fact_row@1.0.0 {
+  loom 1;
+  formula document_fact_row;
+  input item: object;
+  let token = object.get_string@1.0.0(object = $inputs.item, field = "token");
+  let field_ok = text.regex_match@1.0.0(text = $steps.token, pattern = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$");
+  let clean = object.set_string@1.0.0(object = {}, field = "token", value = $steps.token);
+  let closed = logic.equal_object@1.0.0(a = $steps.clean, b = $inputs.item);
+  let valid = logic.and@1.0.0(a = $steps.field_ok, b = $steps.closed);
+  assert checked when $steps.valid then object.set_string@1.0.0(object = {}, field = "token", value = $steps.token);
+  output row = $steps.checked;
+}
+
+def local.document_rule_row@1.0.0 {
+  loom 1;
+  formula document_rule_row;
+  input item: object;
+  let rule = object.get_string@1.0.0(object = $inputs.item, field = "rule");
+  let token = object.get_string@1.0.0(object = $inputs.item, field = "token");
+  let rule_ok = text.regex_match@1.0.0(text = $steps.rule, pattern = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$");
+  let token_ok = text.regex_match@1.0.0(text = $steps.token, pattern = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$");
+  let clean_rule = object.set_string@1.0.0(object = {}, field = "rule", value = $steps.rule);
+  let clean = object.set_string@1.0.0(object = $steps.clean_rule, field = "token", value = $steps.token);
+  let closed = logic.equal_object@1.0.0(a = $steps.clean, b = $inputs.item);
+  let both = logic.and@1.0.0(a = $steps.rule_ok, b = $steps.token_ok);
+  let valid = logic.and@1.0.0(a = $steps.both, b = $steps.closed);
+  assert checked when $steps.valid then object.set_string@1.0.0(object = $steps.clean_rule, field = "token", value = $steps.token);
+  output row = $steps.checked;
+}
+
+def local.document_readiness_round@1.0.0 {
+  loom 1;
+  formula document_readiness_round;
+  input state: object;
+  input rules: records;
+  input prerequisites: records;
+  let known = object.get_records@1.0.0(object = $inputs.state, field = "known");
+
+  # A missing prerequisite blocks its rule, not its sibling alternatives.
+  let missing = records.join_anti@1.0.0(left = $inputs.prerequisites, left_keys = ["token"], right = $steps.known, right_keys = ["token"]);
+  let enabled = records.join_anti@1.0.0(left = $inputs.rules, left_keys = ["rule"], right = $steps.missing, right_keys = ["rule"]);
+  let tokens = records.project@1.0.0(rows = $steps.enabled, columns = ["token"]);
+  let unique = records.unique_by@1.0.0(rows = $steps.tokens, key = "token", policy = "first");
+  let additions = records.join_anti@1.0.0(left = $steps.unique, left_keys = ["token"], right = $steps.known, right_keys = ["token"]);
+  let expanded = records.concat@1.0.0(rows = $steps.known, more = $steps.additions);
+  let next = object.set_records@1.0.0(object = {}, field = "known", value = $steps.expanded);
+  let added_count = records.count@1.0.0(rows = $steps.additions);
+  let done = logic.equal_int64@1.0.0(a = $steps.added_count, b = 0);
+  output state = $steps.next;
+  output done = $steps.done;
+}
+
+entry {
+  loom 1;
+  formula alternate_document_readiness;
+  input seeds: records;
+  input rules: records;
+  input prerequisites: records;
+  let seed_count = records.count@1.0.0(rows = $inputs.seeds);
+  let rule_count = records.count@1.0.0(rows = $inputs.rules);
+  let requirement_count = records.count@1.0.0(rows = $inputs.prerequisites);
+  let seed_cap = logic.less@1.0.0(a = $steps.seed_count, b = 65);
+  let rule_cap = logic.less@1.0.0(a = $steps.rule_count, b = 65);
+  let requirement_cap = logic.less@1.0.0(a = $steps.requirement_count, b = 257);
+  assert seed_rows when $steps.seed_cap then records.concat@1.0.0(rows = $inputs.seeds, more = []);
+  assert rule_rows when $steps.rule_cap then records.concat@1.0.0(rows = $inputs.rules, more = []);
+  assert requirement_rows when $steps.requirement_cap then records.concat@1.0.0(rows = $inputs.prerequisites, more = []);
+  transform facts then local.document_fact_row@1.0.0(items = $steps.seed_rows);
+  transform rules then local.document_rule_row@1.0.0(items = $steps.rule_rows);
+  transform requirements then local.document_rule_row@1.0.0(items = $steps.requirement_rows);
+  let seeds = records.unique_by@1.0.0(rows = $steps.facts, key = "token", policy = "error");
+  let ruleset = records.unique_by@1.0.0(rows = $steps.rules, key = "rule", policy = "error");
+  let pairs = records.group_count_compound@1.0.0(rows = $steps.requirements, keys = ["rule","token"]);
+  let pair_count = records.count@1.0.0(rows = $steps.pairs);
+  let distinct = logic.equal_int64@1.0.0(a = $steps.pair_count, b = $steps.requirement_count);
+  let foreign = records.join_anti@1.0.0(left = $steps.requirements, left_keys = ["rule"], right = $steps.ruleset, right_keys = ["rule"]);
+  let foreign_count = records.count@1.0.0(rows = $steps.foreign);
+  let bound = logic.equal_int64@1.0.0(a = $steps.foreign_count, b = 0);
+  let closed_requirements = logic.and@1.0.0(a = $steps.distinct, b = $steps.bound);
+  assert start when $steps.closed_requirements then object.set_records@1.0.0(object = {}, field = "known", value = $steps.seeds);
+  iterate saturate limit 4 then local.document_readiness_round@1.0.0(state = $steps.start, rules = $steps.ruleset, prerequisites = $steps.requirements);
+  let end = object.get_object@1.0.0(object = $steps.saturate, field = "state");
+  let known = object.get_records@1.0.0(object = $steps.end, field = "known");
+  let done = object.get_bool@1.0.0(object = $steps.saturate, field = "done");
+  let rounds = object.get_int64@1.0.0(object = $steps.saturate, field = "iterations");
+  let waiting_rules = records.join_anti@1.0.0(left = $steps.ruleset, left_keys = ["token"], right = $steps.known, right_keys = ["token"]);
+  let pending_tokens = records.project@1.0.0(rows = $steps.waiting_rules, columns = ["token"]);
+  let unresolved = records.unique_by@1.0.0(rows = $steps.pending_tokens, key = "token", policy = "first");
+  let relevant = records.join_semi@1.0.0(left = $steps.requirements, left_keys = ["rule"], right = $steps.waiting_rules, right_keys = ["rule"]);
+  let missing = records.join_anti@1.0.0(left = $steps.relevant, left_keys = ["token"], right = $steps.known, right_keys = ["token"]);
+  output known = $steps.known;
+  output saturated = $steps.done;
+  output rounds = $steps.rounds;
+  output unresolved = $steps.unresolved;
+  output missing = $steps.missing;
+}

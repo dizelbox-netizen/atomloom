@@ -1,0 +1,9 @@
+loom 1;
+formula signed_stock_movement_chart;
+input text: string;
+let admitted = csv.require_header@1.0.0(text = $inputs.text, columns = ["category","change"]);
+let samples = csv.decode_typed@1.0.0(text = $steps.admitted, schema = {"category":"string","change":"int64"});
+let chart = chart.svg_bar_int@1.0.0(rows = $steps.samples, label = "category", value = "change", width = 640, height = 200, title = "Изменение запасов");
+let count = records.count@1.0.0(rows = $steps.samples);
+output svg = $steps.chart;
+output rows = $steps.count;

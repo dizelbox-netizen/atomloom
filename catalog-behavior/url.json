@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "prefix": "url.",
+  "operations": [
+    {
+      "operation": "url.encode_path_segment@1.0.0",
+      "behavior": "Escapes a single literal component. A slash and a literal escape sequence remain part of that component.",
+      "limits": "At most 4096 UTF-8 bytes. Reject empty, dot, dot-dot and control characters.",
+      "cases": [
+        {
+          "name": "slash-percent-and-question",
+          "inputs": {"segment":"one/two%2F?"},
+          "expect": "one%2Ftwo%252F%3F"
+        },
+        {
+          "name": "parent-component",
+          "inputs": {"segment":".."},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "url.parse_http@1.0.0",
+      "behavior": "Returns scheme, host, port, escaped path, raw query and escaped fragment separately.",
+      "limits": "At most 8192 bytes. Requires an absolute HTTP or HTTPS URL without user information.",
+      "cases": [
+        {
+          "name": "port-and-escaped-path",
+          "inputs": {"url":"https://shop.example:8443/a%2Fb?k=1&k=2#one%20two"},
+          "expect": {"scheme":"https","host":"shop.example","port":"8443","path":"/a%2Fb","query":"k=1&k=2","fragment":"one%20two"}
+        },
+        {
+          "name": "no-user-info",
+          "inputs": {"url":"https://reader@shop.example/file"},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "url.resolve_http@1.0.0",
+      "behavior": "Resolves a relative reference against an absolute HTTP or HTTPS base. No request is sent.",
+      "limits": "Base, reference and serialized result are each bounded to 8192 bytes. A host must check the final destination separately.",
+      "cases": [
+        {
+          "name": "replace-file-and-query",
+          "inputs": {"base":"https://shop.example/a/b/c?q=old","reference":"../d?q=new"},
+          "expect": "https://shop.example/a/d?q=new"
+        },
+        {
+          "name": "unsupported-scheme",
+          "inputs": {"base":"https://shop.example/a/","reference":"mailto:user@example.invalid"},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "url.query_pairs@1.0.0",
+      "behavior": "Form-decodes key and value pairs in order, preserving duplicate names and empty values.",
+      "limits": "At most 1024 pairs in 64 KiB. Each decoded field is limited to 4096 bytes. Empty separators and malformed escapes are invalid.",
+      "cases": [
+        {
+          "name": "duplicate-query-key",
+          "inputs": {"query":"tag=a%2Bb&tag=c+d&empty="},
+          "expect": [{"key":"tag","value":"a+b"},{"key":"tag","value":"c d"},{"key":"empty","value":""}]
+        },
+        {
+          "name": "broken-escape",
+          "inputs": {"query":"a=%5"},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "url.encode_query_pairs@1.0.0",
+      "behavior": "Form-encodes ordered records with exactly two string fields named key and value.",
+      "limits": "At most 1024 pairs. Each raw field is limited to 4096 bytes and the encoded result to 64 KiB.",
+      "cases": [
+        {
+          "name": "preserve-duplicates-and-plus",
+          "inputs": {"pairs":[{"key":"tag","value":"a+b"},{"key":"tag","value":"c d"},{"key":"empty","value":""}]},
+          "expect": "tag=a%2Bb&tag=c+d&empty="
+        },
+        {
+          "name": "extra-field",
+          "inputs": {"pairs":[{"key":"k","value":"v","other":"v"}]},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "url.filter_https_paths@1.0.0",
+      "behavior": "Keeps HTTPS strings with the specified host and decoded path prefix in source order. This lexical filter grants no network access.",
+      "limits": "At most 2048 strings and a positive byte ceiling up to 8192. A path prefix must start with a slash.",
+      "cases": [
+        {
+          "name": "filter-without-reordering",
+          "inputs": {"items":["https://store.example/p/4","https://other.example/p/3","https://store.example/p/1?q=1","https://store.example/p/2"],"host":"store.example","path_prefix":"/p/","max_bytes":128},
+          "expect": ["https://store.example/p/4","https://store.example/p/2"]
+        },
+        {
+          "name": "non-string-member",
+          "inputs": {"items":["https://store.example/p/4",42],"host":"store.example","path_prefix":"/p/","max_bytes":128},
+          "error_code": "invalid_input"
+        }
+      ]
+    }
+  ]
+}

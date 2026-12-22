@@ -1,0 +1,21 @@
+{
+  "declared": [
+    {
+      "method": "POST",
+      "path": "/api/profile",
+      "operation_id": "readCapacityProfile"
+    },
+    {
+      "method": "POST",
+      "path": "/api/violations",
+      "operation_id": "reportCapacityViolations"
+    }
+  ],
+  "picked": {
+    "method": "POST",
+    "path": "/api/violations",
+    "operation_id": "reportCapacityViolations"
+  },
+  "only_declared": [],
+  "only_implemented": []
+}

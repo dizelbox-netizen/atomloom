@@ -1,0 +1,48 @@
+loom bundle 1;
+
+# Both services use the same price calculation.
+def shipping.quote@1.0.0 {
+  loom 1;
+  formula quote;
+  input count: int64;
+  input rate: string;
+  let cents = integer.parse_decimal@1.0.0(text = $inputs.rate);
+  let total = integer.multiply@1.0.0(left = $inputs.count, right = $steps.cents);
+  output cents = $steps.total;
+}
+
+def shipping.ground@1.0.0 {
+  loom 1;
+  formula ground;
+  input count: int64;
+  input rates: object;
+  let rate = object.get_string@1.0.0(object = $inputs.rates, field = "ground");
+  let cost = shipping.quote@1.0.0(count = $inputs.count, rate = $steps.rate);
+  let cents = object.get_int64@1.0.0(object = $steps.cost, field = "cents");
+  output cents = $steps.cents;
+}
+
+def shipping.express@1.0.0 {
+  loom 1;
+  formula express;
+  input count: int64;
+  input rates: object;
+  let rate = object.get_string@1.0.0(object = $inputs.rates, field = "express");
+  let cost = shipping.quote@1.0.0(count = $inputs.count, rate = $steps.rate);
+  let cents = object.get_int64@1.0.0(object = $steps.cost, field = "cents");
+  output cents = $steps.cents;
+}
+
+entry {
+  loom 1;
+  formula compare-shipping;
+  input cartons: string;
+  input rates: object;
+  let count = integer.parse_decimal@1.0.0(text = $inputs.cartons);
+  parallel quotes workers 2 first shipping.ground@1.0.0
+    case express = shipping.express@1.0.0(count = $steps.count, rates = $inputs.rates);
+  let ground = object.get_object@1.0.0(object = $steps.quotes, field = "main");
+  let express = object.get_object@1.0.0(object = $steps.quotes, field = "express");
+  output ground = $steps.ground;
+  output express = $steps.express;
+}

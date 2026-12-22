@@ -1,0 +1,54 @@
+{
+  "csv": "external_id,title,currency,price_minor,status,photo_ref,listing_ref\r\nA,Учебная карточка A,RUB,480000,active,,\r\nC,Учебная карточка C,RUB,710000,active,,\r\n",
+  "previous": {
+    "source": "fixture",
+    "scope": "neutral-zone",
+    "captured_at": 100,
+    "listings": [
+      {
+        "external_id": "A",
+        "title": "Учебная карточка A",
+        "price": {
+          "currency": "RUB",
+          "minor": 500000
+        },
+        "status": "active",
+        "first_seen": 100,
+        "last_seen": 100,
+        "price_history": [
+          {
+            "at": 100,
+            "price": {
+              "currency": "RUB",
+              "minor": 500000
+            }
+          }
+        ]
+      },
+      {
+        "external_id": "B",
+        "title": "Учебная карточка B",
+        "price": {
+          "currency": "RUB",
+          "minor": 900000
+        },
+        "status": "active",
+        "first_seen": 100,
+        "last_seen": 100,
+        "price_history": [
+          {
+            "at": 100,
+            "price": {
+              "currency": "RUB",
+              "minor": 900000
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "source": "fixture",
+  "scope": "neutral-zone",
+  "captured_at": 200,
+  "complete": false
+}

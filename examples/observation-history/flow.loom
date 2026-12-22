@@ -1,0 +1,6 @@
+loom 1;
+formula observation-history;
+input subjects: records;
+input reports: records;
+let audited = records.observation_history@1.0.0(subjects = $inputs.subjects, reports = $inputs.reports);
+output evidence = $steps.audited;

@@ -1,0 +1,34 @@
+{
+  "new": [
+    {
+      "source": "m2bomber",
+      "status": "observed",
+      "id": "m2bomber:00000000000000000001",
+      "url": "https://ru.m2bomber.com/obj/00000000000000000001/view/house-sell/synthetic-batch/example-house/",
+      "title": "Учебный дом",
+      "address": "Кировская область, Синтетический учебный адрес",
+      "description": "Учебный объект; нет реального объявления.",
+      "price_rub": 501,
+      "lat_e6": 200000,
+      "lon_e6": 200000,
+      "photos": []
+    }
+  ],
+  "price_changes": [
+    {
+      "id": "mirkvartir:00000000000000000004",
+      "source": "mirkvartir",
+      "before_price_rub": 401,
+      "after_price_rub": 402
+    }
+  ],
+  "unobserved": [
+    {
+      "id": "m2bomber:00000000000000000002",
+      "source": "m2bomber",
+      "price_rub": 601,
+      "lat_e6": 200000,
+      "lon_e6": 200000
+    }
+  ]
+}

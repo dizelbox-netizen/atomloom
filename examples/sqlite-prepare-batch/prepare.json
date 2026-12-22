@@ -1,0 +1,1 @@
+{"inventory":[{"id":10,"description":"Тестовая запись","ready":true},{"id":20,"description":null,"ready":false}],"filters":[{"field":"description","op":"is_null"}],"page_limit":2,"page_offset":0}

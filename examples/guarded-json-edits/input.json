@@ -1,0 +1,46 @@
+{
+  "before": {
+    "config": {
+      "stay": "same",
+      "nullable": null,
+      "drop": 7,
+      "slash/key": {
+        "x~y": 9223372036854775807
+      }
+    },
+    "data": [
+      null,
+      "old"
+    ],
+    "": 42
+  },
+  "after": {
+    "config": {
+      "stay": "same",
+      "added": null,
+      "slash/key": {
+        "x~y": -9223372036854775808
+      }
+    },
+    "data": [
+      null,
+      "new"
+    ],
+    "": 43
+  },
+  "patch_base": {
+    "config": {
+      "stay": "same",
+      "nullable": null,
+      "drop": 7,
+      "slash/key": {
+        "x~y": 9223372036854775807
+      }
+    },
+    "data": [
+      null,
+      "old"
+    ],
+    "": 42
+  }
+}

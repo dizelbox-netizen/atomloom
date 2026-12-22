@@ -1,0 +1,5 @@
+loom 1;
+formula p;
+input x: int64;
+let check = logic.less@1.0.0(a = $inputs.x, b = 4);
+output ok = $steps.check;

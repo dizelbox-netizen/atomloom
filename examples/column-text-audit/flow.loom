@@ -1,0 +1,6 @@
+loom 1;
+formula column-text-audit;
+input rows: records;
+input columns: array;
+let profile = quality.column_text_profile@1.0.0(rows = $inputs.rows, columns = $inputs.columns);
+output profile = $steps.profile;

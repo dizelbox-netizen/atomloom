@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "name": "weighted-capacity",
+  "inputs": {
+    "window": "object",
+    "demands": "records",
+    "capacity": "int64"
+  },
+  "steps": [
+    {
+      "id": "profile",
+      "use": "time.weighted_overlap_profile@1.0.0",
+      "with": {
+        "window": {
+          "ref": "inputs.window"
+        },
+        "demands": {
+          "ref": "inputs.demands"
+        }
+      }
+    },
+    {
+      "id": "violations",
+      "use": "time.capacity_violations@1.0.0",
+      "with": {
+        "window": {
+          "ref": "inputs.window"
+        },
+        "demands": {
+          "ref": "inputs.demands"
+        },
+        "capacity": {
+          "ref": "inputs.capacity"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "profile": {
+      "ref": "steps.profile"
+    },
+    "violations": {
+      "ref": "steps.violations"
+    }
+  }
+}

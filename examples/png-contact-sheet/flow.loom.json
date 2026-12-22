@@ -1,0 +1,1 @@
+{"schema":1,"name":"png-contact-sheet","inputs":{"columns":"int64","tiles":"array"},"steps":[{"id":"tiled","use":"image.tile_png@1.0.0","with":{"columns":{"ref":"inputs.columns"},"tiles":{"ref":"inputs.tiles"}}}],"outputs":{"png":{"ref":"steps.tiled"}}}

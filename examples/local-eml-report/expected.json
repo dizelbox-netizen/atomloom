@@ -1,0 +1,7 @@
+{
+  "body_roundtrip_exact": true,
+  "eml": "Subject: =?UTF-8?B?0KPRh9C10LHQvdGL0Lkg0L7RgtGH0ZHRgjog0JzQsNC60LXRgiA=?=\r\n =?UTF-8?B?8J+nqSDQnNCw0LrQtdGCIPCfp6kg0JzQsNC60LXRgiDwn6epINCc?=\r\n =?UTF-8?B?0LDQutC10YIg8J+nqSDQnNCw0LrQtdGCIPCfp6kg0JzQsNC60LU=?=\r\n =?UTF-8?B?0YIg8J+nqSA9P1VURi04P0I/UVVKRD89?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n0KPRh9C10LHQvdGL0Lkg0YHRgtC10L3QtA0K0JTQtdGC0LDQu9C4CTQNCtCSINGA0LDQsdC+0YLQ\r\ntTog0L3QtdGC\r\n",
+  "media": {
+    "media_type": "text/plain"
+  }
+}

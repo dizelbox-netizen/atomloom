@@ -1,0 +1,5 @@
+{
+  "base": "https://docs.example/base/index?old=1",
+  "reference": "../guide?tag=a+b#section",
+  "query": "tag=a+b&tag=c%2Fd&empty="
+}

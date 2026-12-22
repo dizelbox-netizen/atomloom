@@ -1,0 +1,335 @@
+{
+  "original": [
+    {
+      "id": "before_future",
+      "series": "A",
+      "decision_at": 149,
+      "release": {
+        "series": "A",
+        "observed_at": 100,
+        "published_at": 110,
+        "source_id": "A-first",
+        "value": 7
+      }
+    },
+    {
+      "id": "before_backfill",
+      "series": "B",
+      "decision_at": 104,
+      "release": null
+    },
+    {
+      "id": "stable",
+      "series": "C",
+      "decision_at": 105,
+      "release": {
+        "series": "C",
+        "observed_at": 90,
+        "published_at": 105,
+        "source_id": "C-first",
+        "value": 2
+      }
+    },
+    {
+      "id": "at_initial",
+      "series": "A",
+      "decision_at": 110,
+      "release": {
+        "series": "A",
+        "observed_at": 100,
+        "published_at": 110,
+        "source_id": "A-first",
+        "value": 7
+      }
+    },
+    {
+      "id": "before_revision",
+      "series": "A",
+      "decision_at": 119,
+      "release": {
+        "series": "A",
+        "observed_at": 100,
+        "published_at": 110,
+        "source_id": "A-first",
+        "value": 7
+      }
+    },
+    {
+      "id": "at_revision",
+      "series": "A",
+      "decision_at": 120,
+      "release": {
+        "series": "A",
+        "observed_at": 100,
+        "published_at": 110,
+        "source_id": "A-first",
+        "value": 7
+      }
+    },
+    {
+      "id": "at_backfill",
+      "series": "B",
+      "decision_at": 105,
+      "release": null
+    },
+    {
+      "id": "at_future",
+      "series": "A",
+      "decision_at": 150,
+      "release": {
+        "series": "A",
+        "observed_at": 100,
+        "published_at": 110,
+        "source_id": "A-first",
+        "value": 7
+      }
+    },
+    {
+      "id": "last_fresh",
+      "series": "A",
+      "decision_at": 200,
+      "release": null
+    },
+    {
+      "id": "expired",
+      "series": "A",
+      "decision_at": 201,
+      "release": null
+    }
+  ],
+  "updated": [
+    {
+      "id": "before_future",
+      "series": "A",
+      "decision_at": 149,
+      "release": {
+        "series": "A",
+        "observed_at": 100,
+        "published_at": 120,
+        "source_id": "A-corrected",
+        "value": 7
+      }
+    },
+    {
+      "id": "before_backfill",
+      "series": "B",
+      "decision_at": 104,
+      "release": null
+    },
+    {
+      "id": "stable",
+      "series": "C",
+      "decision_at": 105,
+      "release": {
+        "series": "C",
+        "observed_at": 90,
+        "published_at": 105,
+        "source_id": "C-first",
+        "value": 2
+      }
+    },
+    {
+      "id": "at_initial",
+      "series": "A",
+      "decision_at": 110,
+      "release": {
+        "series": "A",
+        "observed_at": 100,
+        "published_at": 110,
+        "source_id": "A-first",
+        "value": 7
+      }
+    },
+    {
+      "id": "before_revision",
+      "series": "A",
+      "decision_at": 119,
+      "release": {
+        "series": "A",
+        "observed_at": 100,
+        "published_at": 110,
+        "source_id": "A-first",
+        "value": 7
+      }
+    },
+    {
+      "id": "at_revision",
+      "series": "A",
+      "decision_at": 120,
+      "release": {
+        "series": "A",
+        "observed_at": 100,
+        "published_at": 120,
+        "source_id": "A-corrected",
+        "value": 7
+      }
+    },
+    {
+      "id": "at_backfill",
+      "series": "B",
+      "decision_at": 105,
+      "release": {
+        "series": "B",
+        "observed_at": 95,
+        "published_at": 105,
+        "source_id": "B-backfill",
+        "value": 5
+      }
+    },
+    {
+      "id": "at_future",
+      "series": "A",
+      "decision_at": 150,
+      "release": {
+        "series": "A",
+        "observed_at": 130,
+        "published_at": 150,
+        "source_id": "A-later",
+        "value": 9
+      }
+    },
+    {
+      "id": "last_fresh",
+      "series": "A",
+      "decision_at": 200,
+      "release": {
+        "series": "A",
+        "observed_at": 130,
+        "published_at": 150,
+        "source_id": "A-later",
+        "value": 9
+      }
+    },
+    {
+      "id": "expired",
+      "series": "A",
+      "decision_at": 201,
+      "release": null
+    }
+  ],
+  "changed": [
+    {
+      "id": "before_future",
+      "before": {
+        "id": "before_future",
+        "series": "A",
+        "decision_at": 149,
+        "release": {
+          "series": "A",
+          "observed_at": 100,
+          "published_at": 110,
+          "source_id": "A-first",
+          "value": 7
+        }
+      },
+      "after": {
+        "id": "before_future",
+        "series": "A",
+        "decision_at": 149,
+        "release": {
+          "series": "A",
+          "observed_at": 100,
+          "published_at": 120,
+          "source_id": "A-corrected",
+          "value": 7
+        }
+      }
+    },
+    {
+      "id": "at_revision",
+      "before": {
+        "id": "at_revision",
+        "series": "A",
+        "decision_at": 120,
+        "release": {
+          "series": "A",
+          "observed_at": 100,
+          "published_at": 110,
+          "source_id": "A-first",
+          "value": 7
+        }
+      },
+      "after": {
+        "id": "at_revision",
+        "series": "A",
+        "decision_at": 120,
+        "release": {
+          "series": "A",
+          "observed_at": 100,
+          "published_at": 120,
+          "source_id": "A-corrected",
+          "value": 7
+        }
+      }
+    },
+    {
+      "id": "at_backfill",
+      "before": {
+        "id": "at_backfill",
+        "series": "B",
+        "decision_at": 105,
+        "release": null
+      },
+      "after": {
+        "id": "at_backfill",
+        "series": "B",
+        "decision_at": 105,
+        "release": {
+          "series": "B",
+          "observed_at": 95,
+          "published_at": 105,
+          "source_id": "B-backfill",
+          "value": 5
+        }
+      }
+    },
+    {
+      "id": "at_future",
+      "before": {
+        "id": "at_future",
+        "series": "A",
+        "decision_at": 150,
+        "release": {
+          "series": "A",
+          "observed_at": 100,
+          "published_at": 110,
+          "source_id": "A-first",
+          "value": 7
+        }
+      },
+      "after": {
+        "id": "at_future",
+        "series": "A",
+        "decision_at": 150,
+        "release": {
+          "series": "A",
+          "observed_at": 130,
+          "published_at": 150,
+          "source_id": "A-later",
+          "value": 9
+        }
+      }
+    },
+    {
+      "id": "last_fresh",
+      "before": {
+        "id": "last_fresh",
+        "series": "A",
+        "decision_at": 200,
+        "release": null
+      },
+      "after": {
+        "id": "last_fresh",
+        "series": "A",
+        "decision_at": 200,
+        "release": {
+          "series": "A",
+          "observed_at": 130,
+          "published_at": 150,
+          "source_id": "A-later",
+          "value": 9
+        }
+      }
+    }
+  ]
+}

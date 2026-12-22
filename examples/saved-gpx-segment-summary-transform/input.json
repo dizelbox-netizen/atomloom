@@ -1,0 +1,3 @@
+{
+  "text": "<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" version=\"1.1\" creator=\"Synthetic TRANSFORM comparison\"><trk><trkseg /><trkseg><trkpt lat=\"0\" lon=\"0\"><time>2025-02-02T00:00:00Z</time></trkpt><trkpt lat=\"0\" lon=\"1\"><time>2025-02-01T00:00:00Z</time></trkpt><trkpt lat=\"0\" lon=\"1\" /></trkseg><trkseg><trkpt lat=\"66\" lon=\"33\" /></trkseg></trk><trk /><trk><trkseg><trkpt lat=\"0\" lon=\"179.999\" /><trkpt lat=\"0\" lon=\"-179.999\" /><trkpt lat=\"0\" lon=\"-179.998\" /></trkseg></trk></gpx>"
+}

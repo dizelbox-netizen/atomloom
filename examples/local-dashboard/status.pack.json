@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "id": "demo.status@1.0.0",
+  "operations": {
+    "demo.status.filter@1.0.0": {
+      "schema": 1,
+      "name": "filter",
+      "inputs": {
+        "csv": "string",
+        "status": "string"
+      },
+      "steps": [
+        {
+          "id": "parsed",
+          "use": "csv.decode@1.0.0",
+          "with": {
+            "text": {
+              "ref": "inputs.csv"
+            }
+          }
+        },
+        {
+          "id": "filtered",
+          "use": "records.where_equal@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "steps.parsed"
+            },
+            "field": {
+              "value": "status"
+            },
+            "equals": {
+              "ref": "inputs.status"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "rows": {
+          "ref": "steps.filtered"
+        }
+      }
+    }
+  }
+}

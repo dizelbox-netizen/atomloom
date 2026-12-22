@@ -1,0 +1,14 @@
+{
+  "decisions": [
+    {"id":"synthetic-early","unit":"pump-a","at":12,"needs_service":false},
+    {"id":"synthetic-baseline","unit":"pump-b","at":14,"needs_service":false},
+    {"id":"synthetic-later","unit":"pump-a","at":16,"needs_service":true}
+  ],
+  "releases": [
+    {"unit":"pump-a","observed":8,"available":9,"value":8},
+    {"unit":"pump-b","observed":13,"available":13,"value":20},
+    {"unit":"pump-a","observed":8,"available":15,"value":80},
+    {"unit":"pump-a","observed":8,"available":22,"value":999}
+  ],
+  "max_age": 24
+}

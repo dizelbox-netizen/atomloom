@@ -1,0 +1,38 @@
+{
+  "profile": [
+    {
+      "start": 0,
+      "end": 2,
+      "demand": 3
+    },
+    {
+      "start": 2,
+      "end": 3,
+      "demand": 7
+    },
+    {
+      "start": 3,
+      "end": 7,
+      "demand": 4
+    },
+    {
+      "start": 7,
+      "end": 8,
+      "demand": 0
+    },
+    {
+      "start": 8,
+      "end": 10,
+      "demand": 2
+    }
+  ],
+  "violations": [
+    {
+      "start": 2,
+      "end": 3,
+      "demand": 7,
+      "capacity": 4,
+      "excess": 3
+    }
+  ]
+}

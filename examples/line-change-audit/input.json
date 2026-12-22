@@ -1,0 +1,4 @@
+{
+  "before": "header\r\nold-a\nkeep\nold-z",
+  "after": "header\r\nnew-a\nkeep\nold-z\n"
+}

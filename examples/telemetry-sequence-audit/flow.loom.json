@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "name": "telemetry-sequence-audit",
+  "inputs": {
+    "rows": "records",
+    "first": "int64",
+    "last": "int64"
+  },
+  "steps": [
+    {
+      "id": "observed",
+      "use": "records.sequence_dedup@1.0.0",
+      "with": {
+        "field": {
+          "value": "seq"
+        },
+        "first": {
+          "ref": "inputs.first"
+        },
+        "last": {
+          "ref": "inputs.last"
+        },
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "missing",
+      "use": "records.sequence_gaps@1.0.0",
+      "with": {
+        "field": {
+          "value": "seq"
+        },
+        "first": {
+          "ref": "inputs.first"
+        },
+        "last": {
+          "ref": "inputs.last"
+        },
+        "rows": {
+          "ref": "steps.observed"
+        }
+      }
+    },
+    {
+      "id": "view",
+      "use": "html.render_static_table@1.0.0",
+      "with": {
+        "caption": {
+          "value": "Missing sequence ranges"
+        },
+        "columns": {
+          "value": [
+            {
+              "key": "first",
+              "label": "First",
+              "kind": "int64"
+            },
+            {
+              "key": "last",
+              "label": "Last",
+              "kind": "int64"
+            }
+          ]
+        },
+        "rows": {
+          "ref": "steps.missing"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "observed": {
+      "ref": "steps.observed"
+    },
+    "missing": {
+      "ref": "steps.missing"
+    },
+    "view": {
+      "ref": "steps.view"
+    }
+  }
+}

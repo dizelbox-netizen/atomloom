@@ -1,0 +1,8 @@
+{
+  "candidates": [
+    {"label": "Без кэша", "correct": 4, "wrong": 0, "failed": 0, "native_calls": 8, "comparable": true},
+    {"label": "С кэшем", "correct": 4, "wrong": 0, "failed": 0, "native_calls": 4, "comparable": true},
+    {"label": "Константа", "correct": 1, "wrong": 3, "failed": 0, "native_calls": 0, "comparable": true},
+    {"label": "Прерванный тест", "correct": 3, "wrong": 0, "failed": 1, "comparable": false}
+  ]
+}

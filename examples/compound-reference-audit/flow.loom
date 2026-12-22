@@ -1,0 +1,12 @@
+loom 1;
+formula review_compound_reference;
+input children:records;
+input references:records;
+input witness_limit:int64;
+let audit=quality.audit_compound_reference@1.0.0(
+  children=$inputs.children,
+  references=$inputs.references,
+  keys=[{"child":"site","reference":"site_code","kind":"string"},{"child":"revision","reference":"release","kind":"int64"},{"child":"live","reference":"enabled","kind":"bool"}],
+  witness_limit=$inputs.witness_limit
+);
+output audit=$steps.audit;

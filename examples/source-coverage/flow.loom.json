@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "name": "source_coverage",
+  "inputs": {
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "counts",
+      "use": "records.group_distinct_count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "group": {
+          "value": "feed"
+        },
+        "field": {
+          "value": "id"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "coverage": {
+      "ref": "steps.counts"
+    }
+  }
+}

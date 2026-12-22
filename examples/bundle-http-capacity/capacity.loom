@@ -1,0 +1,22 @@
+loom bundle 1;
+def demo.capacity_math@1.0.0 {
+  loom 1;
+  formula capacity_math;
+  input workers: int64;
+  input per_worker: int64;
+  let capacity = integer.multiply@1.0.0(left = $inputs.workers, right = $inputs.per_worker);
+  output capacity = $steps.capacity;
+}
+entry {
+  loom 1;
+  formula capacity_endpoint;
+  input demand: int64;
+  input workers: int64;
+  input per_worker: int64;
+  let plan = demo.capacity_math@1.0.0(workers = $inputs.workers, per_worker = $inputs.per_worker);
+  let capacity = object.get_int64@1.0.0(object = $steps.plan, field = "capacity");
+  let exceeds = logic.greater@1.0.0(a = $inputs.demand, b = $steps.capacity);
+  let measured = object.set_int64@1.0.0(object = {}, field = "capacity", value = $steps.capacity);
+  let result = object.set_bool@1.0.0(object = $steps.measured, field = "overloaded", value = $steps.exceeds);
+  output result = $steps.result;
+}

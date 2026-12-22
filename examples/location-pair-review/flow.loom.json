@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "name": "location-pair-review",
+  "inputs": {
+    "first": "object",
+    "second": "object",
+    "rows": "records",
+    "lon_tolerance_e6": "int64",
+    "lat_tolerance_e6": "int64"
+  },
+  "steps": [
+    {
+      "id": "distance_m",
+      "use": "geo.great_circle_m_e6@1.0.0",
+      "with": {
+        "first": {
+          "ref": "inputs.first"
+        },
+        "second": {
+          "ref": "inputs.second"
+        }
+      }
+    },
+    {
+      "id": "pairs",
+      "use": "geo.cross_source_pairs_e6@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "lon_tolerance_e6": {
+          "ref": "inputs.lon_tolerance_e6"
+        },
+        "lat_tolerance_e6": {
+          "ref": "inputs.lat_tolerance_e6"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "distance_m": {
+      "ref": "steps.distance_m"
+    },
+    "pairs": {
+      "ref": "steps.pairs"
+    }
+  }
+}

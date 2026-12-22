@@ -1,0 +1,10 @@
+loom 1;
+formula prepare_saved_tar_gzip_bundle;
+input entries:records;
+input path:string;
+let tar = archive.tar_create_bytes@1.0.0(entries=$inputs.entries);
+let gzip = archive.gzip_encode_bytes@1.0.0(data=$steps.tar);
+let restored = archive.gzip_decode_bytes@1.0.0(data=$steps.gzip);
+let selected = archive.tar_read_bytes@1.0.0(data=$steps.restored,path=$inputs.path);
+output archive=$steps.gzip;
+output selected=$steps.selected;

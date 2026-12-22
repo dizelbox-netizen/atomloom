@@ -1,0 +1,1 @@
+{"before":{"price":{"kind":"int64","required":true},"legacy":{"kind":"null","required":false},"title":{"kind":"string","required":true}},"after":{"price":{"kind":"money","required":false},"category":{"kind":"string","required":false},"title":{"kind":"string","required":true}}}

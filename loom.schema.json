@@ -123,7 +123,14 @@
                   "op": {
                     "enum": [
                       "call",
-                      "assert"
+                      "assert",
+                      "cache",
+                      "attempt",
+                      "filter",
+                      "fold",
+                      "scan",
+                      "find",
+                      "transform"
                     ]
                   }
                 },
@@ -257,6 +264,35 @@
                 "required": [
                   "op",
                   "attempts"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": { "enum": ["iterate"] },
+                  "iterations": { "type": "integer", "minimum": 1, "maximum": 64 }
+                },
+                "required": ["op", "iterations"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "timeout"
+                    ]
+                  },
+                  "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 30000
+                  }
+                },
+                "required": [
+                  "op",
+                  "timeout_ms"
                 ],
                 "additionalProperties": false
               }

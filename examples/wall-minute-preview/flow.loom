@@ -1,0 +1,7 @@
+loom 1;
+formula wall_minute_preview;
+input dates:array;
+input minute_of_day:int64;
+input utc_offsets:records;
+let review = civil.resolve_wall_minutes@1.0.0(dates=$inputs.dates,minute_of_day=$inputs.minute_of_day,utc_offsets=$inputs.utc_offsets);
+output review = $steps.review;

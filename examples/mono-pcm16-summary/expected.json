@@ -1,0 +1,18 @@
+{
+  "metrics": {
+    "rate_hz": 44100,
+    "sample_count": 5,
+    "duration_seconds": {
+      "numerator": 5,
+      "denominator": 44100
+    },
+    "first_sample": 7,
+    "last_sample": -14,
+    "min_sample": -32768,
+    "max_sample": 32767,
+    "peak_abs": 32768,
+    "sample_sum": -32776,
+    "negative_full_scale_count": 2,
+    "positive_full_scale_count": 1
+  }
+}

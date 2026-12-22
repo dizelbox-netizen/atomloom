@@ -1,0 +1,15 @@
+loom 1;
+formula local-csv-reconciliation;
+input before_csv: string;
+input after_csv: string;
+input columns: array;
+input schema: object;
+input key: string;
+input fields: array;
+let before_header = csv.require_header@1.0.0(text = $inputs.before_csv, columns = $inputs.columns);
+let after_header = csv.require_header@1.0.0(text = $inputs.after_csv, columns = $inputs.columns);
+let before = csv.decode_typed@1.0.0(text = $steps.before_header, schema = $inputs.schema);
+let after = csv.decode_typed@1.0.0(text = $steps.after_header, schema = $inputs.schema);
+let changes = records.snapshot_diff@1.0.0(before = $steps.before, after = $steps.after, key = $inputs.key);
+let tally = records.snapshot_field_summary@1.0.0(changes = $steps.changes, fields = $inputs.fields);
+output summary = $steps.tally;

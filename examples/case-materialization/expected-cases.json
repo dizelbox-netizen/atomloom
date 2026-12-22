@@ -1,0 +1,5 @@
+[
+  {"case_id":"synthetic-early","input":{"reading":8},"expected":{"needs_service":false}},
+  {"case_id":"synthetic-baseline","input":{"reading":20},"expected":{"needs_service":false}},
+  {"case_id":"synthetic-later","input":{"reading":80},"expected":{"needs_service":true}}
+]

@@ -1,0 +1,9 @@
+loom 1;
+formula rss_capture_comparison;
+input before_xml: string;
+input after_xml: string;
+input source: string;
+let before = rss.decode@1.0.0(text=$inputs.before_xml,source=$inputs.source);
+let after = rss.decode@1.0.0(text=$inputs.after_xml,source=$inputs.source);
+let differences = records.snapshot_diff@1.0.0(before=$steps.before,after=$steps.after,key="id");
+output capture_differences=$steps.differences;

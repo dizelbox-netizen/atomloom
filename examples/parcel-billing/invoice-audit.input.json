@@ -1,0 +1,12 @@
+{
+  "length_mm": 90,
+  "width_mm": 90,
+  "height_mm": 50,
+  "divisor_cm3_per_kg": 6000,
+  "actual_g": 2250,
+  "minimum_g": 1000,
+  "included_g": 1000,
+  "base_price": {"currency": "USD", "minor": 675},
+  "increment_price": {"currency": "USD", "minor": 90},
+  "invoiced": {"currency": "USD", "minor": 1125}
+}

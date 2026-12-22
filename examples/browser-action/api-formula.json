@@ -1,0 +1,239 @@
+{
+  "schema": 1,
+  "name": "finish-item-api",
+  "inputs": {
+    "url": "string",
+    "api": "string",
+    "label": "string",
+    "revision": "string"
+  },
+  "steps": [
+    {
+      "id": "page",
+      "use": "browser.open_page@1.0.0",
+      "with": {
+        "url": {
+          "ref": "inputs.url"
+        }
+      }
+    },
+    {
+      "id": "before",
+      "use": "http.get@1.0.0",
+      "with": {
+        "url": {
+          "ref": "inputs.api"
+        }
+      },
+      "depends_on": [
+        "page"
+      ]
+    },
+    {
+      "id": "before_item",
+      "use": "json.decode@1.0.0",
+      "with": {
+        "text": {
+          "ref": "steps.before"
+        }
+      }
+    },
+    {
+      "id": "before_revision",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.before_item"
+        },
+        "field": {
+          "value": "revision"
+        }
+      }
+    },
+    {
+      "id": "before_revision_ok",
+      "use": "logic.equal_string@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.before_revision"
+        },
+        "b": {
+          "ref": "inputs.revision"
+        }
+      }
+    },
+    {
+      "id": "before_state",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.before_item"
+        },
+        "field": {
+          "value": "state"
+        }
+      }
+    },
+    {
+      "id": "before_state_ok",
+      "use": "logic.equal_string@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.before_state"
+        },
+        "b": {
+          "value": "open"
+        }
+      }
+    },
+    {
+      "id": "before_ok",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.before_revision_ok"
+        },
+        "b": {
+          "ref": "steps.before_state_ok"
+        }
+      }
+    },
+    {
+      "id": "ready",
+      "use": "browser.button_ready@1.0.0",
+      "with": {
+        "url": {
+          "ref": "steps.page"
+        },
+        "selector": {
+          "value": "#finish"
+        },
+        "text": {
+          "ref": "inputs.label"
+        }
+      },
+      "depends_on": [
+        "before_ok"
+      ]
+    },
+    {
+      "id": "enabled",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.ready"
+        },
+        "b": {
+          "ref": "steps.before_ok"
+        }
+      }
+    },
+    {
+      "id": "submit",
+      "use": "browser.click_if@1.0.0",
+      "with": {
+        "url": {
+          "ref": "steps.page"
+        },
+        "selector": {
+          "value": "#finish"
+        },
+        "text": {
+          "ref": "inputs.label"
+        },
+        "enabled": {
+          "ref": "steps.enabled"
+        }
+      }
+    },
+    {
+      "id": "after",
+      "use": "http.get@1.0.0",
+      "with": {
+        "url": {
+          "ref": "inputs.api"
+        }
+      },
+      "depends_on": [
+        "submit"
+      ]
+    },
+    {
+      "id": "after_item",
+      "use": "json.decode@1.0.0",
+      "with": {
+        "text": {
+          "ref": "steps.after"
+        }
+      }
+    },
+    {
+      "id": "after_revision",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.after_item"
+        },
+        "field": {
+          "value": "revision"
+        }
+      }
+    },
+    {
+      "id": "after_revision_ok",
+      "use": "logic.equal_string@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.after_revision"
+        },
+        "b": {
+          "ref": "inputs.revision"
+        }
+      }
+    },
+    {
+      "id": "after_state",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.after_item"
+        },
+        "field": {
+          "value": "state"
+        }
+      }
+    },
+    {
+      "id": "after_state_ok",
+      "use": "logic.equal_string@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.after_state"
+        },
+        "b": {
+          "value": "done"
+        }
+      }
+    },
+    {
+      "id": "after_ok",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.after_revision_ok"
+        },
+        "b": {
+          "ref": "steps.after_state_ok"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "verified": {
+      "ref": "steps.after_ok"
+    },
+    "delivery": {
+      "ref": "steps.submit"
+    }
+  }
+}

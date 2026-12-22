@@ -1,0 +1,14 @@
+{
+  "rows": [
+    {
+      "left": 9223372036854775807,
+      "right": -3,
+      "note": null,
+      "obsolete": "demo-only"
+    },
+    {
+      "left": -9223372036854775808,
+      "right": 7
+    }
+  ]
+}

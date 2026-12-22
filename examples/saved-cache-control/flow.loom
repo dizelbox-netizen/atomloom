@@ -1,0 +1,5 @@
+loom 1;
+formula saved_cache_control;
+input lines:array;
+let parsed = http.decode_cache_control@1.0.0(lines=$inputs.lines);
+output directives = $steps.parsed;

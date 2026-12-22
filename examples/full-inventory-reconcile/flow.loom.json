@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "name": "reconcile_inventory",
+  "inputs": {
+    "expected": "records",
+    "observations": "records"
+  },
+  "steps": [
+    {
+      "id": "comparison",
+      "use": "records.join_full@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.expected"
+        },
+        "right": {
+          "ref": "inputs.observations"
+        },
+        "left_keys": {
+          "value": [
+            "warehouse",
+            "sku"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "depot",
+            "product"
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "comparison": {
+      "ref": "steps.comparison"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+loom 1;
+formula offline_docx_paragraphs;
+input docx_base64: string;
+let document_xml = archive.zip_read_text@1.0.0(data = $inputs.docx_base64, path = "word/document.xml");
+let paragraphs = wordml.direct_body_paragraphs@1.0.0(text = $steps.document_xml);
+let count = records.count@1.0.0(rows = $steps.paragraphs);
+output paragraphs = $steps.paragraphs;
+output count = $steps.count;

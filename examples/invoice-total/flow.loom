@@ -1,0 +1,9 @@
+loom 1;
+formula invoice_total;
+input unit_price: money;
+input quantity: int64;
+input shipping: money;
+let subtotal = money.multiply@1.0.0(amount = $inputs.unit_price, factor = $inputs.quantity);
+let total = money.add@1.0.0(left = $steps.subtotal, right = $inputs.shipping);
+output subtotal = $steps.subtotal;
+output total = $steps.total;

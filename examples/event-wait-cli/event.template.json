@@ -1,0 +1,8 @@
+{
+  "specversion": "1.0",
+  "id": "inventory-count-001",
+  "source": "urn:synthetic:inventory",
+  "type": "inventory.count",
+  "time": "2000-01-01T00:00:00Z",
+  "data": {"item":"  sample inventory item  ","quantity":9223372036854775807}
+}

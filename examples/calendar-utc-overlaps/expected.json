@@ -1,0 +1,44 @@
+{
+  "overlaps_unix_seconds": [
+    {
+      "left_id": "wide",
+      "right_id": "bridge",
+      "start": 1835481660,
+      "end": 1835481780,
+      "duration": 120
+    },
+    {
+      "left_id": "nested",
+      "right_id": "bridge",
+      "start": 1835481720,
+      "end": 1835481780,
+      "duration": 60
+    }
+  ],
+  "left_utc_source": [
+    {
+      "id": "nested",
+      "start": "2028-03-01T00:02:00Z",
+      "end": "2028-03-01T00:04:00Z"
+    },
+    {
+      "id": "wide",
+      "start": "2028-02-29T23:59:00Z",
+      "end": "2028-03-01T00:05:00Z"
+    }
+  ],
+  "right_utc_source": [
+    {
+      "id": "adjacent",
+      "start": "2028-03-01T00:05:00Z",
+      "end": "2028-03-01T00:06:00Z"
+    },
+    {
+      "id": "bridge",
+      "start": "2028-03-01T00:01:00Z",
+      "end": "2028-03-01T00:03:00Z"
+    }
+  ],
+  "excluded_left_all_day": 1,
+  "excluded_right_all_day": 0
+}

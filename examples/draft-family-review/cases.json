@@ -1,0 +1,7 @@
+[
+  {"case_id":"fixture-1","family":"alpha","input":{"x":1},"expected":{"ok":true}},
+  {"case_id":"fixture-2","family":"alpha","input":{"x":2},"expected":{"ok":true}},
+  {"case_id":"fixture-3","family":"alpha","input":{"x":3},"expected":{"ok":true}},
+  {"case_id":"fixture-4","family":"bravo","input":{"x":4},"expected":{"ok":true}},
+  {"case_id":"fixture-5","family":"charlie","input":{"x":5},"expected":{"ok":true}}
+]

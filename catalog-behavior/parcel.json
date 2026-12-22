@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "prefix": "parcel.",
+  "operations": [
+    {
+      "operation": "parcel.volumetric_weight_g@1.0.0",
+      "behavior": "Multiplies the three millimetre dimensions and divides by the carrier divisor, rounding a fractional gram up once.",
+      "limits": "Dimensions and divisor must be positive. Only the result must fit a signed 64-bit integer.",
+      "cases": [
+        {"name":"partial-gram","inputs":{"length_mm":251,"width_mm":201,"height_mm":101,"divisor_cm3_per_kg":5000},"expect":1020},
+        {"name":"zero-divisor","inputs":{"length_mm":500,"width_mm":200,"height_mm":100,"divisor_cm3_per_kg":0},"error_code":"invalid_input"}
+      ]
+    },
+    {
+      "operation": "parcel.dimension_check_mm@1.0.0",
+      "behavior": "Checks whether a right-angle rotation fits within the carrier dimensions and the longest side plus girth fits the separate cap.",
+      "limits": "All limits and sizes must be positive millimetres. Overflow of length plus girth is invalid.",
+      "cases": [
+        {"name":"rotates-but-girth-fails","inputs":{"length_mm":5,"width_mm":12,"height_mm":9,"max_length_mm":12,"max_width_mm":9,"max_height_mm":5,"max_length_plus_girth_mm":39},"expect":{"longest_mm":12,"middle_mm":9,"shortest_mm":5,"fits_axes":true,"girth_mm":28,"length_plus_girth_mm":40,"fits_length_plus_girth":false,"accepted":false}},
+        {"name":"missing-size","inputs":{"length_mm":5,"width_mm":12,"height_mm":0,"max_length_mm":12,"max_width_mm":9,"max_height_mm":5,"max_length_plus_girth_mm":39},"error_code":"invalid_input"}
+      ]
+    },
+    {
+      "operation": "parcel.billable_weight_g@1.0.0",
+      "behavior": "Rounds the greater of actual and dimensional grams to the tariff step, then applies the contractual minimum.",
+      "limits": "Positive actual weight, minimum and increment. Dimensional grams may be zero. Only up and half_up are supported.",
+      "cases": [
+        {"name":"off-grid-minimum","inputs":{"actual_g":1080,"volumetric_g":1100,"increment_g":500,"minimum_g":1230,"rounding":"half_up"},"expect":1230},
+        {"name":"round-up","inputs":{"actual_g":1080,"volumetric_g":1100,"increment_g":500,"minimum_g":1230,"rounding":"up"},"expect":1500},
+        {"name":"unknown-rounding","inputs":{"actual_g":1080,"volumetric_g":1100,"increment_g":500,"minimum_g":1230,"rounding":"nearest"},"error_code":"invalid_input"}
+      ]
+    },
+    {
+      "operation": "parcel.weight_band_price@1.0.0",
+      "behavior": "Selects the first inclusive upper bound that covers the weight. Rejects invalid rows even after a matching band.",
+      "limits": "From 1 to 4096 strictly increasing positive upper bounds with nonnegative prices in one currency. No extrapolation.",
+      "cases": [
+        {"name":"inclusive-limit","inputs":{"billable_g":350,"bands":[{"up_to_g":350,"price":{"currency":"EUR","minor":249}},{"up_to_g":700,"price":{"currency":"EUR","minor":395}}]},"expect":{"currency":"EUR","minor":249}},
+        {"name":"later-band-wrong-currency","inputs":{"billable_g":350,"bands":[{"up_to_g":350,"price":{"currency":"EUR","minor":249}},{"up_to_g":700,"price":{"currency":"USD","minor":395}}]},"error_code":"invalid_input"}
+      ]
+    },
+    {
+      "operation": "parcel.incremental_price@1.0.0",
+      "behavior": "Adds one increment price per started unit of weight above the included grams.",
+      "limits": "Billable grams and step must be positive. Included grams and both prices are nonnegative. Currencies must match.",
+      "cases": [
+        {"name":"one-gram-past-boundary","inputs":{"billable_g":1501,"included_g":1000,"increment_g":500,"base_price":{"currency":"GBP","minor":312},"increment_price":{"currency":"GBP","minor":75}},"expect":{"currency":"GBP","minor":462}},
+        {"name":"negative-surcharge","inputs":{"billable_g":1501,"included_g":1000,"increment_g":500,"base_price":{"currency":"GBP","minor":312},"increment_price":{"currency":"GBP","minor":-1}},"error_code":"invalid_input"}
+      ]
+    }
+  ]
+}

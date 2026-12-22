@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "name": "inventory-loss-scan",
+  "inputs": {
+    "levels": "array",
+    "window": "int64"
+  },
+  "steps": [
+    {
+      "id": "fall",
+      "use": "metrics.max_drop_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.levels"
+        }
+      }
+    },
+    {
+      "id": "envelope",
+      "use": "metrics.rolling_extrema_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.levels"
+        },
+        "size": {
+          "ref": "inputs.window"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "max_drop": {
+      "ref": "steps.fall"
+    },
+    "window_ranges": {
+      "ref": "steps.envelope"
+    }
+  }
+}

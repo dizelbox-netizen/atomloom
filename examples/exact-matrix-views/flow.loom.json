@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "name": "exact-matrix-views",
+  "inputs": {
+    "rows": "array"
+  },
+  "steps": [
+    {
+      "id": "shape",
+      "use": "array.matrix_shape@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "transposed",
+      "use": "array.matrix_transpose@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "twice",
+      "use": "array.matrix_transpose@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.transposed"
+        }
+      }
+    },
+    {
+      "id": "selection",
+      "use": "array.matrix_columns@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "columns": {
+          "value": [
+            2,
+            0
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "shape": {
+      "ref": "steps.shape"
+    },
+    "transposed": {
+      "ref": "steps.transposed"
+    },
+    "twice": {
+      "ref": "steps.twice"
+    },
+    "selection": {
+      "ref": "steps.selection"
+    }
+  }
+}

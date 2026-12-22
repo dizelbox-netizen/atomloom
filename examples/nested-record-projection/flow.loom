@@ -1,0 +1,7 @@
+loom 1;
+formula nested-record-projection;
+input rows: records;
+let projected = records.project_pointers@1.0.0(rows = $inputs.rows, columns = {"cost":"/fields/0/amount","label":"/a~1b"}, missing = "omit");
+let presence = records.pointer_presence@1.0.0(rows = $inputs.rows, columns = {"cost":"/fields/0/amount","label":"/a~1b"});
+output rows = $steps.projected;
+output presence = $steps.presence;

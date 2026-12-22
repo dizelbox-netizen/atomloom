@@ -1,0 +1,21 @@
+{
+  "observations": [
+    {"sensor":"alpha","acquired":19,"reading":-1},
+    {"sensor":"alpha","acquired":22,"reading":0},
+    {"sensor":"alpha","acquired":20,"reading":3},
+    {"sensor":"alpha","acquired":16,"reading":4},
+    {"sensor":"range","acquired":9223372036854775807,"reading":7},
+    {"sensor":"range","acquired":-9223372036854775808,"reading":8},
+    {"sensor":"alpha","acquired":23,"reading":9}
+  ],
+  "calibrations": [
+    {"device":"alpha","effective":20,"offset":5},
+    {"device":"range","effective":-9223372036854775808,"offset":6},
+    {"device":"alpha","effective":17,"offset":2}
+  ],
+  "observation_key":"sensor",
+  "calibration_key":"device",
+  "acquired_tick":"acquired",
+  "effective_tick":"effective",
+  "max_age":2
+}

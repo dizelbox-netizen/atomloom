@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "name": "offline-feed-changes",
+  "inputs": {
+    "opml": "string",
+    "before": "string",
+    "after": "string"
+  },
+  "steps": [
+    {
+      "id": "subscriptions",
+      "use": "opml.subscriptions@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.opml"
+        }
+      }
+    },
+    {
+      "id": "before_rows",
+      "use": "jsonfeed.decode@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.before"
+        },
+        "source": {
+          "value": "release-feed"
+        }
+      }
+    },
+    {
+      "id": "after_rows",
+      "use": "jsonfeed.decode@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.after"
+        },
+        "source": {
+          "value": "release-feed"
+        }
+      }
+    },
+    {
+      "id": "changes",
+      "use": "feed.changed_content@1.0.0",
+      "with": {
+        "before": {
+          "ref": "steps.before_rows"
+        },
+        "after": {
+          "ref": "steps.after_rows"
+        }
+      }
+    },
+    {
+      "id": "added",
+      "use": "records.difference_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.after_rows"
+        },
+        "exclude": {
+          "ref": "steps.before_rows"
+        },
+        "key": {
+          "value": "id"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "subscriptions": {
+      "ref": "steps.subscriptions"
+    },
+    "changes": {
+      "ref": "steps.changes"
+    },
+    "added": {
+      "ref": "steps.added"
+    }
+  }
+}

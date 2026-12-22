@@ -1,0 +1,27 @@
+{
+  "merged": [
+    {
+      "source": "team-rss",
+      "id": "a",
+      "title": "One & two",
+      "url": "https://example.org/a",
+      "published": "2024-12-17T07:00:00Z",
+      "text": ""
+    },
+    {
+      "source": "team-atom",
+      "id": "a",
+      "title": "Present",
+      "url": "https://example.org/b",
+      "published": "2024-12-17T07:00:00Z",
+      "text": "A release."
+    }
+  ],
+  "atom_root": {
+    "namespace": "http://www.w3.org/2005/Atom",
+    "local": "feed"
+  },
+  "titles": [
+    "One & two"
+  ]
+}

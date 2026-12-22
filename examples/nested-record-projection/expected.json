@@ -1,0 +1,1 @@
+{"presence":[{"column":"cost","missing":1,"null":1,"present":1},{"column":"label","missing":1,"null":0,"present":2}],"rows":[{"cost":9223372036854775807,"label":"Alpha"},{"cost":null,"label":false},{}]}

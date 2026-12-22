@@ -1,0 +1,72 @@
+{
+  "previous": [
+    {
+      "id": 0,
+      "seq": 0,
+      "parent": "KeyTable",
+      "from": "single",
+      "to": null,
+      "on_update": "NO ACTION",
+      "on_delete": "NO ACTION",
+      "match": "NONE",
+      "child": " Order "
+    },
+    {
+      "id": 1,
+      "seq": 0,
+      "parent": " Catalog ",
+      "from": " tenant ",
+      "to": "Group",
+      "on_update": "NO ACTION",
+      "on_delete": "CASCADE",
+      "match": "NONE",
+      "child": " Order "
+    },
+    {
+      "id": 1,
+      "seq": 1,
+      "parent": " Catalog ",
+      "from": "код",
+      "to": "Item",
+      "on_update": "NO ACTION",
+      "on_delete": "CASCADE",
+      "match": "NONE",
+      "child": " Order "
+    }
+  ],
+  "current": [
+    {
+      "id": 0,
+      "seq": 0,
+      "parent": " Catalog ",
+      "from": " tenant ",
+      "to": "Group",
+      "on_update": "NO ACTION",
+      "on_delete": "RESTRICT",
+      "match": "NONE",
+      "child": " Order "
+    },
+    {
+      "id": 0,
+      "seq": 1,
+      "parent": " Catalog ",
+      "from": "код",
+      "to": "Item",
+      "on_update": "NO ACTION",
+      "on_delete": "RESTRICT",
+      "match": "NONE",
+      "child": " Order "
+    },
+    {
+      "id": 1,
+      "seq": 0,
+      "parent": "KeyTable",
+      "from": "single",
+      "to": null,
+      "on_update": "NO ACTION",
+      "on_delete": "NO ACTION",
+      "match": "NONE",
+      "child": " Order "
+    }
+  ]
+}

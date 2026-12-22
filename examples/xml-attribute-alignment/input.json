@@ -1,0 +1,1 @@
+{"xml":"<w:feed xmlns:w=\"urn:warehouse\" xmlns:s=\"urn:shipping\" xmlns:h=\"urn:other\"><w:item s:status=\"ready\"><w:id>demo-a</w:id></w:item><w:item h:status=\"ignored\"><w:id>demo-b</w:id></w:item><w:item s:status=\"queued\"><w:id>demo-c</w:id></w:item></w:feed>"}

@@ -1,0 +1,9 @@
+loom 1;
+formula export_discrepancy_sheet;
+input sheet: string;
+input columns: array;
+input rows: records;
+let spreadsheet = worksheet.encode_xlsx_text@1.0.0(sheet = $inputs.sheet, columns = $inputs.columns, rows = $inputs.rows);
+let size = records.count@1.0.0(rows = $inputs.rows);
+output xlsx_base64 = $steps.spreadsheet;
+output exported_rows = $steps.size;

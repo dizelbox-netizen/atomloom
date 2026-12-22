@@ -1,0 +1,24 @@
+{
+  "rows": [
+    {
+      "sku": -9223372036854775808,
+      "ready": true,
+      "note": "Киров, \"дом\"\nвторая строка"
+    },
+    {
+      "sku": 9223372036854775807,
+      "ready": false,
+      "note": ""
+    }
+  ],
+  "columns": [
+    "sku",
+    "ready",
+    "note"
+  ],
+  "schema": {
+    "sku": "int64",
+    "ready": "bool",
+    "note": "string"
+  }
+}

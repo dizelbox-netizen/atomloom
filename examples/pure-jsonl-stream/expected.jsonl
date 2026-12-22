@@ -1,0 +1,3 @@
+{"index":0,"outputs":{"reading":9223372036854775807},"type":"record"}
+{"index":1,"outputs":{"reading":-9223372036854775808},"type":"record"}
+{"records":2,"type":"complete"}

@@ -1,0 +1,148 @@
+{
+  "schema": 1,
+  "name": "maintenance-window-readiness",
+  "inputs": {
+    "period": "object",
+    "busy": "records",
+    "required_duration": "int64",
+    "measurements": "records",
+    "minimum": "int64",
+    "maximum": "int64"
+  },
+  "steps": [
+    {
+      "id": "issues",
+      "use": "quality.int_range_issues@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.measurements"
+        },
+        "field": {
+          "value": "temperature"
+        },
+        "min": {
+          "ref": "inputs.minimum"
+        },
+        "max": {
+          "ref": "inputs.maximum"
+        }
+      }
+    },
+    {
+      "id": "issue_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.issues"
+        }
+      }
+    },
+    {
+      "id": "no_issues",
+      "use": "logic.equal_int64@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.issue_count"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "sample_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.measurements"
+        }
+      }
+    },
+    {
+      "id": "no_samples",
+      "use": "logic.equal_int64@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.sample_count"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "has_samples",
+      "use": "logic.not@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.no_samples"
+        }
+      }
+    },
+    {
+      "id": "data_check",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.no_issues"
+        },
+        "b": {
+          "ref": "steps.has_samples"
+        }
+      }
+    },
+    {
+      "id": "candidate",
+      "use": "time.earliest_free_slot@1.0.0",
+      "with": {
+        "period": {
+          "ref": "inputs.period"
+        },
+        "intervals": {
+          "ref": "inputs.busy"
+        },
+        "duration": {
+          "ref": "inputs.required_duration"
+        }
+      }
+    },
+    {
+      "id": "slot_found",
+      "use": "object.get_bool@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.candidate"
+        },
+        "field": {
+          "value": "found"
+        }
+      }
+    },
+    {
+      "id": "ready",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.data_check"
+        },
+        "b": {
+          "ref": "steps.slot_found"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "ready": {
+      "ref": "steps.ready"
+    },
+    "sample_count": {
+      "ref": "steps.sample_count"
+    },
+    "measurement_issues": {
+      "ref": "steps.issues"
+    },
+    "candidate_slot": {
+      "ref": "steps.candidate"
+    }
+  }
+}

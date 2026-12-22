@@ -1,0 +1,41 @@
+{
+  "headings": [
+    {
+      "line": 1,
+      "level": 1,
+      "title": "Overview"
+    },
+    {
+      "line": 8,
+      "level": 2,
+      "title": "Child"
+    },
+    {
+      "line": 10,
+      "level": 1,
+      "title": "End"
+    }
+  ],
+  "blocks": [
+    {
+      "start_line": 4,
+      "end_line": 7,
+      "info": "json",
+      "text": "# hidden\n{\"count\":1}\n"
+    }
+  ],
+  "sections": [
+    {
+      "line": 1,
+      "end_line": 9,
+      "title": "Overview",
+      "text": "Intro «тест».\n\n```json\n# hidden\n{\"count\":1}\n```\n## Child\nBody.\n"
+    },
+    {
+      "line": 10,
+      "end_line": 11,
+      "title": "End",
+      "text": "Last.\n"
+    }
+  ]
+}

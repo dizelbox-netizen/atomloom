@@ -1,0 +1,60 @@
+loom bundle 1;
+
+def local.score_candidate@1.0.0 {
+  loom 1;
+  formula score_candidate;
+  input item: object;
+  input query: string;
+  let original_id = object.get_string@1.0.0(object = $inputs.item, field = "id");
+  let trimmed_id = text.trim@1.0.0(text = $steps.original_id);
+  let empty_id = logic.equal_string@1.0.0(a = $steps.trimmed_id, b = "");
+  let valid_id = logic.not@1.0.0(a = $steps.empty_id);
+  assert id when $steps.valid_id then object.get_string@1.0.0(object = $inputs.item, field = "id");
+  let label = object.get_string@1.0.0(object = $inputs.item, field = "text");
+  let spaces = text.collapse_space@1.0.0(text = $steps.label);
+  let normalized = text.lower@1.0.0(text = $steps.spaces);
+  let blank = logic.equal_string@1.0.0(a = $steps.normalized, b = "");
+  let usable = logic.not@1.0.0(a = $steps.blank);
+  assert admitted when $steps.usable then text.edit_distance@1.0.0(left = $inputs.query, right = $steps.normalized);
+  let result_id = object.set_string@1.0.0(object = {}, field = "id", value = $steps.id);
+  let result_label = object.set_string@1.0.0(object = $steps.result_id, field = "candidate_normalized", value = $steps.normalized);
+  let row = object.set_int64@1.0.0(object = $steps.result_label, field = "distance", value = $steps.admitted);
+  output row = $steps.row;
+}
+
+def local.under_threshold@1.0.0 {
+  loom 1;
+  formula under_threshold;
+  input item: object;
+  input max_edits: int64;
+  let distance = object.get_int64@1.0.0(object = $inputs.item, field = "distance");
+  let exceeds = logic.greater@1.0.0(a = $steps.distance, b = $inputs.max_edits);
+  let keep = logic.not@1.0.0(a = $steps.exceeds);
+  output keep = $steps.keep;
+}
+
+entry {
+  loom 1;
+  formula batch_label_review;
+  input query: string;
+  input candidates: records;
+  input max_edits: int64;
+  let count = records.count@1.0.0(rows = $inputs.candidates);
+  let bounded = logic.less@1.0.0(a = $steps.count, b = 17);
+  assert unique when $steps.bounded then records.unique_by@1.0.0(rows = $inputs.candidates, key = "id", policy = "error");
+  let threshold_min = logic.greater@1.0.0(a = $inputs.max_edits, b = -1);
+  let threshold_max = logic.less@1.0.0(a = $inputs.max_edits, b = 2049);
+  let threshold_ok = logic.and@1.0.0(a = $steps.threshold_min, b = $steps.threshold_max);
+  assert threshold when $steps.threshold_ok then logic.not@1.0.0(a = false);
+  let query_spaces = text.collapse_space@1.0.0(text = $inputs.query);
+  let query_key = text.lower@1.0.0(text = $steps.query_spaces);
+  let query_blank = logic.equal_string@1.0.0(a = $steps.query_key, b = "");
+  let query_ok = logic.not@1.0.0(a = $steps.query_blank);
+  assert query_ready when $steps.query_ok then logic.not@1.0.0(a = false);
+  map scored workers 1 batch 16 then local.score_candidate@1.0.0(items = $steps.unique, query = $steps.query_key) after threshold, query_ready;
+  let rows = records.collect_pointer_objects@1.0.0(rows = $steps.scored, pointer = "/value/row", skip_null = false);
+  filter within then local.under_threshold@1.0.0(items = $steps.rows, max_edits = $inputs.max_edits);
+  let review = records.sort_by@1.0.0(rows = $steps.within, key = "distance");
+  output query_normalized = $steps.query_key;
+  output candidates = $steps.review;
+}

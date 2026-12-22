@@ -1,0 +1,1 @@
+{"schema":1,"name":"labeled-interval-overlap","inputs":{"left":"records","right":"records"},"steps":[{"id":"overlaps","use":"time.pair_interval_overlaps@1.0.0","with":{"left":{"ref":"inputs.left"},"right":{"ref":"inputs.right"}}}],"outputs":{"overlapping":{"ref":"steps.overlaps"}}}

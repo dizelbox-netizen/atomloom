@@ -1,0 +1,6 @@
+loom 1;
+formula merged-html-table;
+input html: string;
+input index: int64;
+let matrix = html.table_grid_spans@1.0.0(html = $inputs.html, index = $inputs.index);
+output matrix = $steps.matrix;

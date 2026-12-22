@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "name": "quality-report",
+  "inputs": {
+    "rows": "records",
+    "reference": "records"
+  },
+  "steps": [
+    {
+      "id": "required",
+      "use": "quality.required_fields@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "fields": {
+          "value": [
+            "id",
+            "quantity"
+          ]
+        }
+      }
+    },
+    {
+      "id": "types",
+      "use": "quality.column_types@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "schema": {
+          "value": {
+            "quantity": "int64"
+          }
+        }
+      }
+    },
+    {
+      "id": "unexpected",
+      "use": "quality.unexpected_columns@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "fields": {
+          "value": [
+            "id",
+            "country",
+            "quantity"
+          ]
+        }
+      }
+    },
+    {
+      "id": "duplicates",
+      "use": "quality.duplicate_keys@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "fields": {
+          "value": [
+            "id",
+            "country"
+          ]
+        }
+      }
+    },
+    {
+      "id": "references",
+      "use": "quality.referential_integrity@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "field": {
+          "value": "country"
+        },
+        "reference": {
+          "ref": "inputs.reference"
+        },
+        "reference_field": {
+          "value": "code"
+        }
+      }
+    },
+    {
+      "id": "profile",
+      "use": "quality.column_profile@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "field": {
+          "value": "quantity"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "required": {
+      "ref": "steps.required"
+    },
+    "types": {
+      "ref": "steps.types"
+    },
+    "unexpected": {
+      "ref": "steps.unexpected"
+    },
+    "duplicates": {
+      "ref": "steps.duplicates"
+    },
+    "references": {
+      "ref": "steps.references"
+    },
+    "profile": {
+      "ref": "steps.profile"
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"dtstart":"2025-01-06","window_start":"2025-01-06","window_end":"2025-01-21","schedule":{"frequency":"WEEKLY","interval":1,"count":7,"weekdays":[1,3,5]},"holidays":["2025-01-08","2025-01-13","2025-01-15","2025-01-17"],"series":"workshop-filter-01","summary":"Inspect filter, record condition","dtstamp":"2024-12-26T10:15:00Z"}

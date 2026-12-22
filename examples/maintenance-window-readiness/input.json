@@ -1,0 +1,27 @@
+{
+  "period": {
+    "start": 0,
+    "end": 20
+  },
+  "busy": [
+    {
+      "start": 0,
+      "end": 4
+    },
+    {
+      "start": 6,
+      "end": 12
+    }
+  ],
+  "required_duration": 4,
+  "measurements": [
+    {
+      "temperature": 18
+    },
+    {
+      "temperature": 21
+    }
+  ],
+  "minimum": 15,
+  "maximum": 25
+}

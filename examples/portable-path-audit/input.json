@@ -1,0 +1,43 @@
+{
+  "before": [
+    {
+      "path": "Data/A.csv",
+      "kind": "file"
+    },
+    {
+      "path": "data/b.csv",
+      "kind": "file"
+    },
+    {
+      "path": "Data/A.csv",
+      "kind": "directory"
+    },
+    {
+      "path": "data/a.csv/child",
+      "kind": "file"
+    },
+    {
+      "path": "Elsewhere/data",
+      "kind": "file"
+    }
+  ],
+  "after": [
+    {
+      "path": "Data",
+      "kind": "directory"
+    },
+    {
+      "path": "Data/A.csv",
+      "kind": "file"
+    },
+    {
+      "path": "Data/b.csv",
+      "kind": "file"
+    },
+    {
+      "path": "Elsewhere/data",
+      "kind": "file"
+    }
+  ],
+  "witness_limit": 4
+}

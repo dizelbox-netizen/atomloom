@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AtomLoom bundle envelope (schema 1)",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "entry": {
+      "$ref": "./loom.schema.json"
+    },
+    "definitions": {
+      "type": "object",
+      "maxProperties": 24,
+      "propertyNames": {
+        "pattern": "^(?=[^@]{1,128}@)[A-Za-z][A-Za-z0-9_-]{0,63}(\\.[A-Za-z][A-Za-z0-9_-]{0,63})*@(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
+        "maxLength": 158
+      },
+      "additionalProperties": {
+        "$ref": "./loom.schema.json"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "entry",
+    "definitions"
+  ],
+  "additionalProperties": false
+}

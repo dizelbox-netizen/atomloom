@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "name": "reference_draft",
+  "inputs": {"before": "money", "after": "money", "units": "int64"},
+  "steps": [
+    {
+      "id": "step1",
+      "use": "money.subtract@1.0.0",
+      "with": {"left": {"ref": "inputs.before"}, "right": {"ref": "inputs.after"}}
+    },
+    {
+      "id": "step2",
+      "use": "money.multiply@1.0.0",
+      "with": {"amount": {"ref": "steps.step1"}, "factor": {"ref": "inputs.units"}}
+    }
+  ],
+  "outputs": {"adjusted": {"ref": "steps.step2"}}
+}

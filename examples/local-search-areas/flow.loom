@@ -1,0 +1,8 @@
+loom 1;
+formula local_search_area_audit;
+input areas: records;
+input candidates: records;
+let classified = geo.classify_areas_e6@1.0.0(areas = $inputs.areas, rows = $inputs.candidates);
+let count = records.count@1.0.0(rows = $steps.classified);
+output classifications = $steps.classified;
+output inspected = $steps.count;

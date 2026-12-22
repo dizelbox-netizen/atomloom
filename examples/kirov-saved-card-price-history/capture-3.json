@@ -1,0 +1,17 @@
+{
+  "captured_at": 300,
+  "cards": [
+    {
+      "id": "m2bomber:999980061",
+      "source": "m2bomber",
+      "url": "https://ru.m2bomber.com/obj/999980061/view/house-sell/synthetic-batch/example-house/",
+      "html": "<!doctype html><meta property=\"og:url\" content=\"https://ru.m2bomber.com/obj/999980061/view/house-sell/synthetic-batch/example-house/\">\n<meta property=\"og:title\" content=\"Учебный дом\">\n<meta property=\"place:location:latitude\" content=\"58.250000\">\n<meta property=\"place:location:longitude\" content=\"49.615433\">\n<address class=\"fullcard-address\">Кировская область, Учебный адрес без реального объекта</address>\n<p class=\"fullcard-desc\">Синтетическая карточка; данные придуманы.</p><span id=\"fullPriceValueHolder\">3580001 ₽</span>"
+    },
+    {
+      "id": "mirkvartir:999980062",
+      "source": "mirkvartir",
+      "url": "https://dom.mirkvartir.ru/999980062/",
+      "html": "<!doctype html><script type=\"application/ld+json\">{\"@type\":\"Product\",\"name\":\"Продажа дома, купить\",\"description\":\"Синтетическая карточка; данные придуманы.\",\"offers\":{\"url\":\"https://dom.mirkvartir.ru/999980062/\",\"price\":2890001,\"priceCurrency\":\"RUB\",\"availability\":\"https://schema.org/InStock\",\"availableAtOrFrom\":{\"address\":{\"streetAddress\":\"Учебный адрес без реального объекта\",\"addressRegion\":\"Кировская область\"},\"geo\":{\"latitude\":\"58.300000\",\"longitude\":\"49.675000\"}}}}</script>"
+    }
+  ]
+}

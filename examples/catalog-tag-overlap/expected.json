@@ -1,0 +1,29 @@
+{
+  "ranked": [
+    {
+      "id": "perfect",
+      "shared": 2,
+      "union": 2
+    },
+    {
+      "id": "both-plus-one",
+      "shared": 2,
+      "union": 3
+    },
+    {
+      "id": "one-tag",
+      "shared": 1,
+      "union": 2
+    },
+    {
+      "id": "partial-first",
+      "shared": 1,
+      "union": 3
+    },
+    {
+      "id": "partial-second",
+      "shared": 1,
+      "union": 3
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+[
+  {
+    "case_id": "per-unit-validation-1",
+    "family": "validation-1",
+    "input": {
+      "base": {
+        "currency": "USD",
+        "minor": 3
+      },
+      "fee": {
+        "currency": "USD",
+        "minor": 2
+      },
+      "units": 0
+    },
+    "expected": {
+      "result": {
+        "currency": "USD",
+        "minor": 0
+      }
+    }
+  },
+  {
+    "case_id": "per-unit-validation-2",
+    "family": "validation-2",
+    "input": {
+      "base": {
+        "currency": "USD",
+        "minor": 17
+      },
+      "fee": {
+        "currency": "USD",
+        "minor": 5
+      },
+      "units": 2
+    },
+    "expected": {
+      "result": {
+        "currency": "USD",
+        "minor": 44
+      }
+    }
+  }
+]

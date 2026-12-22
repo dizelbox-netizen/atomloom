@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "name": "inline-jsonld",
+  "inputs": {
+    "html": "string"
+  },
+  "steps": [
+    {
+      "id": "blocks",
+      "use": "html.jsonld_blocks@1.0.0",
+      "with": {
+        "html": {
+          "ref": "inputs.html"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "jsonld": {
+      "ref": "steps.blocks"
+    }
+  }
+}

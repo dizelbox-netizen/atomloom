@@ -1,0 +1,10 @@
+loom 1;
+formula audit_saved_sqlite_indexes;
+input before_indexes:records;
+input before_columns:records;
+input after_indexes:records;
+input after_columns:records;
+let old = sql.sqlite_index_projection@1.0.0(indexes=$inputs.before_indexes,columns=$inputs.before_columns);
+let current = sql.sqlite_index_projection@1.0.0(indexes=$inputs.after_indexes,columns=$inputs.after_columns);
+let delta = records.multiset_diff@1.0.0(before=$steps.old,after=$steps.current);
+output changes = $steps.delta;

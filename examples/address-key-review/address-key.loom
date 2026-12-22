@@ -1,0 +1,58 @@
+loom bundle 1;
+def address.empty@1.0.0 {
+  loom 1;
+  formula empty_address;
+  input address: string;
+  output key = "";
+}
+def address.join_fields@1.0.0 {
+  loom 1;
+  formula join_fields;
+  input street: string;
+  input number: string;
+  let house = text.regex_capture@1.0.0(text = $inputs.number, pattern = "^(?:(?:дом|д)\\s*\\.?\\s*)?([0-9]{1,5}[а-яa-z]?(?:[/-][0-9]{1,4}[а-яa-z]?)?)$", group = 1);
+  let key = text.concat@1.0.0(left = $inputs.street, right = "#");
+  let joined = text.concat@1.0.0(left = $steps.key, right = $steps.house);
+  output key = $steps.joined;
+}
+def address.empty_fields@1.0.0 {
+  loom 1;
+  formula empty_fields;
+  input street: string;
+  input number: string;
+  output key = "";
+}
+def address.extract_fields@1.0.0 {
+  loom 1;
+  formula extract_fields;
+  input address: string;
+  let street = text.regex_capture@1.0.0(text = $inputs.address, pattern = "(?:^|,)([^,]*),([^,]*)$", group = 1);
+  let number = text.regex_capture@1.0.0(text = $inputs.address, pattern = "(?:^|,)([^,]*),([^,]*)$", group = 2);
+  let spaces = text.regex_replace_literal@1.0.0(text = $steps.street, pattern = "[^\\p{L}\\p{Nd}]+", replacement = " ");
+  let words = text.trim@1.0.0(text = $steps.spaces);
+  let has_prefix = text.regex_match@1.0.0(text = $steps.words, pattern = "^ул(?:ица)?(?: |$)");
+  let no_prefix = text.regex_replace_literal@1.0.0(text = $steps.words, pattern = "^ул(?:ица)?(?: |$)", replacement = "");
+  let no_suffix = text.regex_replace_literal@1.0.0(text = $steps.words, pattern = "(?:^| )ул(?:ица)?$", replacement = "");
+  let clean_street = logic.choose_string@1.0.0(condition = $steps.has_prefix, yes = $steps.no_prefix, no = $steps.no_suffix);
+  let clean_number = text.trim@1.0.0(text = $steps.number);
+  let has_number = text.regex_match@1.0.0(text = $steps.clean_number, pattern = "^(?:(?:дом|д)\\s*\\.?\\s*)?([0-9]{1,5}[а-яa-z]?(?:[/-][0-9]{1,4}[а-яa-z]?)?)$");
+  let no_street = logic.equal_string@1.0.0(a = $steps.clean_street, b = "");
+  let region = text.regex_match@1.0.0(text = $steps.clean_street, pattern = "(^| )(область|район|округ|поселок|деревня|снт|сдт)( |$)");
+  let street_empty_or_region = logic.or@1.0.0(a = $steps.no_street, b = $steps.region);
+  let valid_street = logic.not@1.0.0(a = $steps.street_empty_or_region);
+  let valid = logic.and@1.0.0(a = $steps.valid_street, b = $steps.has_number);
+  if selected when $steps.valid then address.join_fields@1.0.0 else address.empty_fields@1.0.0(street = $steps.clean_street, number = $steps.clean_number);
+  let key = object.get_string@1.0.0(object = $steps.selected, field = "key");
+  output key = $steps.key;
+}
+entry {
+  loom 1;
+  formula address_key;
+  input address: string;
+  let lower = text.lower@1.0.0(text = $inputs.address);
+  let normalized = text.replace@1.0.0(text = $steps.lower, old = "ё", new = "е");
+  let fields = text.contains@1.0.0(text = $steps.normalized, part = ",");
+  if decoded when $steps.fields then address.extract_fields@1.0.0 else address.empty@1.0.0(address = $steps.normalized);
+  let key = object.get_string@1.0.0(object = $steps.decoded, field = "key");
+  output key = $steps.key;
+}

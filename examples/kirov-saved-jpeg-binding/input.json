@@ -1,0 +1,36 @@
+{
+  "cards": [
+    {
+      "id": "m2bomber:00000000000000000061",
+      "source": "m2bomber",
+      "url": "https://ru.m2bomber.com/obj/00000000000000000061/view/house-sell/synthetic-batch/example-house/",
+      "html": "<!doctype html><meta property=\"og:url\" content=\"https://ru.m2bomber.com/obj/00000000000000000061/view/house-sell/synthetic-batch/example-house/\">\n<meta property=\"og:title\" content=\"Учебный дом\">\n<meta property=\"place:location:latitude\" content=\"0.2\">\n<meta property=\"place:location:longitude\" content=\"0.2\">\n<address class=\"fullcard-address\">Кировская область, Синтетический учебный адрес</address>\n<p class=\"fullcard-desc\">Учебный объект; нет реального объявления.</p><span id=\"fullPriceValueHolder\">3300001 ₽</span>"
+    },
+    {
+      "id": "mirkvartir:00000000000000000061",
+      "source": "mirkvartir",
+      "url": "https://dom.mirkvartir.ru/00000000000000000061/",
+      "html": "<!doctype html><script type=\"application/ld+json\">{\"@type\":\"Product\",\"name\":\"Продажа дома, купить\",\"description\":\"Учебный объект; нет реального объявления.\",\"offers\":{\"url\":\"https://dom.mirkvartir.ru/00000000000000000061/\",\"price\": 2890001,\"priceCurrency\":\"RUB\",\"availability\":\"https://schema.org/InStock\",\"availableAtOrFrom\":{\"address\":{\"streetAddress\":\"Синтетический учебный адрес\",\"addressRegion\":\"Кировская область\"},\"geo\":{\"latitude\":\"0.2\",\"longitude\":\"0.2\"}}}}</script>"
+    }
+  ],
+  "polygon": [
+    {
+      "lon_e6": 100000,
+      "lat_e6": 100000
+    },
+    {
+      "lon_e6": 300000,
+      "lat_e6": 100000
+    },
+    {
+      "lon_e6": 300000,
+      "lat_e6": 300000
+    },
+    {
+      "lon_e6": 100000,
+      "lat_e6": 300000
+    }
+  ],
+  "listing_id": "m2bomber:00000000000000000061",
+  "jpeg_data": "/9j/4QAiRXhpZgAASUkqAAgAAAABABIBAwABAAAABgAAAAAAAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAAKABIBAREA/8QAMQAAAAAMAAAAAAAAAAAAAAAAAAECAwQFBgcICQoLEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AKL9OATgE4BOATAH/9k="
+}

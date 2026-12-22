@@ -1,0 +1,11 @@
+loom 1;
+formula review_exact_linear_sampling;
+input samples:records;
+input times:array;
+input start:int64;
+input end:int64;
+input max_gap:int64;
+let points = metrics.linear_resample_rational_int@1.0.0(samples=$inputs.samples,times=$inputs.times,max_gap=$inputs.max_gap);
+let area = metrics.linear_integral_rational_int@1.0.0(samples=$inputs.samples,start=$inputs.start,end=$inputs.end,max_gap=$inputs.max_gap);
+output points=$steps.points;
+output area=$steps.area;

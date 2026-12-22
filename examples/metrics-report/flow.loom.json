@@ -1,0 +1,170 @@
+{
+  "schema": 1,
+  "name": "metrics-report",
+  "inputs": {
+    "windows": "records",
+    "threshold_ms": "int64",
+    "trend_ms": "array"
+  },
+  "steps": [
+    {
+      "id": "pooled",
+      "use": "metrics.pool_windows@1.0.0",
+      "with": {
+        "windows": {
+          "ref": "inputs.windows"
+        }
+      }
+    },
+    {
+      "id": "pooled_p95_ms",
+      "use": "metrics.percentile_nearest_rank@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "steps.pooled"
+        },
+        "percentile": {
+          "value": 95
+        }
+      }
+    },
+    {
+      "id": "requests",
+      "use": "metrics.threshold_count@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "steps.pooled"
+        },
+        "threshold": {
+          "ref": "inputs.threshold_ms"
+        }
+      }
+    },
+    {
+      "id": "histogram",
+      "use": "metrics.histogram@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "steps.pooled"
+        },
+        "bounds": {
+          "value": [
+            100,
+            250,
+            1000
+          ]
+        }
+      }
+    },
+    {
+      "id": "window_p95_ms",
+      "use": "metrics.window_percentiles@1.0.0",
+      "with": {
+        "windows": {
+          "ref": "inputs.windows"
+        },
+        "percentile": {
+          "value": 95
+        }
+      }
+    },
+    {
+      "id": "within",
+      "use": "records.where_int_range@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.window_p95_ms"
+        },
+        "field": {
+          "value": "p"
+        },
+        "lower": {
+          "value": -9223372036854775808
+        },
+        "upper": {
+          "ref": "inputs.threshold_ms"
+        }
+      }
+    },
+    {
+      "id": "good_observed_windows",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.within"
+        }
+      }
+    },
+    {
+      "id": "observed_windows",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.window_p95_ms"
+        }
+      }
+    },
+    {
+      "id": "deltas_ms",
+      "use": "metrics.deltas@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.trend_ms"
+        }
+      }
+    },
+    {
+      "id": "rolling_sum_2_ms",
+      "use": "metrics.rolling_sum@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.trend_ms"
+        },
+        "size": {
+          "value": 2
+        }
+      }
+    },
+    {
+      "id": "violations",
+      "use": "metrics.violation_runs@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.trend_ms"
+        },
+        "threshold": {
+          "ref": "inputs.threshold_ms"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "pooled_p95_ms": {
+      "ref": "steps.pooled_p95_ms"
+    },
+    "requests": {
+      "ref": "steps.requests"
+    },
+    "histogram": {
+      "ref": "steps.histogram"
+    },
+    "window_p95_ms": {
+      "ref": "steps.window_p95_ms"
+    },
+    "good_observed_windows": {
+      "ref": "steps.good_observed_windows"
+    },
+    "observed_windows": {
+      "ref": "steps.observed_windows"
+    },
+    "deltas_ms": {
+      "ref": "steps.deltas_ms"
+    },
+    "rolling_sum_2_ms": {
+      "ref": "steps.rolling_sum_2_ms"
+    },
+    "violations": {
+      "ref": "steps.violations"
+    }
+  }
+}

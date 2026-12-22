@@ -1,0 +1,1 @@
+{"schema":1,"name":"grouped-running-total","inputs":{"rows":"records"},"steps":[{"id":"balance","use":"records.group_running_sum_int@1.0.0","with":{"key":{"value":"line"},"output":{"value":"running"},"rows":{"ref":"inputs.rows"},"value":{"value":"delta"}}}],"outputs":{"rows":{"ref":"steps.balance"}}}

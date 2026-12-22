@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "name": "listings-html-workflow",
+  "inputs": {
+    "html": "string",
+    "previous": "object",
+    "source": "string",
+    "scope": "string",
+    "captured_at": "int64",
+    "complete": "bool",
+    "currency": "string",
+    "minor_digits": "int64"
+  },
+  "steps": [
+    {
+      "id": "cards",
+      "use": "html.card_fields@1.0.0",
+      "with": {
+        "html": {
+          "ref": "inputs.html"
+        },
+        "card_selector": {
+          "value": "article.listing"
+        },
+        "fields": {
+          "value": [
+            {
+              "name": "external_id",
+              "selector": "[data-id]",
+              "attribute": "data-id",
+              "required": true
+            },
+            {
+              "name": "status",
+              "selector": "[data-state]",
+              "attribute": "data-state",
+              "required": true
+            },
+            {
+              "name": "title",
+              "selector": ".details h2",
+              "required": true
+            },
+            {
+              "name": "price_decimal",
+              "selector": ".details .price",
+              "attribute": "data-decimal",
+              "required": true
+            },
+            {
+              "name": "listing_ref",
+              "selector": "a.ref",
+              "attribute": "href",
+              "required": false
+            },
+            {
+              "name": "photo_ref",
+              "selector": "img.photo",
+              "attribute": "src",
+              "required": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rows",
+      "use": "property.rows_from_cards@1.0.0",
+      "with": {
+        "cards": {
+          "ref": "steps.cards"
+        },
+        "currency": {
+          "ref": "inputs.currency"
+        },
+        "minor_digits": {
+          "ref": "inputs.minor_digits"
+        }
+      }
+    },
+    {
+      "id": "scan",
+      "use": "property.scan_from_rows@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.rows"
+        },
+        "source": {
+          "ref": "inputs.source"
+        },
+        "scope": {
+          "ref": "inputs.scope"
+        },
+        "captured_at": {
+          "ref": "inputs.captured_at"
+        },
+        "complete": {
+          "ref": "inputs.complete"
+        }
+      }
+    },
+    {
+      "id": "result",
+      "use": "property.reconcile_scan@1.0.0",
+      "with": {
+        "previous": {
+          "ref": "inputs.previous"
+        },
+        "scan": {
+          "ref": "steps.scan"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "report": {
+      "ref": "steps.result"
+    }
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "name": "url-data",
+  "inputs": {
+    "base": "string",
+    "reference": "string",
+    "query": "string"
+  },
+  "steps": [
+    {
+      "id": "resolved",
+      "use": "url.resolve_http@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.base"
+        },
+        "reference": {
+          "ref": "inputs.reference"
+        }
+      }
+    },
+    {
+      "id": "parts",
+      "use": "url.parse_http@1.0.0",
+      "with": {
+        "url": {
+          "ref": "steps.resolved"
+        }
+      }
+    },
+    {
+      "id": "pairs",
+      "use": "url.query_pairs@1.0.0",
+      "with": {
+        "query": {
+          "ref": "inputs.query"
+        }
+      }
+    },
+    {
+      "id": "reencoded",
+      "use": "url.encode_query_pairs@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "steps.pairs"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "resolved": {
+      "ref": "steps.resolved"
+    },
+    "parts": {
+      "ref": "steps.parts"
+    },
+    "pairs": {
+      "ref": "steps.pairs"
+    },
+    "reencoded": {
+      "ref": "steps.reencoded"
+    }
+  }
+}

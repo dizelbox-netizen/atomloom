@@ -1,0 +1,4 @@
+{
+  "A-B": {"prior":[{"id":9223372036854775807,"scope":"inside","note":null},{"id":9223372036854775806,"scope":"outside","status":"retained"}],"observed":[{"id":9223372036854775807,"scope":"inside"},{"id":-9223372036854775808,"scope":"inside","note":null}]},
+  "B-C": {"prior":[{"id":-9223372036854775808,"scope":"inside","note":null},{"id":9223372036854775806,"scope":"outside","status":"retained"}],"observed":[]}
+}

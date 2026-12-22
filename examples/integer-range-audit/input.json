@@ -1,0 +1,23 @@
+{
+  "rows": [
+    {
+      "temperature": -40000
+    },
+    {
+      "temperature": 125001
+    },
+    {
+      "temperature": "125000"
+    },
+    {
+      "temperature": null
+    },
+    {},
+    {
+      "temperature": 125000
+    }
+  ],
+  "field": "temperature",
+  "min": -40000,
+  "max": 125000
+}

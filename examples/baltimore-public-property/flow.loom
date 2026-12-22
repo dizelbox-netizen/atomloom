@@ -1,0 +1,7 @@
+loom 1;
+formula baltimore-public-property;
+input previous: records;
+let published = baltimore.open_bid@1.0.0();
+let changes = records.snapshot_diff@1.0.0(before = $inputs.previous, after = $steps.published, key = "id");
+output listings = $steps.published;
+output changes = $steps.changes;

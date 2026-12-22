@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "name": "latency_distribution",
+  "inputs": {
+    "samples": "records",
+    "edges": "array"
+  },
+  "steps": [
+    {
+      "id": "histogram",
+      "use": "records.histogram_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.samples"
+        },
+        "field": {
+          "value": "milliseconds"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "distribution": {
+      "ref": "steps.histogram"
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "name": "unicode-word-context",
+  "inputs": {
+    "text": "string"
+  },
+  "steps": [
+    {
+      "id": "spans",
+      "use": "text.word_spans@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        }
+      }
+    },
+    {
+      "id": "frequency",
+      "use": "text.word_frequency@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        }
+      }
+    },
+    {
+      "id": "windows",
+      "use": "text.word_windows@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        },
+        "width": {
+          "value": 2
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "spans": {
+      "ref": "steps.spans"
+    },
+    "frequency": {
+      "ref": "steps.frequency"
+    },
+    "windows": {
+      "ref": "steps.windows"
+    }
+  }
+}

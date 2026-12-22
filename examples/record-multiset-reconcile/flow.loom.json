@@ -1,0 +1,1 @@
+{"schema":1,"name":"record-multiset-reconcile","inputs":{"after":"records","before":"records"},"steps":[{"id":"changes","use":"records.multiset_diff@1.0.0","with":{"after":{"ref":"inputs.after"},"before":{"ref":"inputs.before"}}}],"outputs":{"changes":{"ref":"steps.changes"}}}

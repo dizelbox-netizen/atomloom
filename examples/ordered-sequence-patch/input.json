@@ -1,0 +1,18 @@
+{
+  "before": [
+    "heading",
+    {
+      "id": 9223372036854775807
+    },
+    null,
+    "footer"
+  ],
+  "after": [
+    "heading",
+    {
+      "id": -9223372036854775808
+    },
+    "payload",
+    "footer"
+  ]
+}

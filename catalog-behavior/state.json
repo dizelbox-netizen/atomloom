@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "prefix": "state.",
+  "operations": [
+    {
+      "operation": "state.compare_segments@1.0.0",
+      "behavior": "Reports maximal intervals with different actual and expected exact state labels, coalescing redundant boundaries.",
+      "limits": "1–4097 contiguous spans per side covering the same window, at most 256 bytes per state label and one MiB output; signed endpoints compared without subtraction.",
+      "cases": [
+        {
+          "name": "merge-redundant-boundaries",
+          "inputs": {
+            "actual": [{"start":-3,"end":0,"state":"run"},{"start":0,"end":2,"state":"run"}],
+            "expected": [{"start":-3,"end":-1,"state":"idle"},{"start":-1,"end":2,"state":"idle"}]
+          },
+          "expect": [{"start":-3,"end":2,"actual":"run","expected":"idle"}]
+        },
+        {
+          "name": "different-final-boundary-rejected",
+          "inputs": {
+            "actual": [{"start":-3,"end":2,"state":"run"}],
+            "expected": [{"start":-3,"end":1,"state":"idle"}]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "state.dwell_durations@1.0.0",
+      "behavior": "Aggregates time spent in observed states across the explicit half-open window, ordered by each state's first positive-duration segment.",
+      "limits": "Strict start before end; at most 4096 uniquely timestamped events, 256-byte state names, and exact int64 duration per reported state.",
+      "cases": [
+        {
+          "name": "reentered-state-accumulates-dwell",
+          "inputs": {
+            "start": -5,
+            "end": 6,
+            "initial": "idle",
+            "events": [
+              {"time":2,"state":"warm"},{"time":-8,"state":"outside"},{"time":-5,"state":"warm"},
+              {"time":6,"state":"done"},{"time":0,"state":"run"},{"time":-2,"state":"run"}
+            ]
+          },
+          "expect": [{"state":"warm","duration":7},{"state":"run","duration":4}]
+        },
+        {
+          "name": "full-span-dwell-overflow",
+          "inputs": {"start":-9223372036854775808,"end":9223372036854775807,"initial":"idle","events":[]},
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "state.segments@1.0.0",
+      "behavior": "Builds chronological maximal constant-state segments within the requested half-open window; repeated states do not split a segment.",
+      "limits": "At most 4096 events, unique int64 timestamps across all input, 256-byte state labels, and at most one MiB encoded result.",
+      "cases": [
+        {
+          "name": "sort-cutoff-and-repeat",
+          "inputs": {
+            "start": -5,
+            "end": 6,
+            "initial": "idle",
+            "events": [
+              {"time":2,"state":"warm"},{"time":-8,"state":"outside"},{"time":-5,"state":"warm"},
+              {"time":6,"state":"done"},{"time":0,"state":"run"},{"time":-2,"state":"run"}
+            ]
+          },
+          "expect": [
+            {"start":-5,"end":-2,"state":"warm"},
+            {"start":-2,"end":2,"state":"run"},
+            {"start":2,"end":6,"state":"warm"}
+          ]
+        },
+        {
+          "name": "duplicate-time-even-outside-window",
+          "inputs": {
+            "start": -5,
+            "end": 6,
+            "initial": "idle",
+            "events": [{"time":-8,"state":"cold"},{"time":-8,"state":"warm"}]
+          },
+          "error_code": "conflict"
+        }
+      ]
+    },
+    {
+      "operation": "state.transition_violations@1.0.0",
+      "behavior": "Reports actual in-window state changes not in the literal allowed edge set; subsequent events follow the observed state even after a violation.",
+      "limits": "At most 4096 events and allowed edges each, unique int64 event timestamps and edges, no self edges, and 256-byte state names.",
+      "cases": [
+        {
+          "name": "only-observed-unlisted-edge",
+          "inputs": {
+            "start": -5,
+            "end": 6,
+            "initial": "idle",
+            "allowed": [{"from":"idle","to":"warm"},{"from":"warm","to":"run"}],
+            "events": [
+              {"time":2,"state":"warm"},{"time":-8,"state":"outside"},{"time":-5,"state":"warm"},
+              {"time":6,"state":"done"},{"time":0,"state":"run"},{"time":-2,"state":"run"}
+            ]
+          },
+          "expect": [{"time":2,"from":"run","to":"warm"}]
+        },
+        {
+          "name": "duplicate-allowed-edge",
+          "inputs": {
+            "start": -5,
+            "end": 6,
+            "initial": "idle",
+            "allowed": [{"from":"idle","to":"warm"},{"from":"idle","to":"warm"}],
+            "events": []
+          },
+          "error_code": "conflict"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "enriched": [
+    {
+      "left": {
+        "tenant": "north",
+        "sku": 9223372036854775807,
+        "units": 4
+      },
+      "right": {
+        "region": "north",
+        "item_id": 9223372036854775807,
+        "price_minor": 572
+      }
+    },
+    {
+      "left": {
+        "tenant": "south",
+        "sku": 9223372036854775807,
+        "units": 2
+      },
+      "right": null
+    },
+    {
+      "left": {
+        "tenant": "north",
+        "sku": "9223372036854775807",
+        "units": 1
+      },
+      "right": null
+    },
+    {
+      "left": {
+        "tenant": "north",
+        "sku": 9223372036854775807,
+        "units": 7
+      },
+      "right": {
+        "region": "north",
+        "item_id": 9223372036854775807,
+        "price_minor": 572
+      }
+    }
+  ],
+  "matched": [
+    {
+      "left": {
+        "tenant": "north",
+        "sku": 9223372036854775807,
+        "units": 4
+      },
+      "right": {
+        "region": "north",
+        "item_id": 9223372036854775807,
+        "price_minor": 572
+      }
+    },
+    {
+      "left": {
+        "tenant": "north",
+        "sku": 9223372036854775807,
+        "units": 7
+      },
+      "right": {
+        "region": "north",
+        "item_id": 9223372036854775807,
+        "price_minor": 572
+      }
+    }
+  ],
+  "known": [
+    {
+      "tenant": "north",
+      "sku": 9223372036854775807,
+      "units": 4
+    },
+    {
+      "tenant": "north",
+      "sku": 9223372036854775807,
+      "units": 7
+    }
+  ],
+  "unmatched": [
+    {
+      "tenant": "south",
+      "sku": 9223372036854775807,
+      "units": 2
+    },
+    {
+      "tenant": "north",
+      "sku": "9223372036854775807",
+      "units": 1
+    }
+  ]
+}

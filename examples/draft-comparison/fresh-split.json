@@ -1,0 +1,8 @@
+[
+  {
+    "case_id": "correct-new-count",
+    "family": "new-counts",
+    "input": {"quantity": 10},
+    "expected": {"adjusted": 11}
+  }
+]

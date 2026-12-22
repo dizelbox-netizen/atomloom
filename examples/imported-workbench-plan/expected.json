@@ -1,0 +1,108 @@
+{
+  "profile": [
+    {
+      "field": "duration",
+      "rows": 5,
+      "present": 5,
+      "missing": 0,
+      "kinds": {
+        "int64": 5
+      }
+    },
+    {
+      "field": "id",
+      "rows": 5,
+      "present": 5,
+      "missing": 0,
+      "kinds": {
+        "string": 5
+      }
+    }
+  ],
+  "drift": [
+    {
+      "field": "duration",
+      "status": "changed",
+      "changes": [
+        "kinds"
+      ],
+      "before": {
+        "field": "duration",
+        "rows": 2,
+        "present": 2,
+        "missing": 0,
+        "kinds": {
+          "int64": 1,
+          "string": 1
+        }
+      },
+      "after": {
+        "field": "duration",
+        "rows": 5,
+        "present": 5,
+        "missing": 0,
+        "kinds": {
+          "int64": 5
+        }
+      }
+    },
+    {
+      "field": "owner",
+      "status": "removed",
+      "changes": [],
+      "before": {
+        "field": "owner",
+        "rows": 2,
+        "present": 2,
+        "missing": 0,
+        "kinds": {
+          "null": 1,
+          "string": 1
+        }
+      },
+      "after": null
+    }
+  ],
+  "ready": [
+    {
+      "batch": 1,
+      "nodes": [
+        "plan"
+      ]
+    },
+    {
+      "batch": 2,
+      "nodes": [
+        "assemble",
+        "docs"
+      ]
+    },
+    {
+      "batch": 3,
+      "nodes": [
+        "check"
+      ]
+    },
+    {
+      "batch": 4,
+      "nodes": [
+        "ship"
+      ]
+    }
+  ],
+  "critical": {
+    "duration": 14,
+    "nodes": [
+      "plan",
+      "assemble",
+      "check",
+      "ship"
+    ]
+  },
+  "downstream": [
+    "assemble",
+    "check",
+    "docs",
+    "ship"
+  ]
+}

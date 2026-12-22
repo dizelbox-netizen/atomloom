@@ -1,0 +1,9 @@
+loom 1;
+formula typed-xml-export;
+input root: string;
+input row: string;
+input columns: array;
+input schema: object;
+input rows: records;
+let written = xml.export_records@1.0.0(root = $inputs.root, row = $inputs.row, columns = $inputs.columns, schema = $inputs.schema, rows = $inputs.rows);
+output xml = $steps.written;

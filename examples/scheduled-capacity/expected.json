@@ -1,0 +1,52 @@
+{
+  "profile": [
+    {
+      "start": 0,
+      "end": 2,
+      "demand": 4,
+      "capacity": 3,
+      "excess": 1
+    },
+    {
+      "start": 2,
+      "end": 4,
+      "demand": 4,
+      "capacity": 1,
+      "excess": 3
+    },
+    {
+      "start": 4,
+      "end": 5,
+      "demand": 7,
+      "capacity": 1,
+      "excess": 6
+    },
+    {
+      "start": 5,
+      "end": 7,
+      "demand": 7,
+      "capacity": 5,
+      "excess": 2
+    },
+    {
+      "start": 7,
+      "end": 8,
+      "demand": 3,
+      "capacity": 5,
+      "excess": 0
+    },
+    {
+      "start": 8,
+      "end": 10,
+      "demand": 3,
+      "capacity": 3,
+      "excess": 0
+    }
+  ],
+  "totals": {
+    "served_unit_ticks": "28",
+    "idle_unit_ticks": "2",
+    "shortage_unit_ticks": "18",
+    "overloaded_ticks": "7"
+  }
+}

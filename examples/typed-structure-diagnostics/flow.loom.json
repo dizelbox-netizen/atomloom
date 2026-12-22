@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "name": "typed-structure-diagnostics",
+  "inputs": {
+    "schema": "object",
+    "draft": "string",
+    "clean": "string"
+  },
+  "steps": [
+    {
+      "id": "draft",
+      "use": "json.validate_structure@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.draft"
+        },
+        "schema": {
+          "ref": "inputs.schema"
+        }
+      }
+    },
+    {
+      "id": "clean",
+      "use": "json.validate_structure@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.clean"
+        },
+        "schema": {
+          "ref": "inputs.schema"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "draft": {
+      "ref": "steps.draft"
+    },
+    "clean": {
+      "ref": "steps.clean"
+    }
+  }
+}

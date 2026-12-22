@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "path": "reports/",
+      "kind": "directory",
+      "bytes": 0
+    },
+    {
+      "path": "reports/summary.txt",
+      "kind": "file",
+      "bytes": 17
+    }
+  ],
+  "summary": "Inspection ready\n"
+}

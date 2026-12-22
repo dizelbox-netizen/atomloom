@@ -1,0 +1,1 @@
+{"directives":[{"name":"max-age","kind":"token","value":"060"},{"name":"no-cache","kind":"bare","value":null},{"name":"private","kind":"quoted","value":"Tag, X-Key"},{"name":"x-new","kind":"quoted","value":"a\"b\\c"},{"name":"max-age","kind":"token","value":"0"},{"name":"x-empty","kind":"quoted","value":""},{"name":"public","kind":"bare","value":null}]}

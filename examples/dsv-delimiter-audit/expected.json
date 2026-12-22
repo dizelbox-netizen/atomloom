@@ -1,0 +1,1 @@
+{"audit":{"status":"unique","candidates":[{"delimiter":"tab","rows":null,"valid":false,"reason":"header"},{"delimiter":"semicolon","rows":3,"valid":true,"reason":"ok"},{"delimiter":"comma","rows":null,"valid":false,"reason":"header"}]}}

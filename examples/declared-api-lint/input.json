@@ -1,0 +1,17 @@
+{
+  "contract": "{\n  \"openapi\": \"3.1.0\",\n  \"info\": {\n    \"title\": \"Synthetic capacity report\",\n    \"version\": \"1.0.0\"\n  },\n  \"paths\": {\n    \"/api/profile\": {\n      \"post\": {\n        \"operationId\": \"readCapacityProfile\",\n        \"responses\": {\n          \"200\": {\n            \"description\": \"Synthetic result\"\n          }\n        }\n      }\n    },\n    \"/api/violations\": {\n      \"post\": {\n        \"operationId\": \"reportCapacityViolations\",\n        \"responses\": {\n          \"200\": {\n            \"description\": \"Synthetic result\"\n          }\n        }\n      }\n    }\n  }\n}\n",
+  "method": "POST",
+  "path": "/api/violations",
+  "app_routes": [
+    {
+      "method": "POST",
+      "path": "/api/profile",
+      "format": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/violations",
+      "format": "json"
+    }
+  ]
+}

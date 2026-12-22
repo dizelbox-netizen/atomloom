@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "name": "operational-board",
+  "operations": {
+    "demo.board.metrics@1.0.0": {
+      "schema": 1,
+      "name": "grouped-metrics",
+      "inputs": {},
+      "steps": [
+        {
+          "id": "statistics",
+          "use": "records.group_stats_int@1.0.0",
+          "with": {
+            "rows": {
+              "value": [
+                {"queue": "Packing & QA", "units": 12},
+                {"queue": "<em>Priority</em> «Склад»", "units": 9223372036854775807},
+                {"queue": "Packing & QA", "units": 20},
+                {"queue": "<em>Priority</em> «Склад»", "units": 0}
+              ]
+            },
+            "key": {"value": "queue"},
+            "field": {"value": "units"}
+          }
+        }
+      ],
+      "outputs": {"rows": {"ref": "steps.statistics"}}
+    },
+    "demo.board.page@1.0.0": {
+      "schema": 1,
+      "name": "board-page",
+      "inputs": {},
+      "steps": [
+        {"id": "metrics", "use": "demo.board.metrics@1.0.0", "with": {}},
+        {
+          "id": "rows",
+          "use": "object.get_records@1.0.0",
+          "with": {"object": {"ref": "steps.metrics"}, "field": {"value": "rows"}}
+        },
+        {
+          "id": "page",
+          "use": "render.table_page@1.0.0",
+          "with": {
+            "title": {"value": "Operational board · synthetic queue units"},
+            "columns": {"value": ["key", "count", "sum", "min", "max"]},
+            "rows": {"ref": "steps.rows"}
+          }
+        }
+      ],
+      "outputs": {"page": {"ref": "steps.page"}}
+    }
+  },
+  "routes": [
+    {"method": "GET", "path": "/", "use": "demo.board.page@1.0.0", "format": "html", "output": "page"},
+    {"method": "GET", "path": "/api/metrics", "use": "demo.board.metrics@1.0.0", "format": "json", "output": "rows"}
+  ]
+}

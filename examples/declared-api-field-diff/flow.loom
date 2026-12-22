@@ -1,0 +1,6 @@
+loom 1;
+formula declared-api-field-diff;
+input before: object;
+input after: object;
+let diff = quality.declared_field_changes@1.0.0(before = $inputs.before, after = $inputs.after);
+output changes = $steps.diff;

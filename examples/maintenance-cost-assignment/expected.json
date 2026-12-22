@@ -1,0 +1,1 @@
+{"assignment":{"pairs":[{"left":"compressor","right":"10:00","cost":2},{"left":"panel-test","right":"09:00","cost":2}],"total_cost":4,"unmatched_left":["vent-filter"],"unmatched_right":["11:00"]}}

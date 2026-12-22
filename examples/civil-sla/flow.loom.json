@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "name": "civil-sla",
+  "inputs": {
+    "received": "string", "business_days": "int64", "holidays": "array",
+    "billing_anchor": "string", "archived_date": "string"
+  },
+  "steps": [
+    {"id":"due","use":"civil.add_business_days@1.0.0","with":{"date":{"ref":"inputs.received"},"days":{"ref":"inputs.business_days"},"holidays":{"ref":"inputs.holidays"}}},
+    {"id":"reminder","use":"civil.add_days@1.0.0","with":{"date":{"ref":"steps.due"},"days":{"value":-1}}},
+    {"id":"reminder_is_workday","use":"civil.is_business_day@1.0.0","with":{"date":{"ref":"steps.reminder"},"holidays":{"ref":"inputs.holidays"}}},
+    {"id":"days_elapsed","use":"civil.days_between@1.0.0","with":{"start":{"ref":"inputs.received"},"end":{"ref":"steps.due"}}},
+    {"id":"business_days_in_window","use":"civil.business_days_between@1.0.0","with":{"start":{"ref":"inputs.received"},"end":{"ref":"steps.due"},"holidays":{"ref":"inputs.holidays"}}},
+    {"id":"archive_week","use":"civil.iso_week@1.0.0","with":{"date":{"ref":"inputs.archived_date"}}},
+    {"id":"reporting_month","use":"civil.month_bounds@1.0.0","with":{"date":{"ref":"steps.due"}}},
+    {"id":"next_billing","use":"civil.add_months_clamped@1.0.0","with":{"date":{"ref":"inputs.billing_anchor"},"months":{"value":1}}}
+  ],
+  "outputs": {
+    "due":{"ref":"steps.due"},
+    "reminder":{"ref":"steps.reminder"},
+    "reminder_is_workday":{"ref":"steps.reminder_is_workday"},
+    "days_elapsed":{"ref":"steps.days_elapsed"},
+    "business_days_in_window":{"ref":"steps.business_days_in_window"},
+    "archive_week":{"ref":"steps.archive_week"},
+    "reporting_month":{"ref":"steps.reporting_month"},
+    "next_billing":{"ref":"steps.next_billing"}
+  }
+}

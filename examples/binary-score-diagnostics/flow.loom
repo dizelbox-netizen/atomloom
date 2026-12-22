@@ -1,0 +1,7 @@
+loom 1;
+formula review_saved_binary_scores;
+input rows:records;
+let curve = metrics.binary_score_curve_int@1.0.0(rows=$inputs.rows);
+let ranking = metrics.binary_score_auc_int@1.0.0(rows=$inputs.rows);
+output curve=$steps.curve;
+output ranking=$steps.ranking;

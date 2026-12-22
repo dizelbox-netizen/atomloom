@@ -1,0 +1,21 @@
+{
+  "period": {
+    "start": 0,
+    "end": 20
+  },
+  "intervals": [
+    {
+      "start": 10,
+      "end": 12
+    },
+    {
+      "start": 0,
+      "end": 4
+    },
+    {
+      "start": 6,
+      "end": 10
+    }
+  ],
+  "duration": 4
+}

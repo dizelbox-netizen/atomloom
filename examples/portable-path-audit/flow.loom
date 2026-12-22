@@ -1,0 +1,9 @@
+loom 1;
+formula review_saved_artifact_names;
+input before:records;
+input after:records;
+input witness_limit:int64;
+let before_review = quality.audit_portable_paths@1.0.0(entries=$inputs.before,witness_limit=$inputs.witness_limit);
+let after_review = quality.audit_portable_paths@1.0.0(entries=$inputs.after,witness_limit=$inputs.witness_limit);
+output before_review=$steps.before_review;
+output after_review=$steps.after_review;

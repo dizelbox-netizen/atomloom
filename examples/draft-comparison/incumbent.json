@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "name": "incumbent",
+  "inputs": {
+    "quantity": "int64"
+  },
+  "steps": [
+    {
+      "id": "adjustment",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.quantity"
+        },
+        "right": {
+          "value": 0
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "adjusted": {
+      "ref": "steps.adjustment"
+    }
+  }
+}

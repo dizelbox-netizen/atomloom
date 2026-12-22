@@ -1,0 +1,65 @@
+loom bundle 1;
+def local.cutoff_validate_rows@1.0.0 {
+  loom 1;
+  formula cutoff_validate_rows;
+  input rows:records;
+  input schema:object;
+  input max_rows:int64;
+  let count = records.count@1.0.0(rows=$inputs.rows);
+  let bounded = logic.less@1.0.0(a=$steps.count,b=$inputs.max_rows);
+  assert text when $steps.bounded then json.encode_records@1.0.0(value=$inputs.rows);
+  let issues = json.validate_structure@1.0.0(text=$steps.text,schema=$inputs.schema);
+  let issue_count = records.count@1.0.0(rows=$steps.issues);
+  let exact = logic.equal_int64@1.0.0(a=$steps.issue_count,b=0);
+  assert labels when $steps.exact then records.where_pointer_regex@1.0.0(rows=$inputs.rows,pointer="/key",pattern="^[A-Za-z0-9_.-]{1,64}$");
+  let good = records.count@1.0.0(rows=$steps.labels);
+  let all_good = logic.equal_int64@1.0.0(a=$steps.good,b=$steps.count);
+  assert checked when $steps.all_good then records.concat@1.0.0(rows=$steps.labels,more=[]);
+  output rows=$steps.checked;
+}
+def local.cutoff_tag_release@1.0.0 {
+  loom 1;
+  formula cutoff_tag_release;
+  input item:object;
+  input source:string;
+  let decision = object.get_object@1.0.0(object=$inputs.item,field="left");
+  let id = object.get_string@1.0.0(object=$steps.decision,field="id");
+  let lookup = json.pointer_get@1.0.0(document=$inputs.item,pointer="/right");
+  let kind = object.get_string@1.0.0(object=$steps.lookup,field="kind");
+  let matched = logic.equal_string@1.0.0(a=$steps.kind,b="object");
+  let envelope = logic.choose_object@1.0.0(condition=$steps.matched,yes=$steps.lookup,no={"value":{}});
+  let row = object.get_object@1.0.0(object=$steps.envelope,field="value");
+  let identified = object.set_string@1.0.0(object=$steps.row,field="decision_id",value=$steps.id);
+  let attributed = object.set_string@1.0.0(object=$steps.identified,field="source",value=$inputs.source);
+  let tagged = object.set_bool@1.0.0(object=$steps.attributed,field="matched",value=$steps.matched);
+  output row=$steps.tagged;
+}
+entry {
+  loom 1;
+  formula point_in_time_source_agreement;
+  input decisions:records;
+  input source_a:records;
+  input source_b:records;
+  input max_age:int64;
+  let a_preflight = local.cutoff_validate_rows@1.0.0(rows=$inputs.source_a,max_rows=65,schema={"type":"array","items":{"type":"object","allow_extra":false,"required":["key","observed","available"],"fields":{"key":{"type":"string"},"observed":{"type":"int64"},"available":{"type":"int64"},"reading":{"type":"int64","nullable":true}}}});
+  let b_preflight = local.cutoff_validate_rows@1.0.0(rows=$inputs.source_b,max_rows=65,schema={"type":"array","items":{"type":"object","allow_extra":false,"required":["key","observed","available"],"fields":{"key":{"type":"string"},"observed":{"type":"int64"},"available":{"type":"int64"},"reading":{"type":"int64","nullable":true}}}});
+  let decision_preflight = local.cutoff_validate_rows@1.0.0(rows=$inputs.decisions,max_rows=17,schema={"type":"array","items":{"type":"object","allow_extra":false,"required":["id","key","at"],"fields":{"id":{"type":"string"},"key":{"type":"string"},"at":{"type":"int64"}}}});
+  let decisions_by_key = object.get_records@1.0.0(object=$steps.decision_preflight,field="rows");
+  let ids = records.where_pointer_regex@1.0.0(rows=$steps.decisions_by_key,pointer="/id",pattern="^[A-Za-z0-9_.-]{1,64}$");
+  let expected = records.count@1.0.0(rows=$steps.decisions_by_key);
+  let actual = records.count@1.0.0(rows=$steps.ids);
+  let ids_ok = logic.equal_int64@1.0.0(a=$steps.expected,b=$steps.actual);
+  assert unique when $steps.ids_ok then records.unique_by@1.0.0(rows=$steps.ids,key="id",policy="error");
+  let a_rows = object.get_records@1.0.0(object=$steps.a_preflight,field="rows");
+  let b_rows = object.get_records@1.0.0(object=$steps.b_preflight,field="rows");
+  let a = records.join_known_asof_keyed@1.0.0(left=$steps.unique,right=$steps.a_rows,left_key="key",right_key="key",left_decision="at",right_observed="observed",right_available="available",max_age=$inputs.max_age);
+  let b = records.join_known_asof_keyed@1.0.0(left=$steps.unique,right=$steps.b_rows,left_key="key",right_key="key",left_decision="at",right_observed="observed",right_available="available",max_age=$inputs.max_age);
+  transform a_tags then local.cutoff_tag_release@1.0.0(items=$steps.a,source="A");
+  transform b_tags then local.cutoff_tag_release@1.0.0(items=$steps.b,source="B");
+  let combined = records.concat@1.0.0(rows=$steps.a_tags,more=$steps.b_tags);
+  let eligible = records.where_bool@1.0.0(rows=$steps.combined,field="matched",equals=true);
+  let audit = records.audit_source_agreement@1.0.0(rows=$steps.eligible,sources=["A","B"],key_field="decision_id",source_field="source",value_field="reading",kind="int64");
+  let joined = records.join_left@1.0.0(left=$steps.unique,left_keys=["id"],right=$steps.audit,right_keys=["key"]);
+  let review = records.project_pointers@1.0.0(rows=$steps.joined,columns={"decision":"/left","agreement":"/right"},missing="error");
+  output review=$steps.review;
+}

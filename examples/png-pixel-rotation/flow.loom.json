@@ -1,0 +1,1 @@
+{"schema":1,"name":"png-pixel-rotation","inputs":{"clockwise_degrees":"int64","data":"string"},"steps":[{"id":"rotated","use":"image.rotate_png@1.0.0","with":{"clockwise_degrees":{"ref":"inputs.clockwise_degrees"},"data":{"ref":"inputs.data"}}}],"outputs":{"png":{"ref":"steps.rotated"}}}

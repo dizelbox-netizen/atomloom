@@ -1,0 +1,12 @@
+loom 1;
+formula state-timeline-compare;
+input start: int64;
+input end: int64;
+input actual_initial: string;
+input expected_initial: string;
+input actual_events: records;
+input expected_events: records;
+let actual = state.segments@1.0.0(start = $inputs.start, end = $inputs.end, initial = $inputs.actual_initial, events = $inputs.actual_events);
+let expected = state.segments@1.0.0(start = $inputs.start, end = $inputs.end, initial = $inputs.expected_initial, events = $inputs.expected_events);
+let compared = state.compare_segments@1.0.0(actual = $steps.actual, expected = $steps.expected);
+output mismatches = $steps.compared;

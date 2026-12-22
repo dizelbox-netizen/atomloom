@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "name": "availability-overlap",
+  "inputs": {
+    "period": "object",
+    "intervals": "records"
+  },
+  "steps": [
+    {
+      "id": "profile",
+      "use": "time.overlap_profile@1.0.0",
+      "with": {
+        "period": {
+          "ref": "inputs.period"
+        },
+        "intervals": {
+          "ref": "inputs.intervals"
+        }
+      }
+    },
+    {
+      "id": "coverage",
+      "use": "time.interval_coverage@1.0.0",
+      "with": {
+        "period": {
+          "ref": "inputs.period"
+        },
+        "intervals": {
+          "ref": "inputs.intervals"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "profile": {
+      "ref": "steps.profile"
+    },
+    "coverage": {
+      "ref": "steps.coverage"
+    }
+  }
+}

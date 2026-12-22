@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "name": "work-calendar-overrides",
+  "inputs": {
+    "start": "string",
+    "end": "string",
+    "workweek": "array",
+    "overrides": "records"
+  },
+  "steps": [
+    {
+      "id": "days",
+      "use": "civil.work_calendar_profile@1.0.0",
+      "with": {
+        "start": {
+          "ref": "inputs.start"
+        },
+        "end": {
+          "ref": "inputs.end"
+        },
+        "workweek": {
+          "ref": "inputs.workweek"
+        },
+        "overrides": {
+          "ref": "inputs.overrides"
+        }
+      }
+    },
+    {
+      "id": "workdays",
+      "use": "civil.work_calendar_count@1.0.0",
+      "with": {
+        "start": {
+          "ref": "inputs.start"
+        },
+        "end": {
+          "ref": "inputs.end"
+        },
+        "workweek": {
+          "ref": "inputs.workweek"
+        },
+        "overrides": {
+          "ref": "inputs.overrides"
+        }
+      }
+    },
+    {
+      "id": "due",
+      "use": "civil.work_calendar_add@1.0.0",
+      "with": {
+        "date": {
+          "ref": "inputs.start"
+        },
+        "days": {
+          "value": 2
+        },
+        "workweek": {
+          "ref": "inputs.workweek"
+        },
+        "overrides": {
+          "ref": "inputs.overrides"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "days": {
+      "ref": "steps.days"
+    },
+    "workdays": {
+      "ref": "steps.workdays"
+    },
+    "due": {
+      "ref": "steps.due"
+    }
+  }
+}

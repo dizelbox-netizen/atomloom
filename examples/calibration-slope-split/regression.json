@@ -1,0 +1,62 @@
+[
+  {
+    "case_id": "clean-positive",
+    "family": "clean-positive",
+    "input": {
+      "measurements": [
+        {
+          "tick": 0,
+          "reading": 10
+        },
+        {
+          "tick": 2,
+          "reading": 13
+        },
+        {
+          "tick": 4,
+          "reading": 16
+        },
+        {
+          "tick": 6,
+          "reading": 19
+        }
+      ]
+    },
+    "expected": {
+      "slope": {
+        "numerator": "3",
+        "denominator": "2"
+      }
+    }
+  },
+  {
+    "case_id": "clean-negative",
+    "family": "clean-negative",
+    "input": {
+      "measurements": [
+        {
+          "tick": -4,
+          "reading": 9
+        },
+        {
+          "tick": -1,
+          "reading": 7
+        },
+        {
+          "tick": 2,
+          "reading": 5
+        },
+        {
+          "tick": 5,
+          "reading": 3
+        }
+      ]
+    },
+    "expected": {
+      "slope": {
+        "numerator": "-2",
+        "denominator": "3"
+      }
+    }
+  }
+]

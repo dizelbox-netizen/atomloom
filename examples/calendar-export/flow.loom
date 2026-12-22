@@ -1,0 +1,8 @@
+loom 1;
+formula calendar-export;
+input events: records;
+input dtstamp: string;
+let export = calendar.encode_ics@1.0.0(events = $inputs.events, dtstamp = $inputs.dtstamp);
+let reopened = calendar.decode_ics@1.0.0(text = $steps.export);
+output text = $steps.export;
+output events = $steps.reopened;

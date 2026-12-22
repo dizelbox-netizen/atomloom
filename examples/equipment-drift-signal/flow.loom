@@ -1,0 +1,8 @@
+loom 1;
+formula equipment-drift-signal;
+input samples: records;
+input target: int64;
+input allowance: int64;
+input threshold: int64;
+let detected = metrics.cusum_first_signal_int@1.0.0(samples = $inputs.samples, target = $inputs.target, allowance = $inputs.allowance, threshold = $inputs.threshold);
+output detected = $steps.detected;

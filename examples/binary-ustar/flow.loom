@@ -1,0 +1,8 @@
+loom 1;
+formula bundle_saved_ustar_artifacts;
+input entries:records;
+input path:string;
+let archive = archive.tar_create_bytes@1.0.0(entries=$inputs.entries);
+let selected = archive.tar_read_bytes@1.0.0(data=$steps.archive,path=$inputs.path);
+output archive=$steps.archive;
+output selected=$steps.selected;
