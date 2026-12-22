@@ -108,3 +108,85 @@ def test_malformed_metric_lines_do_not_break_health():
     assert health["ok"] is True
     assert health["llm_metrics"]["recent"] == [valid]
     assert health["llm_metrics"]["by_provider"]["health-test"]["avg_ms"] == 8
+
+
+def test_slow_report_is_shared_without_blocking_liveness(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setattr(config, "EVAL_REPLAY", False)
+    started, finish = threading.Event(), threading.Event()
+    calls = []
+
+    def slow():
+        calls.append(1)
+        started.set()
+        assert finish.wait(5)
+        return "ready"
+
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        reports = [workers.submit(main._detail, ("quality-report", 14), slow) for _ in range(5)]
+        assert started.wait(2)
+        try:
+            assert workers.submit(main._detail, "health-test", lambda: 42).result(timeout=2) == 42
+        finally:
+            finish.set()
+        assert [r.result() for r in reports] == ["ready"] * 5
+    assert calls == [1]
+
+
+def test_idle_peek_uses_observed_directory_and_new_task_invalidates(monkeypatch):
+    from server import queue_service, store
+    store.observe_task_files()
+    original = store.task_files
+    scans = []
+    def scan():
+        scans.append(1)
+        return original()
+    monkeypatch.setattr(store, "task_files", scan)
+    assert queue_service.next_for("codex", {"bash"}, peek=True) is None
+    assert not scans
+    task = store.create_task(text="Check queue invalidation")
+    assert queue_service.next_for("codex", {"bash"}, peek=True)["id"] == task["id"]
+    assert scans and store.read_task(task["id"])["status"] == "open"
+
+
+def test_peek_with_open_tasks_reuses_catalog_but_claim_scans(monkeypatch):
+    from server import queue_service, store
+    task = store.create_task(text="Проверить очередь")
+    store.observe_task_files()
+    scans = []
+    files = store.task_files
+    def scan():
+        scans.append(1)
+        return files()
+    monkeypatch.setattr(store, "task_files", scan)
+    assert queue_service.next_for("codex", {"bash"}, peek=True)["id"] == task["id"]
+    assert not scans
+    assert queue_service.next_for("codex", {"bash"})["id"] == task["id"]
+    assert scans
+
+
+def test_http_liveness_bypasses_busy_diagnostics(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi.testclient import TestClient
+
+    started, release = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        assert release.wait(8)
+        return {"ok": True, "diagnostic": "full"}
+
+    monkeypatch.setattr(main, "health", slow)
+    client = TestClient(main.app, base_url="http://127.0.0.1")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        details = pool.submit(client.get, "/api/health")
+        try:
+            assert started.wait(3)
+            response = pool.submit(client.get, "/api/health?live=1").result(timeout=3)
+            assert response.status_code == 200 and response.json() == {"ok": True}
+            assert not details.done()
+        finally:
+            release.set()
+        assert details.result().json()["diagnostic"] == "full"

@@ -41,6 +41,10 @@ sys.exit(0 if d.get("ok") and d.get("running") == 0 and d.get("in_progress") == 
     echo "Сервер занят или не подтвердил готовность к остановке"
     exit 75
   fi
+  if [ "${ASSISTANT_CHECK_HOST:-0}" = 1 ] && ! bash scripts/build-atomloom.sh --check; then
+    echo "За время ожидания изменился AtomLoom. Продолжаю работу без остановки сервера."
+    exit 76
+  fi
 fi
 
 # Между ответом health и остановкой launchd может сменить процесс.
@@ -60,6 +64,13 @@ if [ -z "$PID" ]; then
 elif ! assistant_process "$PID"; then
   echo "Не удалось подтвердить владельца порта 8700. Остановка отменена"
   exit 1
+fi
+if [ "${1:-}" = --if-idle ] && [ "${2:-}" = --refresh-launchd ]; then
+  launchctl print "gui/$(id -u)/o3.assistant.server" >/dev/null 2>&1 || exit 1
+  # Loading the updated plist replaces the process. A separate kill would
+  # race KeepAlive, potentially starting a second server.
+  bash scripts/install-loops.sh --server-only
+  exit $?
 fi
 kill "$PID" || exit 1
 rm -f "$PIDFILE"

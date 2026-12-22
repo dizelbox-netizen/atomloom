@@ -6,6 +6,9 @@
 # (state/runtime/safari-agent-registry/<slug>.id) — матч по URL хрупок:
 # после сбоя загрузки URL вкладки становится safari-resource:/ErrorPage.html
 # и перестаёт совпадать с ключом (первопричина «десятков окон», T3685).
+# T4289 (22.12): окно агента создаётся СКРЫТЫМ (visible=false) — не мелькает
+# поверх работы владельца и не перехватывает фокус (фокус возвращается
+# прежнему приложению); fallback — миниатюризация, если set visible упал.
 #
 # Использование:
 #   safari-tab.sh nav <key> <url> <slug>    # открыть/навигировать ОКНО
@@ -38,6 +41,30 @@ on readText(f)
 	end try
 end readText
 
+on hideAgentWin(w)
+	-- T4289: невидимое окно не мелькает и не копит Dock; JS работает и в
+	-- невидимом окне. Если set visible упал молча (бывает на новых macOS) —
+	-- откат к миниатюризации (старое поведение T445).
+	tell application "Safari"
+		try
+			set visible of w to false
+		end try
+		try
+			if (visible of w) then set miniaturized of w to true
+		end try
+	end tell
+end hideAgentWin
+
+on restoreFront(frontApp)
+	-- T4289: если Safari перехватил фокус при создании окна — вернуть его
+	-- приложению владельца.
+	if frontApp is not "" and frontApp is not "Safari" then
+		try
+			tell application "System Events" to set frontmost of application process frontApp to true
+		end try
+	end if
+end restoreFront
+
 on run argv
 	set cmd to item 1 of argv
 	set substr to item 2 of argv
@@ -47,6 +74,12 @@ on run argv
 	set winId to 0
 	try
 		set winId to regId as integer
+	end try
+	-- T4289: помним, чей фокус был до нас, чтобы вернуть его, если Safari
+	-- перехватит фокус при создании окна
+	set frontApp to ""
+	try
+		tell application "System Events" to set frontApp to name of first application process whose frontmost is true
 	end try
 	tell application "Safari"
 		-- 1) реестр: окно по id (переживает ErrorPage и смену URL)
@@ -84,20 +117,34 @@ on run argv
 			set closed_n to 0
 			-- по реестру
 			if winId > 0 then
+				do shell script "rm -f " & quoted form of regfile
 				try
 					close (every window whose id is winId)
-					set closed_n to closed_n + 1
 				end try
-				do shell script "rm -f " & quoted form of regfile
-				-- зомби-окно (0 вкладок, safari-resource) закрыться не может —
-				-- прячем от владельца (T3689): миниатюризация + невидимость
-				set zombie to false
-				repeat with w in windows
+				-- T4289: фоновый Safari молча игнорирует close (проверено
+				-- пробой 22.12) — если окно ещё живо: activate -> close ->
+				-- вернуть фокус прежнему приложению
+				set stillThere to false
+				try
+					set w to window id winId
+					set stillThere to true
+				end try
+				if stillThere then
 					try
-						if (id of w) is winId then set zombie to true
+						activate
+						delay 0.2
+						close (every window whose id is winId)
 					end try
-				end repeat
-				if zombie then
+					my restoreFront(frontApp)
+					set stillThere to false
+					try
+						set w to window id winId
+						set stillThere to true
+					end try
+				end if
+				if stillThere then
+					-- зомби-окно (0 вкладок, safari-resource) закрыться не может —
+					-- прячем от владельца (T3689): миниатюризация + невидимость
 					try
 						set miniaturized of window id winId to true
 					end try
@@ -106,6 +153,7 @@ on run argv
 					end try
 					return "closed:" & closed_n & " hidden:1"
 				end if
+				set closed_n to closed_n + 1
 			end if
 			-- по URL (в т.ч. вкладки чужих окон с совпавшим URL)
 			repeat 10 times
@@ -130,19 +178,27 @@ on run argv
 		else if cmd is "nav" then
 			set targetUrl to arg3
 			if agentWin is missing value then
-				-- T445: своё окно агента (не front window владельца), миниатюризировано;
-				-- window id в журнал и реестр — уборка при крэше (T3689).
+				-- T445: своё окно агента (не front window владельца);
+				-- T4289: создаётся скрытым, фокус возвращается владельцу.
 				set agentDoc to make new document
-				delay 0.5
-				set newId to id of (first window whose its document is agentDoc)
+				-- T4289: опрос id с шагом 0.1с вместо delay 0.5 — окно скрыто
+				-- через ~0.4с после создания (мелькание минимизировано)
+				set newId to 0
+				repeat 20 times
+					delay 0.1
+					try
+						set newId to id of (first window whose its document is agentDoc)
+						exit repeat
+					end try
+				end repeat
 				set agentWin to window id newId
+				-- T4289: скрыть окно СРАЗУ, до любых операций с вкладками
+				my hideAgentWin(agentWin)
+				my restoreFront(frontApp)
 				-- 12.11: make new document оставляет пустую вкладку (favorites) —
 				-- именно из неё растут «пустые окна»; агентская вкладка всегда в конце.
 				try
 					if (count of tabs of agentWin) > 1 then close (tab 1 of agentWin)
-				end try
-				try
-					set miniaturized of agentWin to true
 				end try
 				do shell script "echo $(( $(date +%s) + 1800 )) " & newId & " >> state/logs/safari-agent-windows.log"
 				do shell script "echo " & newId & " > " & quoted form of regfile
@@ -194,14 +250,22 @@ on run argv
 			if agentWin is missing value then
 				-- окна нет: создаём (та же дисциплина, что и nav)
 				set agentDoc to make new document
-				delay 0.5
-				set newId to id of (first window whose its document is agentDoc)
+				-- T4289: опрос id с шагом 0.1с вместо delay 0.5 — окно скрыто
+				-- через ~0.4с после создания (мелькание минимизировано)
+				set newId to 0
+				repeat 20 times
+					delay 0.1
+					try
+						set newId to id of (first window whose its document is agentDoc)
+						exit repeat
+					end try
+				end repeat
 				set agentWin to window id newId
+				-- T4289: скрыть окно СРАЗУ, до операций с вкладками
+				my hideAgentWin(agentWin)
+				my restoreFront(frontApp)
 				try
 					if (count of tabs of agentWin) > 1 then close (tab 1 of agentWin)
-				end try
-				try
-					set miniaturized of agentWin to true
 				end try
 				do shell script "echo $(( $(date +%s) + 1800 )) " & newId & " >> state/logs/safari-agent-windows.log"
 				do shell script "echo " & newId & " > " & quoted form of regfile

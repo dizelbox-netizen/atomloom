@@ -1,0 +1,79 @@
+package formulamarket
+
+import (
+	"testing"
+	"time"
+	"tradertip/internal/moex"
+)
+
+func TestReplayRetryMorningTrend(t *testing.T) {
+	start := time.Date(2026, 2, 10, 10, 0, 0, 0, moscow)
+	bar := func(m int, price float64) moex.Candle {
+		return moex.Candle{Begin: start.Add(time.Duration(m) * time.Minute), Close: price, Volume: 1}
+	}
+	for _, name := range []string{"up", "down", "equal", "open_bar", "short", "empty", "sparse", "future", "prior", "duplicate", "unordered", "trading", "seconds", "later"} {
+		t.Run(name, func(t *testing.T) {
+			var prior, session []moex.Candle
+			for i := -96; i < 0; i += 5 {
+				prior = append(prior, bar(i, 100))
+			}
+			for i := 0; i < 105; i++ {
+				session = append(session, bar(i, 101))
+			}
+			length, n, pass, invalid := 5, 20, true, false
+			switch name {
+			case "down":
+				session[4].Close = 99
+				pass = false
+			case "equal":
+				session[4].Close = 100
+				pass = false
+			case "open_bar":
+				length = 4
+				pass = false
+			case "short":
+				prior = prior[2:]
+				n = 19
+			case "empty":
+				prior[1].Volume = 0
+				prior[2].Volume = 0
+				n = 19
+			case "sparse":
+				prior = prior[1:]
+				prior[18] = bar(-5, 101)
+				prior = append(prior, bar(-1, 999))
+				prior[19].Volume = 0
+			case "future":
+				session[5].Close = 1
+			case "prior":
+				prior[0] = bar(-601, 10)
+				invalid = true
+			case "duplicate":
+				prior[1] = prior[0]
+				invalid = true
+			case "unordered":
+				prior[1], prior[0] = prior[0], prior[1]
+				invalid = true
+			case "trading":
+				prior[19] = bar(0, 10)
+				invalid = true
+			case "seconds":
+				prior[0].Begin = prior[0].Begin.Add(time.Second)
+				invalid = true
+			case "later":
+				length = 100
+				prior[19].Close = 1
+				pass = false
+			}
+			defer func() {
+				if (recover() != nil) != invalid {
+					t.Fatal("boundary")
+				}
+			}()
+			count, allow := morningTrend(start.Add(time.Duration(length)*time.Minute), session[:length:length], prior)
+			if count != n || allow != pass {
+				t.Errorf("got %d, %v", count, allow)
+			}
+		})
+	}
+}

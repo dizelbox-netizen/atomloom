@@ -28,13 +28,18 @@ from server import config
 
 SCHEMA_VERSION = 1
 # Белый список типов блоков (расширение — только с валидатором данных)
-BLOCK_TYPES = ("table", "diff", "chart", "approval")
+BLOCK_TYPES = ("table", "diff", "chart", "approval", "deck")
 BLOCK_VERSION = 1
 MAX_BLOCK_BYTES = 256 * 1024
 MAX_DOC_BYTES = 1024 * 1024
 MAX_TABLE_ROWS = 5000
 MAX_DIFF_LINES = 20000
 MAX_APPROVAL_ITEMS = 200
+MAX_DECK_SLIDES = 40
+MAX_DECK_BULLETS = 20
+MAX_DECK_TITLE = 200
+MAX_DECK_BODY = 2000
+MAX_DECK_NOTE = 2000
 # допустимые решения approval-действия (data.decisions управляет набором)
 DEFAULT_DECISIONS = ("approve", "reject")
 
@@ -157,6 +162,40 @@ def validate_block(raw: dict) -> dict:
             raise ResultBlockError("approval.decisions: пусто")
         data = {"items": items, "decisions": decisions,
                 "title": str(data.get("title") or "Требуется утверждение")[:200]}
+    elif btype == "deck":
+        title = str(data.get("title") or "").strip()[:MAX_DECK_TITLE]
+        if not title:
+            raise ResultBlockError("deck.title: пусто")
+        slides_raw = data.get("slides")
+        if not isinstance(slides_raw, list) or not slides_raw:
+            raise ResultBlockError("deck.slides: непустой массив")
+        if len(slides_raw) > MAX_DECK_SLIDES:
+            raise ResultBlockError(f"deck.slides: до {MAX_DECK_SLIDES} слайдов")
+        slides = []
+        for s in slides_raw:
+            if not isinstance(s, dict):
+                raise ResultBlockError("deck.slides[]: элемент — объект")
+            slide_title = str(s.get("title") or "").strip()[:MAX_DECK_TITLE]
+            body = str(s.get("body") or "").strip()[:MAX_DECK_BODY]
+            subtitle = str(s.get("subtitle") or "").strip()[:MAX_DECK_TITLE]
+            bullets_raw = s.get("bullets") or []
+            if not isinstance(bullets_raw, list):
+                raise ResultBlockError("deck.slides[].bullets: массив")
+            if len(bullets_raw) > MAX_DECK_BULLETS:
+                raise ResultBlockError(
+                    f"deck.slides[].bullets: до {MAX_DECK_BULLETS} пунктов")
+            bullets = [b.strip()[:200] for b in bullets_raw if isinstance(b, str) and b.strip()]
+            if not slide_title and not body and not bullets and not subtitle:
+                raise ResultBlockError("deck.slides[]: нужен title, subtitle, body или bullets")
+            notes = str(s.get("notes") or "").strip()[:MAX_DECK_NOTE] or None
+            slides.append({
+                "title": slide_title or None,
+                "subtitle": subtitle or None,
+                "bullets": bullets,
+                "body": body or None,
+                "notes": notes,
+            })
+        data = {"title": title, "slides": slides}
 
     actions = []
     for a in raw.get("actions") or []:

@@ -1,0 +1,160 @@
+--- a/runtime_chain.go
++++ b/runtime_chain.go
+@@ -75,4 +75,5 @@
+ }
+ type runtimeChainResult struct {
++	Controls                    *runtimeControlEvidence             `json:"controls,omitempty"`
+ 	Schema                      string                              `json:"schema"`
+ 	Status                      string                              `json:"status"`
+@@ -107,4 +108,5 @@
+ 
+ type runtimeCycle struct {
++	ownerManual           bool
+ 	decision              decisionAuditRecord
+ 	candidates            []Action
+@@ -178,4 +180,11 @@
+ 		switch r.Stage {
+ 		case "session_start", "session_end":
++			continue
++		case "execution_control":
++			// Outside the cycle namespace. The independent financial join
++			// checks each observation against the native owner controls.
++			if validateExecutionControlObservation(r) != nil {
++				return nil, nil, fmt.Errorf("invalid runtime control")
++			}
+ 			continue
+ 		case "decision":
+@@ -468,4 +477,5 @@
+ 		}
+ 		var adaptiveDeclaration struct {
++			OwnerControls        map[string]*bool
+ 			ConfiguredComponents map[string]bool
+ 			SafetyLatches        map[string]bool
+@@ -474,4 +484,8 @@
+ 			return zero, fmt.Errorf("adaptive runtime declaration unavailable")
+ 		}
++		if adaptiveDeclaration.OwnerControls["manual"] == nil {
++			return zero, fmt.Errorf("missing runtime owner mode")
++		}
++		c.ownerManual = *adaptiveDeclaration.OwnerControls["manual"]
+ 		var originalAdaptiveRule string
+ 		var capturedParts struct {
+@@ -740,4 +754,11 @@
+ 		}
+ 	}
++	result.Controls, err = bindRuntimeControls(records, cycles, opening)
++	if err != nil {
++		return zero, err
++	}
++	if result.Controls != nil {
++		gaps["execution_control_observations_only"] = true
++	}
+ 	if err := reconcileRuntimeFills(in, order, cycles, history, orderRequests, benchmarks, &result, gaps, opening); err != nil {
+ 		return zero, err
+--- a/runtime_chain_accounting.go
++++ b/runtime_chain_accounting.go
+@@ -28,4 +28,7 @@
+ 	if state.AccountingVersion < 2 || state.FillJournal == nil || state.FillJournal.Version != 1 || state.FillJournal.Bytes != int64(len(in.Fills)) || state.FillJournal.SHA256 != researchstore.Hash(in.Fills) {
+ 		return fmt.Errorf("runtime checkpoint does not acknowledge exact fill bytes")
++	}
++	if c := result.Controls; c != nil && (state.ExecutionControl == nil || state.ExecutionControl.Manual != c.ManualAtClose) {
++		return fmt.Errorf("runtime control differs from closing checkpoint")
+ 	}
+ 	result.CheckpointFillCursorMatched = true
+--- /dev/null
++++ b/runtime_controls.go
+@@ -0,0 +1,94 @@
++package main
++
++import "fmt"
++
++// This is a consistency check of the recorded observations only. A setter
++// completion isn't the broker's clock, nor evidence of a client receiving it.
++type runtimeControlEvidence struct {
++	Applied        int  `json:"applied"`
++	Rejected       int  `json:"rejected"`
++	Cancelled      int  `json:"cancelled"`
++	Unavailable    int  `json:"unavailable"`
++	ManualProfiles int  `json:"manualProfiles"`
++	ManualAtClose  bool `json:"manualAtClose"`
++}
++
++// readDecisionAudit already checks identity, scope, digest, unique command IDs
++// and the seal. runtimeCycles checks the original clock and action sequence.
++// Walk those same records, including events before the first and after the last
++// cycle. No reconstruction of an event stream from a filtered copy.
++func bindRuntimeControls(records []decisionAuditRecord, cycles map[string]*runtimeCycle, opening *runtimeOpeningState) (*runtimeControlEvidence, error) {
++	var result runtimeControlEvidence
++	var known, manual, pending bool
++	first := true
++	for i := range records {
++		r := &records[i]
++		switch r.Stage {
++		case "execution_control":
++			o := r.ExecutionControl
++			if o.Outcome == "applied" {
++				if o.Checkpoint != "committed" {
++					return nil, fmt.Errorf("runtime control lacks durable mode")
++				}
++				if pending && manual != (o.Observed == "manual") {
++					return nil, fmt.Errorf("runtime mode changed during dispatch")
++				}
++				known, manual = true, o.Observed == "manual"
++				result.Applied++
++				continue
++			}
++			if o.Outcome == "cancelled" {
++				result.Cancelled++
++			} else {
++				result.Rejected++
++			}
++			// Rejected or cancelled attempts never release a restriction.
++			// An unavailable observation carries no new mode information.
++			if o.Observed == "unavailable" {
++				result.Unavailable++
++				continue
++			}
++			if known && manual != (o.Observed == "manual") {
++				return nil, fmt.Errorf("runtime unsuccessful control contradicts mode")
++			}
++			known, manual = true, o.Observed == "manual"
++		case "decision":
++			current := cycles[r.Cycle].ownerManual
++			if known && current != manual {
++				return nil, fmt.Errorf("runtime control differs from decision profile")
++			}
++			if first && opening != nil && opening.state.ExecutionControl != nil && opening.state.ExecutionControl.Manual != current {
++				return nil, fmt.Errorf("runtime control differs from opening checkpoint")
++			}
++			first = false
++			known, manual = true, current
++			if manual {
++				result.ManualProfiles++
++			}
++		case "execution_outcome":
++			switch r.Outcome {
++			case "placement_attempt":
++				pending = true
++				if manual {
++					c := cycles[r.Cycle]
++					a := r.Actions[0]
++					held := c.decision.Envelope.Input.State.Positions[a.Ticker]
++					if !automaticRiskReduction(a, held) || !automaticRiskReduction(c.candidates[r.ActionIndex], held) {
++						return nil, fmt.Errorf("runtime automatic order conflicts with manual mode")
++					}
++				}
++			case "placement_returned_success", "placement_returned_error":
++				pending = false
++			case "manual_proposal":
++				if !manual {
++					return nil, fmt.Errorf("runtime proposal conflicts with automatic mode")
++				}
++			}
++		}
++	}
++	if result.Applied+result.Cancelled+result.Rejected == 0 {
++		return nil, nil
++	}
++	result.ManualAtClose = manual
++	return &result, nil
++}

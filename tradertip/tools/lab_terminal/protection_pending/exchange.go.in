@@ -1,0 +1,106 @@
+// The engine never reads this file. Only the simulated exchange publishes
+// cumulative order status, price, commission and positions across processes.
+type exchangeSale struct {
+	Request broker.OrderRequest
+	Order broker.Order
+	InitialPrice float64
+}
+
+type stagedBroker struct {
+	*cashSandbox
+	sale exchangeSale
+	kind, lookup string
+	afterSubmit, reads, refused int
+}
+
+func (b *stagedBroker) AccountSnapshot() (broker.AccountSnapshot,error) {
+	if b.sale.Order.ID!="" { b.afterSubmit++ }
+	return b.workflowTestBroker.AccountSnapshot()
+}
+
+func (b *stagedBroker) SubmitOrder(req broker.OrderRequest) (*broker.Order,error) {
+	if b.kind=="control" {return b.cashSandbox.SubmitOrder(req)}
+	time.Sleep(4*time.Millisecond)
+	if b.sale.Request.RequestID!="" || req.IsBuy || req.Ticker!="SBER" || req.Shares!=5 ||
+		req.Validate()!=nil || b.quantity!=5 || req.Limit<=0 || b.bid<req.Limit {
+		b.t.Fatal("duplicate or invalid sale")
+	}
+	rows:=readSubmissionEvents(b.t,b.path)
+	if len(rows)!=3 || rows[2].Done || rows[2].Request==nil || *rows[2].Request!=req ||
+		!rows[2].BrokerBound || rows[2].ID!=req.RequestID || rows[2].CycleID=="" || rows[2].DecisionActionID=="" {
+		b.t.Fatal("undurable intent")
+	}
+	b.requests=append(b.requests,req)
+	b.sale=exchangeSale{Request:req,InitialPrice:b.bid,Order:broker.Order{
+		ID:"exchange-"+req.RequestID,Ticker:req.Ticker,Shares:req.Shares,Price:req.Limit,
+		Status:broker.StatusWorking,ExecutionType:broker.OrderTypeLimit}}
+	switch b.kind {
+	case "split","status":
+		b.advance(2,b.bid)
+	case "lost":
+		b.advance(5,b.bid)
+		return nil,&broker.UncertainExecutionError{RequestID:req.RequestID,Cause:context.DeadlineExceeded}
+	case "wait":
+	default:
+		b.t.Fatal("unknown exchange path")
+	}
+	copy:=b.sale.Order
+	return &copy,nil
+}
+
+func (b *stagedBroker) advance(n int, price float64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o:=&b.sale.Order
+	if n<=0 || n>b.quantity || o.FilledShares+b.quantity!=5 || price<o.Price || o.Status==broker.StatusFilled {
+		b.t.Fatal("invalid synthetic fill")
+	}
+	notional:=o.FilledPrice*float64(o.FilledShares)+float64(n)*price
+	o.FilledShares+=n
+	o.FilledPrice=notional/float64(o.FilledShares)
+	fee:=notional*.0005
+	o.Commission=&fee
+	o.Status=broker.StatusPartial
+	if o.FilledShares==5 {o.Status=broker.StatusFilled}
+	b.quantity-=n
+	b.cash+=price*float64(n)*.9995
+}
+
+func (b *stagedBroker) WorkingOrders() ([]broker.Order,error) {
+	o:=b.sale.Order
+	if o.Status==broker.StatusWorking || o.Status==broker.StatusPartial {return []broker.Order{o},nil}
+	return []broker.Order{},nil
+}
+
+func (b *stagedBroker) OrderState(id string) (*broker.OrderState,error) {
+	o:=b.sale.Order
+	if id!=o.ID || id=="" {b.t.Fatal("foreign status lookup")}
+	b.reads++
+	if b.refused>0 {
+		b.refused--
+		return nil,status.Error(codes.Unavailable,"simulated status delay")
+	}
+	return &broker.OrderState{Status:o.Status,FilledShares:o.FilledShares,Price:o.FilledPrice,Commission:o.Commission},nil
+}
+
+func (b *stagedBroker) OrderStateContext(ctx context.Context,id string) (*broker.OrderState,error) {
+	if err:=ctx.Err();err!=nil {return nil,err}
+	return b.OrderState(id)
+}
+
+func (b *stagedBroker) CancelOrder(string) error {
+	b.t.Fatal("unexpected cancellation")
+	return nil
+}
+
+func (b *stagedBroker) LookupSubmission(ctx context.Context,req broker.OrderRequest) (broker.SubmissionObservation,error) {
+	if req!=b.sale.Request || req.RequestID=="" || ctx.Err()!=nil {b.t.Fatal("foreign lookup")}
+	x:=broker.SubmissionObservation{RequestID:req.RequestID,AccountID:"fixture",RetrievedAt:time.Now(),Order:b.sale.Order}
+	switch b.lookup {
+	case "foreign": x.AccountID="other"
+	case "missing": return broker.SubmissionObservation{},broker.ErrSubmissionNotLocated
+	case "old": x.RetrievedAt=time.Now().Add(-time.Minute)
+	case "different": x.RequestID="other"
+	}
+	return x,nil
+}

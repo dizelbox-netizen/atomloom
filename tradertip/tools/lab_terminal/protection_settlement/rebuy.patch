@@ -1,0 +1,51 @@
+--- a/engine_cycle.go
++++ b/engine_cycle.go
+@@ -1106,7 +1106,10 @@
+ 				continue
+ 			}
+ 			if err := e.checkLabRebuy(*a, now); err != nil {
+-				recordExecutionOutcome(i, *a, err.Error())
++				// Keep the operator detail in the dashboard. The sealed
++				// outcome must be stable across prices, clocks and locales.
++				decisionTrace.action(i, *a, labRebuyDeferred)
++				decisions.execution(*a, pos[a.Ticker], err.Error(), nil)
+ 				continue
+ 			}
+ 			if reason := e.pilotQuotaRestriction(*a, now); reason != "" {
+--- a/runtime_chain.go
++++ b/runtime_chain.go
+@@ -119,6 +119,8 @@
+ 	return a.Ticker == b.Ticker && a.IsBuy == b.IsBuy && a.Short == b.Short && a.Cover == b.Cover && a.Strategy == b.Strategy && a.PolicyID == b.PolicyID && a.PolicyContextID == b.PolicyContextID && entryDecisionID(a.EntryDecision) == entryDecisionID(b.EntryDecision) && a.ProactBranch == b.ProactBranch
+ }
+ 
++const labRebuyDeferred = "lab_rebuy_deferred"
++
+ // Placement has an attempt and a return; manual publication can additionally
+ // fail. These are different from one-shot refusals, not duplicate successes.
+ func runtimeActionOutcome(rows []decisionAuditRecord) (decisionAuditRecord, error) {
+@@ -157,6 +159,12 @@
+ 	}
+ 	if strings.HasPrefix(first.Outcome, "monte_carlo_gate:") && len(first.Outcome) > len("monte_carlo_gate:") && len(first.Outcome) < 128 {
+ 		known = true
++	}
++	if first.Outcome == labRebuyDeferred && len(first.Actions) == 1 {
++		a := first.Actions[0]
++		d := a.EntryDecision
++		known = a.IsBuy && !a.Protect && !a.Cover && !a.Short && a.Shares > 0 &&
++			d != nil && d.Buy && d.Ticker == a.Ticker && labDecisionOrigin(d) != nil && d.Validate() == nil
+ 	}
+ 	if !known {
+ 		return decisionAuditRecord{}, fmt.Errorf("unknown native runtime refusal")
+@@ -242,6 +250,12 @@
+ 			case "execution_outcome":
+ 				if !c.offered || r.ActionIndex < 0 || r.ActionIndex >= len(c.candidates) || r.ActionIndex < lastIndex || len(r.Actions) != 1 || !sameRuntimeActionOrigin(c.candidates[r.ActionIndex], r.Actions[0]) {
+ 					return nil, nil, fmt.Errorf("runtime action does not belong to its candidate")
++				}
++				if r.Outcome == labRebuyDeferred {
++					a := c.candidates[r.ActionIndex]
++					if _, sized := c.sizing[r.ActionIndex]; sized || c.decision.Envelope.Input.State.Positions[a.Ticker] != 0 || !reflect.DeepEqual(a, r.Actions[0]) {
++						return nil, nil, fmt.Errorf("invalid deferred lab entry")
++					}
+ 				}
+ 				c.outcomes[r.ActionIndex] = append(c.outcomes[r.ActionIndex], r)
+ 				lastIndex = r.ActionIndex

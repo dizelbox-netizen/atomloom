@@ -503,3 +503,19 @@ def test_superseed_history_and_parent_log(_prep):
     assert any(h.get("to") == "dropped" for h in (k.get("history") or []))
     log = store.read_log(pid)
     assert "каскадом" in log
+
+
+def test_aggregate_dropped_children_do_not_block(_prep):
+    """T3956/T4272: dropped-подзадача — снятая с работы, а не блокер.
+    Агрегатор не ставит родителя в blocked из-за dropped-детей (инцидент
+    22.12: родитель дежурства завис в blocked на трёх dropped-черновиках)."""
+    parent = store.create_task(text="большой запрос", allow_duplicate=True)
+    c1 = _child(_prep, parent, "часть 1", status="done", result="р1",
+                part_index=1)
+    c2 = _child(_prep, parent, "часть 2", status="dropped", result="снята",
+                part_index=2)
+    store.update_task(parent["id"], children=[c1, c2])
+    assert plan.aggregate(parent["id"]) is True
+    p = store.read_task(parent["id"])
+    assert p["status"] == "done"
+    assert "р1" in p["result"]

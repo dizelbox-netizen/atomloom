@@ -1,0 +1,182 @@
+--- a/engine_lab_guard.go
++++ b/engine_lab_guard.go
+@@ -51,6 +51,8 @@
+ 		return "cancelled"
+ 	case errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded:
+ 		return "deadline"
++	case status.Code(err) == codes.Internal:
++		return "internal"
+ 	case status.Code(err) == codes.Unavailable:
+ 		return "unavailable"
+ 	case status.Code(err) == codes.ResourceExhausted:
+@@ -89,7 +91,7 @@
+ 	}
+ 	switch g.Reason {
+ 	case "cancelled", "deadline", "interrupted", "unconfirmed":
+-	case "stale", "order_status", "cancellation", "access", "unavailable", "throttled":
++	case "stale", "order_status", "cancellation", "access", "unavailable", "internal", "throttled":
+ 		if g.Stage != "account" {
+ 			return bad()
+ 		}
+@@ -240,7 +242,9 @@
+ 			return zero, err
+ 		}
+ 		switch accountFailureLabel(err) {
+-		case "stale", "unavailable", "deadline":
++		// Internal is ambiguous. Only repeat this read-only snapshot once,
++		// with the same account, unchanged holdings and the same time budget.
++		case "stale", "unavailable", "deadline", "internal":
+ 		default:
+ 			return zero, err
+ 		}
+--- a/engine_lab_guard_test.go
++++ b/engine_lab_guard_test.go
+@@ -96,14 +96,14 @@
+ 
+ func TestLabGuardCycle(t *testing.T) {
+ 	temp := status.Error(codes.Unavailable, "PRIVATE_TRANSPORT_MARKER")
+-	for _, scenario := range []string{"regular", "recovered", "stale", "twice", "denied", "throttled", "cancelled", "rpc_cancel", "no_account", "wrong_account", "changed_selection", "foreign_holding", "quantity_mismatch", "missing_holding", "late", "new_hold", "expired", "minute_deadline", "unknown_fill", "pending", "manual", "disabled", "unverified", "thin", "missing_quote", "no_journal", "broken_journal", "fresh_m5", "pre_canceled", "live", "flat", "unrelated"} {
++	for _, scenario := range []string{"regular", "recovered", "internal", "deadline_rpc", "internal_twice", "internal_denied", "internal_pending", "internal_live", "internal_m5", "internal_late", "internal_hold", "stale", "twice", "denied", "throttled", "cancelled", "rpc_cancel", "no_account", "wrong_account", "changed_selection", "foreign_holding", "quantity_mismatch", "missing_holding", "late", "new_hold", "expired", "minute_deadline", "unknown_fill", "pending", "manual", "disabled", "unverified", "thin", "missing_quote", "no_journal", "broken_journal", "fresh_m5", "pre_canceled", "live", "flat", "unrelated"} {
+ 		t.Run(scenario, func(t *testing.T) {
+ 			synctest.Test(t, func(t *testing.T) {
+ 				at := scheduleTestDay(12, 3).Add(20 * time.Second)
+ 				if scenario == "minute_deadline" {
+ 					at = scheduleTestDay(12, 3).Add(59500 * time.Millisecond)
+ 				}
+-				if scenario == "fresh_m5" {
++				if scenario == "fresh_m5" || scenario == "internal_m5" {
+ 					at = scheduleTestDay(12, 1).Add(10 * time.Second)
+ 				}
+ 				e, b, src, path := guardFixture(t, at)
+@@ -115,7 +115,23 @@
+ 				check := false
+ 				recorded := true
+ 				scoped := true
++				failure := status.Error(codes.Internal, "PRIVATE_TRANSPORT_MARKER")
++				if strings.HasPrefix(scenario, "internal") {
++					b.responses = []error{failure}
++					reason = "internal"
++				}
+ 				switch scenario {
++				case "internal":
++					readCount, check = 2, true
++				case "deadline_rpc":
++					b.responses = []error{status.Error(codes.DeadlineExceeded, "PRIVATE_TRANSPORT_MARKER")}
++					readCount, check = 2, true
++				case "internal_twice":
++					b.responses = []error{failure, failure}
++					readCount = 2
++				case "internal_denied":
++					b.responses = []error{failure, status.Error(codes.PermissionDenied, "PRIVATE_TRANSPORT_MARKER")}
++					readCount, reason = 2, "access"
+ 				case "regular":
+ 					b.responses = nil
+ 					check = true
+@@ -165,7 +181,7 @@
+ 							b.selected = "different"
+ 						}
+ 					}
+-				case "late", "minute_deadline":
++				case "late", "internal_late", "minute_deadline":
+ 					readCount = 2
+ 					reason = "deadline"
+ 					b.onRead = func(i int, c context.Context) {
+@@ -173,7 +189,7 @@
+ 							<-c.Done()
+ 						}
+ 					}
+-				case "new_hold":
++				case "new_hold", "internal_hold":
+ 					readCount = 2
+ 					reason = "unconfirmed"
+ 					b.onRead = func(i int, _ context.Context) {
+@@ -187,7 +203,7 @@
+ 					b.onRead = func(int, context.Context) { time.Sleep(41 * time.Second) }
+ 				case "unknown_fill":
+ 					e.uncertainTickers = map[string]bool{"VKCO": true}
+-				case "pending":
++				case "pending", "internal_pending":
+ 					e.pending = []*PendingOrder{{Ticker: "VKCO", Status: statusProposed, Shares: 10}}
+ 				case "manual":
+ 					e.SetManual(true)
+@@ -209,12 +225,12 @@
+ 				case "broken_journal":
+ 					journal.journal.limit = journal.journal.used
+ 					recorded = false
+-				case "fresh_m5":
++				case "fresh_m5", "internal_m5":
+ 				case "pre_canceled":
+ 					cancel()
+ 					readCount = 0
+ 					scoped = false
+-				case "live":
++				case "live", "internal_live":
+ 					e.decisionAudit = nil
+ 					b.live = true
+ 					scoped = false
+@@ -323,20 +339,27 @@
+ 	return &broker.OrderState{Status: broker.StatusWorking}, nil
+ }
+ func TestLabGuardSingleExit(t *testing.T) {
+-	for _, scenario := range []string{"profit", "stop", "unknown_submission"} {
++	for _, scenario := range []string{"profit", "stop", "unknown_submission", "internal_profit", "internal_stop", "internal_unknown", "deadline_profit"} {
+ 		t.Run(scenario, func(t *testing.T) {
+ 			synctest.Test(t, func(t *testing.T) {
+ 				at := scheduleTestDay(12, 3).Add(20 * time.Second)
+ 				e, b, src, path := guardFixture(t, at)
+ 				b.responses = []error{status.Error(codes.Unavailable, "first read")}
++				if strings.HasPrefix(scenario, "internal_") {
++					b.responses = []error{status.Error(codes.Internal, "PRIVATE_TRANSPORT_MARKER")}
++				} else if scenario == "deadline_profit" {
++					b.responses = []error{status.Error(codes.DeadlineExceeded, "PRIVATE_TRANSPORT_MARKER")}
++				}
++				stop := scenario == "stop" || scenario == "internal_stop"
++				unknown := scenario == "unknown_submission" || scenario == "internal_unknown"
+ 				e.cfg.PanicStopPct = .02
+ 				b.quote.Bid, b.quote.Ask = 100.7, 100.75
+ 				candle := &src.intraday.(*sandboxQuoteWindowFixture).candles[1][0]
+ 				candle.High, candle.Close = 101.5, 100.7
+-				if scenario == "stop" {
++				if stop {
+ 					b.quote.Bid, b.quote.Ask = 97.9, 97.95
+ 				}
+-				if scenario == "unknown_submission" {
++				if unknown {
+ 					b.sellErr = &broker.UncertainExecutionError{RequestID: "mock", Cause: status.Error(codes.Unavailable, "response lost")}
+ 				}
+ 				run := func() { e.Cycle(context.Background(), src, mandatoryChoiceIndicator{strategy.Buy}, nil, 5, 2, 0, 0) }
+@@ -344,19 +367,22 @@
+ 				obs := e.CycleObservation()
+ 				g := obs.LabGuard
+ 				if b.sells != 1 || b.buys+b.cancels != 0 || obs.PlacementAttempts != 1 || g == nil || !g.Retried ||
+-					g.Gap != nil || (g.Candidates == 1) != (scenario != "stop") {
++					g.Gap != nil || (g.Candidates == 1) != !stop {
+ 					t.Fatalf("attempts=%d sells=%d errors=%d guard=%+v", obs.PlacementAttempts, b.sells, obs.PlacementErrors, g)
+ 				}
+-				if scenario == "unknown_submission" {
++				if unknown {
+ 					if obs.PlacementErrors != 1 || !e.requiresReconciliation() {
+ 						t.Fatal("lost uncertain order")
+ 					}
+-				} else if len(b.working) != 1 || b.working[0].Shares != 10 || (b.working[0].Price == 0) != (scenario == "stop") {
++				} else if len(b.working) != 1 || b.working[0].Shares != 10 || (b.working[0].Price == 0) != stop {
+ 					t.Fatal("wrong sale type or size")
+ 				}
+ 				before := len(b.deadlines)
+ 				b.responses = make([]error, before+1)
+ 				b.responses[before] = status.Error(codes.Unavailable, "account unavailable after placement")
++				if strings.HasPrefix(scenario, "internal_") {
++					b.responses[before] = status.Error(codes.Internal, "PRIVATE_TRANSPORT_MARKER")
++				}
+ 				run()
+ 				if b.sells != 1 || b.buys+b.cancels != 0 || len(b.deadlines) != before+1 {
+ 					t.Fatal("retry after placement")
+@@ -376,7 +402,7 @@
+ 				}
+ 				last, err := runtimeActionOutcome(outcomes)
+ 				if err != nil || len(outcomes) != 2 || outcomes[0].Outcome != "placement_attempt" ||
+-					(last.Outcome == "placement_returned_error") != (scenario == "unknown_submission") || actions != 1 || gaps != 1 {
++					(last.Outcome == "placement_returned_error") != unknown || actions != 1 || gaps != 1 {
+ 					t.Fatalf("actions=%d outcomes=%d gaps=%d", actions, len(outcomes), gaps)
+ 				}
+ 			})

@@ -1,0 +1,132 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/proto"
+	"tradertip/internal/broker"
+)
+
+// Use the actual adapter in the execution path. The existing exchange double
+// owns only the cash and shares. The adapter sees a transport timeout.
+func (b *stagedBroker) SubmitOrderContext(ctx context.Context, r broker.OrderRequest) (*broker.Order, error) {
+	if b.kind == "control" {
+		return b.SubmitOrder(r)
+	}
+	fault := "ordinary"
+	if b.kind == "lost" {
+		fault = "no_day"
+	}
+	venue := broker.NewLostVenue(r, 1, fault, func() broker.Order {
+		b.SubmitOrder(r)
+		return b.sale.Order
+	})
+	result, err := venue.Client.SubmitOrderContext(ctx, r)
+	if venue.Posts != 1 || venue.ByRequest != 2 || venue.Days != 1 ||
+		(b.kind == "lost" && (venue.ByOrder != 0 || result != nil || err == nil)) ||
+		(b.kind == "rescued" && (venue.ByOrder != 1 || err != nil || result == nil)) {
+		b.t.Fatalf("unexpected dispatch calls post=%d request=%d day=%d exchange=%d", venue.Posts, venue.ByRequest, venue.Days, venue.ByOrder)
+	}
+	raw, e := proto.MarshalOptions{Deterministic: true}.Marshal(venue.State)
+	if e != nil || os.WriteFile("venue.bin", raw, 0600) != nil {
+		b.t.Fatal("synthetic state")
+	}
+	fmt.Printf("dispatch %d %d %d %d\n", venue.Posts, venue.ByRequest, venue.Days, venue.ByOrder)
+	return result, err
+}
+
+// On restart the client has no private in-memory order or posting permission.
+// The archived state belongs exclusively to the synthetic venue.
+func (b *stagedBroker) venueForReview(r broker.OrderRequest, fault string) *broker.LostVenue {
+	raw, err := os.ReadFile("venue.bin")
+	venue := broker.NewLostVenue(r, 1, fault, func() broker.Order { panic("review submitted") })
+	venue.State = &pb.OrderState{}
+	if err != nil || proto.Unmarshal(raw, venue.State) != nil || r != b.sale.Request {
+		b.t.Fatal("venue input")
+	}
+	return venue
+}
+
+func (b *stagedBroker) ReadSandboxSaleEvidence(ctx context.Context, r broker.OrderRequest, at time.Time) (broker.SubmissionObservation, error) {
+	venue := b.venueForReview(r, b.lookup)
+	if b.lookup == "altered_both" {
+		venue.State.ExecutedCommission.Nano++
+	}
+	if b.lookup == "new_time" {
+		at = time.Now()
+	}
+	out, err := venue.Client.ReadSandboxSaleEvidence(ctx, r, at)
+	if venue.Posts != 0 || venue.ByRequest != 0 || venue.Days > 1 || venue.ByOrder > 1 {
+		b.t.Fatal("review mutated")
+	}
+	if b.lookup == "" && (venue.Days != 1 || venue.ByOrder != 1 || err != nil) {
+		b.t.Fatal("review binding")
+	}
+	return out, err
+}
+
+func (b *stagedBroker) checkSaleReview(t *testing.T, e *Engine, financial func() runtimeChainInputs) {
+	t.Helper()
+	before := financial()
+	b.reviewMode = true
+	defer func() { b.reviewMode = false }()
+	dash := &dashboard{eng: e}
+	call := func(method, query string, code int) sandboxSaleReview {
+		req := httptest.NewRequest(method, "/api/reconciliation/submissions?"+query, nil)
+		rec := httptest.NewRecorder()
+		dash.apiSubmissionInspectionHandler(rec, req)
+		if rec.Code != code {
+			t.Fatal("review HTTP status", rec.Code)
+		}
+		var r sandboxSaleReview
+		if code != http.StatusOK {
+			return r
+		}
+		if decisionStrictJSON(rec.Body.Bytes(), &r) != nil || !r.RequiresReconciliation || !r.ReadOnly ||
+			r.ExecutionAuthorized || bytes.Contains(rec.Body.Bytes(), []byte(b.sale.Order.ID)) ||
+			bytes.Contains(rec.Body.Bytes(), []byte(b.sale.Request.RequestID)) || bytes.Contains(rec.Body.Bytes(), []byte("fixture")) {
+			t.Fatal("unsafe sale report")
+		}
+		return r
+	}
+	denied := sandboxSaleReview{Status: "unresolved", ReadOnly: true, RequiresReconciliation: true}
+	call("POST", "reviewSale=1", 405)
+	call("GET", "reviewSale=1&reviewSale=1", 400)
+	call("GET", "reviewSale=1&scope=all", 400)
+	call("GET", "reviewSale=0", 400)
+	for _, fault := range []string{"missing", "old", "foreign", "different", "altered_both", "changed_fee", "changed_id", "changed_trade",
+		"point_error", "day_error", "duplicate_client", "new_time", "remaining", "foreign_snapshot", "stale_snapshot"} {
+		b.lookup = fault
+		if call("GET", "reviewSale=1", 200) != denied {
+			t.Fatal("invalid review", fault)
+		}
+	}
+	b.lookup = ""
+	good := call("GET", "reviewSale=1", 200)
+	if good.Status != "broker_sale_missing_locally" || good.Shares != 5 || !exactRub(good.GrossRub, 5*b.sale.Order.FilledPrice) ||
+		!exactRub(good.SaleFeeRub, *b.sale.Order.Commission) || !exactRub(good.EstimatedNetRub, b.cash-10000) {
+		_, ok := e.pendingSaleSource(context.Background(), submissionAccountSHA256(e.br))
+		t.Fatalf("review missing or wrong totals source=%t observed=%t", ok, good.Shares > 0)
+	}
+	if !reflect.DeepEqual(before, financial()) || !e.requiresReconciliation() || e.checkAccountingUncertainty("SBER") == nil ||
+		len(b.requests) != 0 {
+		t.Fatal("review changed state")
+	}
+	// Verify that only the declared public fields are serialized.
+	var fields map[string]any
+	payload, _ := json.Marshal(good)
+	if json.Unmarshal(payload, &fields) != nil || len(fields) != 8 {
+		t.Fatal("review fields")
+	}
+	fmt.Printf("preview %d %.8f %.8f %.8f 15\n", good.Shares, good.GrossRub, good.SaleFeeRub, good.EstimatedNetRub)
+}

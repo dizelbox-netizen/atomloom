@@ -1,0 +1,89 @@
+package formulamarket
+
+import (
+	"github.com/shopspring/decimal"
+	"testing"
+	"time"
+	"tradertip/internal/moex"
+)
+
+func TestReplayProtectionWhilePending(t *testing.T) {
+	opened := time.Date(2026, 8, 10, 11, 21, 0, 0, moscow)
+	first := opened.Add(time.Hour)
+	x := minuteExecution{debitFactor: decimal.NewFromInt(1), creditFactor: decimal.NewFromInt(1)}
+	create := func() *minuteAccount {
+		a := &minuteAccount{active: &minuteInstrument{}, opened: opened, quantity: 5,
+			orderAt: first.Add(5 * time.Minute), openingPrice: decimal.NewFromInt(100),
+			openingCostPerShare: decimal.NewFromInt(100)}
+		a.active.tick = .01
+		a.active.ticker = "VKCO"
+		a.retry.mode = "active"
+		a.probe = observedPullback{trace: &protectionTrace{Mode: "limit"}, start: opened,
+			peak: 101, peakAt: first, pending: decimal.NewFromInt(100)}
+		s := &a.probe.causal.series
+		s.Last, s.Low, s.Top, s.Close, s.Prev, s.Count, s.Negative = first, 99, 100, 99.95, 100, 3, 15
+		a.active.rows = []moex.Candle{{Begin: first, Volume: 100, High: 102, Close: 99.75, Low: 99.7}}
+		return a
+	}
+	a := create()
+	for i := 0; i < 5; i++ {
+		bar := &a.active.rows[0]
+		bar.Begin = first.Add(time.Minute * time.Duration(i))
+		at := bar.Begin.Add(time.Minute)
+		if err := a.watchPending(0, at, x); err != nil {
+			t.Fatal(err)
+		}
+		got := a.probe.trace.Pending[i]
+		if got.Low != 99 || !got.At.Equal(at) || got.Close != bar.Close || i == 0 && got.Ignored != "rebound_exit" {
+			t.Fatal("history or suppressed order", got)
+		}
+		if !a.orderAt.Equal(first.Add(5*time.Minute)) || a.quantity != 5 ||
+			!a.probe.pending.Equal(decimal.NewFromInt(100)) || a.probe.peak != 101 ||
+			len(a.probe.trace.Events)+len(a.probe.trace.Extra) != 0 {
+			t.Fatal("pending action changed")
+		}
+		if err := a.watchPending(0, at, x); err == nil {
+			t.Fatal("duplicate close")
+		}
+	}
+	expired, err := a.expiredProtection(moex.Candle{Begin: a.orderAt, Volume: 0}, x)
+	if err != nil || !expired || a.quantity != 5 || a.probe.causal.series.Low != 99 {
+		t.Fatal("expired order")
+	}
+	a.active.rows[0].Begin = first.Add(5 * time.Minute)
+	trigger, err := a.protect(0, first.Add(6*time.Minute), x, time.Minute, 1120, false)
+	if err != nil || trigger || a.probe.causal.series.Low != 99 || !a.orderAt.IsZero() {
+		t.Fatal("stale suppressed order reused")
+	}
+	for _, what := range []string{"flat", "short", "different_fill", "future_bar", "wrong_time", "after_expiry", "no_print", "no_limit", "unrelated"} {
+		b := create()
+		fail := true
+		switch what {
+		case "flat":
+			b.quantity = 0
+		case "short":
+			b.short = true
+		case "different_fill":
+			b.opened = b.opened.Add(time.Second)
+		case "future_bar":
+			b.active.rows[0].Begin = first.Add(time.Minute)
+		case "wrong_time":
+			b.orderAt = time.Time{}
+		case "after_expiry":
+			b.orderAt = first
+		case "no_print":
+			b.active.rows[0].Volume = 0
+			fail = false
+		case "no_limit":
+			b.probe.pending = decimal.Zero
+			fail = false
+		case "unrelated":
+			b.retry.mode = "limits"
+			fail = false
+		}
+		err := b.watchPending(0, first.Add(time.Minute), x)
+		if (err != nil) != fail || !b.probe.causal.series.Last.Equal(first) || len(b.probe.trace.Pending) != 0 {
+			t.Fatal(what)
+		}
+	}
+}

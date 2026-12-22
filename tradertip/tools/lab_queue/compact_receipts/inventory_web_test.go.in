@@ -1,0 +1,59 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"testing"
+)
+
+func TestInventoryOverview(t *testing.T) {
+	query := fmt.Sprintf(strategyTrialOverviewQuery, 1000, 0)
+	get := func(path, sql string) []byte {
+		out, err := exec.Command("/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-readonly", "-init", "/dev/null", path, sql).Output()
+		if err != nil || len(out) == 0 {
+			t.Fatal("overview query")
+		}
+		return out
+	}
+	out := get("restored.sqlite", query)
+	var page struct {
+		Total, Trials int
+		Items         []json.RawMessage
+	}
+	if !bytes.Equal(out, get("plain.sqlite", query)) || json.Unmarshal(out, &page) != nil ||
+		page.Total != 641 || page.Trials != 1024 || len(page.Items) != 641 {
+		t.Fatal("changed overview")
+	}
+	plan := get("restored.sqlite", "EXPLAIN QUERY PLAN "+query)
+	if !bytes.Contains(plan, []byte("lab_specification_by_idea")) {
+		t.Fatal("idea index not used")
+	}
+	pages := 0
+	for offset := 0; offset < 1665; offset += strategyTrialPageSize {
+		sql := fmt.Sprintf(strategyTrialQuery, "", "", strategyTrialPageSize, offset, strategyTrialPageSize, "", strategyTrialAssociations, "specification s")
+		body := get("plain.sqlite", sql)
+		if !bytes.Equal(body, get("restored.sqlite", sql)) || !json.Valid(body) {
+			t.Fatalf("history offset %d", offset)
+		}
+		pages++
+	}
+	var rows []struct {
+		Trial, Idea, Version, Scope, Spec, SpecSHA, Receipt, ReceiptSHA string
+	}
+	if json.Unmarshal(inventoryPortfolios(t), &rows) != nil || len(rows) != 50 {
+		t.Fatal("incomplete portfolios")
+	}
+	for i, v := range rows {
+		var result struct{ Symbols []string }
+		if json.Unmarshal([]byte(v.Receipt), &result) != nil {
+			t.Fatal("portfolio receipt")
+		}
+		r := labPortfolioRecord{Scope: v.Scope, Spec: v.Spec, SpecSHA: v.SpecSHA, Receipt: v.Receipt, ReceiptSHA: v.ReceiptSHA}
+		if _, err := portfolioEquityReport(r, v.Trial, v.Idea, v.Version, result.Symbols); err != nil {
+			t.Fatalf("equity %d", i)
+		}
+	}
+	fmt.Printf("overview %d %d histories %d portfolios %d\n", page.Total, page.Trials, pages, len(rows))
+}

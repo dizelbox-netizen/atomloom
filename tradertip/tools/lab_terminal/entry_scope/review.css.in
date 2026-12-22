@@ -1,0 +1,11 @@
+.scope-review{white-space:normal;overflow-wrap:anywhere;max-width:35rem;margin-top:.25rem}
+.scope-review button{min-height:32px;text-align:start;text-decoration:underline;text-underline-offset:3px}
+.scope-review button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.scope-review [role=status]{font-size:.85rem;font-variant-numeric:tabular-nums;line-height:1.5}
+.scope-review ul{max-height:15rem;overflow:auto;list-style:none;padding:0;margin:0}
+.scope-review li{padding:.35rem 0;border-top:1px solid var(--tt-line)}
+.scope-review li small,.scope-review small{display:block}
+.scope-review [role=status]>small{margin:.22rem 0;font-size:.81rem}
+.scope-review [aria-busy=true]{cursor:progress}
+.scope-review ul{overscroll-behavior:contain}
+.scope-review li{line-height:1.4}

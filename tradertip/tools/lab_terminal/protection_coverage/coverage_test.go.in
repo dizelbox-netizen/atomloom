@@ -1,0 +1,224 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"tradertip/internal/broker"
+	"tradertip/internal/strategy"
+)
+
+func TestCoverageOnSealedData(t *testing.T) {
+	for _, name := range []string{
+		"regular", "recovered", "thin", "profit", "uncertain", "twice", "stop", "silent", "manual",
+		"duplicate", "damaged", "partial", "wrong_size", "wrong_price", "after_close", "no_receipt",
+		"wrong_time", "new_life", "changed_limit", "pre_entry", "missing_result", "old_format",
+		"repeat_bar", "same_minute", "refused", "bad_state", "bad_recovery", "gap_then_check"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				at := scheduleTestDay(12, 3).Add(20 * time.Second)
+				e, b, src, path := guardFixture(t, at)
+				candle := &src.intraday.(*sandboxQuoteWindowFixture).candles[1][0]
+				temp := status.Error(codes.Unavailable, "unavailable")
+				e.cfg.PanicStopPct = .02
+				switch name {
+				case "profit", "uncertain", "manual", "changed_limit", "new_life", "missing_result", "refused":
+					b.quote.Bid, b.quote.Ask = 100.7, 100.75
+					candle.High, candle.Close = 101.5, 100.7
+					if name == "uncertain" {
+						b.sellErr = &broker.UncertainExecutionError{RequestID: "mock", Cause: temp}
+					}
+					if name == "manual" {
+						e.SetManual(true)
+					}
+				case "stop":
+					b.quote.Bid, b.quote.Ask = 97.9, 97.95
+				case "recovered":
+					b.responses = []error{temp}
+				case "twice", "gap_then_check":
+					b.responses = []error{temp, temp}
+				case "thin":
+					b.quote.Book.BidLots = 1
+				}
+				run := func() { e.Cycle(context.Background(), src, mandatoryChoiceIndicator{strategy.Buy}, nil, 5, 2, 0, 0) }
+				if name != "silent" {
+					run()
+				}
+				if name == "same_minute" || name == "gap_then_check" {
+					run()
+				}
+				rows := guardRecords(t, e, path)
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				end := at.Truncate(time.Minute)
+				slot := coverageSlot{"VKCO", 10, at.Add(-10 * time.Minute), end, end.Add(time.Minute), candle.High, candle.Close}
+				missing := slot
+				missing.End = missing.End.Add(-time.Minute)
+				missing.Until = missing.End.Add(time.Minute)
+				switch name {
+				case "wrong_size":
+					slot.Qty++
+				case "wrong_price":
+					slot.High++
+				case "after_close":
+					slot.Until = at
+				case "pre_entry":
+					slot.Entered = end.Add(-time.Second)
+				}
+				a, err := newProtectionCoverage([]coverageSlot{slot, missing})
+				if name == "pre_entry" {
+					if err == nil {
+						t.Fatal("incomplete exposure accepted")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := newProtectionCoverage([]coverageSlot{slot, slot}); err == nil {
+					t.Fatal("duplicate denominator")
+				}
+				if _, err := newProtectionCoverage(nil); err == nil {
+					t.Fatal("empty denominator")
+				}
+				bad := false
+				switch name {
+				case "damaged":
+					raw[len(raw)/2] ^= 1
+					bad = true
+				case "partial":
+					raw = raw[:len(raw)-60]
+					bad = true
+				case "wrong_size", "wrong_price":
+					bad = true
+				case "no_receipt", "wrong_time", "new_life", "changed_limit", "missing_result", "old_format", "refused", "bad_state", "bad_recovery":
+					bad = name != "old_format" && name != "refused"
+					var buf bytes.Buffer
+					prev := ""
+					n := uint64(0)
+					for _, r := range rows {
+						if r.Stage == "execution_candidates" {
+							switch name {
+							case "wrong_time":
+								r.LabProtection["VKCO"].At = r.At.Add(time.Minute)
+							case "old_format":
+								r.LabProtection = nil
+							case "no_receipt":
+								r.LabProtection["VKCO"].Receipt = ""
+							case "bad_state":
+								r.LabProtection["VKCO"].State = "disabled"
+							case "bad_recovery":
+								r.LabProtection["VKCO"].Recovery = "guessed"
+							}
+						}
+						if r.Stage == "execution_outcome" {
+							switch name {
+							case "refused":
+								if r.Outcome == "placement_returned_success" {
+									continue
+								}
+								r.Outcome = "order_rate_limit"
+							case "new_life":
+								r.Actions[0].PositionLifeID = "changed"
+							case "changed_limit":
+								r.Actions[0].Price += .05
+							case "missing_result":
+								if r.Outcome == "placement_returned_success" {
+									continue
+								}
+							}
+						}
+						n++
+						r.Sequence, r.Previous = n, prev
+						r.Digest, err = decisionAuditDigest(r)
+						if err != nil {
+							t.Fatal(err)
+						}
+						prev = r.Digest
+						if err = json.NewEncoder(&buf).Encode(r); err != nil {
+							t.Fatal(err)
+						}
+					}
+					raw = buf.Bytes()
+				}
+				if name == "repeat_bar" {
+					for _, row := range rows {
+						if c := row.LabProtection["VKCO"]; c != nil {
+							a.receipts[c.Receipt] = true
+						}
+					}
+					bad = true
+				}
+				read := func() error { return a.read(bytes.NewReader(raw), 8<<20) }
+				err = read()
+				if name == "duplicate" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					bad = true
+					err = read()
+				}
+				sum, reportErr := a.totals()
+				if bad {
+					if err == nil || reportErr == nil {
+						t.Fatal("invalid observation accepted")
+					}
+					return
+				}
+				if err != nil || reportErr != nil {
+					t.Fatalf("read %v report %v", err, reportErr)
+				}
+				want := coverageTotals{Expected: 2, Checked: 1, Priced: 1, Evaluated: 1, Absent: 1}
+				switch name {
+				case "silent", "after_close":
+					want = coverageTotals{Expected: 2, Absent: 2}
+				case "old_format":
+					want = coverageTotals{Expected: 2, Absent: 1, Unproven: 1}
+				case "twice":
+					want = coverageTotals{Expected: 2, Gaps: 1, Absent: 1, Retried: 1}
+				case "recovered":
+					want.Retried = 1
+				case "gap_then_check":
+					want.Retried, want.Gaps = 1, 1
+				case "refused":
+					want.Signals, want.Held = 1, 1
+				case "thin", "stop":
+					want.Priced, want.Evaluated = 0, 0
+				case "profit", "uncertain":
+					want.Signals, want.Attempts = 1, 1
+					if name == "profit" {
+						want.Success = 1
+					} else {
+						want.Errors = 1
+					}
+				}
+				if sum != want {
+					t.Fatalf("got %+v, want %+v", sum, want)
+				}
+				if name == "same_minute" && a.Slots[coverageIndex("VKCO", end)].Checks != 2 {
+					t.Fatal("expected two scans")
+				}
+				if name == "twice" && a.Slots[coverageIndex("VKCO", end)].Reasons["gap/account/unavailable"] != 1 {
+					t.Fatal("missing cause")
+				}
+				value, err := json.Marshal(sum)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fmt.Println("coverage", name, string(value))
+			})
+		})
+	}
+}

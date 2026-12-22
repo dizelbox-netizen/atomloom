@@ -1,0 +1,189 @@
+package broker
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/russianinvestments/invest-api-go-sdk/investgo"
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// Test transport only. A single post executes at the venue before returning
+// a transport error. The real adapter must recover it or keep the hold.
+type LostVenue struct {
+	Client                          *Tinkoff
+	Request                         OrderRequest
+	Execute                         func() Order
+	Fault                           string
+	Posts, ByRequest, Days, ByOrder int
+	State                           *pb.OrderState
+	Started                         time.Time
+}
+
+func lostMoney(v float64) *pb.MoneyValue {
+	n := int64(math.Round(v * 1e9))
+	return &pb.MoneyValue{Currency: "rub", Units: n / 1e9, Nano: int32(n % 1e9)}
+}
+
+func NewLostVenue(req OrderRequest, lot int, fault string, execute func() Order) *LostVenue {
+	b := &Tinkoff{sandbox: true, accID: "fixture", lifetime: context.Background(),
+		figis:  map[string]figiInfo{req.Ticker: {Figi: "test", Lot: lot, MinStep: .01, Currency: "rub"}},
+		byFigi: map[string]string{"test": req.Ticker}}
+	v := &LostVenue{Client: b, Request: req, Execute: execute, Fault: fault}
+	b.lookupTradingStatus = func(context.Context, *pb.GetTradingStatusRequest) (*pb.GetTradingStatusResponse, error) {
+		return &pb.GetTradingStatusResponse{Figi: "test", TradingStatus: pb.SecurityTradingStatus_SECURITY_TRADING_STATUS_NORMAL_TRADING,
+			ApiTradeAvailableFlag: true, LimitOrderAvailableFlag: true, MarketOrderAvailableFlag: true}, nil
+	}
+	b.submission.post = func(ctx context.Context, q *investgo.PostOrderRequest) (*investgo.PostOrderResponse, error) {
+		v.Posts++
+		if v.Posts != 1 || ctx.Err() != nil || q.OrderId != req.RequestID || q.AccountId != "fixture" ||
+			q.InstrumentId != "test" || q.Quantity != int64(req.Shares/lot) || q.OrderType != pb.OrderType_ORDER_TYPE_LIMIT ||
+			q.Direction != pb.OrderDirection_ORDER_DIRECTION_SELL || quotationToFloat(q.Price) < req.Limit-1e-9 {
+			panic("invalid post")
+		}
+		v.Started = time.Now().UTC()
+		o := execute()
+		if o.FilledShares != req.Shares || o.Price != req.Limit || o.Commission == nil || o.IsBuy || o.ID == "" {
+			panic("invalid test sale")
+		}
+		v.State = &pb.OrderState{OrderId: o.ID, OrderRequestId: req.RequestID, OrderDate: timestamppb.New(v.Started),
+			ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_FILL,
+			Figi:                  "test", Direction: q.Direction, OrderType: q.OrderType, LotsRequested: q.Quantity, LotsExecuted: q.Quantity,
+			InitialSecurityPrice: lostMoney(quotationToFloat(q.Price)), ExecutedOrderPrice: lostMoney(o.FilledPrice * float64(o.FilledShares)),
+			ExecutedCommission: lostMoney(*o.Commission), Stages: []*pb.OrderStage{
+				{TradeId: "venue-trade", Quantity: q.Quantity, Price: lostMoney(o.FilledPrice)}}}
+		switch fault {
+		case "different_client":
+			v.State.OrderRequestId = "other"
+		case "id_collision":
+			v.State.OrderId = req.RequestID
+		case "missing_order":
+			v.State.OrderId = ""
+		case "wrong_instrument":
+			v.State.Figi = "unknown"
+		case "other_side":
+			v.State.Direction = pb.OrderDirection_ORDER_DIRECTION_BUY
+		case "other_type":
+			v.State.OrderType = pb.OrderType_ORDER_TYPE_MARKET
+		case "before":
+			v.State.OrderDate = timestamppb.New(v.Started.Add(-time.Second))
+		case "future":
+			v.State.OrderDate = timestamppb.New(v.Started.Add(time.Minute))
+		case "price":
+			v.State.InitialSecurityPrice.Nano++
+		case "amount":
+			v.State.ExecutedOrderPrice.Nano++
+		case "fee_absent":
+			v.State.ExecutedCommission = nil
+		case "fee_currency":
+			v.State.ExecutedCommission.Currency = "eur"
+		case "fee_excess":
+			v.State.ExecutedCommission = lostMoney(5000)
+		case "stage_id":
+			v.State.Stages[0].TradeId = ""
+		case "count":
+			v.State.LotsRequested++
+		case "lag":
+			v.State.ExecutionReportStatus = pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_PARTIALLYFILL
+		case "volume":
+			v.State.LotsExecuted--
+		case "no_stages":
+			v.State.Stages = nil
+		case "wire", "wire_drift":
+			v.State.Stages = nil
+			v.State.InitialSecurityPrice = lostMoney(o.FilledPrice)
+			v.State.AveragePositionPrice = lostMoney(o.FilledPrice)
+			v.State.TotalOrderAmount = lostMoney(o.FilledPrice * float64(o.FilledShares))
+			if fault == "wire_drift" {
+				v.State.TotalOrderAmount.Nano++
+			}
+		case "duplicate_trade", "split", "below":
+			first, second := o.FilledPrice-.02, o.FilledPrice+.01
+			if fault == "below" {
+				first, second = req.Limit-.02, o.FilledPrice+(o.FilledPrice-first)/2
+			}
+			v.State.Stages = []*pb.OrderStage{{TradeId: "one", Quantity: 1, Price: lostMoney(first)},
+				{TradeId: "two", Quantity: 2, Price: lostMoney(second)}}
+			if fault == "duplicate_trade" {
+				v.State.Stages[1].TradeId = "one"
+			}
+		}
+		return nil, status.Error(codes.DeadlineExceeded, "simulated lost acknowledgement")
+	}
+	b.lookupOrderState = func(ctx context.Context, q *pb.GetOrderStateRequest) (*pb.OrderState, error) {
+		if q.AccountId != "fixture" || q.OrderIdType == nil || q.PriceType != pb.PriceType_PRICE_TYPE_CURRENCY ||
+			ctx.Err() != nil || v.State == nil {
+			panic("unbound status")
+		}
+		if *q.OrderIdType == pb.OrderIdType_ORDER_ID_TYPE_REQUEST {
+			v.ByRequest++
+			if q.OrderId != req.RequestID {
+				panic("wrong request")
+			}
+			if fault == "immediate" || fault == "second" && v.ByRequest == 2 {
+				return proto.Clone(v.State).(*pb.OrderState), nil
+			}
+			if fault == "index_error" {
+				return nil, status.Error(codes.Unavailable, "failed")
+			}
+			if fault == "contradiction" {
+				x := proto.Clone(v.State).(*pb.OrderState)
+				x.OrderRequestId = "other"
+				return x, nil
+			}
+			return nil, status.Error(codes.NotFound, "index not ready")
+		}
+		v.ByOrder++
+		if *q.OrderIdType != pb.OrderIdType_ORDER_ID_TYPE_EXCHANGE || q.OrderId != v.State.OrderId {
+			panic("wrong order")
+		}
+		x := proto.Clone(v.State).(*pb.OrderState)
+		switch fault {
+		case "changed_fee":
+			x.ExecutedCommission.Nano++
+		case "changed_trade":
+			x.Stages[0].TradeId = "other"
+		case "changed_id":
+			x.OrderId = "other"
+		case "changed_request":
+			x.OrderRequestId = "different"
+		case "empty_point":
+			return nil, nil
+		case "point_error":
+			return nil, status.Error(codes.Unavailable, "failed")
+		case "late":
+			time.Sleep(2100 * time.Millisecond)
+		}
+		return x, nil
+	}
+	b.reads.orders = func(ctx context.Context, q *pb.GetOrdersRequest) (*pb.GetOrdersResponse, error) {
+		v.Days++
+		if q.AccountId != "fixture" || q.AdvancedFilters == nil || v.State == nil || ctx.Err() != nil {
+			panic("unbound day")
+		}
+		rows := []*pb.OrderState{proto.Clone(v.State).(*pb.OrderState)}
+		switch fault {
+		case "no_day":
+			rows = nil
+		case "day_error":
+			return nil, fmt.Errorf("unavailable")
+		case "duplicate", "duplicate_client", "duplicate_order":
+			other := proto.Clone(v.State).(*pb.OrderState)
+			if fault == "duplicate_client" {
+				other.OrderId = "other"
+			}
+			if fault == "duplicate_order" {
+				other.OrderRequestId = "other"
+			}
+			rows = append(rows, other)
+		}
+		return &pb.GetOrdersResponse{Orders: rows}, nil
+	}
+	return v
+}

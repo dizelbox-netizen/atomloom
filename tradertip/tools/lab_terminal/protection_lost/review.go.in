@@ -1,0 +1,191 @@
+package main
+
+import (
+	"context"
+	"reflect"
+	"time"
+
+	"tradertip/internal/broker"
+	"tradertip/internal/filljournal"
+)
+
+// A cross-check of one unresolved sell, never a request to change the ledger.
+// Do not export account, exchange, request, decision or session identifiers.
+type sandboxSaleReview struct {
+	Status                 string  `json:"status"`
+	ReadOnly               bool    `json:"readOnly"`
+	RequiresReconciliation bool    `json:"requiresReconciliation"`
+	ExecutionAuthorized    bool    `json:"executionAuthorized"`
+	Shares                 int     `json:"shares,omitempty"`
+	GrossRub               float64 `json:"grossRub,omitempty"`
+	SaleFeeRub             float64 `json:"saleFeeRub,omitempty"`
+	EstimatedNetRub        float64 `json:"estimatedNetRub,omitempty"`
+}
+
+type sandboxSaleReader interface {
+	ReadSandboxSaleEvidence(context.Context, broker.OrderRequest, time.Time) (broker.SubmissionObservation, error)
+}
+
+type pendingSaleSource struct {
+	Intent                     submissionEvent
+	Checkpoint, History, Fills string
+	Basis, PaidFees            float64
+}
+
+// Match one intact long strategy purchase to a full reduction. Read a stable
+// checkpoint and the original journals. Do not hold engine locks over RPCs.
+func (e *Engine) pendingSaleSource(ctx context.Context, account string) (pendingSaleSource, bool) {
+	var empty pendingSaleSource
+	if ctx.Err() != nil || account == "" || e.statePath == "" || !e.orderMu.TryLock() {
+		return empty, false
+	}
+	defer e.orderMu.Unlock()
+	if !e.fillMu.TryLock() {
+		return empty, false
+	}
+	defer e.fillMu.Unlock()
+	raw, err := readEngineCheckpoint(e.statePath)
+	if err != nil {
+		return empty, false
+	}
+	st, err := decodeEngineCheckpoint(raw)
+	if err != nil || st == nil || st.FillJournal == nil || st.AccountingVersion != 3 || len(st.ClosedOutbox) != 0 {
+		return empty, false
+	}
+	history, err := readSubmissionHistory(e.statePath + ".submissions.jsonl")
+	if err != nil || len(history) < 2 {
+		return empty, false
+	}
+	sale := history[len(history)-1]
+	i := sale.Intent
+	r := i.Request
+	if sale.Completion != nil || r == nil || !i.BrokerBound || i.AccountSHA256 != account || r.Validate() != nil ||
+		i.ID != r.RequestID || i.Ticker != r.Ticker || i.DecisionActionID == "" || i.At.After(time.Now()) ||
+		!validDecisionCorrelation(decisionCorrelation{CycleID: i.CycleID, ActionID: i.DecisionActionID}) ||
+		r.IsBuy || r.Limit <= 0 {
+		return empty, false
+	}
+	for _, row := range history[:len(history)-1] {
+		if row.Completion == nil {
+			return empty, false
+		}
+	}
+	if _, exists := st.SubmissionReceipts[i.ID]; exists {
+		return empty, false
+	}
+	for _, p := range st.Pending {
+		if p.Ticker == i.Ticker && (p.Status == statusWorking || p.Status == statusPartial) {
+			return empty, false
+		}
+	}
+	pos := st.Ledger[i.Ticker]
+	c, d := pos.CashFlow, pos.EntryDecision
+	if d == nil || d.Validate() != nil || d.StrategyOrigin == nil || !d.Buy || d.Ticker != i.Ticker ||
+		pos.EntryDecisionIssue != "" || pos.Qty != r.Shares || pos.Opened != pos.Qty || pos.CommissionEstimated ||
+		c == nil || c.Issue != "" || c.UnconfirmedFees || c.EntryShares != pos.Qty || c.ExitShares != 0 ||
+		c.NativeEvents != c.Events || c.Position(i.Ticker, false, pos.Opened, pos.Qty, pos.Avg, pos.Realized, pos.Commission, i.At) != nil {
+		return empty, false
+	}
+	fills, err := filljournal.Read(ctx, e.statePath+".fills.jsonl")
+	if err != nil || !fills.Available || fills.LegacyRecords != 0 || fills.SourceSHA256 != st.FillJournal.SHA256 ||
+		fills.SourceBytes != st.FillJournal.Bytes {
+		return empty, false
+	}
+	var buy string
+	for id, o := range fills.Orders {
+		if o.Ticker != r.Ticker {
+			continue
+		}
+		if !o.Buy && !o.LastRecordedAt.Before(pos.EntryTime) {
+			return empty, false
+		}
+		if o.EntryDecision == nil || o.EntryDecision.ID != d.ID {
+			continue
+		}
+		if buy != "" || !o.Buy || o.RequestedShares != r.Shares || o.CumulativeShares != r.Shares ||
+			!o.CoverageComplete || o.HasFeeAdjustments || !o.FeesConfirmed || o.Overfilled ||
+			!o.EarliestRecordedAt.Equal(pos.EntryTime) || o.LastRecordedAt.After(i.At) ||
+			!filljournal.SameAmount(o.CumulativeNotional, c.EntryNotionalRub) ||
+			!filljournal.SameAmount(o.CumulativeCommission, c.FeesRub) {
+			return empty, false
+		}
+		buy = id
+	}
+	matched := 0
+	for _, row := range history[:len(history)-1] {
+		if row.Completion.BrokerOrderID != buy {
+			continue
+		}
+		if buy == "" || row.Intent.AccountSHA256 != account || !row.Intent.BrokerBound ||
+			row.Intent.Request == nil || !row.Intent.Request.IsBuy || row.Intent.Request.Shares != r.Shares ||
+			row.Intent.Request.Ticker != r.Ticker || row.Completion.At.After(i.At) {
+			return empty, false
+		}
+		matched++
+	}
+	if matched != 1 {
+		return empty, false
+	}
+	return pendingSaleSource{i, adaptiveSourceHash(raw), accountingJSONHash(history), fills.SourceSHA256, c.EntryNotionalRub, c.FeesRub}, true
+}
+
+func (e *Engine) reviewPendingSandboxSale(parent context.Context) sandboxSaleReview {
+	stop := sandboxSaleReview{Status: "unresolved", ReadOnly: true, RequiresReconciliation: true}
+	reader, ok := e.br.(sandboxSaleReader)
+	if !ok || !e.sandboxFormulaMode() || !e.cfg.SandboxLabProfitLock {
+		return stop
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	account := submissionAccountSHA256(e.br)
+	source, ok := e.pendingSaleSource(ctx, account)
+	if !ok {
+		return stop
+	}
+	report, err := e.InspectSubmissions(ctx, 0)
+	if err != nil || !report.ReadOnly || !report.RequiresReconciliation || report.TotalPending != 1 ||
+		len(report.Items) != 1 || report.Truncated || report.PreflightJournalStatus != "replayed_native_inputs" {
+		return stop
+	}
+	item := report.Items[0]
+	i := source.Intent
+	r := *i.Request
+	if item.Completed || item.IntentID != i.ID || item.CycleID != i.CycleID || item.DecisionActionID != i.DecisionActionID ||
+		item.Ticker != r.Ticker || !item.CreatedAt.Equal(i.At) || item.Status != "observed_requires_review" ||
+		item.Comparison != "no_attributed_fill_evidence" || item.Observation == nil || item.LocalFills != nil {
+		return stop
+	}
+	first := *item.Observation
+	other, err := reader.ReadSandboxSaleEvidence(ctx, r, i.At)
+	if err != nil || ctx.Err() != nil {
+		return stop
+	}
+	a, b := first.Order, other.Order
+	if a.ID != b.ID || a.Status != statusFilled || b.Status != statusFilled || a.FilledShares != r.Shares ||
+		b.FilledShares != r.Shares || a.Commission == nil || b.Commission == nil || *a.Commission != *b.Commission ||
+		a.FilledPrice != b.FilledPrice || a.Price != b.Price || other.AccountID != first.AccountID ||
+		adaptiveSourceHash([]byte(first.AccountID)) != account || first.RetrievedAt.Before(report.LocalCapturedAt) ||
+		other.RetrievedAt.Before(first.RetrievedAt) {
+		return stop
+	}
+	snapshot, err := broker.ReadAccountSnapshotContext(ctx, e.br)
+	if err != nil || snapshot.AccountID != first.AccountID || snapshot.RetrievedAt.Before(other.RetrievedAt) {
+		return stop
+	}
+	for _, p := range snapshot.Positions {
+		if p.Ticker == i.Ticker && p.Qty != 0 {
+			return stop
+		}
+	}
+	after, ok := e.pendingSaleSource(ctx, account)
+	now := time.Now()
+	if !ok || !reflect.DeepEqual(source, after) || submissionAccountSHA256(e.br) != account ||
+		first.Validate(r, now) != nil || other.Validate(r, now) != nil || snapshot.Validate(now) != nil || ctx.Err() != nil {
+		return stop
+	}
+	gross := a.FilledPrice * float64(a.FilledShares)
+	stop.Status = "broker_sale_missing_locally"
+	stop.Shares, stop.GrossRub, stop.SaleFeeRub = r.Shares, gross, *a.Commission
+	stop.EstimatedNetRub = gross - source.Basis - source.PaidFees - *a.Commission
+	return stop
+}

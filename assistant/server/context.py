@@ -18,8 +18,8 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from server import config
-from server.store import _parse_frontmatter, _task_path
+from server import config, note_kind
+from server.store import _parse_frontmatter, _task_path, task_statement_view
 
 
 def _rel_to_root(p: Path) -> str:
@@ -886,7 +886,18 @@ def search_page(query: str, *, kind: str = "all", order: str = "relevance",
                 next_offset=end if end < len(candidates) else None)
 
 
+def task_query(task: dict) -> str:
+    """Ищем по постановке и уточнениям владельца, без отчётов из старых карточек."""
+    statement = task_statement_view(str(task.get("text") or task.get("body") or ""))
+    intent = task.get("intent")
+    goal = str(intent.get("goal") or "") if isinstance(intent, dict) else ""
+    # Длинный отчёт в чате не должен превращаться в тысячи поисковых терминов.
+    parts = [statement[:1200], goal[:400], " ".join(task.get("tags") or [])]
+    for row in note_kind.owner_updates(task)[-3:]:
+        text = row["text"]
+        parts.append(text if len(text) <= 600 else text[:300] + " " + text[-300:])
+    return " ".join(dict.fromkeys(part for part in parts if part))
+
+
 def relevant_for_task(task: dict, *, limit: int = 4) -> list[dict]:
-    text = " ".join([str(task.get("text") or ""),
-                     " ".join(task.get("tags") or [])])
-    return search(text, limit=limit, exclude_task_id=str(task.get("id") or ""), for_agent=True)
+    return search(task_query(task), limit=limit, exclude_task_id=str(task.get("id") or ""), for_agent=True)

@@ -1,0 +1,220 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"tradertip/internal/broker"
+)
+
+type advanceWindowBroker struct {
+	observationSyncBroker
+	replies   map[string]broker.OrderState
+	calls     int
+	snapshots int
+	stop      string
+	cancel    context.CancelFunc
+}
+
+func (b *advanceWindowBroker) OrderStateContext(ctx context.Context, id string) (*broker.OrderState, error) {
+	b.calls++
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	row, ok := b.replies[id]
+	if !ok {
+		return nil, context.DeadlineExceeded
+	}
+	return &row, nil
+}
+func (b *advanceWindowBroker) Positions() ([]broker.Position, error) {
+	b.snapshots++
+	switch b.stop {
+	case "crash":
+		panic("exit at positions")
+	case "cancel":
+		b.cancel()
+	case "timeout":
+		return nil, context.DeadlineExceeded
+	}
+	return b.positions, nil
+}
+
+func runWindowSync(e *Engine, ctx context.Context) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			if v != "exit at positions" {
+				panic(v)
+			}
+			err = fmt.Errorf("exit at positions")
+		}
+	}()
+	return e.SyncWorking(ctx)
+}
+
+type advanceWindowRow struct {
+	Point, Reply                                                                                                string
+	Positions, Reads                                                                                            int
+	Floors, Reservations, Denied, FinalFloors, FinalReservations, FinalDenied, NetShares, JournalShares, Deltas [2]int
+}
+
+func TestAdvanceWindow(t *testing.T) {
+	for _, point := range []string{"timeout", "cancel", "crash", "complete", "write", "invalid"} {
+		replies := []string{"staleA", "staleB", "both", "price", "commission", "missing", "agree", "later", "retry"}
+		if point == "write" || point == "invalid" {
+			replies = []string{"none"}
+		}
+		for _, reply := range replies {
+			t.Run(point+"_"+reply, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				path := filepath.Join(t.TempDir(), "engine.json")
+				b := &advanceWindowBroker{replies: map[string]broker.OrderState{}, cancel: cancel, stop: point}
+				base := context.Background()
+				e := recoveryEngine(t, path, b, nil)
+				tickers := []string{"A", "B"}
+				row := advanceWindowRow{Point: point, Reply: reply}
+				set := func(ticker, status string, n int, price float64, fee float64) {
+					b.replies["bx-"+ticker] = broker.OrderState{Status: status, FilledShares: n, Price: price, Commission: &fee}
+				}
+				for i, s := range tickers {
+					e.ledger[s] = &ledgerPos{qty: 6, opened: 6, avg: 100}
+					addWorking(e, s, s, false, 6, 99)
+					e.pending[i].ExecutionType = broker.OrderTypeLimit
+					set(s, broker.StatusPartial, 2, 100, .1)
+					n := 3 + i
+					fee := float64(n) / 20
+					b.working = append(b.working, broker.Order{ID: "bx-" + s, Ticker: s, Price: 99, Shares: 6, FilledShares: n, FilledPrice: 100, Commission: &fee, Status: broker.StatusPartial, ExecutionType: broker.OrderTypeLimit})
+					b.positions = append(b.positions, broker.Position{Ticker: s, Qty: 6 - n, AvgPrice: 100})
+				}
+				e.saveState()
+				e.refreshWorking(base)
+				load := func() *Engine {
+					r := recoveryEngine(t, path, b, nil)
+					r.RestoreState()
+					return r
+				}
+				e = load()
+				if b.calls != 2 || len(e.pending) != 2 || e.requiresReconciliation() || e.heldShares("A") != 4 || e.heldShares("B") != 4 {
+					t.Fatal("bad partial fills")
+				}
+				b.calls = 0
+				b.replies = map[string]broker.OrderState{}
+				// Check that a malformed suffix cannot cause adoption of its valid prefix.
+				if point == "invalid" {
+					b.working = append(b.working, b.working[0])
+				}
+				if point == "write" {
+					if os.Rename(path, path+".saved") != nil || os.Mkdir(path, 0700) != nil {
+						t.Fatal("fault injection")
+					}
+				}
+				if err := runWindowSync(e, ctx); err == nil {
+					t.Fatal("incomplete sync succeeded")
+				}
+				if point == "write" {
+					if os.Remove(path) != nil || os.Rename(path+".saved", path) != nil {
+						t.Fatal("restore checkpoint")
+					}
+				}
+				row.Positions, row.Reads = b.snapshots, b.calls
+				if b.calls != 0 && point != "complete" {
+					t.Fatal("premature detail lookup")
+				}
+				r := load()
+				observe := func(r *Engine, floors, reservations, denied *[2]int) {
+					for i, s := range tickers {
+						if r.checkAccountingOrder(Action{Ticker: s, Shares: 1, Price: 100}) != nil {
+							denied[i] = 1
+						}
+						for _, p := range r.pending {
+							if p.Ticker == s {
+								reservations[i]++
+								if v := p.listedProgress; v != nil {
+									if !p.statusReadPending || v.OrderID != "bx-"+s || v.Average != 100 || !v.FeeKnown || v.Fee != float64(3+i)/20 {
+										t.Fatal("invalid floor")
+									}
+									floors[i] = v.Filled
+								}
+							}
+						}
+					}
+				}
+				observe(r, &row.Floors, &row.Reservations, &row.Denied)
+				if r.heldShares("A") != 4 || r.heldShares("B") != 4 || row.Reservations != [2]int{1, 1} {
+					t.Fatal("changed ledger solely from a list")
+				}
+				if reply != "none" {
+					b.working = nil
+					if err := r.SyncWorking(base); err != nil {
+						t.Fatal("empty retry failed")
+					}
+					set("A", statusCanceled, 3, 100, .15)
+					set("B", statusCanceled, 4, 100, .20)
+					switch reply {
+					case "staleA", "both":
+						set("A", statusCanceled, 2, 100, .1)
+					case "price":
+						set("A", statusCanceled, 3, 100.5, .15)
+					case "commission":
+						set("A", statusCanceled, 3, 100, .18)
+					case "missing":
+						v := b.replies["bx-A"]
+						v.Commission = nil
+						b.replies["bx-A"] = v
+					case "later":
+						set("A", statusCanceled, 5, 100, .25)
+					case "retry":
+						delete(b.replies, "bx-A")
+					}
+					if reply == "staleB" || reply == "both" {
+						set("B", statusCanceled, 3, 100, .15)
+					}
+					r.refreshWorking(base)
+					r = load()
+					if reply == "retry" {
+						if len(r.pending) != 1 || r.heldShares("A") != 4 || r.heldShares("B") != 2 || r.checkAccountingOrder(Action{Ticker: "A", Shares: 1, Price: 100}) == nil {
+							t.Fatal("read failure did not preserve remaining hold")
+						}
+						set("A", statusCanceled, 3, 100, .15)
+					}
+					r.refreshWorking(base)
+					r = load()
+				}
+				observe(r, &row.FinalFloors, &row.FinalReservations, &row.FinalDenied)
+				journal, err := readOrderFillJournal(base, path+".fills.jsonl")
+				if err != nil || len(journal.Orders) != 2 {
+					t.Fatal("bad journal")
+				}
+				for i, s := range tickers {
+					o := journal.Orders["bx-"+s]
+					if !o.CoverageComplete || o.Overfilled || o.Ticker != s || o.Buy || o.RequestedShares != 6 {
+						t.Fatal("journal identity")
+					}
+					row.NetShares[i] = r.heldShares(s)
+					row.JournalShares[i] = o.CumulativeShares
+					row.Deltas[i] = o.RecordedDeltas
+					if row.NetShares[i]+row.JournalShares[i] != 6 {
+						t.Fatal("ledger and journal diverged")
+					}
+					if row.FinalFloors[i] != 0 || reply == "agree" || reply == "later" || reply == "retry" {
+						if !o.FeesConfirmed || !sameFillAmount(o.CumulativeCommission, float64(o.CumulativeShares)/20) || !sameFillAmount(o.CumulativeNotional, 100*float64(o.CumulativeShares)) {
+							t.Fatal("unverified sum recorded")
+						}
+					}
+				}
+				if b.buys+b.sells+b.cancels != 0 {
+					t.Fatal("unexpected broker side effect")
+				}
+				data, err := json.Marshal(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fmt.Printf("window %s\n", data)
+			})
+		}
+	}
+}

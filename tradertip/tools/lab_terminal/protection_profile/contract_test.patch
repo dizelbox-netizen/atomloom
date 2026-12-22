@@ -1,0 +1,24 @@
+--- a/decision_parameters_audit_test.go
++++ b/decision_parameters_audit_test.go
+@@ -55,8 +55,20 @@
+ 
+ func TestParameterAuditActualCycleBindsParametersAndFrozenTuning(t *testing.T) {
++	// r771 classified SandboxLabProfitLock. Keep an independent exact count
++	// so that adding another field requires an explicit contract review.
++	roles := configurationContracts[reflect.TypeOf(EngineConfig{})]
++	count := 0
++	for _, r := range roles {
++		if r == configParameter {
++			count++
++		}
++	}
++	if count != 140 || roles["SandboxLabProfitLock"] != configParameter {
++		t.Fatal("unexpected engine parameter inventory", count)
++	}
+ 	for _, policy := range []bool{false, true} {
+ 		e, events, profiles := parameterAuditCycleFixture(t, policy)
+ 		result, err := verifyDecisionParameterAudit(events, profiles, decisionParametersCode(), 2<<20)
+-		if err != nil || len(result.Bindings) != 1 || result.Bindings[0].Binding.ParametersVerified != 139 || (result.Bindings[0].Binding.PolicyID != "") != policy || result.FullProfileReady || result.ExecutionAuthorized || result.LiveApproved {
++		if err != nil || len(result.Bindings) != 1 || result.Bindings[0].Binding.ParametersVerified != count || (result.Bindings[0].Binding.PolicyID != "") != policy || result.FullProfileReady || result.ExecutionAuthorized || result.LiveApproved {
+ 			t.Fatal("actual cycle evidence not linked", err, result)
+ 		}

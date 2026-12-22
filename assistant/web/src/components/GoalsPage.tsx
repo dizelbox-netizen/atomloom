@@ -12,6 +12,7 @@ import {
   listGoals,
   updateGoal,
 } from "../api";
+import GoalJourney from "./GoalJourney";
 import GoalLearningPanel from "./GoalLearningPanel";
 import { ProgramSettings, ProgramResults, validProgram } from "./GoalProgram";
 import { fmtMskShort } from "../utils";
@@ -163,7 +164,7 @@ function Field({
 function Progress({ g }: { g: Goal }) {
   if (g.progress == null)
     return (
-      <span className="text-[0.7rem] text-muted">прогресс: не подтверждено</span>
+      <span className="text-[0.7rem] text-muted">{g.search ? "Итоговый прогресс пока не подтверждён" : "прогресс: не подтверждено"}</span>
     );
   const pct = Math.round(g.progress * 100);
   return (
@@ -188,7 +189,8 @@ function Progress({ g }: { g: Goal }) {
 /** Стадия прогона рядом со статусом цели: этап виден и на свёрнутой карточке. */
 function StageBadge({ g }: { g: Goal }) {
   if (g.status !== "active" || !g.run) return null;
-  const label = g.run.waiting_until ? "ждёт по плану" : g.search?.task_status === "waits_owner" ? "вопрос в задаче"
+  const label = g.run.stage === "needs_owner" && !!g.run.pending ? "отчёт не засчитан" : g.run.waiting_until ? "ждёт по плану" : g.search?.task_status === "waits_owner" ? "вопрос в задаче"
+    : g.search?.task_status === "review" ? "идёт проверка результата"
     : g.run.stage === "executing" && g.search?.task_status === "open" ? "в очереди"
     : STAGE_LABEL[g.run.stage];
   if (!label) return null;
@@ -214,18 +216,26 @@ export function Consultation({ g, run }: {
   const [weekly, setWeekly] = useState(g.max_iterations);
   const [limit, setLimit] = useState(Math.min(g.max_iterations + 3, MAX_ITERATIONS_LIMIT));
   const [pending, setPending] = useState(false);
-  if (g.status !== "active" || g.run?.stage !== "needs_owner") return null;
+  if (g.status !== "active" || g.run?.stage !== "needs_owner" || g.search?.task_status === "waits_owner") return null;
+  const unverified = !!g.run.pending && g.run.pending.evaluation?.task_id === g.run.task_ids.at(-1);
   const search = g.search;
+  const suggestion = !g.program && !unverified && search?.suggestion;
   const atLimit = !program && !g.program && search?.remaining === 0;
   const max = search?.max_iterations ?? MAX_ITERATIONS_LIMIT;
   const expired = !program && search?.window_expired;
-  const disabled = search?.global_remaining === 0 || pending || !answer.trim() || !search || !validProgram(program) ||
-    (!!program && (!Number.isInteger(weekly) || weekly < 1 || weekly > max)) ||
-    (atLimit && (!Number.isInteger(limit) || limit <= g.max_iterations || limit > max));
+  const blockers: string[] = [];
+  if (search?.global_remaining === 0) blockers.push("исчерпан общий лимит задач по всем целям");
+  if (!answer.trim()) blockers.push("заполните поле ответа выше");
+  if (program && !validProgram(program)) blockers.push("проверьте настройки программы (горизонт 1–120 мес, задачи в сутки 1–20, прибыль — пусто или положительная сумма)");
+  if (program && (!Number.isInteger(weekly) || weekly < 1 || weekly > max)) blockers.push("задач за 7 дней — целое число от 1 до " + max);
+  if (atLimit && (!Number.isInteger(limit) || limit <= g.max_iterations || limit > max)) blockers.push("новый лимит проверок — целое от " + (g.max_iterations + 1) + " до " + max);
+  const disabled = !search || pending || blockers.length > 0;
   return (
     <section data-testid="goal-needs-owner" className="mt-4 space-y-2 rounded-xl border border-warn/40 bg-warn/5 p-3">
-      <p className="text-sm text-warn">{search?.reason || "Поиск приостановлен. Обновите страницу для консультации."}</p>
-      {search?.suggestion && <p className="text-sm"><b>Предложение для следующей проверки</b><br />{search.suggestion}</p>}
+      <h4 className="font-semibold">{unverified ? "Как возобновить поиск" : "Что нужно от вас"}</h4>
+      {!search && <p>Не удалось загрузить вопрос. Обновите страницу.</p>}
+      {unverified && <p className="text-sm">Можно поручить ассистенту самому подобрать способ проверки. Это запустит новый шаг в пределах лимита. Прежний отчёт останется без зачёта.</p>}
+      {suggestion && <p className="text-sm"><b>Предложение для следующей проверки</b><br />{suggestion}</p>}
       {search && <form className="space-y-2" onSubmit={async (e) => {
         e.preventDefault();
         if (disabled) return;
@@ -239,14 +249,18 @@ export function Consultation({ g, run }: {
           }), program ? "Программа запущена. История цели сохранена." : "Ответ сохранён. Поиск продолжится с учётом лимитов.");
         } finally { setPending(false); }
       }}>
-        {search.suggestion && <button className="text-xs text-accent hover:underline" type="button"
-          onClick={() => setAnswer("Проверьте предложенный вариант. " + search.suggestion)}>
+        {unverified && <button className="text-xs text-accent hover:underline" type="button"
+          onClick={() => setAnswer("Перепроверьте предыдущие измерения по первичным источникам. Выберите и испытайте доступный вариант самостоятельно, сохранив критерии цели. Передайте результат другому агенту на независимую проверку.")}>
+          Подставить поручение на самостоятельную проверку
+        </button>}
+        {suggestion && <button className="text-xs text-accent hover:underline" type="button"
+          onClick={() => setAnswer("Проверьте предложенный вариант. " + suggestion)}>
           Вставить предложение в ответ
         </button>}
-        <label className="block text-sm font-medium">{search.question}
+        <label className="block text-sm font-medium">{unverified ? "Как продолжить без зачёта этого отчёта?" : search.question}
           <textarea className={inputCls + " mt-2 block font-normal"} rows={2} maxLength={2000}
             value={answer} onChange={(e) => setAnswer(e.target.value)}
-            placeholder="Уточните условие, предложите источник или выберите вариант" />
+            placeholder={g.program ? "Укажите решение по причине остановки" : "Уточните условие, предложите источник или выберите вариант"} />
         </label>
         {!g.program && <ProgramSettings value={program} change={setProgram} weekly={weekly} setWeekly={setWeekly} />}
         {search.global_remaining != null && <p className="text-xs text-muted">Общий остаток для всех целей — {search.global_remaining} задач. После исчерпания потребуется пересмотреть общий лимит.</p>}
@@ -261,6 +275,9 @@ export function Consultation({ g, run }: {
           <button disabled={disabled} className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-white disabled:opacity-50">
             {pending ? "Передаю ответ…" : program ? "Запустить программу с этим ответом" : expired ? "Продлить срок и продолжить поиск" : "Ответить и продолжить поиск"}
           </button>
+          {!pending && disabled && blockers.length > 0 && (
+            <p role="alert" className="basis-full text-xs text-bad">Кнопка неактивна: {blockers.join("; ")}.</p>
+          )}
           <span className="text-xs text-muted">
             {expired && <>Новый срок — {search.window_hours % 24 === 0 ? search.window_hours / 24 + " дн." : search.window_hours + " ч."} · </>}
             {program ? "Прежние проверки и условия допуска сохранятся" : g.program
@@ -278,17 +295,12 @@ const PROGRESS_KIND: Record<string, string> = {
   flat: "Нет подтверждённого продвижения", legacy: "Замер",
 };
 
-function SearchSummary({ g, onOpenTask }: { g: Goal; onOpenTask?: (id: string) => void }) {
-  const s = g.search;
-  if (!s || !g.run) return null;
-  const current = g.run.task_ids.at(-1);
-  const last = s.history.at(-1);
-  const waiting = g.run.stage === "needs_owner";
-  const latest = last?.hypothesis && last.finding ? last.finding : s.latest || last?.finding;
-  return <div className="mt-3 space-y-3 break-words text-sm">
-    {s.warning && g.status === "active" && <p role="status" className="rounded-lg bg-warn/10 p-2 text-warn">{s.warning}</p>}
-    {s.pilot && <div className="rounded-lg bg-panel-2/50 p-3">
-      <p className="font-medium">Лаборатория TraderTip · {s.pilot.start} — {s.pilot.end}</p>
+function PilotHistory({g}:{g:Goal}) {
+  const s=g.search;
+  if(!s?.pilot)return null;
+  return <details className="mt-3 text-sm">
+    <summary className="cursor-pointer font-medium">Архив лаборатории · {s.pilot.start} — {s.pilot.end}</summary>
+    <div className="rounded-lg bg-panel-2/50 p-3">
       <p>{s.pilot.empty ? `За ${s.pilot.days} отчётных дней на этапах S3, S4 и S5 не зарегистрировано ни одной модели.`
         : `В последнем отчёте зарегистрировано моделей на S3, S4, S5 соответственно — ${s.pilot.counts.join(", ")}.`}</p>
       {s.pilot.recheck && <p className="mt-1">В последнем отчёте результат сменил знак у {s.pilot.recheck.changed} вариантов после исправления учёта позиций. Для повторной проверки отобраны {s.pilot.recheck.candidates.join(" и ")}.</p>}
@@ -296,32 +308,8 @@ function SearchSummary({ g, onOpenTask }: { g: Goal; onOpenTask?: (id: string) =
         {s.pilot.recheck && <p className="break-all">{s.pilot.recheck.source}</p>}
         <p className="break-all">{s.pilot.source}</p>
       </details>
-    </div>}
-    {latest && !s.pilot?.recheck && <div>
-      <p className="mb-1 text-xs font-medium text-muted">{last?.hypothesis ? PROGRESS_KIND[last.progress_kind] : "Из последнего отчёта"}</p>
-      <p>{shortReason(latest, 340)}</p>
-    </div>}
-    {!waiting && g.status === "active" && <div className="rounded-lg bg-accent/5 p-3">
-      <p className="mb-1 text-xs font-medium text-accent">{g.run.stage === "executing" ? "Сейчас" : "Дальше"}</p>
-      <p>{g.run.stage === "executing" ? s.focus || g.run.next_action : g.run.next_action}</p>
-      {g.run.waiting_until && <p>Проверю снова {fmtMskShort(g.run.waiting_until)} МСК</p>}
-      {!g.run.waiting_until && s.current_step && <p className="mt-1 text-xs text-muted">{s.current_step}</p>}
-      {s.completed_steps > 0 && <p className="mt-1 text-xs text-muted">Выполнено пунктов плана — {s.completed_steps}</p>}
-    </div>}
-    {!!s.criteria?.length && <details>
-      <summary className="cursor-pointer text-accent">Условия достижения ({s.criteria.length})</summary>
-      <ul className="ml-5 mt-2 list-disc space-y-1">{s.criteria.map((c, i) => <li key={i}>{c}</li>)}</ul>
-    </details>}
-    {s.options.length > 0 && <details>
-      <summary className="cursor-pointer text-accent">Ещё не проверено ({s.options.length})</summary>
-      <ol className="ml-5 mt-2 list-decimal space-y-1">{s.options.map((o) => <li key={o}>{o}</li>)}</ol>
-    </details>}
-    <div className="flex flex-wrap gap-4 text-xs">
-      {current && onOpenTask && <button onClick={() => onOpenTask(current)} className="text-accent hover:underline">
-        {s.task_status === "waits_owner" ? "Ответить на вопрос в задаче" : "Открыть последнюю задачу"}
-      </button>}
     </div>
-  </div>;
+  </details>;
 }
 
 /** Типизированная форма цели: создание и редактирование черновика. */
@@ -601,7 +589,7 @@ export default function GoalsPage({ onOpenTask }: { onOpenTask?: (id: string) =>
 
   const active = goals.filter((g) => g.status === "active");
   const waiting = active.filter((g) => g.run?.stage === "needs_owner" || g.search?.task_status === "waits_owner").length;
-  const scheduled = active.filter(g => !!g.run?.waiting_until && g.run.stage !== "needs_owner").length;
+  const scheduled = active.filter(g => !!g.run?.waiting_until && g.run.stage !== "needs_owner" && g.search?.task_status !== "waits_owner").length;
   const activeCount = active.length - waiting - scheduled;
 
   return (
@@ -681,7 +669,7 @@ export default function GoalsPage({ onOpenTask }: { onOpenTask?: (id: string) =>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
                   <span className="text-sm font-semibold tabular-nums">
-                    {g.last_evaluation?.observed_value ?? g.baseline} → {g.target} {g.success_metric.unit}
+                    {g.last_evaluation ? "Последний замер" : "На старте"} · {g.last_evaluation?.observed_value ?? g.baseline} <span className="font-normal text-muted">→ цель {g.target}{g.success_metric.unit && " · " + g.success_metric.unit}</span>
                   </span>
                   <Progress g={g} />
                   <span className="text-xs text-muted">
@@ -690,12 +678,18 @@ export default function GoalsPage({ onOpenTask }: { onOpenTask?: (id: string) =>
                     {g.updated_at && <> · {fmtMskShort(g.updated_at)} МСК</>}
                   </span>
                 </div>
-                <ProgramResults g={g} onOpenTask={onOpenTask} />
-                <SearchSummary g={g} onOpenTask={onOpenTask} />
-                {(g.program || /tradertip/i.test(g.title) || /^tradertip/i.test(g.scope ?? "")) &&
+                <GoalJourney key={[g.goal_id,g.run?.run_id,g.run?.task_ids.at(-1)].join(":")} g={g} onOpenTask={onOpenTask}/>
+                <Consultation key={[g.run?.run_id,g.revision].join(":")} g={g} run={run} />
+                {g.program && <details className="mt-4 border-t border-edge pt-3 text-sm">
+                  <summary className="cursor-pointer font-medium">Программа и лимиты
+                    {g.portfolio?.stats && <span className="text-xs text-muted"> · за сутки {g.portfolio.day_used}/{g.program.daily_tasks} · за 7 дней {g.portfolio.window_used}/{g.max_iterations}</span>}
+                  </summary>
+                  <ProgramResults g={g} onOpenTask={onOpenTask} />
+                </details>}
+                <PilotHistory g={g}/>
+                {(g.program || g.search?.pilot || /tradertip/i.test(g.title) || /^tradertip/i.test(g.scope ?? "")) &&
                   <GoalLearningPanel id={g.goal_id} revision={g.revision} enrolled={!!g.program} />}
-                <Consultation key={g.run?.run_id} g={g} run={run} />
-                <button className="mt-3 text-xs font-medium text-muted hover:text-accent" aria-expanded={isOpen}
+                <button className="mt-3 text-sm font-medium text-accent-2 hover:underline" aria-expanded={isOpen}
                   onClick={() => toggle(g.goal_id)}>{isOpen ? "Свернуть подробности" : "Проверки и управление"}</button>
                 {isOpen && (
                   <div className="mt-3 space-y-3 border-t border-edge pt-3">

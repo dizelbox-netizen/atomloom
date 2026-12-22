@@ -1,0 +1,164 @@
+package broker
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"math/big"
+	"strings"
+	"time"
+
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/proto"
+)
+
+type sandboxSaleLookupKey struct{}
+
+// ReadSandboxSaleEvidence only corroborates a previously observed sale. The
+// account and original request must also be verified against the engine's
+// journal by the caller. This does not retain a reference or clear a hold.
+func (t *Tinkoff) ReadSandboxSaleEvidence(ctx context.Context, r OrderRequest, posted time.Time) (SubmissionObservation, error) {
+	var empty SubmissionObservation
+	if t == nil || !t.sandbox || ctx == nil || r.Validate() != nil {
+		return empty, ErrSubmissionMismatch
+	}
+	t.mu.RLock()
+	info := t.figis[r.Ticker]
+	t.mu.RUnlock()
+	ref := orderInstrumentReference{ticker: r.Ticker, info: info}
+	state, at, err := t.confirmSandboxSale(ctx, r, ref, posted)
+	if err != nil {
+		return empty, err
+	}
+	order, err := t.decodeOrderStateReference(state, state.OrderId, &ref)
+	if err != nil {
+		return empty, err
+	}
+	v := SubmissionObservation{RequestID: r.RequestID, AccountID: t.accID, RetrievedAt: at, Order: order}
+	if err := v.Validate(r, time.Now()); err != nil {
+		return empty, err
+	}
+	return v, nil
+}
+
+// WithSandboxSaleLookup enables only additional reads on the same guarded
+// request. It cannot extend the deadline, submit an order or unlock a hold.
+func WithSandboxSaleLookup(ctx context.Context, r OrderRequest) context.Context {
+	g, ok := ctx.Value(submissionGuardKey{}).(submissionGuard)
+	if !ok || g.check == nil || g.request != r || r.IsBuy || r.Limit <= 0 || r.Validate() != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, sandboxSaleLookupKey{}, r)
+}
+
+func sandboxSaleLookupAllowed(ctx context.Context, r OrderRequest) bool {
+	pin, ok := ctx.Value(sandboxSaleLookupKey{}).(OrderRequest)
+	g, armed := ctx.Value(submissionGuardKey{}).(submissionGuard)
+	return ok && armed && g.check != nil && pin == r && g.request == r && ctx.Err() == nil
+}
+
+// The original submission still owns tradeMu. Never call SubmitOrder, the
+// trading guard, or anything that acquires tradeMu from this read-only path.
+func (t *Tinkoff) observeLostSandboxSale(parent context.Context, r OrderRequest, sent orderInstrumentReference, posted time.Time) (SubmissionObservation, error) {
+	var empty SubmissionObservation
+	if !sandboxSaleLookupAllowed(parent, r) || !t.sandbox || t.uncertainOrder != "" {
+		return empty, ErrSubmissionMismatch
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	state, at, err := t.confirmSandboxSale(ctx, r, sent, posted)
+	if err != nil {
+		return empty, err
+	}
+	// Reuse the full native lookup validation against the original lot,
+	// tick, limit, account and request. Retain the reference only on success.
+	return t.observeSubmissionState(r, &sent, state, at)
+}
+
+// Both broker routes must independently return the very same final execution.
+// A missing row never establishes that the original request was not accepted.
+func (t *Tinkoff) confirmSandboxSale(ctx context.Context, r OrderRequest, ref orderInstrumentReference, posted time.Time) (*pb.OrderState, time.Time, error) {
+	var zero time.Time
+	through := time.Now().UTC()
+	if t == nil || !t.sandbox || t.accID == "" || t.lookupOrderState == nil || ctx.Err() != nil ||
+		r.IsBuy || r.Limit <= 0 || ref.ticker != r.Ticker || posted.Before(moscowMidnight(through)) || posted.After(through) {
+		return nil, zero, ErrSubmissionMismatch
+	}
+	account := t.accID
+	sent, err := buildPostOrderRequest(r, ref.info, account)
+	if err != nil {
+		return nil, zero, err
+	}
+	var res *pb.GetOrdersResponse
+	day, err := t.readSandboxDayOrders(ctx, through, &res)
+	if err != nil || ctx.Err() != nil || res == nil || day.AccountSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(account))) ||
+		len(day.Rows) != len(res.Orders) || day.ReceivedAt.Before(through) {
+		return nil, zero, ErrSubmissionMismatch
+	}
+	var row *pb.OrderState
+	for i, found := range day.Rows {
+		if found.RequestID != r.RequestID {
+			continue
+		}
+		if row != nil || found.ID == r.RequestID || len(found.ID) > 256 || found.CreatedAt.Before(posted) ||
+			found.Order == nil || found.Order.Status != StatusFilled || found.Order.Commission == nil ||
+			found.Order.IsBuy || found.Order.Shares != r.Shares || found.Order.FilledShares != r.Shares ||
+			found.Order.Ticker != r.Ticker {
+			return nil, zero, ErrSubmissionMismatch
+		}
+		row = res.Orders[i]
+	}
+	if row == nil || row.OrderRequestId != sent.OrderId || row.Figi != sent.InstrumentId || row.Direction != sent.Direction ||
+		row.OrderType != sent.OrderType || row.ExecutionReportStatus != pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_FILL ||
+		row.LotsRequested != sent.Quantity || row.LotsExecuted != sent.Quantity ||
+		!exactSandboxSale(row, r.Shares, ref.info.Lot, sent.Price) || account != t.accID {
+		return nil, zero, ErrSubmissionMismatch
+	}
+	// Copy before the second call. Some transports reuse response buffers.
+	pinned := proto.Clone(row).(*pb.OrderState)
+	kind := pb.OrderIdType_ORDER_ID_TYPE_EXCHANGE
+	if err := t.waitRateLimit(ctx); err != nil || ctx.Err() != nil {
+		return nil, zero, ErrSubmissionMismatch
+	}
+	observed := time.Now().UTC()
+	point, err := t.lookupOrderState(ctx, &pb.GetOrderStateRequest{AccountId: account, OrderId: pinned.OrderId,
+		OrderIdType: &kind, PriceType: pb.PriceType_PRICE_TYPE_CURRENCY})
+	if err != nil || ctx.Err() != nil || t.accID != account || !proto.Equal(pinned, point) ||
+		!moscowMidnight(time.Now()).Equal(day.From) {
+		return nil, zero, ErrSubmissionMismatch
+	}
+	return pinned, observed, nil
+}
+
+// The day reader has already validated the RUB amounts and stage quantities.
+// For the additional route require the aggregate to agree to the nanoruble.
+func exactSandboxSale(row *pb.OrderState, shares, lot int, limit *pb.Quotation) bool {
+	if row.ExecutedOrderPrice == nil || row.ExecutedCommission == nil || row.InitialSecurityPrice == nil ||
+		limit == nil || !stateFillsWithinLimit(row, shares, limit, 1) {
+		return false
+	}
+	total := priceNanos(row.ExecutedOrderPrice)
+	if total.Sign() <= 0 || priceNanos(row.ExecutedCommission).Cmp(total) >= 0 {
+		return false
+	}
+	if len(row.Stages) == 0 {
+		return sandboxFullFillCashConsistent(row, shares) &&
+			priceNanos(row.TotalOrderAmount).Cmp(total) == 0 &&
+			new(big.Int).Mul(priceNanos(row.AveragePositionPrice), big.NewInt(int64(shares))).Cmp(total) == 0
+	}
+	if priceNanos(row.InitialSecurityPrice).Cmp(priceNanos(limit)) != 0 {
+		return false
+	}
+	sum := new(big.Int)
+	for _, stage := range row.Stages {
+		if stage == nil || stage.TradeId == "" || strings.TrimSpace(stage.TradeId) != stage.TradeId {
+			return false
+		}
+		n, err := checkedLotShares(stage.Quantity, lot)
+		if err != nil {
+			return false
+		}
+		sum.Add(sum, new(big.Int).Mul(priceNanos(stage.Price), big.NewInt(int64(n))))
+	}
+	return sum.Cmp(total) == 0
+}

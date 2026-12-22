@@ -1,0 +1,120 @@
+{
+  "document": {
+    "schema": 1,
+    "name": "oms-mr-approve",
+    "inputs": {
+      "event": "object",
+      "policy": "object"
+    },
+    "steps": [
+      {
+        "id": "channel",
+        "use": "assistant.match_channel@1.0.0",
+        "with": {
+          "event": {
+            "ref": "inputs.event"
+          },
+          "policy": {
+            "ref": "inputs.policy"
+          }
+        }
+      },
+      {
+        "id": "sender",
+        "use": "assistant.match_sender@1.0.0",
+        "with": {
+          "event": {
+            "ref": "inputs.event"
+          },
+          "policy": {
+            "ref": "inputs.policy"
+          }
+        }
+      },
+      {
+        "id": "repository",
+        "use": "assistant.match_repository@1.0.0",
+        "with": {
+          "event": {
+            "ref": "inputs.event"
+          },
+          "policy": {
+            "ref": "inputs.policy"
+          }
+        }
+      },
+      {
+        "id": "actions",
+        "use": "assistant.approval_plan@1.0.0",
+        "with": {
+          "channel": {
+            "ref": "steps.channel"
+          },
+          "sender": {
+            "ref": "steps.sender"
+          },
+          "repository": {
+            "ref": "steps.repository"
+          }
+        }
+      }
+    ],
+    "outputs": {
+      "channel": {
+        "ref": "steps.channel"
+      },
+      "sender": {
+        "ref": "steps.sender"
+      },
+      "repository": {
+        "ref": "steps.repository"
+      },
+      "actions": {
+        "ref": "steps.actions"
+      }
+    }
+  },
+  "sample": {
+    "event": {
+      "specversion": "1.0",
+      "source": "urn:assistant:chatzone",
+      "type": "inbox.message.v1",
+      "id": "example",
+      "time": "2026-01-01T00:00:00Z",
+      "data": {
+        "scope": "work",
+        "channel_type": "private",
+        "channel": "example",
+        "sender": "user1",
+        "request": true,
+        "repository": "sample/project",
+        "iid": "42",
+        "url": "https://gitlab.ozon.ru/sample/project/-/merge_requests/42"
+      }
+    },
+    "policy": {
+      "channels": [
+        "example"
+      ],
+      "direct": true,
+      "team": "oms-local",
+      "owner_id": "owner",
+      "member_ids": [
+        "user1"
+      ],
+      "repositories": [
+        "sample/project"
+      ]
+    }
+  },
+  "expected": {
+    "channel": true,
+    "sender": true,
+    "repository": true,
+    "actions": [
+      "safari.approve",
+      "chatzone.approved",
+      "inbox.resolve"
+    ]
+  }
+}

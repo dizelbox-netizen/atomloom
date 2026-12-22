@@ -1,12 +1,12 @@
 """Воспроизведение сборки r794 в отдельном каталоге без доступа к брокеру."""
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.clean_build import workspace
 from tools.lab_queue.stage import BASE, ROOT, digest, verify, stage as previous
 
 EVIDENCE = ROOT / 'docs/ui-audit/evidence/terminal-r787-2026-12-16'
@@ -52,17 +52,22 @@ def stage(base, work):
     return source
 
 
+def check_source(source):
+    with workspace() as env:
+        env.update(GOWORK='off', GOENV='off', GOPROXY='off', GOMAXPROCS='3')
+        for name in ('terminal.js', 'performance.js', 'session_chart.js', 'market_map.js', 'profit_watch.js', 'cycle_decision.js', 'research_queue.js'):
+            subprocess.run(['node', '--check', 'webui/assets/' + name], cwd=source, env=env, check=True)
+        subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-race', './internal/labqueue'],
+                       cwd=source, env=env, check=True)
+        subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
+                        '^Test(AnalyticsIntegrity|DashboardEnvironment|DashboardHandlerRoutes|'
+                        'PositionFlowActualRoutesPartialStopAndAnalytics|LabQueue|LabProfitLock|MinuteQueue|MarketMap)',
+                        '.'], cwd=source, env=env, check=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('work', type=Path)
     args = parser.parse_args()
     source = stage(BASE, args.work.resolve())
-    env = dict(os.environ, GOWORK='off', GOENV='off', GOPROXY='off', GOMAXPROCS='3')
-    for name in ('terminal.js', 'performance.js', 'session_chart.js', 'market_map.js', 'profit_watch.js', 'cycle_decision.js', 'research_queue.js'):
-        subprocess.run(['node', '--check', 'webui/assets/' + name], cwd=source, check=True)
-    subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-race', './internal/labqueue'],
-                   cwd=source, env=env, check=True)
-    subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
-                    '^Test(AnalyticsIntegrity|DashboardEnvironment|DashboardHandlerRoutes|'
-                    'PositionFlowActualRoutesPartialStopAndAnalytics|LabQueue|LabProfitLock|MinuteQueue|MarketMap)',
-                    '.'], cwd=source, env=env, check=True)
+    check_source(source)

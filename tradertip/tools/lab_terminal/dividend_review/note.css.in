@@ -1,0 +1,6 @@
+
+.lab-dividend-review { margin-top:.8rem; border-inline-start:3px solid #e7b15d; padding:.55rem .7rem; background:#2a2530; color:#f5e8d1; font-size:.85rem; overflow-wrap:anywhere; }
+.lab-dividend-review strong { color:#ffda94; }
+.lab-dividend-review p, .lab-dividend-review ul { margin:.3rem 0; }
+.lab-dividend-review ul { padding-left:1.3em; }
+.lab-dividend-review small { color:#dacfdc; }

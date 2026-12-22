@@ -1,0 +1,83 @@
+package main
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"tradertip/internal/risk"
+	"tradertip/internal/sessioncalendar"
+	"tradertip/internal/strategy"
+	"tradertip/internal/strategyformula"
+	"tradertip/internal/structurebreak"
+	"tradertip/internal/trades"
+)
+
+func TestEntryDiagnosticEvening(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "calendar.json")
+	end := scheduleTestDay(23, 50)
+	board := scheduleTestRecord("", end)
+	board.Phases[0].From = scheduleTestDay(19, 1)
+	listed := board
+	listed.Ticker = "ROSN"
+	listed.Phases = append([]sessioncalendar.Phase(nil), board.Phases...)
+	scheduleTestPublish(t, path, scheduleTestDay(19, 10), end, board, listed)
+	e := configuredWindowEngine(EngineConfig{})
+	cfg := risk.DefaultConfig()
+	cfg.TradeOnGap = false
+	e.rk = risk.New(cfg)
+	e.sessionSchedule = newRuntimeSessionSchedule(path)
+	e.sessionSchedule.reviewedSessionHours = true
+	e.sessionSchedule.refreshAt(scheduleTestDay(19, 11))
+	d := &dashboard{br: e.br, eng: e}
+	for _, m := range []int{45, 46, 61} {
+		at := scheduleTestDay(22, 0).Add(time.Duration(m) * time.Minute)
+		w := d.executionStatusFor(at, "ROSN").EntryWindow
+		if w.ContinuousPhase == nil || w.Open != (m == 45) || (m > 45 && !strings.Contains(w.RiskHoursReason, "22:45")) {
+			t.Fatalf("at %v: %+v", at, w)
+		}
+	}
+}
+func TestEntryDiagnosticH4(t *testing.T) {
+	p := structurebreak.NewPlan([]string{"SFIN"}, true)
+	s, err := strategyformula.Compile(p.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := labFormulaRule{formula: s, origin: trades.StrategyOrigin{Number: 12}}
+	c := &labFormulaCycle{entries: map[string][]labFormulaRule{"SFIN": {rule}}}
+	for _, tc := range []struct {
+		frame         *labStructureFrame
+		state, reason string
+	}{
+		{&labStructureFrame{waitingForGroup: true}, "waiting_for_bar", "structure_group_pending"},
+		{&labStructureFrame{waitingForGroup: true, issue: "missing"}, "unavailable", "structure_data_missing"},
+		{&labStructureFrame{}, "unavailable", "structure_data_missing"},
+	} {
+		quotes := []Quote{{Ticker: "SFIN", Price: 31, labStructureFrame: tc.frame}}
+		(&Engine{}).applyLabFormulaQuotes(c, quotes, nil)
+		q := quotes[0]
+		x := q.labScan.Entries[0]
+		if x.State != tc.state || x.Reason != tc.reason || q.Raw != strategy.Hold || q.labScan.Evaluated != 0 || q.labScan.Unavailable+q.labScan.WaitingForBar != 1 {
+			t.Fatalf("%+v", x)
+		}
+	}
+}
+func TestEntryDiagnosticShortHistory(t *testing.T) {
+	s, err := strategyformula.Compile(strategyformula.Rules{UniverseFormula: "bars(60,\"SMLT\")", EntryFormula: "bars.close > sma(bars.close,50)", ExitFormula: "position.age_seconds > 0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := labFormulaRule{formula: s, barsLookback: s.RowLookback("bars")}
+	c := &labFormulaCycle{entries: map[string][]labFormulaRule{"SMLT": {rule}}}
+	cut := scheduleTestDay(21, 0)
+	rows := []strategyformula.Observation{{FromAt: cut.Add(-time.Hour), EventAt: cut, KnownAt: cut, Evidence: strings.Repeat("a", 64), Values: map[string]float64{"open": 10, "close": 10, "high": 11, "low": 9, "volume": 123}}}
+	in := &strategyformula.Input{Ticker: "SMLT", At: cut, Days: []string{cut.Format(time.DateOnly)}, Feeds: map[string]strategyformula.Feed{"bars": {Rows: rows, AnchorAt: rows[0].FromAt, Instrument: "SMLT"}}}
+	q := []Quote{{Ticker: "SMLT", Price: 10, labInputs: map[int]*strategyformula.Input{60: in}}}
+	(&Engine{}).applyLabFormulaQuotes(c, q, nil)
+	got := q[0].labScan.Entries[0]
+	if got.State != "unavailable" || got.Reason != "formula_short_window" || got.AvailableBars != 1 || got.HistoryBars != 50 || q[0].Raw != strategy.Hold {
+		_, e := s.Decide(*in, false)
+		t.Fatalf("%+v, %v", got, e)
+	}
+}

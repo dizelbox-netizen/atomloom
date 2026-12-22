@@ -1,0 +1,21 @@
+.lab-queue-space {
+  border-block:1px solid #394f64;
+  color:#bbd0e5;
+  font-size:.875rem;
+  font-variant-numeric:tabular-nums;
+  margin:.75rem 0;
+  overflow-wrap:anywhere;
+}
+.lab-queue-space summary {cursor:pointer; padding:.65rem .15rem; line-height:1.45; font-weight:600;}
+.lab-queue-space summary:focus-visible {outline:2px solid #7dd3fc; outline-offset:3px;}
+.lab-queue-space[data-state="warning"] summary {color:#ffcf80;}
+.lab-queue-space[data-state="critical"] summary {color:#ffacb3;}
+.lab-queue-space p {line-height:1.45; margin:.5rem 0 .75rem;}
+.lab-space-values {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.55rem;}
+.lab-space-values div {padding:.7rem .85rem; border-radius:8px; background:#16283c;}
+.lab-space-values strong {display:block; color:#fff; font-size:1.075rem; margin-top:.2rem;}
+@media(max-width:700px) {
+  .lab-space-values {grid-template-columns:1fr; gap:.3rem;}
+  .lab-space-values div {display:flex; align-items:center; justify-content:space-between; gap:.6rem;}
+  .lab-space-values strong {text-align:right; font-size:.95rem; flex:0 0 auto;}
+}

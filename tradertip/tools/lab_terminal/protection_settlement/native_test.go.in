@@ -1,0 +1,423 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"tradertip/internal/broker"
+	"tradertip/internal/candlevolume"
+	"tradertip/internal/execution"
+	"tradertip/internal/labqueue"
+	"tradertip/internal/moex"
+	"tradertip/internal/proactive"
+	"tradertip/internal/researchstore"
+	"tradertip/internal/strategy"
+	"tradertip/internal/strategyformula"
+	"tradertip/internal/trades"
+)
+
+// The broker owns only synthetic balances. The engine must derive the position,
+// decision, durable intent, closing trade and all audit records on its own.
+type cashSandbox struct {
+	*executionOriginBroker
+	bid float64
+}
+
+type cashFeed struct{ *sandboxQuoteWindowFixture }
+
+func (s cashFeed) ReadBatch(ctx context.Context, ticker string, minutes int, from, to time.Time) (candlevolume.Batch, error) {
+	batch, err := s.sandboxQuoteWindowFixture.ReadBatch(ctx, ticker, minutes, from, to)
+	batch.ReceiptID = fmt.Sprintf("%064x", s.at.Unix()*1000+int64(minutes))
+	return batch, err
+}
+
+func (b *cashSandbox) MarketOrderSupported() bool { return true }
+func (b *cashSandbox) SelectedAccountID() string  { return "fixture" }
+func (b *cashSandbox) Quote(ticker string) (broker.Quote, error) {
+	time.Sleep(2 * time.Millisecond)
+	now := time.Now()
+	return broker.Quote{At: now.Add(-time.Millisecond), Bid: b.bid, Ask: b.bid + .01, Book: &broker.TopOfBook{
+		Ticker: ticker, FIGI: "FIXTURE-L1", InstrumentUID: "fixture", Depth: 1, LotSize: 1, BidLevels: 1, AskLevels: 1, BidLots: 10000, AskLots: 10000, RequestedAt: now.Add(-2 * time.Millisecond), ReceivedAt: now,
+	}}, nil
+}
+func (b *cashSandbox) SubmitOrder(req broker.OrderRequest) (*broker.Order, error) {
+	time.Sleep(4 * time.Millisecond)
+	rows := readSubmissionEvents(b.t, b.path)
+	if len(rows) == 0 || rows[len(rows)-1].Request == nil || *rows[len(rows)-1].Request != req || rows[len(rows)-1].Done {
+		b.t.Fatal("missing original intent")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	price, sign := b.bid, -1
+	if req.IsBuy {
+		price, sign = b.bid+.01, 1
+	}
+	if req.Ticker != "SBER" || req.Shares <= 0 || req.Limit < 0 || req.IsBuy && (b.quantity != 0 || price > req.Limit) || !req.IsBuy && (req.Shares != b.quantity || price < req.Limit) {
+		b.t.Fatal("wrong ticker, limit or quantity")
+	}
+	b.executionOriginBroker.requests = append(b.executionOriginBroker.requests, req)
+	fee := .0005 * price * float64(req.Shares)
+	b.quantity += sign * req.Shares
+	b.cash -= float64(sign*req.Shares)*price + fee
+	return &broker.Order{ID: "exchange-" + req.RequestID, Ticker: req.Ticker, IsBuy: req.IsBuy, Shares: req.Shares, FilledShares: req.Shares,
+		Price: req.Limit, FilledPrice: price, Commission: &fee, Status: broker.StatusFilled}, nil
+}
+
+func cashLabRule(t *testing.T, root string) *labFormulaTrading {
+	t.Helper()
+	idea := strategyIdea{SubmittedAt: time.Now(), strategyIdeaRules: strategyIdeaRules{Title: "Settlement test", strategyFormulas: strategyFormulas{
+		UniverseFormula: `bars(5,"SBER")`, EntryFormula: `bars.close > bars.open`, ExitFormula: `position.age_seconds > 3600`,
+	}}}
+	idea.ID = idea.id()
+	data, err := json.Marshal(idea)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lab := &labFormulaTrading{ideas: filepath.Join(root, "ideas"), preferences: filepath.Join(root, "trading.json"), minutes: 5, archive: labqueue.Queue{Path: filepath.Join(root, "queue.sqlite3")}}
+	if err := researchstore.WriteNew(filepath.Join(lab.ideas, idea.ID+".json"), data); err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := strategyformula.Compile(strategyformula.Rules(idea.strategyFormulas))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveLabTradingSelection(lab.preferences, lab.ideas, labTradingSelection{Idea: idea.ID, Version: compiled.ID(), Modes: map[string]string{"SBER": "long"}}); err != nil {
+		t.Fatal(err)
+	}
+	return lab
+}
+
+func cashEvidenceFixture(t *testing.T, mode string) ([]coverageSlot, runtimeChainInputs, []trades.Trade, []byte) {
+	t.Helper()
+	at := scheduleTestDay(12, 0).Add(20 * time.Second)
+	time.Sleep(time.Until(at))
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(root, "engine.json")
+	store, err := trades.NewStore(filepath.Join(root, "trades"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &cashSandbox{executionOriginBroker: &executionOriginBroker{workflowTestBroker: &workflowTestBroker{cash: 10000}, path: state, t: t}, bid: 99.99}
+	e := recoveryEngine(t, state, b, store)
+	e.cfg.MaxShare = .1
+	e.cfg.PanicStopPct = .02
+	e.cfg.LivePrice = true
+	e.cost = execution.Default()
+	e.cfg.Proactive = proactive.NewIsolated(proactive.DefaultCfg())
+	e.cfg.SandboxLabProfitLock = true
+	e.labFormulaTrading = cashLabRule(t, root)
+	schedule := filepath.Join(root, "calendar.json")
+	known, end := scheduleTestDay(9, 0), scheduleTestDay(18, 55)
+	scheduleTestPublish(t, schedule, known, end, scheduleTestRecord("", end), scheduleTestRecord("SBER", end))
+	e.sessionSchedule = newRuntimeSessionSchedule(schedule)
+	e.sessionSchedule.reviewedSessionHours = true
+	e.sessionSchedule.refreshAt(known)
+	e.RestoreState()
+	audit := filepath.Join(root, "audit")
+	if err := configureDecisionAudit(e, audit, decisionParametersCode(), 8<<20); err != nil {
+		t.Fatal(err)
+	}
+	fixture := &sandboxQuoteWindowFixture{at: at.Add(-time.Second), candles: map[int][]moex.Candle{}}
+	src := &sandboxTradingCandles{interval: 5, intraday: cashFeed{fixture}}
+	for i := 22; i > 0; i-- {
+		fixture.candles[5] = append(fixture.candles[5], moex.Candle{Begin: at.Truncate(5 * time.Minute).Add(-time.Duration(i) * 5 * time.Minute), Open: 99.9, High: 100.1, Low: 99.8, Close: 100, Volume: 10000, VolumeUnit: moex.VolumeShares})
+	}
+	run := func() {
+		fixture.at = time.Now().Add(-time.Second)
+		e.Cycle(context.Background(), src, mandatoryChoiceIndicator{strategy.Hold}, []Stock{{Ticker: "SBER"}}, 5, 2, 0, 0)
+	}
+	run()
+	if b.quantity <= 0 || !e.ledger["SBER"].labOwned() {
+		t.Fatalf("missing long at stage %s (%s)", e.cycleObservation.Stage, e.cycleObservation.State)
+	}
+	entered, qty := e.ledger["SBER"].entryTime, b.quantity
+	beforeSale, err := os.ReadFile(state)
+	if err != nil || len(beforeSale) == 0 {
+		t.Fatal("missing entry checkpoint")
+	}
+
+	if !e.labProtection().enabled() || qty != 5 {
+		t.Fatal("wrong baseline")
+	}
+	var slots []coverageSlot
+	bids := []float64{100.70}
+	switch mode {
+	case "rebound":
+		bids = []float64{99.20, 99.25, 99.37, 99.50, 99.62, 99.74, 99.87, 100.01, 99.97, 99.83}
+	case "falling":
+		bids = []float64{99.80, 99.68, 99.55, 99.44, 99.35, 99.28, 99.21, 99.20, 99.18, 99.15}
+	case "stop":
+		bids = []float64{97.90}
+	}
+	last := 100.0
+	for i, price := range bids {
+		cut := at.Truncate(time.Minute).Add(time.Duration(i+2) * time.Minute)
+		time.Sleep(time.Until(cut.Add(20 * time.Second)))
+		b.bid = price
+		high := math.Max(last, price)
+		if mode == "profit" {
+			high = 101.50
+		}
+		fixture.candles[1] = append(fixture.candles[1], moex.Candle{Begin: cut.Add(-time.Minute), Open: last, High: high, Low: math.Min(last, price), Close: price, Volume: 1000, VolumeUnit: moex.VolumeShares})
+		if cut.Minute()%5 == 0 {
+			bar := moex.Candle{Begin: cut.Add(-5 * time.Minute), Open: 100, High: 100, Low: 100, Close: price, Volume: 5000, VolumeUnit: moex.VolumeShares}
+			for _, m := range fixture.candles[1] {
+				if !m.Begin.Before(bar.Begin) {
+					bar.High = math.Max(bar.High, m.High)
+					bar.Low = math.Min(bar.Low, m.Low)
+					if m.Begin.Equal(bar.Begin) {
+						bar.Open = m.Open
+					}
+				}
+			}
+			fixture.candles[5] = append(fixture.candles[5], bar)
+		}
+		last = price
+		run()
+		slots = append(slots, coverageSlot{"SBER", qty, entered, cut, cut.Add(time.Minute), high, price})
+		if (i < len(bids)-1 || mode == "falling") && (b.quantity != qty || len(b.requests) != 1) {
+			t.Fatalf("early order at minute %d", i+1)
+		}
+	}
+	if mode != "falling" {
+		if b.quantity != 0 {
+			t.Fatalf("sale missing at stage %s (%s)", e.cycleObservation.Stage, e.cycleObservation.State)
+		}
+		time.Sleep(time.Second)
+		run()
+		if len(b.requests) != 2 || b.quantity != 0 || (b.requests[1].Limit == 0) != (mode == "stop") {
+			t.Fatal("wrong order count or type")
+		}
+	}
+	if err := e.closeDecisionAudit(); err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string) []byte {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("missing %s", filepath.Base(path))
+		}
+		return raw
+	}
+	in := runtimeChainInputs{Events: read(filepath.Join(audit, "events.jsonl")), Profiles: read(filepath.Join(audit, "parameter-profiles.jsonl")),
+		Opening: read(filepath.Join(audit, "opening.json")), Submissions: read(state + ".submissions.jsonl"), Preflights: read(state + ".entry-preflights.jsonl"),
+		Fills: read(state + ".fills.jsonl"), Checkpoint: read(state), CodeID: decisionParametersCode()}
+	closed, err := store.All()
+
+	if err != nil || mode == "falling" && len(closed) != 0 || mode != "falling" && len(closed) != 1 {
+		t.Fatal("wrong confirmed close count")
+	}
+	if len(closed) == 1 {
+		x := closed[0]
+		exited, err := time.Parse(time.RFC3339Nano, x.ExitTime)
+		if err != nil || !exited.Before(slots[len(slots)-1].Until) {
+			t.Fatal("invalid close time")
+		}
+		slots[len(slots)-1].Until = exited
+		fee := (100 + last) * .0005 * float64(qty)
+		pnl := (last-100)*float64(qty) - fee
+		if !strings.HasPrefix(x.Reason, map[string]string{"profit": "Проактивная фиксация", "rebound": "Проактивное сопровождение", "stop": "панический стоп"}[mode]) ||
+			mode == "rebound" && !strings.Contains(x.Reason, "сокращение убытка") || x.EntryPrice != 100 || math.Abs(x.ExitPrice-last) > 1e-8 || x.Qty != qty ||
+			math.Abs(x.Commission-fee) > 1e-8 || math.Abs(x.PnL-pnl) > 1e-8 || math.Abs(b.cash-10000-pnl) > 1e-8 {
+			t.Fatal("wrong protection or cash")
+		}
+	}
+	return slots, in, closed, beforeSale
+}
+
+func TestNativeLabSettlement(t *testing.T) {
+	for _, mode := range []string{"profit", "rebound", "falling", "stop"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				slots, in, closed, beforeSale := cashEvidenceFixture(t, mode)
+				a, err := newProtectionCoverage(slots)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := a.read(bytes.NewReader(in.Events), runtimeChainMaxBytes); err != nil {
+					t.Fatal(err)
+				}
+				r, err := protectionSettlement(slots, in, closed)
+				if mode == "falling" || mode == "stop" {
+					if err != nil || r.Signals != 0 || r.Fills != nil || r.Checked != len(slots) || (mode == "stop" && (r.Priced != 0 || r.Evaluated != 0)) || (mode == "falling" && r.Evaluated != len(slots)) {
+						t.Fatal("incorrect passive case")
+					}
+					return
+				}
+				chain, verifyErr := verifyRuntimeChain(in)
+				if verifyErr != nil {
+					t.Fatal(verifyErr)
+				}
+				if err != nil || r.Fills == nil || *r.Fills != 1 || r.Attempts != 1 || r.Success != 1 || r.Signals != 1 || r.Evaluated != len(slots) || chain.OrderFills != 2 || chain.Requests != 2 {
+					t.Fatal("settlement incomplete")
+				}
+				if mode == "rebound" {
+					deferred := 0
+					for _, cycle := range chain.Cycles {
+						for _, a := range cycle.Actions {
+							if a.Outcome == labRebuyDeferred {
+								if a.Side != "BUY" || a.FilledShares != 0 || a.RequestID != "" || a.BrokerOrderID != "" {
+									t.Fatal("refusal attributed to a submission")
+								}
+								deferred++
+							}
+						}
+					}
+					if deferred != 1 {
+						t.Fatal("missing deferred entry")
+					}
+				}
+				nativeCorruptionTests(t, mode, slots, in, closed, beforeSale)
+				fmt.Printf("cash verified %s %d %d %d %d %.8f %.8f\n", mode, r.Signals, r.Attempts, r.Success, chain.OrderFills, closed[0].Commission, closed[0].PnL)
+			})
+		})
+	}
+}
+
+func nativeCorruptionTests(t *testing.T, mode string, slots []coverageSlot, in runtimeChainInputs, closed []trades.Trade, beforeSale []byte) {
+	t.Helper()
+	kinds := []string{"missing_response", "fake_deferral", "no_calendar", "expired", "no_check", "no_candidate", "missing_quote", "bad_quote", "foreign_receipt", "no_receipt", "changed_bar", "no_profile", "no_fills", "missing_sale", "no_intent", "no_order_id", "different_fill", "stale_checkpoint", "no_trade", "changed_fee", "changed_pnl", "changed_price", "duplicate_close", "missing_id", "changed_qty", "wrong_time"}
+	if mode == "rebound" {
+		kinds = []string{"missing_minute", "changed_recovery", "changed_refusal", "changed_rebuy", "unrecognised_refusal"}
+	}
+	for _, kind := range kinds {
+		test := in
+		got := append([]coverageSlot(nil), slots...)
+		tradesCopy := append([]trades.Trade(nil), closed...)
+		last := &got[len(got)-1]
+		switch kind {
+		case "no_calendar":
+			got = nil
+		case "missing_minute":
+			got = got[:len(got)-1]
+		case "expired":
+			last.Until = last.End.Add(time.Millisecond)
+		case "changed_bar":
+			last.High += .01
+		case "changed_qty":
+			last.Qty++
+		case "wrong_time":
+			last.Entered = last.Entered.Add(time.Nanosecond)
+		case "no_profile":
+			test.Profiles = nil
+		case "no_fills":
+			test.Fills = nil
+		case "missing_sale":
+			i := bytes.LastIndexByte(bytes.TrimSpace(test.Fills), '\n')
+			if i < 0 {
+				t.Fatal("no buy line")
+			}
+			test.Fills = test.Fills[:i+1]
+		case "no_order_id", "different_fill":
+			lines := bytes.Split(bytes.TrimSpace(in.Submissions), []byte{'\n'})
+			var sale submissionEvent
+			if err := json.Unmarshal(lines[len(lines)-1], &sale); err != nil || !sale.Done || sale.BrokerOrderID == "" {
+				t.Fatal("missing final broker binding")
+			}
+			if kind == "no_order_id" {
+				sale.BrokerOrderID = ""
+				raw, err := json.Marshal(sale)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines[len(lines)-1] = raw
+				test.Submissions = append(bytes.Join(lines, []byte{'\n'}), '\n')
+			} else {
+				test.Fills = bytes.ReplaceAll(in.Fills, []byte(sale.BrokerOrderID), []byte("different-broker-order"))
+				if bytes.Equal(test.Fills, in.Fills) {
+					t.Fatal("missing sale in monetary journal")
+				}
+			}
+		case "no_intent":
+			test.Submissions = nil
+		case "stale_checkpoint":
+			test.Checkpoint = beforeSale
+		case "no_trade":
+			tradesCopy = nil
+		case "changed_fee":
+			tradesCopy[0].Commission += .01
+		case "changed_pnl":
+			tradesCopy[0].PnL += .01
+		case "changed_price":
+			tradesCopy[0].ExitPrice += .01
+		case "duplicate_close":
+			tradesCopy = append(tradesCopy, tradesCopy[0])
+		case "missing_id":
+			d := *closed[0].EntryDecision
+			d.ID = ""
+			tradesCopy[0].EntryDecision = &d
+		default:
+			test.Events = runtimeRechain(t, in.Events, func(rows []decisionAuditRecord) []decisionAuditRecord {
+				for i := range rows {
+					r := &rows[i]
+					if r.Outcome == labRebuyDeferred {
+						switch kind {
+						case "changed_refusal":
+							r.Actions[0].IsBuy = false
+						case "changed_rebuy":
+							r.Actions[0].Price += .01
+						case "unrecognised_refusal":
+							r.Outcome = labRebuyDeferred + "_other"
+						default:
+							continue
+						}
+						return rows
+					}
+					if r.Stage == "execution_outcome" && len(r.Actions) == 1 && !r.Actions[0].IsBuy {
+						if kind == "missing_response" && r.Outcome == "placement_returned_success" {
+							return append(rows[:i], rows[i+1:]...)
+						}
+						if kind == "fake_deferral" && r.Outcome == "placement_attempt" {
+							r.Outcome = labRebuyDeferred
+							return append(rows[:i+1], rows[i+2:]...)
+						}
+					}
+					c := r.LabProtection["SBER"]
+					if c == nil || !c.Candidate {
+						continue
+					}
+					switch kind {
+					case "no_check":
+						r.LabProtection = nil
+					case "no_candidate":
+						c.Candidate = false
+					case "missing_quote":
+						c.QuoteRead = nil
+					case "bad_quote":
+						c.QuoteRead = &labQuoteRead{State: "expired"}
+					case "foreign_receipt":
+						c.Receipt = "not-a-receipt"
+					case "no_receipt":
+						c.Receipt = ""
+					case "changed_recovery":
+						c.Recovery = "profit_exit"
+					default:
+						continue
+					}
+					return rows
+				}
+				t.Fatalf("test did not mutate %s", kind)
+				return nil
+			})
+		}
+		r, err := protectionSettlement(got, test, tradesCopy)
+		if err == nil || r.Fills != nil {
+			t.Errorf("%s: incomplete proof accepted", kind)
+		}
+	}
+	fmt.Printf("cash rejected %s %s\n", mode, strings.Join(kinds, ","))
+}

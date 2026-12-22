@@ -1,0 +1,137 @@
+//go:build go1.25
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"tradertip/internal/broker"
+)
+
+func accountRetryHint(code codes.Code, delay time.Duration, twice bool) error {
+	d := &errdetails.RetryInfo{RetryDelay: durationpb.New(delay)}
+	s, err := status.New(code, "INJECTED_GAP").WithDetails(d)
+	if err == nil && twice {
+		s, err = s.WithDetails(d)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return s.Err()
+}
+
+type switchedAccountBroker struct {
+	*labGuardBroker
+	switchAt time.Time
+}
+
+func (b switchedAccountBroker) SelectedAccountID() string {
+	if !time.Now().Before(b.switchAt) {
+		return "other"
+	}
+	return b.labGuardBroker.SelectedAccountID()
+}
+
+func TestLabAccountRetryBudget(t *testing.T) {
+	for _, mode := range []string{"hint", "wrapped", "mixed", "nested", "throttled", "denied", "negative", "two_hints", "too_late", "minute", "parent", "cancel", "selection", "changed", "unknown", "stale", "no_hint", "slow"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				at := scheduleTestDay(12, 3).Add(20 * time.Second)
+				if mode == "minute" {
+					at = at.Truncate(time.Minute).Add(59950 * time.Millisecond)
+				}
+				e, b, src, _ := guardFixture(t, at)
+				if mode == "selection" {
+					e.br = switchedAccountBroker{b, at.Add(25 * time.Millisecond)}
+				}
+				defer e.closeDecisionAudit()
+				g := &labGuardCycle{audit: e.decisionAudit, timing: candleCycleTiming(src)}
+				retry := g.prepareRetry(e, at)
+				if retry == nil {
+					t.Fatal("ineligible fixture")
+				}
+				budget := 5 * time.Second
+				if mode == "parent" {
+					budget = 50 * time.Millisecond
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), budget)
+				defer cancel()
+				delay := 100 * time.Millisecond
+				temporary := accountRetryHint(codes.Unavailable, delay, false)
+				problem := temporary
+				want := false
+				switch mode {
+				case "hint":
+					want = true
+				case "wrapped":
+					want = true
+					problem = fmt.Errorf("transport: %w", temporary)
+				case "mixed":
+					problem = errors.Join(temporary, status.Error(codes.PermissionDenied, "denied"))
+				case "nested":
+					problem = fmt.Errorf("limits: %w", errors.Join(temporary, status.Error(codes.ResourceExhausted, "throttled")))
+				case "throttled":
+					problem = accountRetryHint(codes.ResourceExhausted, delay, false)
+				case "denied":
+					problem = accountRetryHint(codes.PermissionDenied, delay, false)
+				case "negative":
+					problem = accountRetryHint(codes.Unavailable, -time.Millisecond, false)
+				case "two_hints":
+					problem = accountRetryHint(codes.Unavailable, delay, true)
+				case "too_late":
+					problem = accountRetryHint(codes.Unavailable, 2*time.Second, false)
+				case "minute", "parent":
+				case "cancel", "changed", "unknown":
+					time.AfterFunc(25*time.Millisecond, func() {
+						switch mode {
+						case "cancel":
+							cancel()
+						case "changed":
+							e.mu.Lock()
+							e.ledger["VKCO"].qty--
+							e.mu.Unlock()
+						case "unknown":
+							e.mu.Lock()
+							e.uncertainTickers = map[string]bool{"VKCO": true}
+							e.mu.Unlock()
+						}
+					})
+				case "stale":
+					problem = broker.ErrAccountSnapshotStale
+					want = true
+					delay = 0
+				case "no_hint":
+					problem = status.Error(codes.Unavailable, "retry")
+					want = true
+					delay = 0
+				case "slow":
+					b.onRead = func(_ int, c context.Context) { <-c.Done() }
+				}
+				snap, err := retry(ctx, problem)
+				if mode == "slow" {
+					if err == nil || len(b.deadlines) != 1 || !time.Now().Equal(at.Add(2*time.Second)) {
+						t.Fatal("extended budget")
+					}
+				} else if want {
+					if err != nil || len(b.deadlines) != 1 || !g.retried || !snap.RetrievedAt.Equal(at.Add(delay)) || !b.deadlines[0].Equal(at.Add(2*time.Second)) {
+						t.Fatal("wrong delay or budget")
+					}
+				} else if err == nil || g.retried || len(b.deadlines) != 0 {
+					t.Fatal("unwanted reread")
+				}
+				if b.buys+b.sells+b.cancels != 0 {
+					t.Fatal("trading side effect")
+				}
+			})
+		})
+	}
+}

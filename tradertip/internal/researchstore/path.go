@@ -7,38 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"tradertip/internal/evidencefile"
 )
 
 const ObjectMaxBytes = 64 << 20
 
-func safePath(name string) (string, error) {
-	if name == "" || len(name) > 2048 || filepath.Clean(name) != name {
-		return "", fmt.Errorf("noncanonical research path")
-	}
-	for _, p := range strings.Split(name, string(filepath.Separator)) {
-		if strings.HasPrefix(p, ".") || p == "Library" {
-			return "", fmt.Errorf("restricted research path")
-		}
-	}
-	path, err := filepath.Abs(name)
-	if err != nil {
-		return "", err
-	}
-	for p := path; ; p = filepath.Dir(p) {
-		info, e := os.Lstat(p)
-		if e != nil && !os.IsNotExist(e) {
-			return "", e
-		}
-		if e == nil && info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("linked research path")
-		}
-		if filepath.Dir(p) == p {
-			break
-		}
-	}
-	return path, nil
-}
+func safePath(name string) (string, error) { return evidencefile.SafePath(name) }
+
 func syncDirectory(path string) error {
 	f, e := os.Open(path)
 	if e != nil {
@@ -64,33 +40,8 @@ func directory(path string) error {
 	return syncDirectory(filepath.Dir(path))
 }
 
-// ReadFile opens only an explicitly named regular research file, within budget.
-func ReadFile(name string, max int) ([]byte, error) {
-	path, e := safePath(name)
-	if e != nil {
-		return nil, e
-	}
-	i, e := os.Lstat(path)
-	if e != nil {
-		return nil, e
-	}
-	if !i.Mode().IsRegular() || i.Size() < 0 || i.Size() > int64(max) {
-		return nil, fmt.Errorf("invalid or oversized research file")
-	}
-	f, e := os.Open(path)
-	if e != nil {
-		return nil, e
-	}
-	defer f.Close()
-	raw, e := io.ReadAll(io.LimitReader(f, int64(max)+1))
-	if e != nil {
-		return nil, e
-	}
-	if len(raw) > max {
-		return nil, fmt.Errorf("research file exceeded budget")
-	}
-	return raw, nil
-}
+// ReadFile opens a regular file within the supplied byte budget.
+func ReadFile(name string, max int) ([]byte, error) { return evidencefile.ReadFile(name, max) }
 
 // WriteNew durably installs a bounded evidence file without replacing it.
 func WriteNew(name string, raw []byte) error {

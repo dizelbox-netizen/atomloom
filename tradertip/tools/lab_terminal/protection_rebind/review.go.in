@@ -1,0 +1,76 @@
+package main
+
+import (
+	"encoding/json"
+	"path/filepath"
+
+	"tradertip/internal/researchstore"
+)
+
+// One replaceable 64-byte reminder per account and symbol. It cannot place
+// orders, relax accounting checks or extend an expired exit instruction.
+type formulaReminder struct {
+	file, digest string
+}
+
+func (e *Engine) reminderLocked(account, ticker string) formulaReminder {
+	p := e.ledger[ticker]
+	if account == "" || e.statePath == "" || !p.labOwned() || p.qty <= 0 || !p.entryCaptured ||
+		p.entryDecisionIssue != "" || p.entryDecision.ID == "" || p.entryTime.IsZero() {
+		return formulaReminder{}
+	}
+	key := researchstore.Hash([]byte(account + "\x00" + ticker))
+	raw, err := json.Marshal([]any{"formula-review-v1", key, p.entryDecision.ID, p.entryTime.UTC(), *p.entryDecision.StrategyOrigin})
+	if err != nil {
+		return formulaReminder{}
+	}
+	return formulaReminder{filepath.Join(e.statePath+".formula-review", key), researchstore.Hash(raw)}
+}
+
+// Caller holds orderMu. Publish only after submission has completed, so a
+// portfolio read between the cancellation and submission cannot show a gap.
+func (e *Engine) attachReminder(ticker string, r formulaReminder) {
+	if r.digest == "" {
+		return
+	}
+	account := submissionAccountSHA256(e.br)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.reminderLocked(account, ticker) == r {
+		e.ledger[ticker].formulaReview = r
+	}
+}
+
+func (e *Engine) restoreReminders() {
+	if executionEnvironment(e.br) != "SANDBOX" || e.statePath == "" {
+		return
+	}
+	account := submissionAccountSHA256(e.br)
+	pending := map[string]formulaReminder{}
+	e.mu.Lock()
+	for ticker := range e.ledger {
+		if r := e.reminderLocked(account, ticker); r.digest != "" {
+			pending[ticker] = r
+		}
+	}
+	e.mu.Unlock()
+	for ticker, r := range pending {
+		if raw, err := researchstore.ReadFile(r.file, 64); err == nil && string(raw) == r.digest {
+			e.attachReminder(ticker, r)
+		}
+	}
+}
+
+func (e *Engine) formulaReviewLocked(account, ticker string, p *ledgerPos) *positionExitView {
+	if p == nil || p.formulaReview.digest == "" || !e.sandboxFormulaMode() ||
+		e.reminderLocked(account, ticker) != p.formulaReview || !e.labProfitAccountingReadyLocked(ticker, p) ||
+		e.orderUncertainLocked(ticker) {
+		return nil
+	}
+	for _, w := range e.pending {
+		if w == nil || w.Ticker == ticker && (w.Status == statusWorking || w.Status == statusPartial || w.Status == statusProposed) {
+			return nil
+		}
+	}
+	return &positionExitView{State: "review", Remaining: p.qty, Reason: "Проверьте заявки и исполнения у брокера."}
+}

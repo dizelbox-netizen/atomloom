@@ -1,0 +1,282 @@
+{
+  "document": {
+    "schema": 1,
+    "name": "chatzone-read-post",
+    "inputs": {
+      "origin": "string",
+      "post_id": "string"
+    },
+    "steps": [
+      {
+        "id": "host",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "pattern": {
+            "value": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
+          },
+          "text": {
+            "ref": "inputs.origin"
+          }
+        }
+      },
+      {
+        "id": "api",
+        "use": "text.concat@1.0.0",
+        "control": {
+          "op": "assert"
+        },
+        "with": {
+          "when": {
+            "ref": "steps.host"
+          },
+          "left": {
+            "ref": "inputs.origin"
+          },
+          "right": {
+            "value": "/api/v4/posts/"
+          }
+        }
+      },
+      {
+        "id": "valid",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "text": {
+            "ref": "inputs.post_id"
+          },
+          "pattern": {
+            "value": "^[a-z0-9]{26}$"
+          }
+        }
+      },
+      {
+        "id": "segment",
+        "use": "url.encode_path_segment@1.0.0",
+        "control": {
+          "op": "assert"
+        },
+        "with": {
+          "when": {
+            "ref": "steps.valid"
+          },
+          "segment": {
+            "ref": "inputs.post_id"
+          }
+        }
+      },
+      {
+        "id": "url",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.api"
+          },
+          "right": {
+            "ref": "steps.segment"
+          }
+        }
+      },
+      {
+        "id": "get",
+        "use": "http.get@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.url"
+          }
+        }
+      },
+      {
+        "id": "post",
+        "use": "json.decode@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.get"
+          }
+        }
+      },
+      {
+        "id": "id",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.post"
+          },
+          "field": {
+            "value": "id"
+          }
+        }
+      },
+      {
+        "id": "same",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.id"
+          },
+          "b": {
+            "ref": "inputs.post_id"
+          }
+        }
+      },
+      {
+        "id": "deleted",
+        "use": "object.get_int64@1.0.0",
+        "control": {
+          "op": "assert"
+        },
+        "with": {
+          "when": {
+            "ref": "steps.same"
+          },
+          "object": {
+            "ref": "steps.post"
+          },
+          "field": {
+            "value": "delete_at"
+          }
+        }
+      },
+      {
+        "id": "present",
+        "use": "logic.equal_int64@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.deleted"
+          },
+          "b": {
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": "message",
+        "use": "object.get_string@1.0.0",
+        "control": {
+          "op": "assert"
+        },
+        "with": {
+          "when": {
+            "ref": "steps.present"
+          },
+          "object": {
+            "ref": "steps.post"
+          },
+          "field": {
+            "value": "message"
+          }
+        }
+      },
+      {
+        "id": "author",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.post"
+          },
+          "field": {
+            "value": "user_id"
+          }
+        }
+      },
+      {
+        "id": "channel",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.post"
+          },
+          "field": {
+            "value": "channel_id"
+          }
+        }
+      }
+    ],
+    "outputs": {
+      "post_id": {
+        "ref": "steps.id"
+      },
+      "message": {
+        "ref": "steps.message"
+      },
+      "user_id": {
+        "ref": "steps.author"
+      },
+      "channel_id": {
+        "ref": "steps.channel"
+      }
+    }
+  },
+  "presentation": {
+    "steps": {
+      "host": {
+        "title": "Проверить HTTPS-адрес сервера"
+      },
+      "api": {
+        "title": "Добавить путь к API"
+      },
+      "valid": {
+        "title": "Проверить формат ID сообщения"
+      },
+      "segment": {
+        "title": "Закодировать ID для адреса"
+      },
+      "url": {
+        "title": "Собрать полный адрес API"
+      },
+      "get": {
+        "title": "Выполнить HTTPS GET и получить текст ответа"
+      },
+      "post": {
+        "title": "Разобрать JSON сообщения"
+      },
+      "id": {
+        "title": "Прочитать ID из ответа"
+      },
+      "same": {
+        "title": "Получено нужное сообщение?"
+      },
+      "deleted": {
+        "title": "При совпадении ID прочитать время удаления"
+      },
+      "present": {
+        "title": "Сообщение не удалено?"
+      },
+      "message": {
+        "title": "Взять текст доступного сообщения"
+      },
+      "author": {
+        "title": "Взять ID автора"
+      },
+      "channel": {
+        "title": "Взять ID канала"
+      }
+    },
+    "inputs": {
+      "origin": "Сервер HTTPS без пути",
+      "post_id": "ID сообщения"
+    },
+    "outputs": {
+      "post_id": "ID сообщения",
+      "message": "Текст",
+      "user_id": "ID автора",
+      "channel_id": "ID канала"
+    }
+  },
+  "sample": {
+    "origin": "https://chatzone.o3t.ru",
+    "post_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "expected": {
+    "post_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "message": "Когда начнётся встреча?",
+    "user_id": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "channel_id": "cccccccccccccccccccccccccc"
+  },
+  "reads": [
+    {
+      "step": "get",
+      "url": "https://chatzone.o3t.ru/api/v4/posts/aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "body": "{\n  \"id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"message\": \"Когда начнётся встреча?\",\n  \"user_id\": \"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  \"channel_id\": \"cccccccccccccccccccccccccc\",\n  \"delete_at\": 0\n}"
+    }
+  ]
+}

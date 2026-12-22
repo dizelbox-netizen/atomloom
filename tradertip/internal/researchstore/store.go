@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"tradertip/internal/evidencefile"
 	"tradertip/internal/sourcebundle"
 	"tradertip/internal/strictjson"
 )
@@ -49,7 +50,7 @@ type Inspection struct {
 	ResumeAllowed, LiveAuthorized, EconomicsValidated, RuntimeAttested bool
 }
 
-func Hash(raw []byte) string { h := sha256.Sum256(raw); return hex.EncodeToString(h[:]) }
+func Hash(raw []byte) string { return evidencefile.Hash(raw) }
 func validHash(h string) bool {
 	raw, e := hex.DecodeString(h)
 	return e == nil && len(raw) == sha256.Size && hex.EncodeToString(raw) == h

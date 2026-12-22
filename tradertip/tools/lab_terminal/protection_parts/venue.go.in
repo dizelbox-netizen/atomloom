@@ -1,0 +1,213 @@
+package broker
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// This tape is owned by the simulated exchange. The reader cannot call
+// Complete or Revise and sees only normal sandbox RPC responses.
+type PartsTape struct {
+	State *pb.OrderState
+	Ops   *pb.GetOperationsByCursorResponse
+	Cash  float64
+	Left  int
+}
+
+func NewPartsTape(s *pb.OrderState, data []byte, cash float64) *PartsTape {
+	x := &PartsTape{State: s, Ops: &pb.GetOperationsByCursorResponse{}, Cash: cash, Left: 3}
+	if s.LotsExecuted != 2 || s.LotsRequested != 5 || proto.Unmarshal(data, x.Ops) != nil ||
+		len(x.Ops.Items) != 2 || x.Ops.Items[0].Quantity != 2 {
+		panic("first execution")
+	}
+	return x
+}
+
+func (x *PartsTape) Complete(o Order, bid, cash float64) {
+	if x.Left != 3 || o.FilledShares != 5 || o.ID != x.State.OrderId || o.Commission == nil {
+		panic("second execution")
+	}
+	var next pb.GetOperationsByCursorResponse
+	if proto.Unmarshal(RecordSaleOperations(3, bid, false), &next) != nil {
+		panic("second operation")
+	}
+	a, f := next.Items[0], next.Items[1]
+	a.Id = "sale2"
+	a.TradesInfo.Trades[0].Num = "second"
+	f.Id = "debit2"
+	f.ParentOperationId = a.Id
+	x.Ops.Items = append(x.Ops.Items, a, f)
+	x.Cash, x.Left = cash, 0
+	s := x.State
+	s.LotsExecuted = 5
+	s.ExecutionReportStatus = pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_FILL
+	s.ExecutedOrderPrice = lostMoney(o.FilledPrice * 5)
+	s.ExecutedCommission = lostMoney(*o.Commission)
+	// Deliberately reverse the transport order of the two fills.
+	s.Stages = append([]*pb.OrderStage{{TradeId: "second", Quantity: 3, Price: lostMoney(bid)}}, s.Stages...)
+}
+func (x *PartsTape) Revise(delta, cash float64) {
+	if x.Left != 0 || len(x.Ops.Items) != 4 {
+		panic("correction without close")
+	}
+	a, f := x.Ops.Items[2], x.Ops.Items[3]
+	prev, _ := checkedRUB(a.Commission)
+	total, _ := checkedRUB(x.State.ExecutedCommission)
+	x.State.ExecutedCommission = lostMoney(total + delta)
+	a.Commission = lostMoney(prev + delta)
+	f.Payment = lostMoney(-prev - delta)
+	f.Date = timestamppb.New(time.Now())
+	x.Cash = cash
+}
+
+func (x *PartsTape) Inputs(v *LostVenue, fault string, posted time.Time) *[3]int {
+	var count [3]int
+	v.State = proto.Clone(x.State).(*pb.OrderState)
+	ops := proto.Clone(x.Ops).(*pb.GetOperationsByCursorResponse).Items
+	cash := x.Cash
+	left := x.Left
+	a, f := ops[0], ops[1]
+	switch fault {
+	case "stale_cash":
+		cash += .01
+	case "still_five":
+		left = 5
+	case "flat":
+		left = 0
+	case "commission":
+		v.State.ExecutedCommission.Nano++
+	case "bad_lot":
+		v.Client.figis["SBER"] = figiInfo{Figi: "test", Lot: 2, MinStep: .01, Currency: "rub"}
+	case "gross":
+		v.State.ExecutedOrderPrice.Nano++
+	case "orphan":
+		f.ParentOperationId = "other"
+	case "different_trade":
+		a.TradesInfo.Trades[0].Num = "other"
+	case "trade_quantity":
+		a.TradesInfo.Trades[0].Quantity++
+	case "stage_quantity":
+		v.State.Stages[0].Quantity++
+	case "quantity_done":
+		a.QuantityDone--
+	case "wrong_debit":
+		f.Payment.Nano--
+	case "wrong_fee":
+		a.Commission.Nano++
+	case "wrong_payment":
+		a.Payment.Nano++
+	case "wrong_price":
+		a.TradesInfo.Trades[0].Price.Nano++
+	case "wrong_date":
+		a.TradesInfo.Trades[0].Date = timestamppb.New(posted.Add(-time.Second))
+	case "bad_link":
+		f.BrokerAccountId = "other"
+	case "fee_missing":
+		ops = append(ops[:1], ops[2:]...)
+	case "asset":
+		a.InstrumentUid = "other"
+	case "duplicate_fee":
+		z := proto.Clone(f).(*pb.OperationItem)
+		z.Id = "debit3"
+		ops = append(ops, z)
+	case "duplicate_sale":
+		z := proto.Clone(a).(*pb.OperationItem)
+		z.Id = "sale3"
+		ops = append(ops, z)
+	case "duplicate_stage":
+		v.State.Stages[1].TradeId = v.State.Stages[0].TradeId
+	case "same_time":
+		ops[2].TradesInfo.Trades[0].Date = a.Date
+	case "crossed":
+		f.ParentOperationId = ops[2].Id
+		ops[3].ParentOperationId = a.Id
+	case "changed_first":
+		a.Id = "changed"
+		f.ParentOperationId = a.Id
+	case "moved_first":
+		a.TradesInfo.Trades[0].Date = timestamppb.New(a.Date.AsTime().Add(-time.Millisecond))
+	case "renumbered":
+		ops[3].Id = "changed"
+	case "fee_backdated":
+		ops[3].Date = ops[2].Date
+	case "two_revisions":
+		z := proto.Clone(ops[3]).(*pb.OperationItem)
+		z.Id = "old"
+		z.Payment.Nano++
+		ops = append(ops, z)
+	}
+	v.Client.evidenceReads = evidenceReads{
+		portfolio: func(ctx context.Context, q *pb.PortfolioRequest) (*pb.PortfolioResponse, error) {
+			if q.AccountId != "fixture" {
+				panic("portfolio account")
+			}
+			count[0]++
+			p := &pb.PortfolioResponse{AccountId: q.AccountId, TotalAmountPortfolio: lostMoney(cash + 100*float64(left))}
+			if left != 0 {
+				p.Positions = []*pb.PortfolioPosition{{InstrumentType: "share", Figi: "test", Quantity: &pb.Quotation{Units: int64(left)}, CurrentPrice: lostMoney(100), AveragePositionPrice: lostMoney(100)}}
+			}
+			return p, nil
+		},
+		positions: func(ctx context.Context, q *pb.PositionsRequest) (*pb.PositionsResponse, error) {
+			if q.AccountId != "fixture" {
+				panic("positions account")
+			}
+			count[1]++
+			amount := lostMoney(cash)
+			if fault == "drift" && count[1] == 2 {
+				amount.Nano++
+			}
+			p := &pb.PositionsResponse{AccountId: q.AccountId, Money: []*pb.MoneyValue{amount}}
+			if left != 0 {
+				p.Securities = []*pb.PositionsSecurities{{Figi: "test", Blocked: int64(left)}}
+			}
+			if fault == "blocked_missing" && count[1] == 2 {
+				p.Securities = nil
+			}
+			if fault == "extra_share" {
+				p.Securities = append(p.Securities, &pb.PositionsSecurities{Figi: "other", Balance: 1})
+			}
+			return p, nil
+		},
+		operations: func(ctx context.Context, q *pb.GetOperationsByCursorRequest) (*pb.GetOperationsByCursorResponse, error) {
+			if q.AccountId != "fixture" || !q.From.AsTime().Equal(posted) || q.To.AsTime().After(time.Now()) ||
+				q.GetWithoutTrades() || q.GetWithoutCommissions() {
+				panic("operation window")
+			}
+			count[2]++
+			page := &pb.GetOperationsByCursorResponse{}
+			switch q.GetCursor() {
+			case "":
+				page.HasNext = true
+				page.NextCursor = "second"
+			case "second":
+				if fault == "broken_page" {
+					return nil, errors.New("missing page")
+				}
+				if fault == "loop" {
+					page.HasNext = true
+					page.NextCursor = "second"
+				}
+			default:
+				panic("cursor")
+			}
+			for i := len(ops) - 1; i >= 0; i-- {
+				op := ops[i]
+				if op.Date.AsTime().After(q.To.AsTime()) {
+					continue
+				}
+				// Fees are deliberately on a different page from their parents.
+				if (op.Type == pb.OperationType_OPERATION_TYPE_BROKER_FEE) == (q.GetCursor() == "") {
+					page.Items = append(page.Items, op)
+				}
+			}
+			return page, nil
+		},
+	}
+	return &count
+}

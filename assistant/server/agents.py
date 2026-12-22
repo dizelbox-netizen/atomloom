@@ -13,7 +13,8 @@ log = logging.getLogger(__name__)
 _flags_error: str | None = None
 
 # Агенты, известных очереди (совпадает с _AGENT_CAPS в orchestrator.py).
-KNOWN_AGENTS = ("opencode", "claude", "codex")
+DOT_AGENT = "dot"
+KNOWN_AGENTS = ("opencode", "claude", "codex", DOT_AGENT)
 
 
 def _path() -> "os.PathLike[str]":
@@ -46,7 +47,12 @@ def read_flags() -> dict[str, bool]:
 
 def is_enabled(agent: str) -> bool:
     """Включён ли агент (базовое имя; слот #N наследует флаг базы)."""
-    return read_flags().get(_norm(agent), True)
+    name = _norm(agent)
+    flags = read_flags()
+    if name == DOT_AGENT:
+        # Dot is an interactive API worker, not a Codex CLI slot.
+        return agent == DOT_AGENT and flags.get(DOT_AGENT, False)
+    return flags.get(name, True)
 
 
 def flags_error() -> str | None:

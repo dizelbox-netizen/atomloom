@@ -65,6 +65,10 @@ async def handle_message(msg: dict, cl: TgClient, update_id: int = 0) -> None:
         await cl.send_message(chat, "⛔ Это личный ассистент — доступ "
                                     "только для владельца.")
         return
+    if text.split(maxsplit=1)[:1] == ["/loom"]:
+        from server.telegram import loom
+        await loom.handle(msg, user, chat, cfg, text, cl)
+        return
     voice = msg.get("voice") or msg.get("audio")
     if voice and not text:
         await _voice_input(chat, voice, cl, user=user, update_id=update_id)
@@ -721,6 +725,10 @@ async def handle_callback(cb: dict, cl: TgClient) -> None:
     if not auth.is_allowed(user, chat, cfg):
         await cl.send_message(chat, "⛔ Это личный ассистент — доступ "
                                     "только для владельца.")
+        return
+    if data.startswith("loom:"):
+        from server.telegram import loom
+        await loom.handle(msg, user, chat, cfg, data, cl, callback=True)
         return
     if data.startswith("a:"):
         from server import notify

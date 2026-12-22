@@ -1,0 +1,91 @@
+package main
+
+import (
+    "context"
+    "encoding/json"
+    "fmt"
+    "os"
+    "path/filepath"
+    "slices"
+    "testing"
+
+    fm "tradertip/internal/formulamarket"
+    "tradertip/internal/labhistory"
+    "tradertip/internal/strategyformula"
+)
+
+// Match r807's history selection. Scored and overlapping warmup inventories
+// stay pinned to the original trial, including its data revisions.
+func TestRV5Plan(t *testing.T) {
+    var group struct {
+        Request fm.MinutePortfolioRequest
+        Cases []struct{
+            Number, Version string
+            Rules strategyformula.Rules
+        }
+    }
+    if err:=json.NewDecoder(os.Stdin).Decode(&group); err!=nil {t.Fatal(err)}
+    q:=group.Request
+    p:=q.Policy
+    if len(q.Days)!=q.WarmupSessions+328 || q.WarmupSessions!=p.HistorySessions || p.WarmupByTicker ||
+        !p.AllowEntryWarmup || p.AllowEntryOmissions || p.Index!=nil || p.AllowShort || !p.Valid() {t.Fatal("policy")}
+    abs,err:=labhistory.ReadMinuteNoTrades(q.TermsRoot,p.NoTradesSHA256)
+    if err!=nil {t.Fatal(err)}
+    split,err:=labhistory.ReadMinuteSplitBasis(q.TermsRoot,p.SplitBasisSHA256)
+    if err!=nil {t.Fatal(err)}
+    tracker:=labHistoryAbsences{days:abs,split:&split}
+    var symbols []string
+    var scan,required int
+    for _,c:=range group.Cases {
+        s,err:=fm.VerifyMinuteFormula(c.Rules)
+        if err!=nil || s.ID()!=c.Version || s.Minutes()!=15 || !s.Allows(split.Ticker) ||
+            fm.UsesMinuteIndex(s) || usesLabDaily(s) || s.MayOpenShort() {t.Fatal(c.Number,"formula",err)}
+        n,req:=tracker.extendedLimit(p,s)
+        if n==fm.MaxMinuteHistorySessions && req>0 {
+            n,req=tracker.scanLimit(p,s,fm.MaxMinuteWarmupDates)
+        }
+        if symbols==nil { symbols=s.Symbols(); scan,required=n,req }
+        if n!=scan || req!=required || !slices.Equal(symbols,s.Symbols()) || req!=q.WarmupSessions {
+            t.Fatal(c.Number,"selection mismatch",n,req)
+        }
+    }
+    if len(symbols)!=15 {t.Fatal("symbols")}
+    root:=os.Getenv("TT_SCOPE")
+    var cov labMinuteCoverage
+    raw,err:=os.ReadFile(filepath.Join(root,labMinutePanel,"coverage.json"))
+    if err!=nil || json.Unmarshal(raw,&cov)!=nil {t.Fatal("calendar")}
+    period:=&strategyformula.TestPeriod{From:"2025-12-12", Through:"2026-12-11"}
+    window,err:=labHistoryScope(context.Background(),root,cov,period,symbols,scan)
+    if err!=nil || window.Inputs==nil || len(window.Days)!=328 || window.Reserved!=9 || window.MissingTail {
+        t.Fatal("scope",err,len(window.Days),window.Reserved)
+    }
+    calendar:=append(slices.Clone(window.WarmupDays),window.Days...)
+    offset:=len(calendar)-len(q.Days)
+    if offset<=0 {t.Fatal("no additional history")}
+    // Use the archived trial pins while deciding whether a day really was empty.
+    for i,d:=range q.Days {
+        if d.Day!=calendar[offset+i] || len(d.Candles)!=len(symbols) {t.Fatal("changed date",d.Day)}
+        for _,ticker:=range symbols {
+            if _,ok:=d.Candles[ticker]; !ok {t.Fatal("missing symbol",d.Day,ticker)}
+        }
+        window.Inputs.Candles[d.Day]=d.Candles
+        window.Inputs.Terms[d.Day]=d.TermsSHA256
+    }
+    window,p.HistorySessions=tracker.trim(window,symbols,p.HistorySessions,required)
+    p.WarmupByTicker=scan>fm.MaxMinuteHistorySessions && len(window.WarmupDays)>p.HistorySessions
+    extra:=len(window.WarmupDays)-q.WarmupSessions
+    if extra<=0 || !p.Valid() || len(window.WarmupDays)>p.WarmupLimit() {
+        t.Fatal("invalid warmup",extra,p.HistorySessions)
+    }
+    prefix:=make([]fm.MinutePortfolioDay,0,extra)
+    for _,day:=range window.WarmupDays[:extra] {
+        bars:=map[string]string{}
+        for _,ticker:=range symbols {bars[ticker]=window.Inputs.Candles[day][ticker]}
+        prefix=append(prefix,fm.MinutePortfolioDay{Day:day,Candles:bars,TermsSHA256:window.Inputs.Terms[day]})
+    }
+    answer:=map[string]any{"scan":scan,"required":required,"retain":p.HistorySessions,"perTicker":p.WarmupByTicker,
+        "reserved":window.Reserved,"prefix":prefix}
+    result,err:=json.Marshal(answer)
+    if err!=nil {t.Fatal(err)}
+    fmt.Println(string(result))
+}

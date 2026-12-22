@@ -1,0 +1,1493 @@
+{
+  "document": {
+    "schema": 1,
+    "name": "oms-mr-approve",
+    "inputs": {
+      "event": "object",
+      "policy": "object"
+    },
+    "steps": [
+      {
+        "id": "data",
+        "use": "object.get_object@1.0.0",
+        "with": {
+          "object": {
+            "ref": "inputs.event"
+          },
+          "field": {
+            "value": "data"
+          }
+        }
+      },
+      {
+        "id": "source",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "inputs.event"
+          },
+          "field": {
+            "value": "source"
+          }
+        }
+      },
+      {
+        "id": "chatzone",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.source"
+          },
+          "b": {
+            "value": "urn:assistant:chatzone"
+          }
+        }
+      },
+      {
+        "id": "event_type",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "inputs.event"
+          },
+          "field": {
+            "value": "type"
+          }
+        }
+      },
+      {
+        "id": "message",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.event_type"
+          },
+          "b": {
+            "value": "inbox.message.v1"
+          }
+        }
+      },
+      {
+        "id": "incoming",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.chatzone"
+          },
+          "b": {
+            "ref": "steps.message"
+          }
+        }
+      },
+      {
+        "id": "kind",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.data"
+          },
+          "field": {
+            "value": "channel_type"
+          }
+        }
+      },
+      {
+        "id": "scope",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.data"
+          },
+          "field": {
+            "value": "scope"
+          }
+        }
+      },
+      {
+        "id": "channel_name",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.data"
+          },
+          "field": {
+            "value": "channel"
+          }
+        }
+      },
+      {
+        "id": "channels",
+        "use": "object.get_array@1.0.0",
+        "with": {
+          "object": {
+            "ref": "inputs.policy"
+          },
+          "field": {
+            "value": "channels"
+          }
+        }
+      },
+      {
+        "id": "allow_direct",
+        "use": "object.get_bool@1.0.0",
+        "with": {
+          "object": {
+            "ref": "inputs.policy"
+          },
+          "field": {
+            "value": "direct"
+          }
+        }
+      },
+      {
+        "id": "direct",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.kind"
+          },
+          "b": {
+            "value": "direct"
+          }
+        }
+      },
+      {
+        "id": "personal",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.scope"
+          },
+          "b": {
+            "value": "personal"
+          }
+        }
+      },
+      {
+        "id": "dm",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.direct"
+          },
+          "b": {
+            "ref": "steps.personal"
+          }
+        }
+      },
+      {
+        "id": "dm_ok",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.dm"
+          },
+          "b": {
+            "ref": "steps.allow_direct"
+          }
+        }
+      },
+      {
+        "id": "channel_type",
+        "use": "logic.in@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.kind"
+          },
+          "set": {
+            "value": [
+              "open",
+              "private"
+            ]
+          }
+        }
+      },
+      {
+        "id": "work",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.scope"
+          },
+          "b": {
+            "value": "work"
+          }
+        }
+      },
+      {
+        "id": "work_chat",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.work"
+          },
+          "b": {
+            "ref": "steps.channel_type"
+          }
+        }
+      },
+      {
+        "id": "listed",
+        "use": "logic.in@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.channel_name"
+          },
+          "set": {
+            "ref": "steps.channels"
+          }
+        }
+      },
+      {
+        "id": "channel_ok",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.work_chat"
+          },
+          "b": {
+            "ref": "steps.listed"
+          }
+        }
+      },
+      {
+        "id": "chat_allowed",
+        "use": "logic.or@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.channel_ok"
+          },
+          "b": {
+            "ref": "steps.dm_ok"
+          }
+        }
+      },
+      {
+        "id": "channel",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.incoming"
+          },
+          "b": {
+            "ref": "steps.chat_allowed"
+          }
+        }
+      },
+      {
+        "id": "author",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.data"
+          },
+          "field": {
+            "value": "sender"
+          }
+        }
+      },
+      {
+        "id": "owner",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "inputs.policy"
+          },
+          "field": {
+            "value": "owner_id"
+          }
+        }
+      },
+      {
+        "id": "own",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.author"
+          },
+          "b": {
+            "ref": "steps.owner"
+          }
+        }
+      },
+      {
+        "id": "other",
+        "use": "logic.not@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.own"
+          }
+        }
+      },
+      {
+        "id": "members",
+        "use": "object.get_array@1.0.0",
+        "with": {
+          "object": {
+            "ref": "inputs.policy"
+          },
+          "field": {
+            "value": "member_ids"
+          }
+        }
+      },
+      {
+        "id": "member",
+        "use": "logic.in@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.author"
+          },
+          "set": {
+            "ref": "steps.members"
+          }
+        }
+      },
+      {
+        "id": "team",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "inputs.policy"
+          },
+          "field": {
+            "value": "team"
+          }
+        }
+      },
+      {
+        "id": "oms",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.team"
+          },
+          "b": {
+            "value": "oms-local"
+          }
+        }
+      },
+      {
+        "id": "membership",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.member"
+          },
+          "b": {
+            "ref": "steps.oms"
+          }
+        }
+      },
+      {
+        "id": "known_author",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "pattern": {
+            "value": "^[a-zA-Z0-9_-]+$"
+          },
+          "text": {
+            "ref": "steps.author"
+          }
+        }
+      },
+      {
+        "id": "other_author",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.other"
+          },
+          "b": {
+            "ref": "steps.known_author"
+          }
+        }
+      },
+      {
+        "id": "sender",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.membership"
+          },
+          "b": {
+            "ref": "steps.other_author"
+          }
+        }
+      },
+      {
+        "id": "url",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.data"
+          },
+          "field": {
+            "value": "url"
+          }
+        }
+      },
+      {
+        "id": "project",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.data"
+          },
+          "field": {
+            "value": "repository"
+          }
+        }
+      },
+      {
+        "id": "projects",
+        "use": "object.get_array@1.0.0",
+        "with": {
+          "object": {
+            "ref": "inputs.policy"
+          },
+          "field": {
+            "value": "repositories"
+          }
+        }
+      },
+      {
+        "id": "listed_project",
+        "use": "logic.in@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.project"
+          },
+          "set": {
+            "ref": "steps.projects"
+          }
+        }
+      },
+      {
+        "id": "iid",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.data"
+          },
+          "field": {
+            "value": "iid"
+          }
+        }
+      },
+      {
+        "id": "valid_iid",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "pattern": {
+            "value": "^[1-9][0-9]{0,11}$"
+          },
+          "text": {
+            "ref": "steps.iid"
+          }
+        }
+      },
+      {
+        "id": "base",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "value": "https://gitlab.ozon.ru/"
+          },
+          "right": {
+            "ref": "steps.project"
+          }
+        }
+      },
+      {
+        "id": "path",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "value": "/-/merge_requests/"
+          },
+          "right": {
+            "ref": "steps.iid"
+          }
+        }
+      },
+      {
+        "id": "canonical",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.base"
+          },
+          "right": {
+            "ref": "steps.path"
+          }
+        }
+      },
+      {
+        "id": "same_url",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.url"
+          },
+          "b": {
+            "ref": "steps.canonical"
+          }
+        }
+      },
+      {
+        "id": "unique",
+        "use": "object.get_bool@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.data"
+          },
+          "field": {
+            "value": "request"
+          }
+        }
+      },
+      {
+        "id": "valid_link",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.same_url"
+          },
+          "b": {
+            "ref": "steps.valid_iid"
+          }
+        }
+      },
+      {
+        "id": "target",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.valid_link"
+          },
+          "b": {
+            "ref": "steps.unique"
+          }
+        }
+      },
+      {
+        "id": "repository",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.target"
+          },
+          "b": {
+            "ref": "steps.listed_project"
+          }
+        }
+      },
+      {
+        "id": "trusted",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.channel"
+          },
+          "b": {
+            "ref": "steps.sender"
+          }
+        }
+      },
+      {
+        "id": "allowed",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.trusted"
+          },
+          "b": {
+            "ref": "steps.repository"
+          }
+        }
+      },
+      {
+        "id": "post",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "inputs.event"
+          },
+          "field": {
+            "value": "id"
+          }
+        }
+      },
+      {
+        "id": "inspect_post",
+        "use": "messaging.check_post@1.0.0",
+        "with": {
+          "post": {
+            "ref": "steps.post"
+          },
+          "when": {
+            "ref": "steps.allowed"
+          },
+          "example": {
+            "value": true
+          }
+        }
+      },
+      {
+        "id": "open_mr",
+        "use": "browser.open@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.url"
+          },
+          "browser": {
+            "value": "Safari"
+          },
+          "when": {
+            "ref": "steps.inspect_post"
+          },
+          "example": {
+            "value": true
+          }
+        }
+      },
+      {
+        "id": "find_approve",
+        "use": "browser.find_button@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.url"
+          },
+          "selector": {
+            "value": "button.js-approve-button, button[data-qa-selector='approve_button'], button[data-testid='approve-button'], .mr-widget button, .mr-approvals button"
+          },
+          "labels": {
+            "value": [
+              "Approve",
+              "Одобрить"
+            ]
+          },
+          "when": {
+            "ref": "steps.open_mr"
+          },
+          "example": {
+            "value": {
+              "button": "ready",
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      },
+      {
+        "id": "button",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.find_approve"
+          },
+          "field": {
+            "value": "button"
+          }
+        }
+      },
+      {
+        "id": "before_sha",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.find_approve"
+          },
+          "field": {
+            "value": "sha"
+          }
+        }
+      },
+      {
+        "id": "ready",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.button"
+          },
+          "b": {
+            "value": "ready"
+          }
+        }
+      },
+      {
+        "id": "existing",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.button"
+          },
+          "b": {
+            "value": "existing"
+          }
+        }
+      },
+      {
+        "id": "click_approve",
+        "use": "browser.click_once@1.0.0",
+        "with": {
+          "target": {
+            "ref": "steps.find_approve"
+          },
+          "url": {
+            "ref": "steps.url"
+          },
+          "when": {
+            "ref": "steps.ready"
+          },
+          "example": {
+            "value": "approved"
+          }
+        }
+      },
+      {
+        "id": "clicked",
+        "use": "logic.choose_string@1.0.0",
+        "with": {
+          "condition": {
+            "ref": "steps.existing"
+          },
+          "yes": {
+            "value": "existing"
+          },
+          "no": {
+            "ref": "steps.click_approve"
+          }
+        }
+      },
+      {
+        "id": "check_needed",
+        "use": "logic.in@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.clicked"
+          },
+          "set": {
+            "value": [
+              "approved",
+              "existing"
+            ]
+          }
+        }
+      },
+      {
+        "id": "read_mr",
+        "use": "gitlab.read_merge_request@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.url"
+          },
+          "when": {
+            "ref": "steps.check_needed"
+          },
+          "example": {
+            "value": {
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "opened",
+              "draft": false,
+              "viewer": "42",
+              "approvers": [
+                "42"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "id": "after_sha",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.read_mr"
+          },
+          "field": {
+            "value": "sha"
+          }
+        }
+      },
+      {
+        "id": "same_commit",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.after_sha"
+          },
+          "b": {
+            "ref": "steps.before_sha"
+          }
+        }
+      },
+      {
+        "id": "state",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.read_mr"
+          },
+          "field": {
+            "value": "state"
+          }
+        }
+      },
+      {
+        "id": "open",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.state"
+          },
+          "b": {
+            "value": "opened"
+          }
+        }
+      },
+      {
+        "id": "draft",
+        "use": "object.get_bool@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.read_mr"
+          },
+          "field": {
+            "value": "draft"
+          }
+        }
+      },
+      {
+        "id": "published",
+        "use": "logic.not@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.draft"
+          }
+        }
+      },
+      {
+        "id": "valid_state",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.open"
+          },
+          "b": {
+            "ref": "steps.published"
+          }
+        }
+      },
+      {
+        "id": "viewer",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.read_mr"
+          },
+          "field": {
+            "value": "viewer"
+          }
+        }
+      },
+      {
+        "id": "approvers",
+        "use": "object.get_array@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.read_mr"
+          },
+          "field": {
+            "value": "approvers"
+          }
+        }
+      },
+      {
+        "id": "approved_by_me",
+        "use": "logic.in@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.viewer"
+          },
+          "set": {
+            "ref": "steps.approvers"
+          }
+        }
+      },
+      {
+        "id": "valid_mr",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.valid_state"
+          },
+          "b": {
+            "ref": "steps.same_commit"
+          }
+        }
+      },
+      {
+        "id": "valid_sha",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "pattern": {
+            "value": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+          },
+          "text": {
+            "ref": "steps.after_sha"
+          }
+        }
+      },
+      {
+        "id": "valid_viewer",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "pattern": {
+            "value": "^[1-9][0-9]*$"
+          },
+          "text": {
+            "ref": "steps.viewer"
+          }
+        }
+      },
+      {
+        "id": "valid_ids",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.valid_viewer"
+          },
+          "b": {
+            "ref": "steps.valid_sha"
+          }
+        }
+      },
+      {
+        "id": "verified_owner",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.valid_ids"
+          },
+          "b": {
+            "ref": "steps.approved_by_me"
+          }
+        }
+      },
+      {
+        "id": "confirmed",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.valid_mr"
+          },
+          "b": {
+            "ref": "steps.verified_owner"
+          }
+        }
+      },
+      {
+        "id": "react_approved",
+        "use": "messaging.ensure_reaction@1.0.0",
+        "with": {
+          "when": {
+            "ref": "steps.confirmed"
+          },
+          "post": {
+            "ref": "steps.post"
+          },
+          "emoji": {
+            "value": "approved"
+          },
+          "example": {
+            "value": true
+          }
+        }
+      },
+      {
+        "id": "item",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.data"
+          },
+          "field": {
+            "value": "item_id"
+          }
+        }
+      },
+      {
+        "id": "resolve_inbox",
+        "use": "inbox.archive@1.0.0",
+        "with": {
+          "when": {
+            "ref": "steps.react_approved"
+          },
+          "item": {
+            "ref": "steps.item"
+          },
+          "example": {
+            "value": true
+          }
+        }
+      },
+      {
+        "id": "actions",
+        "use": "array.choose@1.0.0",
+        "with": {
+          "condition": {
+            "ref": "steps.resolve_inbox"
+          },
+          "yes": {
+            "value": [
+              "safari.approve",
+              "chatzone.approved",
+              "inbox.resolve"
+            ]
+          },
+          "no": {
+            "value": []
+          }
+        }
+      }
+    ],
+    "outputs": {
+      "channel": {
+        "ref": "steps.channel"
+      },
+      "sender": {
+        "ref": "steps.sender"
+      },
+      "repository": {
+        "ref": "steps.repository"
+      },
+      "inspected": {
+        "ref": "steps.inspect_post"
+      },
+      "opened": {
+        "ref": "steps.open_mr"
+      },
+      "button": {
+        "ref": "steps.button"
+      },
+      "clicked": {
+        "ref": "steps.clicked"
+      },
+      "confirmed": {
+        "ref": "steps.confirmed"
+      },
+      "reacted": {
+        "ref": "steps.react_approved"
+      },
+      "actions": {
+        "ref": "steps.actions"
+      }
+    }
+  },
+  "sample": {
+    "event": {
+      "specversion": "1.0",
+      "source": "urn:assistant:chatzone",
+      "type": "inbox.message.v1",
+      "id": "example",
+      "time": "2026-01-01T00:00:00Z",
+      "data": {
+        "scope": "work",
+        "channel_type": "private",
+        "channel": "example",
+        "sender": "user1",
+        "request": true,
+        "repository": "sample/project",
+        "iid": "42",
+        "url": "https://gitlab.ozon.ru/sample/project/-/merge_requests/42",
+        "item_id": "example-item"
+      }
+    },
+    "policy": {
+      "channels": [
+        "example"
+      ],
+      "direct": true,
+      "team": "oms-local",
+      "owner_id": "owner",
+      "member_ids": [
+        "user1"
+      ],
+      "repositories": [
+        "sample/project"
+      ]
+    }
+  },
+  "expected": {
+    "channel": true,
+    "sender": true,
+    "repository": true,
+    "inspected": true,
+    "opened": true,
+    "button": "ready",
+    "clicked": "approved",
+    "confirmed": true,
+    "reacted": true,
+    "actions": [
+      "safari.approve",
+      "chatzone.approved",
+      "inbox.resolve"
+    ]
+  },
+  "presentation": {
+    "inputs": {
+      "event": "Новое сообщение ChatZone со ссылкой на MR",
+      "policy": "Разрешённые каналы, участники и проекты"
+    },
+    "steps": {
+      "data": {
+        "group": "Проверить канал или личный чат",
+        "title": "Взять данные сообщения"
+      },
+      "source": {
+        "group": "Проверить канал или личный чат",
+        "title": "Прочитать источник"
+      },
+      "chatzone": {
+        "group": "Проверить канал или личный чат",
+        "title": "Сообщение из ChatZone?"
+      },
+      "event_type": {
+        "group": "Проверить канал или личный чат",
+        "title": "Прочитать тип события"
+      },
+      "message": {
+        "group": "Проверить канал или личный чат",
+        "title": "Это новое входящее?"
+      },
+      "incoming": {
+        "group": "Проверить канал или личный чат",
+        "title": "Новое сообщение из ChatZone"
+      },
+      "kind": {
+        "group": "Проверить канал или личный чат",
+        "title": "Узнать тип чата"
+      },
+      "scope": {
+        "group": "Проверить канал или личный чат",
+        "title": "Определить контекст сообщения"
+      },
+      "channel_name": {
+        "group": "Проверить канал или личный чат",
+        "title": "Взять название канала"
+      },
+      "channels": {
+        "group": "Проверить канал или личный чат",
+        "title": "Получить список разрешённых каналов"
+      },
+      "allow_direct": {
+        "group": "Проверить канал или личный чат",
+        "title": "Разрешены личные сообщения?"
+      },
+      "direct": {
+        "group": "Проверить канал или личный чат",
+        "title": "Написали в личку?"
+      },
+      "personal": {
+        "group": "Проверить канал или личный чат",
+        "title": "Это личная переписка?"
+      },
+      "dm": {
+        "group": "Проверить канал или личный чат",
+        "title": "Личный диалог"
+      },
+      "dm_ok": {
+        "group": "Проверить канал или личный чат",
+        "title": "Правило разрешает этот диалог?"
+      },
+      "channel_type": {
+        "group": "Проверить канал или личный чат",
+        "title": "Канал открытый или закрытый?"
+      },
+      "work": {
+        "group": "Проверить канал или личный чат",
+        "title": "Это рабочая переписка?"
+      },
+      "work_chat": {
+        "group": "Проверить канал или личный чат",
+        "title": "Рабочий канал"
+      },
+      "listed": {
+        "group": "Проверить канал или личный чат",
+        "title": "Канал есть в правиле?"
+      },
+      "channel_ok": {
+        "group": "Проверить канал или личный чат",
+        "title": "Правило разрешает этот канал?"
+      },
+      "chat_allowed": {
+        "group": "Проверить канал или личный чат",
+        "title": "Разрешён канал или личный диалог"
+      },
+      "channel": {
+        "group": "Проверить канал или личный чат",
+        "title": "Проверка источника пройдена?"
+      },
+      "author": {
+        "group": "Проверить автора",
+        "title": "Взять ID автора"
+      },
+      "owner": {
+        "group": "Проверить автора",
+        "title": "Взять ID владельца"
+      },
+      "own": {
+        "group": "Проверить автора",
+        "title": "Автор — владелец?"
+      },
+      "other": {
+        "group": "Проверить автора",
+        "title": "Исключить свои сообщения"
+      },
+      "members": {
+        "group": "Проверить автора",
+        "title": "Взять участников из правила"
+      },
+      "member": {
+        "group": "Проверить автора",
+        "title": "Автор состоит в команде?"
+      },
+      "team": {
+        "group": "Проверить автора",
+        "title": "Прочитать название команды"
+      },
+      "oms": {
+        "group": "Проверить автора",
+        "title": "Проверить команду OMS"
+      },
+      "membership": {
+        "group": "Проверить автора",
+        "title": "Участие в OMS подтверждено?"
+      },
+      "known_author": {
+        "group": "Проверить автора",
+        "title": "ID автора указан?"
+      },
+      "other_author": {
+        "group": "Проверить автора",
+        "title": "Написал другой пользователь?"
+      },
+      "sender": {
+        "group": "Проверить автора",
+        "title": "Проверка автора пройдена?"
+      },
+      "url": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Взять ссылку на MR"
+      },
+      "project": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Прочитать путь проекта"
+      },
+      "projects": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Взять разрешённые проекты"
+      },
+      "listed_project": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Проект разрешён?"
+      },
+      "iid": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Прочитать номер MR"
+      },
+      "valid_iid": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Проверить формат номера MR"
+      },
+      "base": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Составить адрес проекта"
+      },
+      "path": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Составить путь к MR"
+      },
+      "canonical": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Собрать адрес из проекта и номера"
+      },
+      "same_url": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Ссылка совпала с адресом MR?"
+      },
+      "unique": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Во входящем одна ссылка на MR?"
+      },
+      "valid_link": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Адрес и номер верны?"
+      },
+      "target": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Указан один конкретный MR?"
+      },
+      "repository": {
+        "group": "Сверить проект и ссылку на MR",
+        "title": "Проверка проекта пройдена?"
+      },
+      "trusted": {
+        "group": "Открыть MR в Safari и найти кнопку Approve",
+        "title": "Канал и автор прошли проверку?"
+      },
+      "allowed": {
+        "group": "Открыть MR в Safari и найти кнопку Approve",
+        "title": "Разрешено открыть этот MR?"
+      },
+      "post": {
+        "group": "Открыть MR в Safari и найти кнопку Approve",
+        "title": "Взять ID исходного сообщения"
+      },
+      "inspect_post": {
+        "group": "Открыть MR в Safari и найти кнопку Approve",
+        "title": "Сверить сообщение в ChatZone",
+        "description": "Сеанс владельца должен подтвердить пост, автора, канал и исходный текст."
+      },
+      "open_mr": {
+        "group": "Открыть MR в Safari и найти кнопку Approve",
+        "title": "Открыть MR в Safari",
+        "description": "Открыть проверенный адрес в отдельном окне текущего сеанса."
+      },
+      "find_approve": {
+        "group": "Открыть MR в Safari и найти кнопку Approve",
+        "title": "Найти кнопку Approve",
+        "description": "Учитывать только одну видимую активную кнопку вне комментариев. Если апрув уже есть, вернуть existing."
+      },
+      "button": {
+        "group": "Открыть MR в Safari и найти кнопку Approve",
+        "title": "Получить состояние кнопки"
+      },
+      "before_sha": {
+        "group": "Открыть MR в Safari и найти кнопку Approve",
+        "title": "Запомнить коммит до нажатия"
+      },
+      "ready": {
+        "group": "Нажать Approve один раз",
+        "title": "Кнопка доступна?"
+      },
+      "existing": {
+        "group": "Нажать Approve один раз",
+        "title": "Вы уже одобрили этот MR?"
+      },
+      "click_approve": {
+        "group": "Нажать Approve один раз",
+        "title": "Нажать Approve один раз",
+        "description": "Только если кнопка доступна. Перед нажатием Safari заново сверит аккаунт, MR, коммит и кнопку. При неопределённом ответе повтор запрещён."
+      },
+      "clicked": {
+        "group": "Нажать Approve один раз",
+        "title": "Сохранить результат без повторного клика"
+      },
+      "check_needed": {
+        "group": "Нажать Approve один раз",
+        "title": "Есть одобрение для проверки?"
+      },
+      "read_mr": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Прочитать MR и список одобрений",
+        "description": "В том же окне Safari заново прочитать данные GitLab. При пробном запуске используется редактируемый пример ответа."
+      },
+      "after_sha": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Взять текущий коммит"
+      },
+      "same_commit": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Коммит не изменился?"
+      },
+      "state": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Прочитать состояние MR"
+      },
+      "open": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "MR всё ещё открыт?"
+      },
+      "draft": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "MR в черновиках?"
+      },
+      "published": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Исключить черновики"
+      },
+      "valid_state": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "MR открыт и готов к одобрению?"
+      },
+      "viewer": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Взять ID пользователя текущего сеанса"
+      },
+      "approvers": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Получить ID всех одобривших"
+      },
+      "approved_by_me": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Ваш ID есть в списке одобривших?"
+      },
+      "valid_mr": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Открыт тот же коммит?"
+      },
+      "valid_sha": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Проверить формат SHA"
+      },
+      "valid_viewer": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Проверить ID пользователя GitLab"
+      },
+      "valid_ids": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Пользователь и коммит определены?"
+      },
+      "verified_owner": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Владелец подтвердил одобрение?"
+      },
+      "confirmed": {
+        "group": "Подтвердить одобрение в GitLab",
+        "title": "Одобрение подтверждено?"
+      },
+      "react_approved": {
+        "group": "Поставить реакцию и закрыть входящее",
+        "title": "Поставить реакцию approved",
+        "description": "Только после подтверждения GitLab. Проверить реакцию на исходном сообщении от имени владельца."
+      },
+      "item": {
+        "group": "Поставить реакцию и закрыть входящее",
+        "title": "Взять номер входящего"
+      },
+      "resolve_inbox": {
+        "group": "Поставить реакцию и закрыть входящее",
+        "title": "Закрыть входящее",
+        "description": "Только после подтверждения реакции в ChatZone."
+      },
+      "actions": {
+        "group": "Поставить реакцию и закрыть входящее",
+        "title": "Вернуть подтверждённые действия"
+      }
+    },
+    "outputs": {
+      "channel": "Канал разрешён",
+      "sender": "Автор разрешён",
+      "repository": "Проект разрешён",
+      "inspected": "Сообщение проверено",
+      "opened": "MR открыт в Safari",
+      "button": "Состояние кнопки",
+      "clicked": "Результат нажатия",
+      "confirmed": "GitLab подтвердил одобрение",
+      "reacted": "ChatZone подтвердил реакцию",
+      "actions": "Действия после всех подтверждений"
+    }
+  }
+}

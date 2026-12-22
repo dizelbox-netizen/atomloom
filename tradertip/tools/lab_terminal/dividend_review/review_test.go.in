@@ -1,0 +1,74 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"github.com/shopspring/decimal"
+	"strings"
+	"testing"
+	fm "tradertip/internal/formulamarket"
+	"tradertip/internal/researchstore"
+)
+
+func TestDividendReviewIsBoundToPositionAndScenario(t *testing.T) {
+	const stress = "double-cost-delay"
+	zero := decimal.Zero
+	open := fm.MinuteScore{ResidualTicker: "NVTK", Residual: 39, MarkedNetRub: &zero, NetRub: &zero}
+	a := fm.MinuteScreenDay{Day: "2025-04-25", Stressed: map[string]fm.MinuteScores{stress: {Formula: open}}}
+	b := fm.MinuteScreenDay{Day: "2025-04-28", Stressed: map[string]fm.MinuteScores{stress: {Formula: fm.MinuteScore{NetRub: &zero}}}}
+	days := []fm.MinuteScreenDay{a, b}
+	check := func(scenario, arm, pin string, carry bool, n int) {
+		t.Helper()
+		got := reviewCarriedDividends(days, scenario, arm, pin, carry)
+		if len(got) != n || n == 1 && (got[0].Ticker != "NVTK" || got[0].LastPurchase != "2025-04-25") {
+			t.Fatalf("review %+v", got)
+		}
+	}
+	check(stress, "formula", reviewedDividendPin, true, 1)
+	check("base", "formula", reviewedDividendPin, true, 0)
+	check(stress, "unconditional", reviewedDividendPin, true, 0)
+	check(stress, "formula", "", true, 0)
+	check(stress, "formula", strings.Repeat("9", 64), true, 0)
+	check(stress, "formula", reviewedDividendPin, false, 0)
+	b.Stressed[stress] = fm.MinuteScores{Formula: fm.MinuteScore{DividendNetRub: &zero}}
+	check(stress, "formula", reviewedDividendPin, true, 0)
+	b.Stressed[stress] = fm.MinuteScores{}
+	a.Stressed[stress] = fm.MinuteScores{Control: open}
+	check(stress, "unconditional", reviewedDividendPin, true, 1)
+	open.Residual = 0
+	a.Stressed[stress] = fm.MinuteScores{Formula: open}
+	check(stress, "formula", reviewedDividendPin, true, 0)
+	open.Residual = 12
+	open.ResidualTicker = "X5"
+	days[0].Day = "2025-07-08"
+	days[1].Day = "2025-07-09"
+	a.Stressed[stress] = fm.MinuteScores{Formula: open}
+	check(stress, "formula", reviewedDividendPin, true, 0)
+}
+
+func TestDividendReviewDoesNotAlterProfit(t *testing.T) {
+	r := portfolioEquityFixture(t, true, reviewedDividendPin)
+	// Keep the original signed compensation, and add a candidate exposure
+	// before a separate payment date. Check the actual report adapter.
+	replacer := strings.NewReplacer("2026-01-30", "2025-04-25", "2026-02-02", "2025-04-28", "SBER", "NVTK")
+	r.Spec = replacer.Replace(r.Spec)
+	old := r.SpecSHA
+	r.SpecSHA = researchstore.Hash([]byte(r.Spec))
+	r.Receipt = strings.Replace(replacer.Replace(r.Receipt), old, r.SpecSHA, 1)
+	r.Receipt = strings.Replace(r.Receipt, `"residualShares":0`, `"residualShares":39,"residualTicker":"NVTK"`, 1)
+	r.ReceiptSHA = researchstore.Hash([]byte(r.Receipt))
+	out, e := portfolioEquityReport(r, "trial", "idea", "version", []string{"NVTK", "LKOH"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	arms := out.Scenarios["double-cost-delay"]
+	x := arms["formula"]
+	if x.Equity == nil || x.Equity.TotalNetRub.String() != "-25" || x.BeforeDividendsRub == nil || x.BeforeDividendsRub.String() != "15" || x.DividendNetRub.String() != "-40" || len(x.DividendChecks) != 1 || len(arms["unconditional"].DividendChecks) > 0 {
+		t.Fatalf("%+v", x)
+	}
+	raw, e := json.Marshal(out)
+	if e != nil {
+		t.Fatal(e)
+	}
+	fmt.Println("REPORT", string(raw))
+}

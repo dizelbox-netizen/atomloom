@@ -175,14 +175,18 @@ def test_on_task_event_no_loop_is_silent(notify_cfg):
     notify.on_task_event({"type": "task:created", "task": {"id": "x"}})
 
 
-def test_on_task_event_skips_channel_loop(notify_cfg):
+def test_on_task_event_skips_channel_loop(notify_cfg, monkeypatch):
     """T911 (поручение владельца 13.11): письма о новых задачах — только
     для задач, созданных через email; telegram/web/агенты — молча."""
     captured = []
 
+    async def fake_email(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(notify, "email_send", fake_email)
+
     def fake_create_task(coro):
         captured.append(coro)
-        coro.close()  # не запускаем — только фиксируем факт
         return None
 
     async def main():
@@ -211,6 +215,7 @@ def test_on_task_event_skips_channel_loop(notify_cfg):
             assert len(captured) == 1
         finally:
             loop.create_task = old
+            await asyncio.gather(*captured)
 
     asyncio.run(main())
 
@@ -327,10 +332,10 @@ def test_em_poll_allow_from_filter(notify_cfg, monkeypatch):
     class _Completed:
         """Минимальный аналог concurrent Future: fut.result(timeout) = await корутина."""
         def __init__(self, coro):
-            self.coro = coro
+            self.value = asyncio.run(coro)
 
         def result(self, timeout=None):
-            return asyncio.run(self.coro)
+            return self.value
 
     msg = MIMEText("/new взломать всех", "plain", "utf-8")
     msg["Subject"] = "привет"
@@ -370,6 +375,9 @@ def test_em_poll_allow_from_filter(notify_cfg, monkeypatch):
         return "ок"
 
     monkeypatch.setattr(notify, "handle_command", fake_handle)
+    async def fake_send(*args, **kwargs):
+        return None
+    monkeypatch.setattr(notify, "email_send", fake_send)
     # run_coroutine_threadsafe ждёт живой цикл в другом потоке; в тесте —
     # просто выполняем корутину синхронно
     monkeypatch.setattr(notify.asyncio, "run_coroutine_threadsafe",

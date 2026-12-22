@@ -16,6 +16,7 @@ const paths = {
   clone: "M3 7V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z M3 10h18",
   goals: "M20 12a8 8 0 1 1-8-8m4 8a4 4 0 1 1-4-4m0 4 8-8m-4 4V4l3-2v3h3l-2 3Z",
   skills: "M9 4H4v5a3 3 0 1 1 0 6v5h5a3 3 0 1 1 6 0h5v-5a3 3 0 1 0 0-6V4h-5a3 3 0 1 1-6 0Z",
+  connectors: "M9 3v5m6-5v5M5 8h14m-2 0v4a5 5 0 0 1-10 0V8m5 9v2a2 2 0 0 1-2 2H5",
   knowledge: "M12 6C9 4 6 4 3 5v14q5-2 9 0 4-2 9 0V5q-5-1-9 1Zm0 0v13",
   agents: "M12 3v4m-2-4h4M4 9q0-2 2-2h12q2 0 2 2v9q0 2-2 2H6q-2 0-2-2ZM2 12v3m20-3v3M9 12v2m6-2v2",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6",

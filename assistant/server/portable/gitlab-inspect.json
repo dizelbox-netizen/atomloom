@@ -1,0 +1,954 @@
+{
+  "document": {
+    "schema": 1,
+    "name": "gitlab-inspect",
+    "inputs": {
+      "origin": "string",
+      "username": "string",
+      "project": "string",
+      "iid": "int64"
+    },
+    "steps": [
+      {
+        "id": "host",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "text": {
+            "ref": "inputs.origin"
+          },
+          "pattern": {
+            "value": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
+          }
+        }
+      },
+      {
+        "id": "identity",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "inputs.origin"
+          },
+          "right": {
+            "value": "/api/v4/user"
+          },
+          "when": {
+            "ref": "steps.host"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "me",
+        "use": "http.get@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.identity"
+          }
+        }
+      },
+      {
+        "id": "me_json",
+        "use": "json.decode@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.me"
+          }
+        }
+      },
+      {
+        "id": "login",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.me_json"
+          },
+          "field": {
+            "value": "username"
+          }
+        }
+      },
+      {
+        "id": "account",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.login"
+          },
+          "b": {
+            "ref": "inputs.username"
+          }
+        }
+      },
+      {
+        "id": "viewer",
+        "use": "object.get_int64@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.me_json"
+          },
+          "field": {
+            "value": "id"
+          },
+          "when": {
+            "ref": "steps.account"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "known",
+        "use": "logic.greater@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.viewer"
+          },
+          "b": {
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": "valid",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "text": {
+            "ref": "inputs.project"
+          },
+          "pattern": {
+            "value": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$"
+          }
+        }
+      },
+      {
+        "id": "project",
+        "use": "url.encode_path_segment@1.0.0",
+        "with": {
+          "segment": {
+            "ref": "inputs.project"
+          },
+          "when": {
+            "ref": "steps.valid"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "prefix",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "inputs.origin"
+          },
+          "right": {
+            "value": "/api/v4/projects/"
+          }
+        }
+      },
+      {
+        "id": "root",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.prefix"
+          },
+          "right": {
+            "ref": "steps.project"
+          }
+        }
+      },
+      {
+        "id": "route",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.root"
+          },
+          "right": {
+            "value": "/merge_requests/"
+          }
+        }
+      },
+      {
+        "id": "positive",
+        "use": "logic.greater@1.0.0",
+        "with": {
+          "a": {
+            "ref": "inputs.iid"
+          },
+          "b": {
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": "number",
+        "use": "json.encode_int64@1.0.0",
+        "with": {
+          "value": {
+            "ref": "inputs.iid"
+          },
+          "when": {
+            "ref": "steps.positive"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "url",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.route"
+          },
+          "right": {
+            "ref": "steps.number"
+          }
+        }
+      },
+      {
+        "id": "home",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "inputs.origin"
+          },
+          "right": {
+            "value": "/"
+          }
+        }
+      },
+      {
+        "id": "repo",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.home"
+          },
+          "right": {
+            "ref": "inputs.project"
+          }
+        }
+      },
+      {
+        "id": "web",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.repo"
+          },
+          "right": {
+            "value": "/-/merge_requests/"
+          }
+        }
+      },
+      {
+        "id": "page",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.web"
+          },
+          "right": {
+            "ref": "steps.number"
+          }
+        }
+      },
+      {
+        "id": "before",
+        "use": "http.get@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.url"
+          },
+          "when": {
+            "ref": "steps.known"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "before_json",
+        "use": "json.decode@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.before"
+          }
+        }
+      },
+      {
+        "id": "before_iid",
+        "use": "object.get_int64@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.before_json"
+          },
+          "field": {
+            "value": "iid"
+          }
+        }
+      },
+      {
+        "id": "before_same",
+        "use": "logic.equal_int64@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.before_iid"
+          },
+          "b": {
+            "ref": "inputs.iid"
+          }
+        }
+      },
+      {
+        "id": "before_url",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.before_json"
+          },
+          "field": {
+            "value": "web_url"
+          },
+          "when": {
+            "ref": "steps.before_same"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "before_page",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.before_url"
+          },
+          "b": {
+            "ref": "steps.page"
+          }
+        }
+      },
+      {
+        "id": "before_sha",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.before_json"
+          },
+          "field": {
+            "value": "sha"
+          },
+          "when": {
+            "ref": "steps.before_page"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "sha_valid",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.before_sha"
+          },
+          "pattern": {
+            "value": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+          }
+        }
+      },
+      {
+        "id": "approval_url",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.url"
+          },
+          "right": {
+            "value": "/approvals"
+          }
+        }
+      },
+      {
+        "id": "approval",
+        "use": "http.get@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.approval_url"
+          },
+          "when": {
+            "ref": "steps.sha_valid"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "approval_json",
+        "use": "json.decode@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.approval"
+          }
+        }
+      },
+      {
+        "id": "entries",
+        "use": "object.get_records@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.approval_json"
+          },
+          "field": {
+            "value": "approved_by"
+          }
+        }
+      },
+      {
+        "id": "ids",
+        "use": "records.project_pointers@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.entries"
+          },
+          "columns": {
+            "value": {
+              "id": "/user/id"
+            }
+          },
+          "missing": {
+            "value": "error"
+          }
+        }
+      },
+      {
+        "id": "mine",
+        "use": "records.where_int_range@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.ids"
+          },
+          "field": {
+            "value": "id"
+          },
+          "lower": {
+            "ref": "steps.viewer"
+          },
+          "upper": {
+            "ref": "steps.viewer"
+          }
+        }
+      },
+      {
+        "id": "count",
+        "use": "records.count@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.mine"
+          }
+        }
+      },
+      {
+        "id": "approved",
+        "use": "logic.greater@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.count"
+          },
+          "b": {
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": "after",
+        "use": "http.get@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.url"
+          }
+        },
+        "depends_on": [
+          "approved"
+        ]
+      },
+      {
+        "id": "after_json",
+        "use": "json.decode@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.after"
+          }
+        }
+      },
+      {
+        "id": "after_iid",
+        "use": "object.get_int64@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.after_json"
+          },
+          "field": {
+            "value": "iid"
+          }
+        }
+      },
+      {
+        "id": "after_same",
+        "use": "logic.equal_int64@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.after_iid"
+          },
+          "b": {
+            "ref": "inputs.iid"
+          }
+        }
+      },
+      {
+        "id": "after_url",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.after_json"
+          },
+          "field": {
+            "value": "web_url"
+          },
+          "when": {
+            "ref": "steps.after_same"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "after_page",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.after_url"
+          },
+          "b": {
+            "ref": "steps.page"
+          }
+        }
+      },
+      {
+        "id": "after_sha",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.after_json"
+          },
+          "field": {
+            "value": "sha"
+          },
+          "when": {
+            "ref": "steps.after_page"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "unchanged",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.before_sha"
+          },
+          "b": {
+            "ref": "steps.after_sha"
+          }
+        }
+      },
+      {
+        "id": "state",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.after_json"
+          },
+          "field": {
+            "value": "state"
+          },
+          "when": {
+            "ref": "steps.unchanged"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "draft",
+        "use": "object.get_bool@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.after_json"
+          },
+          "field": {
+            "value": "draft"
+          }
+        }
+      },
+      {
+        "id": "has_wip",
+        "use": "logic.has@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.after_json"
+          },
+          "field": {
+            "value": "work_in_progress"
+          }
+        }
+      },
+      {
+        "id": "wip_data",
+        "use": "logic.choose_object@1.0.0",
+        "with": {
+          "condition": {
+            "ref": "steps.has_wip"
+          },
+          "yes": {
+            "ref": "steps.after_json"
+          },
+          "no": {
+            "value": {
+              "work_in_progress": false
+            }
+          }
+        }
+      },
+      {
+        "id": "wip",
+        "use": "object.get_bool@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.wip_data"
+          },
+          "field": {
+            "value": "work_in_progress"
+          }
+        }
+      },
+      {
+        "id": "is_draft",
+        "use": "logic.or@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.draft"
+          },
+          "b": {
+            "ref": "steps.wip"
+          }
+        }
+      }
+    ],
+    "outputs": {
+      "web_url": {
+        "ref": "steps.after_url"
+      },
+      "iid": {
+        "ref": "steps.after_iid"
+      },
+      "state": {
+        "ref": "steps.state"
+      },
+      "draft": {
+        "ref": "steps.is_draft"
+      },
+      "sha": {
+        "ref": "steps.after_sha"
+      },
+      "viewer": {
+        "ref": "steps.viewer"
+      },
+      "approvers": {
+        "ref": "steps.ids"
+      },
+      "approved": {
+        "ref": "steps.approved"
+      }
+    }
+  },
+  "presentation": {
+    "inputs": {
+      "origin": "Адрес сервера",
+      "username": "Имя пользователя GitLab",
+      "project": "Проект",
+      "iid": "Номер MR"
+    },
+    "steps": {
+      "host": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Проверить адрес HTTPS"
+      },
+      "identity": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Собрать адрес текущего пользователя"
+      },
+      "me": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "GET · Прочитать текущего пользователя"
+      },
+      "me_json": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Разобрать JSON ответа"
+      },
+      "login": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Получить имя пользователя"
+      },
+      "account": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Имя совпало?"
+      },
+      "viewer": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Прочитать ваш ID"
+      },
+      "known": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "ID положительный?"
+      },
+      "valid": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Проверить путь проекта"
+      },
+      "project": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Закодировать путь проекта"
+      },
+      "prefix": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Добавить путь к API"
+      },
+      "root": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Подставить проект"
+      },
+      "route": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Добавить путь к MR"
+      },
+      "positive": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Номер MR положительный?"
+      },
+      "number": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Преобразовать номер MR в текст"
+      },
+      "url": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Получить адрес MR в API"
+      },
+      "home": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Добавить разделитель"
+      },
+      "repo": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Адрес проекта в браузере"
+      },
+      "web": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Добавить путь страницы MR"
+      },
+      "page": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Получить ожидаемую ссылку MR"
+      },
+      "before": {
+        "group": "Проверить номер и страницу MR",
+        "title": "GET · Прочитать MR перед проверкой одобрений"
+      },
+      "before_json": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Разобрать JSON ответа"
+      },
+      "before_iid": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Прочитать номер MR"
+      },
+      "before_same": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Номер MR совпал?"
+      },
+      "before_url": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Прочитать адрес страницы"
+      },
+      "before_page": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Ссылка совпала?"
+      },
+      "before_sha": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Прочитать SHA коммита"
+      },
+      "sha_valid": {
+        "group": "Проверить номер и страницу MR",
+        "title": "Проверить формат SHA"
+      },
+      "approval_url": {
+        "group": "Узнать, кто одобрил MR",
+        "title": "Собрать адрес одобрений"
+      },
+      "approval": {
+        "group": "Узнать, кто одобрил MR",
+        "title": "GET · Прочитать одобрения"
+      },
+      "approval_json": {
+        "group": "Узнать, кто одобрил MR",
+        "title": "Разобрать JSON ответа"
+      },
+      "entries": {
+        "group": "Узнать, кто одобрил MR",
+        "title": "Получить список одобривших"
+      },
+      "ids": {
+        "group": "Узнать, кто одобрил MR",
+        "title": "Оставить только ID пользователей"
+      },
+      "mine": {
+        "group": "Узнать, кто одобрил MR",
+        "title": "Найти в списке ваш ID"
+      },
+      "count": {
+        "group": "Узнать, кто одобрил MR",
+        "title": "Посчитать совпадения"
+      },
+      "approved": {
+        "group": "Узнать, кто одобрил MR",
+        "title": "Вы есть в списке одобривших?"
+      },
+      "after": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "GET · Повторно прочитать MR"
+      },
+      "after_json": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Разобрать JSON ответа"
+      },
+      "after_iid": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Прочитать номер MR"
+      },
+      "after_same": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Номер MR совпал?"
+      },
+      "after_url": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Прочитать адрес страницы"
+      },
+      "after_page": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Ссылка совпала?"
+      },
+      "after_sha": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Прочитать SHA коммита"
+      },
+      "unchanged": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "SHA остался прежним?"
+      },
+      "state": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Прочитать актуальный статус"
+      },
+      "draft": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Это черновик?"
+      },
+      "has_wip": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Есть признак незавершённой работы?"
+      },
+      "wip_data": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Если признака нет, считать его выключенным"
+      },
+      "wip": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Работа ещё идёт?"
+      },
+      "is_draft": {
+        "group": "Проверить, что MR остался на том же коммите",
+        "title": "Учесть оба признака черновика"
+      }
+    },
+    "outputs": {
+      "web_url": "Проверенная ссылка",
+      "iid": "Номер MR",
+      "state": "Статус",
+      "draft": "Черновик",
+      "sha": "Проверенный коммит",
+      "viewer": "Ваш ID",
+      "approvers": "Кто одобрил",
+      "approved": "Ваше одобрение есть"
+    }
+  },
+  "sample": {
+    "origin": "https://gitlab.ozon.ru",
+    "username": "reviewer",
+    "project": "sample/project",
+    "iid": 42
+  },
+  "reads": [
+    {
+      "step": "me",
+      "url": "https://gitlab.ozon.ru/api/v4/user",
+      "body": "{\n  \"id\": 17,\n  \"username\": \"reviewer\"\n}"
+    },
+    {
+      "step": "before",
+      "url": "https://gitlab.ozon.ru/api/v4/projects/sample%2Fproject/merge_requests/42",
+      "body": "{\n  \"iid\": 42,\n  \"web_url\": \"https://gitlab.ozon.ru/sample/project/-/merge_requests/42\",\n  \"state\": \"opened\",\n  \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"draft\": false,\n  \"work_in_progress\": false\n}"
+    },
+    {
+      "step": "approval",
+      "url": "https://gitlab.ozon.ru/api/v4/projects/sample%2Fproject/merge_requests/42/approvals",
+      "body": "{\n  \"approved_by\": [\n    {\n      \"user\": {\n        \"id\": 17,\n        \"username\": \"reviewer\"\n      }\n    }\n  ]\n}"
+    },
+    {
+      "step": "after",
+      "url": "https://gitlab.ozon.ru/api/v4/projects/sample%2Fproject/merge_requests/42",
+      "body": "{\n  \"iid\": 42,\n  \"web_url\": \"https://gitlab.ozon.ru/sample/project/-/merge_requests/42\",\n  \"state\": \"opened\",\n  \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"draft\": false,\n  \"work_in_progress\": false\n}"
+    }
+  ],
+  "expected": {
+    "web_url": "https://gitlab.ozon.ru/sample/project/-/merge_requests/42",
+    "iid": 42,
+    "state": "opened",
+    "draft": false,
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "viewer": 17,
+    "approvers": [
+      {
+        "id": 17
+      }
+    ],
+    "approved": true
+  }
+}

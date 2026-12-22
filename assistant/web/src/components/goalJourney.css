@@ -1,0 +1,45 @@
+.goal-journey {
+  display: grid;
+  gap: 14px;
+  margin-top: 16px;
+  font-size: .875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.goal-journey h3, .goal-journey h4 { font-weight: 650; font-size: .94rem; }
+.goal-journey h3 span { font-weight: 400; }
+.goal-now {
+  display: grid;
+  gap: 6px;
+  background: color-mix(in srgb, var(--color-accent) 7%, var(--color-panel));
+  border-inline-start: 3px solid var(--color-accent);
+  border-radius: 4px 12px 12px 4px;
+  padding: 12px 16px;
+}
+.goal-now h3, .goal-link, .goal-journey summary, .goal-text summary span { color: var(--color-accent-2); }
+.goal-now.attention {
+  background: color-mix(in srgb, var(--color-warn) 7%, var(--color-panel));
+  border-color: var(--color-warn);
+}
+.goal-now.attention h3 { color: var(--color-warn); }
+.goal-row { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap: 4px 12px; }
+.goal-meta, .goal-journey summary, .goal-link { font-size:.78rem; }
+.goal-meta { color: var(--color-muted); }
+.goal-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap: 22px; }
+.goal-columns > section { display:flex; flex-direction:column; gap:7px; min-width:0; }
+.goal-columns > section + section { border-inline-start:1px solid var(--color-edge); padding-inline-start:22px; }
+.goal-journey summary, .goal-link { cursor:pointer; }
+.goal-journey summary:hover, .goal-link:hover { text-decoration: underline; }
+.goal-journey details[open] > summary { margin-bottom:6px; }
+.goal-text summary { list-style:none; color:inherit; font-size:inherit; }
+.goal-text[open] summary { font-size:0; }
+.goal-text[open] summary span { display:none; }
+.goal-text[open] summary::before { content:"Свернуть"; color:var(--color-accent-2); font-size:.78rem; }
+.goal-plan li, .goal-recent li { display:flex; gap:8px; padding-block:3px; }
+.goal-recent li > :last-child { min-width:0; }
+.goal-journey li + li { margin-top:5px; }
+@media(max-width:720px) {
+  .goal-columns {grid-template-columns:minmax(0,1fr);gap:14px;}
+  .goal-columns > section + section {border-inline-start:none;padding:12px 0 0;border-top:1px solid var(--color-edge);}
+  .goal-now { padding:10px 12px; }
+}

@@ -1,0 +1,20 @@
+package main
+
+import (
+    "os"
+    "testing"
+)
+
+// This test is compiled only with the preceding, unmodified reader.
+func TestReadDuringProgress(t *testing.T) {
+    for _,key:=range []string{"before","during","after","control"} {
+        raw,err:=os.ReadFile(key+".json")
+        if err!=nil {t.Fatal("missing synthetic checkpoint")}
+        state,err:=decodeEngineCheckpoint(raw)
+        if key=="during" {
+            if err==nil || state!=nil {t.Fatal("older reader lost the restriction")}
+        }else if err!=nil || state==nil {
+            t.Fatal("compatible checkpoint rejected",key,err)
+        }
+    }
+}

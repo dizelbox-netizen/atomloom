@@ -1,0 +1,111 @@
+package main
+
+import (
+    "bytes"
+    "encoding/json"
+    "fmt"
+    "os"
+    "path/filepath"
+    "testing"
+    "time"
+
+    "tradertip/internal/trades"
+)
+
+func TestEarlierSegments(t *testing.T) {
+    if os.Getenv("TT_BOUNDARY")!="isolated" {t.Skip("test-only account")}
+    for _,phase:=range []string{"buy","arm","send"} {
+        data,err:=os.ReadFile(filepath.Join("segment-"+phase,"events.jsonl"))
+        if err!=nil {t.Fatal("missing segment")}
+        records,err:=readDecisionAudit(bytes.NewReader(data),runtimeChainMaxBytes)
+        if err!=nil || len(records)<3 {t.Fatal("cannot read earlier segment",phase,err)}
+        marked:=0
+        for _,r:=range records {
+            if r.LabTiming!=nil {marked++}
+            if phase=="buy" && (len(r.LabProtection)>0 || r.LotIssue!=nil) {t.Fatal("invented observation")}
+        }
+        if (marked==0)!=(phase=="buy") {t.Fatal("wrong trace provenance",phase)}
+    }
+}
+
+// The independent bid path drives the broker. It is not taken from the
+// decisions the reader is supposed to check.
+func testAdjacent(t *testing.T, at time.Time, bids []float64, path string, first,next runtimeChainInputs,
+    previousName,code string, closed []trades.Trade, initial int) {
+    t.Helper()
+    enter,e:=time.Parse(time.RFC3339Nano,closed[0].EntryTime)
+    exit,f:=time.Parse(time.RFC3339Nano,closed[0].ExitTime)
+    if e!=nil || f!=nil {t.Fatal("invalid lifetime")}
+    close:=at.Truncate(time.Minute).Add(time.Duration(len(bids)+1)*time.Minute)
+    high:=max(bids[len(bids)-1],bids[len(bids)-2])
+    if path=="peak" {high=bids[len(bids)-1]}
+    slot:=coverageSlot{"SBER",0,enter,close,exit,high,bids[len(bids)-1]}
+    parts:=[]coverageSlot{slot}
+    summary,err:=carriedProtection(parts,previousName,code,first,next,closed)
+    if err!=nil {t.Fatal("cannot join timed records",err)}
+    if summary==nil || summary.Fills==nil || *summary.Fills!=1 || summary.Expected!=1 ||
+       summary.Checked!=1 || summary.Priced!=1 || summary.Signals!=1 || summary.Attempts!=1 ||
+       summary.Initial!=initial || summary.Remaining!=5-initial || summary.FollowUp<1 {
+       t.Fatal("incorrect sale accounting")
+    }
+    if path=="rebound" && summary.Evaluated!=1 {t.Fatal("recovery requires a closed minute")}
+    // A successful response alone must still be insufficient.
+    if x,err:=protectionSettlement([]coverageSlot{{"SBER",5,enter,close,exit,high,bids[len(bids)-1]}},first,closed);
+        err==nil || x.Fills!=nil || x.Success!=1 {t.Fatal("unconfirmed sale recognized")}
+    tests:=[]string{"empty","duplicate","early","late","other","entered","future","no_clock","no_book","stale","quantity","post","post_account","wrong_version","no_fills","swap","changed_entry","shortened","changed_parent","cash"}
+    if path=="rebound" {tests=append(tests,"candle")}
+    for _,which:=range tests {
+        slots:=[]coverageSlot{slot}
+        before,after,name,pin:=first,next,previousName,code
+        tradesCopy:=append([]trades.Trade(nil),closed...)
+        switch which {
+        case "empty":slots=nil
+        case "duplicate":slots=append(slots,slot)
+        case "early":slots[0].Until=close.Add(time.Nanosecond)
+        case "late":slots[0].Until=exit.Add(time.Nanosecond)
+        case "other":slots[0].Ticker="TEST"
+        case "entered":slots[0].Entered=enter.Add(-time.Second)
+        case "candle":slots[0].High+=1
+        case "wrong_version":pin=""
+        case "no_fills":after.Fills=nil
+        case "swap":before,after=next,first
+        case "changed_entry":tradesCopy[0].EntryTime=enter.Add(time.Second).Format(time.RFC3339Nano)
+        case "shortened":after.Fills=first.Fills
+        case "changed_parent":name="."
+        case "cash":tradesCopy[0].Commission+=.01
+        default:
+            target:=&before
+            if which=="post" || which=="post_account" {target=&after}
+            records,err:=readDecisionAudit(bytes.NewReader(target.Events),runtimeChainMaxBytes)
+            if err!=nil {t.Fatal("mutation setup")}
+            var encoded bytes.Buffer
+            prev:=""
+            changed:=false
+            for i:=range records {
+                row:=&records[i]
+                if check:=row.LabProtection["SBER"];check!=nil && !changed {
+                    switch which {
+                    case "future":check.At=row.At.Add(time.Second)
+                    case "no_clock":row.LabTiming=nil
+                    case "no_book":check.Book=nil
+                    case "stale":check.Book.Exchange=check.At.Add(-time.Minute)
+                    case "quantity","post":check.Shares++
+                    case "post_account":row.LabTiming.Account.Started=check.At.Add(time.Minute)
+                    default:t.Fatal("bad mutation")
+                    }
+                    changed=true
+                }
+                row.Previous=prev
+                row.Digest,err=decisionAuditDigest(*row)
+                if err!=nil || json.NewEncoder(&encoded).Encode(row)!=nil {t.Fatal("re-encode")}
+                prev=row.Digest
+            }
+            if !changed {t.Fatal("no mutation")}
+            target.Events=encoded.Bytes()
+        }
+        if r,err:=carriedProtection(slots,name,pin,before,after,tradesCopy);err==nil || r!=nil {
+            t.Fatal("accepted inconsistent evidence",which)
+        }
+    }
+    fmt.Printf("joined %d %d %d %d %d\n",summary.Initial,summary.Remaining,summary.FollowUp,summary.Evaluated,len(tests))
+}

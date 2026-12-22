@@ -1,0 +1,134 @@
+package formulamarket
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	sf "tradertip/internal/strategyformula"
+)
+
+func TestFamilyBarrier(t *testing.T) {
+	for _, n := range []int{2, 4, 8} {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		g := familyGate{members: n, day: familyDay{ordinal: -1}}
+		var wg sync.WaitGroup
+		var reads atomic.Int32
+		for j := 0; j < n; j++ {
+			wg.Add(1)
+			go func(j int) {
+				defer wg.Done()
+				for i := 0; i < 80; i++ {
+					if j == i%n {
+						time.Sleep(time.Microsecond)
+					}
+					d, err := g.take(ctx, i, func() familyDay {
+						reads.Add(1)
+						if i%10 == 1 {
+							return familyDay{ordinal: i, issue: "no data"}
+						}
+						return familyDay{ordinal: i, tapes: []minuteTape{{ticker: "SBER"}}}
+					})
+					if err != nil || d.ordinal != i {
+						t.Errorf("member %d date %d: %v", j, i, err)
+						cancel()
+						return
+					}
+					if i%10 == 1 {
+						if d.issue != "no data" || d.tapes != nil {
+							t.Error("missing day changed")
+						}
+					} else {
+						if d.tapes[0].ticker != "SBER" {
+							t.Error("shared modified tape")
+						}
+						d.tapes[0].ticker = "X"
+					}
+				}
+			}(j)
+		}
+		wg.Wait()
+		cancel()
+		if reads.Load() != 80 {
+			t.Fatal("reloaded session", reads.Load())
+		}
+	}
+}
+
+func TestFamilyCancel(t *testing.T) {
+	g := familyGate{members: 2, day: familyDay{ordinal: -1}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := g.take(ctx, 0, func() familyDay { return familyDay{ordinal: 0} }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.take(ctx, 2, nil); err == nil {
+		t.Fatal("accepted a jump")
+	}
+	result := make(chan error, 1)
+	go func() { _, e := g.take(ctx, 1, nil); result <- e }()
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("deadlock")
+	}
+}
+
+func TestFamilyPlan(t *testing.T) {
+	var job struct {
+		Request MinutePortfolioRequest
+		Cases   []struct{ Rules sf.Rules }
+	}
+	if e := json.NewDecoder(os.Stdin).Decode(&job); e != nil || len(job.Cases) != 4 {
+		t.Fatal("expected preview fixture", e)
+	}
+	qs := make([]MinutePortfolioRequest, 4)
+	for i, c := range job.Cases {
+		qs[i] = job.Request
+		qs[i].Rules = c.Rules
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	check := func(q []MinutePortfolioRequest) {
+		t.Helper()
+		if out, e := ReplayMinuteFamily(ctx, q); e == nil || out != nil || ctx.Err() != nil {
+			t.Fatal("expected prompt failure", e, ctx.Err())
+		}
+	}
+	check(qs[:1])
+	check(make([]MinutePortfolioRequest, 9))
+	for _, mutate := range []func(*MinutePortfolioRequest){
+		func(q *MinutePortfolioRequest) { q.Policy.OrderRub++ },
+		func(q *MinutePortfolioRequest) { q.WarmupSessions-- },
+		func(q *MinutePortfolioRequest) { q.Days = q.Days[:2] },
+		func(q *MinutePortfolioRequest) { q.Rules.EntryFormula = "!" },
+		func(q *MinutePortfolioRequest) { q.SessionProgress = func(int, int) {} },
+		func(q *MinutePortfolioRequest) { q.TraceFill = func(MinutePortfolioFill) { panic("broken sink") } },
+	} {
+		local := append([]MinutePortfolioRequest(nil), qs...)
+		mutate(&local[1])
+		check(local)
+	}
+	count := 0
+	for i := range qs {
+		qs[i].TraceFill = func(MinutePortfolioFill) { count++ }
+	}
+	out, e := ReplayMinuteFamily(WithMinuteEntryReuse(ctx), qs)
+	if e != nil || len(out) != 4 || count == 0 {
+		t.Fatal("incomplete preview", e, count)
+	}
+	for _, r := range out {
+		if r.ExecutionAuthorized || r.ValidatedOOS || len(r.Days) != 14 {
+			t.Fatal("bad scope")
+		}
+	}
+}

@@ -1,0 +1,183 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"sort"
+	"time"
+	"tradertip/internal/filljournal"
+	"tradertip/internal/trades"
+)
+
+// A failed account read is never a verified runtime cycle. This separate,
+// local report can establish the cash outcome of a later observed sale.
+// The original digest chain, gaps and coverage counters remain intact.
+const interruptedCashStatus = "RECORDED_CASH_WITH_ACCOUNT_GAPS"
+
+type protectionAfterInterruption struct {
+	Coverage                                      coverageTotals
+	ConfirmedSales                                *int
+	FailedCycles, RecoveredMinutes, MissedMinutes int
+}
+
+type accountReadBoundary struct {
+	left, right string
+	at, until   time.Time
+	holdings    []string
+	cycleEnded  time.Time
+}
+
+type interruptedCashWindow struct {
+	coverage   *protectionCoverage
+	boundaries []accountReadBoundary
+	minutes    map[coverageKey]bool
+}
+
+func (w *interruptedCashWindow) capture(rows []decisionAuditRecord, i int) bool {
+	if w.coverage == nil || w.coverage.invalid || !w.coverage.strictSales || i < 1 || i+1 >= len(rows) || len(w.boundaries) >= 4096 {
+		return false
+	}
+	prev, r, next := rows[i-1], rows[i], rows[i+1]
+	g := r.LabGap
+	if prev.Stage != "cycle_end" || next.Stage != "decision" || validateLabGap(r) != nil || g == nil ||
+		g.Stage != "account" || g.State != "blocked" || !g.AccountRetried || g.Reason != "unavailable" ||
+		!g.Started.After(prev.At) || !r.At.Before(next.At) || !r.At.Truncate(time.Minute).Equal(g.Started.Truncate(time.Minute)) {
+		return false
+	}
+	if w.minutes == nil {
+		w.minutes = map[coverageKey]bool{}
+	}
+	for _, ticker := range g.LocalLongs {
+		_, m := w.coverage.find(ticker, g.Started)
+		key := coverageIndex(ticker, g.Started)
+		if m == nil || m.Gaps != 1 || w.minutes[key] {
+			return false
+		}
+		w.minutes[key] = true
+	}
+	w.boundaries = append(w.boundaries, accountReadBoundary{prev.Cycle, next.Cycle, g.Started, r.At, g.LocalLongs, prev.At})
+	return true
+}
+
+// Look for a submission, unresolved request or fill spanning a blind
+// interval. A settlement following a different attempt cannot bridge it.
+func (w *interruptedCashWindow) overlaps(from, to time.Time) bool {
+	if from.IsZero() || to.Before(from) {
+		return true
+	}
+	i := sort.Search(len(w.boundaries), func(i int) bool { return !w.boundaries[i].until.Before(from) })
+	return i < len(w.boundaries) && !w.boundaries[i].at.After(to)
+}
+
+func (w *interruptedCashWindow) reconcile(cycles map[string]*runtimeCycle, history []submissionHistoryRecord) error {
+	if len(w.boundaries) == 0 {
+		return fmt.Errorf("expected an account gap")
+	}
+	type exposure struct {
+		ticker  string
+		entered time.Time
+		qty     int
+	}
+	exits := map[exposure]time.Time{}
+	for _, sale := range w.coverage.sales {
+		k := exposure{sale.ticker, sale.entered.UTC(), sale.qty}
+		if !exits[k].IsZero() {
+			return fmt.Errorf("multiple exits for interrupted position")
+		}
+		exits[k] = sale.attempted
+	}
+	for i := range w.boundaries {
+		b := &w.boundaries[i]
+		left, right := cycles[b.left], cycles[b.right]
+		if left == nil || right == nil || len(left.candidates) != 0 {
+			return fmt.Errorf("gap adjacent to an unresolved action")
+		}
+		a, z := left.account, right.account
+		x, y := a.Snapshot, z.Snapshot
+		if a.CompletedAt.After(b.cycleEnded) || !z.StartedAt.After(b.until) || y.RetrievedAt.Before(z.StartedAt) ||
+			x.AccountID == "" || x.AccountID != y.AccountID || x.Valuation != "broker_market" || y.Valuation != x.Valuation ||
+			!validPositionRunID(a.PositionRunID) || a.PositionRunID != z.PositionRunID || a.PositionEpoch != z.PositionEpoch ||
+			!maps.Equal(a.Ledger, z.Ledger) || x.Cash != y.Cash || x.AvailableCash != y.AvailableCash ||
+			x.BlockedCash != 0 || y.BlockedCash != 0 || len(b.holdings) != len(x.Positions) || len(x.Positions) != len(y.Positions) {
+			return fmt.Errorf("account boundaries do not agree")
+		}
+		for _, ticker := range b.holdings {
+			pos := a.Ledger[ticker]
+			slot, _ := w.coverage.find(ticker, b.at)
+			exit := exits[exposure{ticker, slot.Entered.UTC(), slot.Qty}]
+			if !exit.After(b.until) {
+				return fmt.Errorf("no subsequent sale for interrupted position")
+			}
+			if pos.Quantity <= 0 || pos.Life == 0 || pos.Revision == 0 || pos.Quantity != slot.Qty ||
+				slot.Entered.After(a.StartedAt) || left.decision.Envelope.Input.State.Average[ticker] != right.decision.Envelope.Input.State.Average[ticker] {
+				return fmt.Errorf("holding not established around interruption")
+			}
+		}
+		// Widen the interval to both original account observations.
+		b.at, b.until = a.CompletedAt, z.CompletedAt
+		if i > 0 && b.at.Before(w.boundaries[i-1].until) {
+			return fmt.Errorf("overlapping interruptions")
+		}
+	}
+	for _, row := range history {
+		if row.Completion == nil || w.overlaps(row.Intent.At, row.Completion.At) {
+			return fmt.Errorf("submission during account gap")
+		}
+	}
+	return nil
+}
+
+func protectionCashAfterGap(slots []coverageSlot, in runtimeChainInputs, closed []trades.Trade) (protectionAfterInterruption, error) {
+	var out protectionAfterInterruption
+	a, err := newProtectionCoverage(slots)
+	if err != nil {
+		return out, err
+	}
+	a.strictSales = true
+	if err = a.read(bytes.NewReader(in.Events), runtimeChainMaxBytes); err != nil {
+		return out, err
+	}
+	out.Coverage, err = a.totals()
+	if err != nil || out.Coverage.Gaps == 0 || out.Coverage.Attempts == 0 || out.Coverage.Errors != 0 ||
+		out.Coverage.Absent != 0 || out.Coverage.Unproven != 0 || len(in.Opening) == 0 {
+		return out, fmt.Errorf("incomplete exposure or no sale to verify")
+	}
+	w := &interruptedCashWindow{coverage: a}
+	chain, err := verifyRuntimeChainForCash(in, w)
+	if err != nil {
+		return out, err
+	}
+	if chain.Status != interruptedCashStatus || chain.Scope != "recorded_executions_only" ||
+		!slices.Contains(chain.MissingBindings, "unobserved_protection_account") || out.Coverage.Gaps != len(w.minutes) ||
+		chain.ExecutionAuthorized || chain.ValidatedOOS || chain.FullProfileReady || chain.LiveApproved ||
+		chain.CashReturn != nil || chain.MarketReturn != nil {
+		return out, fmt.Errorf("invalid interruption evidence")
+	}
+	j, err := filljournal.Parse(context.Background(), in.Fills)
+	if err != nil {
+		return out, fmt.Errorf("unverified journal")
+	}
+	for _, f := range j.Orders {
+		if f.RecordedDeltas != 1 || !f.FeesConfirmed || f.HasFeeAdjustments || f.CumulativeShares != f.RequestedShares ||
+			w.overlaps(f.EarliestRecordedAt, f.LastRecordedAt) {
+			return out, fmt.Errorf("unsettled order or fill across gap")
+		}
+	}
+	matched, err := a.joinCash(chain, j, closed, true)
+	if err != nil || matched.Fills == nil {
+		return out, fmt.Errorf("unproven protective execution")
+	}
+	out.FailedCycles = len(w.boundaries)
+	for k := range w.minutes {
+		if a.Slots[k].Evaluated > 0 {
+			out.RecoveredMinutes++
+		} else {
+			out.MissedMinutes++
+		}
+	}
+	out.ConfirmedSales = matched.Fills
+	return out, nil
+}

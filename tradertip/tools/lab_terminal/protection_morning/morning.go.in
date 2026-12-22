@@ -1,0 +1,34 @@
+package formulamarket
+
+import (
+	"time"
+	"tradertip/internal/moex"
+)
+
+// The earlier tape is only used here. It cannot generate a signal or a fill.
+func morningTrend(at time.Time, rows, early []moex.Candle) (int, bool) {
+	n, ok := beforeTrend(at, rows)
+	local := at.In(moscow)
+	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, moscow)
+	open := day.Add(10 * time.Hour)
+	if !rows[0].Begin.Equal(open) {
+		panic("unexpected trading window")
+	}
+	if n == 20 || len(early) == 0 {
+		return n, ok
+	}
+	// Empty minutes leave the volume at zero. No quote crosses a date boundary.
+	grid := make([]moex.Candle, 600, 600+len(rows))
+	for i := range grid {
+		grid[i].Begin = day.Add(time.Duration(i) * time.Minute)
+	}
+	for i, bar := range early {
+		t := bar.Begin
+		if t.Before(day) || !t.Before(open) || t.Second() != 0 || t.Nanosecond() != 0 ||
+			(i > 0 && !early[i-1].Begin.Before(t)) || bar.Volume < 0 {
+			panic("invalid morning timestamp or volume")
+		}
+		grid[t.Sub(day)/time.Minute] = bar
+	}
+	return beforeTrend(at, append(grid, rows...))
+}

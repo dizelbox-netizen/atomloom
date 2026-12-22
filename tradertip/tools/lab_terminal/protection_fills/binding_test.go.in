@@ -1,0 +1,175 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"tradertip/internal/filljournal"
+	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
+)
+
+// Real sealed candidate/attempt stream from the mock broker. The downstream
+// chain result and two cash events are fixtures, never runtime attestations.
+func TestLabCashGuard(t *testing.T) {
+	var a *protectionCoverage
+	synctest.Test(t, func(t *testing.T) {
+		at := scheduleTestDay(12, 3).Add(20 * time.Second)
+		e, b, src, path := guardFixture(t, at)
+		e.cfg.PanicStopPct = .02
+		b.quote.Bid, b.quote.Ask = 100.7, 100.75
+		bar := &src.intraday.(*sandboxQuoteWindowFixture).candles[1][0]
+		bar.High, bar.Close = 101.5, 100.7
+		e.Cycle(context.Background(), src, mandatoryChoiceIndicator{strategy.Buy}, nil, 5, 2, 0, 0)
+		guardRecords(t, e, path)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal("read sealed fixture")
+		}
+		cut := at.Truncate(time.Minute)
+		slots := []coverageSlot{{"VKCO", 10, at.Add(-10 * time.Minute), cut, cut.Add(time.Minute), bar.High, bar.Close}}
+		a, err = newProtectionCoverage(slots)
+		if err != nil || a.read(bytes.NewReader(raw), 8<<20) != nil || len(a.sales) != 1 {
+			t.Fatal("seal or attempt")
+		}
+		total, err := a.totals()
+		if err != nil || total.Fills != nil || total.Attempts != 1 || total.Success != 1 {
+			t.Fatal("response inferred as execution")
+		}
+		if r, err := protectionSettlement(slots, runtimeChainInputs{Events: raw}, nil); err == nil || r.Fills != nil || r.Success != 1 {
+			t.Fatal("partial chain")
+		}
+	})
+	v := a.sales[0]
+	for _, name := range []string{"complete", "older_orders", "legacy", "missing_order", "wrong_action", "wrong_position", "wrong_reason",
+		"below_limit", "wrong_clock", "unconfirmed_fee", "partial", "multiple_fills", "altered_cash", "duplicate_trade", "duplicate_allocation",
+		"duplicate_action", "wrong_request", "wrong_session", "wrong_checkpoint", "missing_account", "wrong_code", "wrong_origin",
+		"wrong_digest", "missing_trade", "same_response", "wrong_side", "missing_link", "wrong_action_fee", "wrong_return"} {
+		t.Run(name, func(t *testing.T) {
+			x := *a
+			x.sales = append([]labCashAttempt(nil), a.sales...)
+			sig := &x.sales[0]
+			start, finish := v.entered.UTC(), v.attempted.Add(time.Second).UTC()
+			origin := trades.StrategyOrigin{Number: 135, RevisionID: "IDEA-" + strings.Repeat("a", 64)}
+			d, err := trades.SealEntryDecision(trades.EntryDecision{At: start.Add(-time.Second), Ticker: "VKCO", Buy: true,
+				Strategy: "test", ReferencePrice: 100, StrategyOrigin: &origin})
+			if err != nil {
+				t.Fatal("entry fixture")
+			}
+			c := trades.NewLifecycleCash("VKCO", false, 0, 0)
+			j := filljournal.Journal{Available: true, Orders: map[string]filljournal.OrderTotals{}, SourceSHA256: strings.Repeat("b", 64)}
+			for i, id := range []string{"buy", "sell"} {
+				when, price := start, 100.
+				if i == 1 {
+					when, price = finish, 100.7
+				}
+				o := filljournal.OrderTotals{OrderEvidence: filljournal.OrderEvidence{OrderID: id, Ticker: "VKCO", Buy: i == 0,
+					RequestedShares: 10, CumulativeShares: 10, CumulativeNotional: 10 * price, CumulativeCommission: .5},
+					RecordedDeltas: 1, LastRecordedAt: when, FeesConfirmed: true, CoverageComplete: true,
+					StrategyAllocations: []filljournal.StrategyAllocation{{StrategyOrigin: origin, EntryDecisionID: d.ID, Shares: 10, Exit: i == 1}}}
+				if i == 0 {
+					o.EntryDecision = d
+				} else {
+					o.LastFillReason = v.reason
+				}
+				j.Orders[id] = o
+				if c.Record(trades.LifecycleCashEvent{Entry: i == 0, Shares: 10, OriginalShares: 10, Price: price, Fee: .5, OriginalFee: .5,
+					FeeSource: "broker", At: when.Format(time.RFC3339Nano), OrderID: id, RequestedShares: 10, CumulativeShares: 10,
+					CumulativeNotional: price * 10}) != nil {
+					t.Fatal("cash fixture")
+				}
+			}
+			closed := []trades.Trade{{Ticker: "VKCO", Qty: 10, CashFlow: c, EntryDecision: d, EntryTime: c.FirstAt, ExitTime: c.LastAt,
+				EntryPrice: 100, ExitPrice: 100.7, PnL: 6, PnLPct: .6, PnLPctBasis: trades.LifecycleNotionalReturn,
+				Commission: 1, CommissionSource: "broker", Reason: v.reason}}
+			chain := runtimeChainResult{Status: "VERIFIED_RECORDED_RUNTIME_CHAIN", Session: v.session, CodeID: v.code, ReadOnly: true,
+				RecordedExecutionLinked: true, ClosingAccountMatched: true, CheckpointFillCursorMatched: true,
+				Inputs: map[string]string{"fills": j.SourceSHA256}, Cycles: []runtimeCycleBinding{
+					{CycleID: v.cycle, DecisionID: v.decision, At: v.at, Actions: []runtimeActionBinding{
+						{ActionID: v.action, Ticker: "VKCO", Side: "SELL", Outcome: "placement_returned_success", RequestID: "request",
+							BrokerOrderID: "sell", FilledShares: 10, FilledNotionalRub: 1007, CommissionRub: .5}}}}}
+			act := &chain.Cycles[0].Actions[0]
+			sale := j.Orders["sell"]
+			switch name {
+			case "older_orders":
+				for i := 0; i < 120; i++ {
+					key := "fixture" + strings.Repeat("x", i)
+					j.Orders[key] = filljournal.OrderTotals{OrderEvidence: filljournal.OrderEvidence{OrderID: key}}
+				}
+			case "legacy":
+				j.LegacyRecords = 1
+			case "missing_order":
+				act.BrokerOrderID = ""
+			case "wrong_action":
+				act.ActionID = "other"
+			case "wrong_position":
+				sig.entered = sig.entered.Add(time.Nanosecond)
+			case "wrong_reason":
+				sig.reason = "other"
+			case "wrong_clock":
+				sig.attempted = finish.Add(time.Nanosecond)
+			case "below_limit":
+				sig.limit = 101
+			case "unconfirmed_fee":
+				sale.FeesConfirmed = false
+			case "partial":
+				sale.RequestedShares = 11
+			case "multiple_fills":
+				sale.RecordedDeltas = 2
+			case "altered_cash":
+				c.Digest = ""
+			case "duplicate_trade":
+				closed = append(closed, closed[0])
+			case "duplicate_allocation":
+				j.Orders["another"] = sale
+			case "duplicate_action":
+				chain.Cycles[0].Actions = append(chain.Cycles[0].Actions, *act)
+			case "wrong_request":
+				act.RequestID = ""
+			case "wrong_session":
+				chain.Session = "other"
+			case "wrong_checkpoint":
+				chain.CheckpointFillCursorMatched = false
+			case "missing_account":
+				chain.ClosingAccountMatched = false
+			case "wrong_code":
+				chain.CodeID = "other"
+			case "wrong_origin":
+				sale.StrategyAllocations[0].Number++
+			case "wrong_digest":
+				chain.Inputs["fills"] = ""
+			case "missing_trade":
+				closed = nil
+			case "same_response":
+				x.sales = append(x.sales, v)
+			case "wrong_side":
+				act.Side = "BUY"
+			case "missing_link":
+				chain.RecordedExecutionLinked = false
+			case "wrong_action_fee":
+				act.CommissionRub += .01
+			case "wrong_return":
+				act.Outcome = "placement_returned_error"
+			}
+			j.Orders["sell"] = sale
+			r, err := x.settled(chain, j, closed)
+			if name == "complete" || name == "older_orders" {
+				if err != nil || r.Fills == nil || *r.Fills != 1 {
+					t.Fatal("confirmed fill not recognized")
+				}
+			} else if err == nil || r.Fills != nil {
+				t.Fatal("unsupported evidence accepted")
+			}
+			if u, err := x.totals(); err != nil || u.Fills != nil {
+				t.Fatal("stale fill retained")
+			}
+		})
+	}
+}

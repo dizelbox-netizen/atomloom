@@ -42,6 +42,22 @@ def base_agent(agent: str) -> str:
     return name.split("#", 1)[0] if "#" in name else name
 
 
+def _independent_reviewer(task: dict, agent: str) -> bool:
+    """A runner change or takeover must not let another slot review its own work."""
+    if task.get("source") != "review" and not task.get("review_of"):
+        return True
+    author = task.get("review_author")
+    if not author and task.get("review_of"):
+        # Reviews queued before the author was pinned in the review task.
+        from server import results
+        try:
+            full = results.read_result_full(task["review_of"]) or {}
+        except (ValueError, OSError):
+            return False
+        author = (full.get("meta") or {}).get("saved_by")
+    return bool(author and base_agent(author) != base_agent(agent))
+
+
 # Все мутации аренд (claim/heartbeat/release/sweep) сериализуются этим локом:
 # все они идут через процессы сервера (API, runner, headless), поэтому
 # in-process блокировки исключают гонки sweep-vs-claim и claim-vs-heartbeat.
@@ -132,27 +148,62 @@ def _local_host() -> str:
     return os.uname().nodename
 
 
+def restart_waiting() -> bool:
+    """Use the server's own drain marker even if a loop runs in another checkout."""
+    try:
+        owner, deadline = (config.RUNTIME / "service-restart.pending").read_text("ascii").split()
+        return int(deadline) > time.time() and procs.pid_alive(int(owner))
+    except (OSError, ValueError, OverflowError):
+        return False
+
+
 def claim(task_id: str, agent: str, *, lease_s: int | None = None,
           pid: int | None = None, caps: set[str] | None = None,
-          managed_loop: bool = False) -> dict:
+          managed_loop: bool = False, claim_before: int | None = None,
+          resume_formula: str | None = None) -> dict:
     """Атомарно захватывает задачу. Бросает LeaseHeld, если занята живым
     владельцем; TooManyAttempts, если попыток решения уже слишком много."""
     agent = (agent or "").strip()
     if not agent:
         raise ValueError("agent required")
     with _LOCK:
-        task, lease = _claim_lease(task_id, agent, lease_s, pid, caps, managed_loop)
+        # A timed-out client may already be polling for its next task. A
+        # managed slot must never accumulate multiple unattended leases.
+        if managed_loop:
+            if restart_waiting():
+                raise LeaseHeld("Обновление сервера. Повторите запрос после запуска.")
+            for held_id, owner in active().items():
+                if owner.get("loop_pid") and owner.get("agent") == agent and not owner["stale"]:
+                    raise LeaseHeld(f"{agent} уже выполняет {held_id}")
+        if base_agent(agent) == "dot":
+            if agent != "dot" or managed_loop or caps is None:
+                raise LeaseHeld("Dot: нужен отдельный интерактивный исполнитель с явными caps")
+            for held_id, owner in active().items():
+                if owner.get("agent") == "dot" and not stale(held_id):
+                    raise LeaseHeld("Dot уже держит живую аренду")
+        task, lease = _claim_lease(task_id, agent, lease_s, pid, caps, managed_loop, claim_before, resume_formula)
         _prepare_claimed_workspace(task_id, task)
         return lease
 
 
 def _claim_lease(task_id: str, agent: str, lease_s: int | None, pid: int | None,
-                 caps: set[str] | None, managed_loop: bool) -> tuple[dict, dict]:
+                 caps: set[str] | None, managed_loop: bool, claim_before: int | None,
+                 resume_formula: str | None = None) -> tuple[dict, dict]:
     """Проверяем назначение и сохраняем аренду до следующей правки карточки."""
     with store._WRITE_LOCK:
         task = store.read_task(task_id)
         if not task:
             raise KeyError(task_id)
+        # A checkpoint is part of the same formula attempt. Keep the waiting
+        # task intact until the lease (including capacity checks) is granted.
+        if resume_formula is not None and (
+                not resume_formula or agent != "fastpath" or caps is not None or managed_loop
+                or task.get("loom_run") != resume_formula or task.get("status") != "waits_owner"):
+            raise LeaseHeld(f"{task_id}: ожидание формулы изменилось")
+        if agent != "fastpath" and (task.get("formula_pin") or task.get("loom_run")):
+            raise LeaseHeld(f"{task_id}: закреплено за AtomLoom")
+        if caps is None and not _independent_reviewer(task, agent):
+            raise LeaseHeld(f"{task_id}: нужна независимая проверка другим агентом")
         # После peek владелец мог сменить runner или вернуть задачу на ревью.
         if caps is not None:
             if task.get("status") not in ("open", "in_progress"):
@@ -170,7 +221,7 @@ def _claim_lease(task_id: str, agent: str, lease_s: int | None, pid: int | None,
         # claim-нуть задачу, уже решённую другим агентом (22.10: opencode
         # перевёл готовые T034/T023 обратно в in_progress). Вернуть решённую
         # в работу можно только через resume (status=open).
-        if task.get("status") in ("done", "blocked", "waits_owner", "dropped", "archived"):
+        if resume_formula is None and task.get("status") in ("done", "blocked", "waits_owner", "dropped", "archived"):
             raise LeaseHeld(
                 f"{task_id} уже {task.get('status')} — захват закрыт; "
                 f"вернуть в работу можно уточнением с resume=true")
@@ -210,7 +261,9 @@ def _claim_lease(task_id: str, agent: str, lease_s: int | None, pid: int | None,
         # Краш-петли это не прячет: sweep при истечении lease
         # released_open_at не ставит — attempts там растёт как прежде.
         attempts = int(task.get("attempts") or 0)
-        if str(task.get("released_open_at") or "").strip():
+        if resume_formula is not None:
+            attempts = max(0, attempts - 1)
+        elif str(task.get("released_open_at") or "").strip():
             try:
                 store.parse_dt(str(task.get("released_open_at")))
                 attempts = max(0, attempts - 1)  # компенсируем этот claim
@@ -229,6 +282,9 @@ def _claim_lease(task_id: str, agent: str, lease_s: int | None, pid: int | None,
                 f"попыток: {task.get('attempts')}, лимит {config.LEASE_MAX_ATTEMPTS}")
         ttl = _ttl(lease_s)
         config.LEASES.mkdir(parents=True, exist_ok=True)
+        # Check after waiting for the write lock and eligibility scans.
+        if managed_loop and claim_before is not None and time.time() >= claim_before:
+            raise LeaseHeld("Истекло время ожидания захвата задачи")
         d = _dir(task_id)
         try:
             d.mkdir()
@@ -696,6 +752,16 @@ def eligible(task: dict, agent: str, caps) -> bool:
     """
     runner = str(task.get("runner") or "").strip().lower()
     slot_base = base_agent(agent)
+    if not _independent_reviewer(task, agent):
+        return False
+    # Локальный исполнитель уже управляет этой задачей. Простой ИИ-агентов
+    # не даёт им права перехватывать вызовы и повторять побочные эффекты.
+    if task.get("formula_pin") or task.get("loom_run") or runner == "fastpath":
+        return agent == "fastpath"
+    if slot_base == "dot":
+        # Метка карточки остаётся codex; права и идентификатор Dot независимы.
+        have = {str(c).strip().lower() for c in (caps or []) if str(c).strip()}
+        return agent == "dot" and runner == "codex" and _needs_tokens(task.get("needs")) <= have
     if slot_base == "engine" and runner not in ("", "engine"):
         # В UI «Любой» означает любого локального агента из списка Claude,
         # Codex и OpenCode; встроенный движок отдельным выбором не является.

@@ -1,0 +1,43 @@
+pairBytes,loadErr:=os.ReadFile(path+".pair.json")
+if loadErr!=nil{t.Fatal("retained pair missing")}
+pin:=researchstore.Hash(pairBytes)
+ref:=broker.SandboxDayReference{Account:x.Account,Ticker:"SYNTH",Instrument:"instrument-A",Order:id,Client:"client-sell",Lot:1,Shares:5,Limit:val(first)}
+switch kind {
+case "changedPin":pin=strings.Repeat("d",64)
+case "appended":pairBytes=append(pairBytes,' ');pin=researchstore.Hash(pairBytes)
+case "otherRequest":ref.Client="other"
+case "otherPair":
+    other:="peak"
+    if path=="peak"{other="rebound"}
+    pairBytes,loadErr=os.ReadFile(other+".pair.json")
+    if loadErr!=nil{t.Fatal("input")}
+    pin=researchstore.Hash(pairBytes)
+case "cancelled":cancelled,cancel:=context.WithCancel(ctx);cancel();ctx=cancelled
+case "ok":
+default:
+    var pair broker.SandboxDayPair
+    var resp pb.GetOrdersResponse
+    if json.Unmarshal(pairBytes,&pair)!=nil || proto.Unmarshal(pair.Response,&resp)!=nil{t.Fatal("invalid fixture")}
+    sale:=resp.Orders[1]
+    switch kind{
+    case "reprice":sale.Stages[0].Price.Nano+=1e7;sale.Stages[1].Price.Nano-=2e7
+    case "differentStage":sale.Stages[0].TradeId="not-on-page"
+    case "noStages":sale.Stages=nil
+    case "differentFee":sale.ExecutedCommission.Nano++
+    default:t.Fatal("unknown case")
+    }
+    pair.Response,loadErr=(proto.MarshalOptions{Deterministic:true}).Marshal(&resp)
+    if loadErr!=nil{t.Fatal("protobuf")}
+    pairBytes,loadErr=json.Marshal(pair)
+    if loadErr!=nil{t.Fatal("marshal")}
+    pin=researchstore.Hash(pairBytes)
+    if kind=="reprice"||kind=="differentStage"||kind=="noStages"{
+        projected,xerr:=broker.RestorePartialSaleDay(ctx,pair,ref)
+        if xerr!=nil {t.Fatal("invalid aggregate")}
+        if old,xerr:=InspectPartialSaleFee(ctx,x,capture,journal,bindings,projected,id);xerr!=nil||old.DifferenceRub!="0.010000000"{t.Fatal("control")}
+    }
+}
+r,err:=InspectRetainedSaleFee(ctx,x,capture,journal,bindings,pairBytes,pin,ref)
+var accepted broker.SandboxDayPair
+if kind=="ok"&&json.Unmarshal(pairBytes,&accepted)!=nil {t.Fatal("captured response")}
+

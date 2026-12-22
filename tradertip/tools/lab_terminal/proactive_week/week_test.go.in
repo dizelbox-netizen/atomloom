@@ -1,0 +1,109 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"testing"
+	"time"
+
+	"tradertip/internal/execution"
+	"tradertip/internal/marketmeta"
+	"tradertip/internal/proactive/profitlock"
+	"tradertip/internal/proactive/rescue"
+)
+
+type weekBar struct {
+	End         time.Time
+	High, Close float64
+}
+type weekTrade struct {
+	Opened, Closed time.Time
+	Paid, Tick     float64
+	Qty            int
+	Bars           []weekBar
+}
+type weekTrace struct {
+	Minutes              int
+	Count                map[string]int
+	First                map[string]time.Time
+	FirstLimit, FirstNet float64
+	Signal               string
+}
+
+func TestWeekTrace(t *testing.T) {
+	var trades []weekTrade
+	if json.NewDecoder(os.Stdin).Decode(&trades) != nil || len(trades) != 20 {
+		t.Fatal("input")
+	}
+	c := execution.Default()
+	if c.CommissionPct != .0005 || c.SlippagePct != .0005 || c.SpreadPct != .0005 {
+		t.Fatal("cost drift")
+	}
+	p := rescue.Default()
+	if p.Wait != 10 || p.Loss != .005 || profitlock.ArmMove != .01 || profitlock.MinExit != .001 {
+		t.Fatal("policy drift")
+	}
+	var out []weekTrace
+	for _, r := range trades {
+		var h rescue.History
+		var peak float64
+		entry := r.Paid / float64(r.Qty)
+		prev := r.Opened
+		trace := weekTrace{Count: map[string]int{}, First: map[string]time.Time{}}
+		for _, b := range r.Bars {
+			if b.End.Sub(prev) < time.Minute || r.Closed.Before(b.End) || b.High < b.Close || b.Close <= 0 {
+				t.Fatal("minute")
+			}
+			prev = b.End
+			trace.Minutes++
+			note := func(label string) {
+				if trace.Count[label] == 0 {
+					trace.First[label] = b.End
+				}
+				trace.Count[label]++
+			}
+			// Proxy quotes cannot establish that any order would have filled.
+			bid, why := marketmeta.SyntheticAdversePriceOnTick(r.Tick, b.Close, 0, c.SpreadPct/2, 0, false)
+			limit, issue := marketmeta.SyntheticAdversePriceOnTick(r.Tick, b.Close, 0, c.SpreadPct/2, c.SlippagePct, false)
+			if why != "" || issue != "" || limit > bid {
+				t.Fatal("invalid model")
+			}
+			net := limit*float64(r.Qty)*(1-c.CommissionPct) - r.Paid*(1+c.CommissionPct)
+			peak = math.Max(peak, b.High)
+			state := profitlock.WithThresholds(entry, peak, b.Close, r.Tick, net/r.Paid, profitlock.ArmMove, profitlock.MinExit, 1)
+			note("lock." + string(state))
+			q := rescue.Quote{Entry: entry, Close: b.Close, Tick: r.Tick, Bid: bid, Limit: limit, Net: net / r.Paid, Arm: profitlock.ArmMove, Floor: profitlock.MinExit, Steps: 1}
+			d := h.Adaptive(p, r.Opened, b.End, q)
+			if d.State == "unavailable" || state == profitlock.Unavailable {
+				t.Fatal("invalid observation")
+			}
+			note("rescue." + d.State)
+			if entry-h.Low+r.Tick*1e-8 >= entry*p.Loss {
+				note("underwater")
+				if h.Top-h.Low+r.Tick*1e-8 >= (entry-h.Low)*.8 {
+					note("returned")
+				}
+			}
+			if trace.Signal == "" {
+				if state == profitlock.Triggered && bid < peak {
+					trace.Signal = "profitLock"
+				} else if d.Exit() {
+					trace.Signal = d.State
+				}
+				if trace.Signal != "" {
+					trace.FirstNet = net
+					trace.FirstLimit = limit
+					note("signal")
+				}
+			}
+		}
+		out = append(out, trace)
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("week", string(raw))
+}

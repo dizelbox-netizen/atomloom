@@ -1,12 +1,12 @@
 """Собрать и проверить экспериментальную версию Лаборатории без замены рабочего процесса."""
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.clean_build import workspace
 from tools.lab_terminal.stage import BASE, ROOT, digest, verify, stage as previous
 
 
@@ -30,12 +30,17 @@ def stage(base, work):
     return source
 
 
+def check_source(source):
+    with workspace() as env:
+        env.update(GOWORK='off', GOENV='off', GOPROXY='off', GOMAXPROCS='2')
+        subprocess.run(['node', '--check', 'webui/assets/research_queue.js'], cwd=source, env=env, check=True)
+        subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-race', '-run',
+                        '^TestReplaySumBlocks', './internal/strategyformula'], cwd=source, env=env, check=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('work', type=Path)
     args = parser.parse_args()
     src = stage(BASE, args.work)
-    subprocess.run(['node', '--check', 'webui/assets/research_queue.js'], cwd=src, check=True)
-    env = dict(os.environ, GOWORK='off', GOENV='off', GOPROXY='off', GOMAXPROCS='2')
-    subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-race', '-run',
-                    '^TestReplaySumBlocks', './internal/strategyformula'], cwd=src, env=env, check=True)
+    check_source(src)

@@ -5,6 +5,7 @@ go 1.21
 require (
 	github.com/google/uuid v1.3.0
 	github.com/russianinvestments/invest-api-go-sdk v1.40.1
+	github.com/shopspring/decimal v1.3.1
 	github.com/webview/webview_go v0.0.0-20240831120633-6173450d4dd6
 	golang.org/x/sys v0.11.0
 	google.golang.org/grpc v1.57.0
@@ -16,7 +17,6 @@ require (
 	cloud.google.com/go/compute/metadata v0.2.3 // indirect
 	github.com/golang/protobuf v1.5.3 // indirect
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.0.0-rc.5 // indirect
-	github.com/shopspring/decimal v1.3.1 // indirect
 	golang.org/x/net v0.14.0 // indirect
 	golang.org/x/oauth2 v0.11.0 // indirect
 	golang.org/x/text v0.12.0 // indirect

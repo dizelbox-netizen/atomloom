@@ -10,6 +10,7 @@ chmod 600; пароли наружу не отдаются — только фл
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import imaplib
 import json
@@ -29,6 +30,8 @@ from starlette.concurrency import run_in_threadpool
 
 from server import config, exchange_mail
 from server.settings import read_settings, write_settings
+from server.smtp_pool import (SMTPOutcomeUnknown, SMTPPool, SMTPRecipientRejected,
+                              SMTPUnavailable, connection_key)
 
 router = APIRouter(prefix="/api/email", tags=["email"])
 
@@ -46,6 +49,7 @@ PRESETS = {
 }
 
 _CTX = ssl.create_default_context()
+_SMTP_POOL = SMTPPool()
 _DEVICE_LOGINS: dict[str, dict] = {}
 
 
@@ -61,6 +65,7 @@ def _save_accounts(accs: list[dict]) -> None:
     data = read_settings()
     data["email_accounts"] = accs
     write_settings(data)
+    _SMTP_POOL.retain(accs)
 
 
 def _find(accs: list[dict], acc_id: str) -> dict:
@@ -84,6 +89,19 @@ def _account_login(payload: dict) -> str:
     if login.count("@") != 1 or not all(login.split("@")) or re.search(r"[\s:\x00-\x1f]", login):
         raise HTTPException(400, "логин — полный email-адрес")
     return login
+
+
+def _tls_port(value: object, protocol: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,5}", str(value)) or not 1 <= int(value) <= 65535:
+        raise HTTPException(400, f"Порт {protocol} должен быть целым числом от 1 до 65535.")
+    return int(value)
+
+
+def _mail_host(value: str, protocol: str) -> str:
+    host = value.strip()
+    if host and (len(host) > 253 or re.search(r"[\s/@?#\\\x00-\x1f]", host)):
+        raise HTTPException(400, f"Укажите имя сервера {protocol} без протокола и данных для входа.")
+    return host
 
 
 def _replacement(accounts: list[dict], login: str, replace_id: str) -> dict | None:
@@ -111,6 +129,9 @@ def _save_read_only_account(account: dict, replace_id: str, previous: dict | Non
         raise HTTPException(409, "Настройки ящика изменились во время проверки. Повторите подключение.")
     if current:
         account["id"] = current["id"]
+        # Renewing EWS credentials must not stop inbox and calendar collection.
+        if current.get("provider") == account["provider"] == exchange_mail.EWS_PROVIDER:
+            account["collect"] = current.get("collect") is True
         accounts[accounts.index(current)] = account
     else:
         accounts.append(account)
@@ -148,10 +169,8 @@ def _imap_connect(a: dict) -> imaplib.IMAP4_SSL:
 def _smtp_send(a: dict, to: str, subject: str, body: str,
                html: str | None = None, reply_mid: str | None = None,
                attach_files: list[str] | None = None) -> None:
-    host = a.get("smtp_host") or ""
-    port = int(a.get("smtp_port") or 465)
-    if not host:
-        raise ValueError("не задан SMTP-сервер")
+    if not a.get("smtp_host"):
+        raise SMTPUnavailable()
     msg = EmailMessage()
     msg["From"] = a.get("login") or ""
     msg["To"] = to
@@ -185,9 +204,17 @@ def _smtp_send(a: dict, to: str, subject: str, body: str,
         with open(p, "rb") as f:
             msg.add_attachment(f.read(), maintype=mt.split("/")[0],
                                subtype=mt.split("/", 1)[1], filename=p.name)
-    with smtplib.SMTP_SSL(host, port, context=_CTX, timeout=30) as s:
-        s.login(a.get("login") or "", a.get("password") or "")
-        s.send_message(msg)
+    expected = connection_key(a)
+
+    def current():
+        # The legacy notification account has no stable ID. Its session is
+        # always closed after one send and never enters the idle pool.
+        if not a.get("id"):
+            return True
+        return any(other.get("id") == a["id"] and other.get("send") is True
+                   and connection_key(other) == expected for other in _accounts())
+
+    _SMTP_POOL.send(a, msg, context=_CTX, current=current)
 
 
 def _dec_hdr(raw) -> str:
@@ -224,14 +251,12 @@ async def add_account(payload: dict) -> dict:
                     raise exchange_mail.MailError("Для Ozon введите код приложения и доменный пароль через двоеточие.")
             account["password"] = password
             await _exchange_messages(account, "INBOX", 1)
-        except exchange_mail.MailError as exc:
-            raise HTTPException(400, str(exc)) from exc
+        except exchange_mail.MailError:
+            raise HTTPException(400, "Проверьте HTTPS-адрес Exchange и данные для входа.") from None
         return {"ok": True, "account": _save_read_only_account(account, replace_id, previous)}
     if provider not in PRESETS:
         raise HTTPException(400, "Недоступный тип ящика. Для Microsoft 365 используйте вход OAuth.")
-    login = str(payload.get("login") or "").strip()
-    if not login or "@" not in login:
-        raise HTTPException(400, "логин — полный email-адрес")
+    login = _account_login(payload)
     password = str(payload.get("password") or "")
     preset = PRESETS[provider]
     acc = {
@@ -239,22 +264,23 @@ async def add_account(payload: dict) -> dict:
         "label": label,
         "provider": provider,
         "login": login,
-        "imap_host": str(payload.get("imap_host") or preset["imap_host"]).strip(),
-        "imap_port": int(payload.get("imap_port") or preset["imap_port"]),
-        "smtp_host": str(payload.get("smtp_host") or preset["smtp_host"]).strip(),
-        "smtp_port": int(payload.get("smtp_port") or preset["smtp_port"]),
+        "imap_host": _mail_host(str(payload.get("imap_host") or preset["imap_host"]), "IMAP"),
+        "imap_port": _tls_port(payload.get("imap_port", preset["imap_port"]), "IMAP"),
+        "smtp_host": _mail_host(str(payload.get("smtp_host") or preset["smtp_host"]), "SMTP"),
+        "smtp_port": _tls_port(payload.get("smtp_port", preset["smtp_port"]), "SMTP"),
         "collect": bool(payload.get("collect", True)),
         "send": bool(payload.get("send", False)),
     }
     if provider == "custom" and not acc["imap_host"]:
-        raise HTTPException(400, "для своего сервера нужен imap_host")
+        raise HTTPException(400, "Укажите сервер входящей почты IMAP.")
     if acc["send"] and not acc["smtp_host"]:
-        raise HTTPException(400, "для отправки нужен smtp_host")
+        raise HTTPException(400, "Для отправки укажите сервер исходящей почты SMTP.")
     if not password:
         raise HTTPException(400, "нужен пароль приложения")
     acc["password"] = password
+    acc["smtp_revision"] = secrets.token_hex(16)
     accs = _accounts()
-    if any(a.get("login") == login for a in accs):
+    if any(str(a.get("login") or "").casefold() == login.casefold() for a in accs):
         raise HTTPException(409, "такой логин уже подключён")
     accs.append(acc)
     _save_accounts(accs)
@@ -276,8 +302,8 @@ async def start_microsoft_login(payload: dict) -> dict:
         tenant, client_id = exchange_mail.application(str(payload.get("tenant") or "").strip(),
                                                       str(payload.get("client_id") or "").strip())
         flow = await run_in_threadpool(exchange_mail.begin_login, tenant, client_id)
-    except exchange_mail.MailError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    except exchange_mail.MailError:
+        raise HTTPException(400, "Проверьте идентификатор приложения и организацию Microsoft Entra.") from None
     if not flow.get("device_code") or not flow.get("user_code"):
         raise HTTPException(502, "Microsoft не выдал код входа.")
     interval = max(5, int(flow.get("interval", 5)))
@@ -321,10 +347,10 @@ async def finish_microsoft_login(payload: dict) -> dict:
             flow["next_poll"] = time.monotonic() + flow["interval"]
             return {"pending": True, "retry_after": flow["interval"]}
         _DEVICE_LOGINS.pop(login_id, None)
-        raise HTTPException(400, str(exc)) from exc
-    except exchange_mail.MailError as exc:
+        raise HTTPException(400, "Microsoft отклонил вход. Начните вход заново.") from None
+    except exchange_mail.MailError:
         _DEVICE_LOGINS.pop(login_id, None)
-        raise HTTPException(400, str(exc)) from exc
+        raise HTTPException(400, "Проверьте адрес ящика и разрешение Mail.Read.") from None
     finally:
         flow["checking"] = False
     if _DEVICE_LOGINS.pop(login_id, None) is None:
@@ -351,9 +377,12 @@ async def patch_account(acc_id: str, payload: dict) -> dict:
     if "collect" in payload:
         acc["collect"] = bool(payload["collect"])
     if "send" in payload:
+        if bool(payload["send"]) != acc.get("send"):
+            acc["smtp_revision"] = secrets.token_hex(16)
         acc["send"] = bool(payload["send"])
     if str(payload.get("password") or "").strip():
-        acc["password"] = str(payload["password"]).strip()
+        acc["password"] = str(payload["password"])
+        acc["smtp_revision"] = secrets.token_hex(16)
     _save_accounts(accs)
     return {"ok": True, "account": _view(acc)}
 
@@ -373,18 +402,26 @@ async def check_account(acc_id: str) -> dict:
     if acc.get("provider") in exchange_mail.PROVIDERS:
         try:
             await _exchange_messages(acc, "INBOX", 1)
-        except exchange_mail.MailError as exc:
-            return {"ok": False, "imap": False, "smtp": False, "errors": [str(exc)]}
+        except exchange_mail.MailError:
+            return {"ok": False, "imap": False, "smtp": False,
+                    "errors": ["Не удалось войти. Подключите ящик заново."]}
         return {"ok": True, "imap": False, "smtp": False, "errors": []}
+    return await run_in_threadpool(_check_mail_servers, acc)
+
+
+def _check_mail_servers(acc: dict) -> dict:
+    """Authenticate only. Never expose the mail server's raw error text."""
     errors = []
     imap_ok = smtp_ok = False
     try:
         m = _imap_connect(acc)
-        m.login(acc.get("login") or "", acc.get("password") or "")
-        m.logout()
+        try:
+            m.login(acc.get("login") or "", acc.get("password") or "")
+        finally:
+            m.logout()
         imap_ok = True
-    except Exception as e:
-        errors.append("IMAP: " + str(e)[:200])
+    except Exception:
+        errors.append("Проверьте сервер IMAP, порт и данные для входа.")
     smtp_host = acc.get("smtp_host")
     if smtp_host:
         try:
@@ -392,8 +429,8 @@ async def check_account(acc_id: str) -> dict:
                                   context=_CTX, timeout=20) as s:
                 s.login(acc.get("login") or "", acc.get("password") or "")
             smtp_ok = True
-        except Exception as e:
-            errors.append("SMTP: " + str(e)[:200])
+        except Exception:
+            errors.append("Проверьте сервер SMTP, порт и данные для входа.")
     return {"ok": imap_ok and (smtp_ok or not smtp_host), "imap": imap_ok, "smtp": smtp_ok,
             "errors": errors}
 
@@ -582,24 +619,59 @@ def chief_smtp_account(acc_id: str) -> dict:
     return account
 
 
+def _smtp_profile(account: dict) -> dict:
+    # Rotate the opaque revision on password updates. Neither the credential
+    # nor a checkable password digest is included in the public fingerprint.
+    if account.get("send") is not True or any(
+        not isinstance(account.get(k), str) or not account[k].strip()
+        for k in ("id", "login", "password", "smtp_host")
+    ):
+        raise HTTPException(403, "Для ящика не настроена отправка по SMTP.")
+    if (_account_login(account) != account["login"]
+            or _mail_host(account["smtp_host"], "SMTP") != account["smtp_host"]):
+        raise HTTPException(400, "Проверьте имя ящика и адрес SMTP-сервера.")
+    _tls_port(account.get("smtp_port", 465), "SMTP")
+    fields = [account.get(k) for k in ("id", "provider", "login", "smtp_host", "smtp_port", "smtp_revision")]
+    return {"kind": "smtp", "profile": hashlib.sha256(account["id"].encode()).hexdigest(),
+            "revision": hashlib.sha256(json.dumps(fields).encode()).hexdigest()}
+
+
+def smtp_profile(account_id: str) -> dict:
+    """Validate a stored sender without connecting or exposing account details."""
+    return _smtp_profile(chief_smtp_account(account_id))
+
+
+def send_via_account(account_id: str, *, to: str, subject: str, body: str,
+                     expected_profile: dict | None = None) -> dict:
+    """Send once through the trusted adapter. Only an acceptance is a success."""
+    acc = chief_smtp_account(account_id)
+    profile = _smtp_profile(acc)
+    if expected_profile is not None and expected_profile != profile:
+        raise HTTPException(409, "Подключение SMTP изменилось. Проверьте настройки перед отправкой.")
+    if not isinstance(to, str) or "@" not in to or "\r" in to or "\n" in to:
+        raise HTTPException(400, "нужен корректный адрес получателя")
+    if not isinstance(subject, str) or not subject.strip() or "\r" in subject or "\n" in subject:
+        raise HTTPException(400, "Укажите тему письма в одну строку.")
+    if not isinstance(body, str):
+        raise HTTPException(400, "Укажите текст письма.")
+    try:
+        _smtp_send(acc, to, subject, body)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Проверьте адрес, тему и текст письма.") from None
+    return {"ok": True}
+
+
 @router.post("/accounts/{acc_id}/send")
 async def send_message(acc_id: str, payload: dict) -> dict:
     """Отправка письма. Разрешена только при флаге send=True у аккаунта."""
-    acc = _find(_accounts(), acc_id)
-    if not acc.get("send") or acc.get("provider") in exchange_mail.PROVIDERS:
-        raise HTTPException(403, "у аккаунта не включена отправка (галочка «отправлять»)")
     to = str(payload.get("to") or "").strip()
     subject = str(payload.get("subject") or "").strip()
     body = str(payload.get("body") or "")
-    if not to or "@" not in to:
-        raise HTTPException(400, "нужен корректный адрес получателя")
-    if not subject:
-        raise HTTPException(400, "тема пуста")
     t0 = time.time()
     try:
-        _smtp_send(acc, to, subject, body)
-    except Exception as e:
-        raise HTTPException(502, f"SMTP: {str(e)[:250]}")
+        await run_in_threadpool(send_via_account, acc_id, to=to, subject=subject, body=body)
+    except (SMTPUnavailable, SMTPOutcomeUnknown) as exc:
+        raise HTTPException(502, str(exc)) from None
     return {"ok": True, "to": to, "subject": subject[:100],
             "duration_s": round(time.time() - t0, 2)}
 
@@ -830,10 +902,11 @@ def _send_ack(to_addr: str, subject: str, body: str,
             try:
                 _smtp_send(a, to_addr, subject, body, reply_mid=reply_mid)
                 return
-            except Exception as e:
-                logging.getLogger("uvicorn").warning(
-                    "email ack: %s -> %s: %s", a.get("label") or "?",
-                    to_addr, str(e)[:160])
+            except SMTPUnavailable:
+                logging.getLogger("uvicorn").warning("email ack: SMTP unavailable before submission")
+            except Exception:
+                logging.getLogger("uvicorn").warning("email ack: acceptance unknown, no retry")
+                return
 
     threading.Thread(target=_run, daemon=True).start()
 
@@ -897,35 +970,27 @@ def send_task_result(task_id: str) -> dict:
                      and ((p.suffix or "").lower()
                           in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf")))(
                      config.STATE / "inbox" / r)]
-    # если получатели указаны — отправляем на них (по первому рабочему отправителю)
-    if recipients:
-        for a in accs:
-            for to_addr in recipients:
-                try:
-                    _smtp_send(a, to_addr, f"[Ассистент] {task_id}: результат",
-                              text, html=email_html, attach_files=_bin_atts)
-                    store.append_log(task_id,
-                                     f"✉ email_result: результат отправлен на {to_addr} "
-                                     f"({a.get('label')}); остальные получатели пропущены")
-                    return {"ok": True, "account": a.get("label"), "to": to_addr}
-                except Exception as e:
-                    last_err = str(e)[:200]
-                    store.append_log(task_id, f"✉ email_result: {a.get('label')} -> {to_addr} — ошибка: {last_err}")
-        store.append_log(task_id, "✉ email_result: ни один аккаунт не смог отправить — письмо не ушло")
-        return {"ok": False, "error": last_err}
-    # обратная совместимость: отправляем на логин отправителя
+    # Only a definite failure permits another sender. Even a failure to
+    # log an accepted message must never cause another delivery.
     for a in accs:
-        to_addr = a.get("login") or ""
-        try:
-            _smtp_send(a, to_addr, f"[Ассистент] {task_id}: результат",
-                              text, html=email_html, attach_files=_bin_atts)
-            store.append_log(task_id,
-                             f"✉ email_result: результат отправлен на {to_addr} "
-                             f"({a.get('label')}); остальные аккаунты пропущены")
+        for to_addr in recipients or [a.get("login") or ""]:
+            try:
+                _smtp_send(a, to_addr, f"[Ассистент] {task_id}: результат",
+                           text, html=email_html, attach_files=_bin_atts)
+            except SMTPRecipientRejected as exc:
+                last_err = str(exc)
+                store.append_log(task_id, f"✉ email_result: {last_err}")
+                continue
+            except SMTPUnavailable as exc:
+                last_err = str(exc)
+                store.append_log(task_id, f"✉ email_result: {last_err}")
+                break
+            except Exception:
+                last_err = str(SMTPOutcomeUnknown())
+                store.append_log(task_id, f"✉ email_result: {last_err}")
+                return {"ok": False, "error": last_err, "unknown_outcome": True}
+            store.append_log(task_id, "✉ email_result: SMTP принял результат задачи")
             return {"ok": True, "account": a.get("label"), "to": to_addr}
-        except Exception as e:
-            last_err = str(e)[:200]
-            store.append_log(task_id, f"✉ email_result: {a.get('label')} — ошибка: {last_err}")
     store.append_log(task_id, "✉ email_result: ни один аккаунт не смог отправить — письмо не ушло")
     return {"ok": False, "error": last_err}
 
@@ -1317,6 +1382,7 @@ def stop_poller() -> None:
     """Отмена поллера при остановке сервера (assistant-014, аудит 12.11:
     lifecycle не отменял запущенные фоновые задачи)."""
     import asyncio
+    _SMTP_POOL.close()
     t = _POLL_TASK.pop("poll", None)
     if t:
         t.cancel()

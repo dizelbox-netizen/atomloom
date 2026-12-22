@@ -505,7 +505,7 @@ except Exception as exc:
   # /api/health под нагрузкой (до ~10 с) — циклы вечно видели «сервер не
   # отвечает» и не брали задачи. 20 с даёт запас и не мешает: probe раз в
   # POLL_S, а не в цикле ожидания.)
-  if ! curl -sf -m 20 "$BASE/api/health" >/dev/null 2>&1; then
+  if ! curl -sf -m 20 "$BASE/api/health?live=1" >/dev/null 2>&1; then
     log "⏳ сервер не отвечает — подожду ${POLL_S}s"
     [ "$MODE" = "once" ] && exit 0
     sleep "$POLL_S"; continue
@@ -564,6 +564,7 @@ except Exception as exc:
     --data-urlencode "agent=${AGENT_ID}" \
     --data-urlencode "caps=${CAPS}" \
     --data-urlencode "peek=1" \
+    --data-urlencode "id_only=1" \
     --data-urlencode "wait_s=50" \
     ${EXCLUDE_PARAM:+--data-urlencode "exclude=${FAILED_ID}"} \
     -w $'\n%{http_code}' 2>/dev/null || true)"
@@ -650,10 +651,11 @@ except Exception: print("")' 2>/dev/null || true)"
   if restart_waiting; then sleep 2; continue; fi
   # claim конкретной задачи (атомарный; могла быть забрана другим агентом
   # между peek и claim — тогда просто продолжаем, потеря нулевая)
+  CLAIM_START="$(date +%s)"
   CLAIM_BODY="$(python3 -c 'import json, sys
-agent, caps, ttl, pid = sys.argv[1:]
-print(json.dumps(dict(agent=agent, caps=caps, lease_s=int(ttl), pid=int(pid), managed_loop=True)))' \
-    "$AGENT_ID" "$CAPS" "$LEASE_S" "$$")"
+agent, caps, ttl, pid, started = sys.argv[1:]
+print(json.dumps(dict(agent=agent, caps=caps, lease_s=int(ttl), pid=int(pid), managed_loop=True, claim_before=int(started)+10)))' \
+    "$AGENT_ID" "$CAPS" "$LEASE_S" "$$" "$CLAIM_START")"
   # Один POST: тело + код ответа (двойной claim дал бы 409 на втором).
   CLAIM_RAW="$(curl -s -m 10 -w '\n%{http_code}' -X POST "$BASE/api/tasks/$TASK_ID/claim" \
     -H 'Content-Type: application/json' \
@@ -664,39 +666,20 @@ print(json.dumps(dict(agent=agent, caps=caps, lease_s=int(ttl), pid=int(pid), ma
     CLAIM_CODE="000"; CLAIM=""
   fi
   if [ "$CLAIM_CODE" != "200" ] || [ -z "$CLAIM" ]; then
-    # Ответ claim потерян (таймаут/5xx; 409 отдельно ниже). Сервер мог УЖЕ
-    # создать нашу аренду — иначе сиротская аренда: CLI не стартует, heartbeat
-    # не ведётся, lease гниёт до sweep'а, задача гоняется по кругу
-    # (инцидент 15.12: T3806/T3825/T3832 — по 30 мин тишины на прогон).
-    # Сверяемся с сервером: если аренда наша (lease.agent == AGENT_ID,
-    # дословно — чужой слот того же имени не наша аренда) — подхватываем.
-    # До 3 попыток с паузой: тот же сталл сервера, что съел ответ claim,
-    # мог съесть и одиночный GET — сирота осталась бы (кросс-ревью 15.12,
-    # замечание к инциденту T3806/T3825/T3832). Ретраится ТОЛЬКО пустой
-    # ответ (таймаут/обрыв): разобранный JSON — окончательный вердикт,
-    # и «не наша аренда» тоже — лишние GET не плодим.
+    # A failed HTTP response is ambiguous. Read only the atomically published
+    # local lease, fenced by this exact loop PID, slot and request time. Never
+    # take another worker's run_id from a matching display name.
     RECOVER_RUN=""
-    for _recover_attempt in 1 2 3; do
-      RECOVER_INFO="$(curl -sf -m 10 "$BASE/api/tasks/$TASK_ID" 2>/dev/null || true)"
-      if [ -n "$RECOVER_INFO" ]; then
-        RECOVER_RUN="$(printf '%s' "$RECOVER_INFO" | python3 -c 'import json, sys
-try:
-    d = json.load(sys.stdin)
-    ok = (d.get("status") == "in_progress"
-          and str(d.get("assignee") or "") == sys.argv[1]
-          and str(d.get("lease_until") or ""))
-    print(str(d.get("run_id") or "") if ok else "")
-except Exception:
-    print("")' "$AGENT_ID" 2>/dev/null || true)"
-        break
-      fi
-      [ "$_recover_attempt" = 3 ] || sleep 2
-    done
+    case "$CLAIM_CODE" in
+      000|5??|200)
+        RECOVER_RUN="$(python3 scripts/recover_claim.py "$TASK_ID" "$AGENT_ID" "$$" "$CLAIM_START" || true)"
+        ;;
+    esac
     if [ -n "$RECOVER_RUN" ]; then
       log "⚡ $TASK_ID: ответ claim потерян (HTTP $CLAIM_CODE), но аренда наша — подхватываю (run $RECOVER_RUN)"
       CLAIM="{\"lease\":{\"run_id\":\"$RECOVER_RUN\"}}"
     else
-      log "⏭ $TASK_ID уже забрал другой агент (HTTP $CLAIM_CODE) — продолжаю"
+      log "⏭ $TASK_ID: захват не подтверждён (HTTP $CLAIM_CODE), запуск пропущен"
       [ "$MODE" = "once" ] && { rm -f "$PIDFILE"; exit 0; }
       # Без паузы здесь цикл молотил claim-409 ~7 раз/с пока другой агент
       # решал задачу (28.10, T294: 11 339 холостых claim + peek за 27 мин).
@@ -712,6 +695,11 @@ except Exception:
   RUN_ID="$(printf '%s' "$CLAIM" | python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("lease",{}).get("run_id",""))
 except Exception: print("")' 2>/dev/null || true)"
+  if [ -z "$RUN_ID" ]; then
+    log "Захват $TASK_ID без run_id. Исполнитель не запущен."
+    sleep 2
+    continue
+  fi
   log "⚡ взял задачу $TASK_ID"
 
   # --- Детектор повторов (T667) --------------------------------------------
@@ -799,6 +787,13 @@ open(sys.argv[1], "w").write(json.dumps(dict(agent=sys.argv[2], status="blocked"
     while :; do
       sleep 60
       kill -0 "$$" 2>/dev/null || break
+      # агент завершился — продлевать нечего: основной цикл закончит
+      # release за секунды, а если он завис, аренда истечёт по TTL и
+      # sweep вернёт задачу в очередь, вместо вечной задачи-зомби
+      HB_APID="$(cat "state/runtime/${TASK_ID}.agent-pid" 2>/dev/null || true)"
+      if [ -n "$HB_APID" ] && ! kill -0 "$HB_APID" 2>/dev/null; then
+        break
+      fi
       HB_ST="$(curl -sf -m 5 "$BASE/api/tasks/$TASK_ID" 2>/dev/null | \
         python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("status",""))
@@ -1007,7 +1002,9 @@ status=open и записью в журнале, что требуется."
   fi
   local resume_json resume_prompt resume_ok=0
   NOTES0=""
-  if resume_json="$(curl -sf -m 5 "$BASE/api/tasks/$TASK_ID/resume" 2>/dev/null)" && \
+  # Only retry transient network errors. Do not accept a stale or malformed
+  # resume, and fetch anew after each owner edit.
+  if resume_json="$(curl -sf --retry 2 --retry-delay 1 --retry-connrefused -m 12 "$BASE/api/tasks/$TASK_ID/resume" 2>/dev/null)" && \
      resume_prompt="$(printf '%s' "$resume_json" | python3 scripts/resume_context.py \
        --task-id "$TASK_ID" --run-id "$RUN_ID" 2>/dev/null)"; then
     resume_ok=1
@@ -1020,7 +1017,8 @@ print(json.load(sys.stdin).get("owner_updates_version", ""))')"
 ${resume_prompt}
 Подтверждённые действия не повторяй. Для несверенного исхода сначала проверь внешнее состояние.
 После новых уточнений перечитай resume и сохрани исходные ограничения владельца.
-omitted показывает сокращённые части истории; перед действием прочитай нужные доказательства через resume."
+Если у уточнения есть omitted_chars, прочитай весь текст в resume по index. Если omitted.owner_updates больше нуля, сверь все уточнения в карточке задачи.
+Перед ответом сопоставь результат с последним решением владельца и прежними ограничениями. Для существенных выводов приведи источник или результат проверки. Отметь, что осталось непроверенным."
   else
     log "⚠ resume недоступен или повреждён: только сверка и release blocked ($TASK_ID)"
     # Replace the normal solving prompt: an HTTP error or damaged state must
@@ -1065,6 +1063,11 @@ ${PROMPT}"
     "${CMD[@]}" >> "$LOG" 2>&1 &
   fi
   AG_PID=$!
+  # pid решающего агента для бита: если основной цикл зависнет в
+  # пост-обработке после выхода агента, бийт увидит мёртвый pid
+  # и перестанет продлевать аренду (иначе задача-зомби держит слот
+  # до ручного вмешательства). Обновляется при каждом перезапуске агента.
+  printf '%s\n' "$AG_PID" > "state/runtime/${TASK_ID}.agent-pid" 2>/dev/null || true
   curl -sf -m 5 -X POST "$BASE/api/tasks/$TASK_ID/heartbeat" \
     -H 'Content-Type: application/json' \
     -d "{\"agent\":\"$AGENT_ID\",\"run_id\":\"$RUN_ID\",\"worker_pid\":$AG_PID,\"lease_s\":$LEASE_S}" >/dev/null 2>&1 || true
@@ -1174,10 +1177,13 @@ spawn_agent
     FAILED_ID="$TASK_ID"; FAILED_UNTIL=$(( $(date +%s) + FAIL_BACKOFF_S ))
   else
     # агент должен сам завершить (release). Если статус всё ещё наш — отпускаем.
+    # Пустой статус (сбой GET под нагрузкой) НЕ считаем «завершена»: release
+    # зафёнджен run_id, лишний просто отклонится 409, а пропущенный оставляет
+    # зомби-задачу в in_progress до конца TTL.
     ST="$(curl -sf -m 5 "$BASE/api/tasks/$TASK_ID" 2>/dev/null | python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("status",""))
 except Exception: print("")' 2>/dev/null || true)"
-    if [ "$ST" = "in_progress" ]; then
+    if [ "$ST" = "in_progress" ] || [ -z "$ST" ]; then
       log "↩ агент не завершил $TASK_ID корректно (rc=$RC) — отпускаю в очередь"
       curl -sf -m 5 -X POST "$BASE/api/tasks/$TASK_ID/release" \
         -H 'Content-Type: application/json' \

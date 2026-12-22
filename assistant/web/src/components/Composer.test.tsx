@@ -3,10 +3,11 @@
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import Composer from "./Composer";
-import { addNote, createTask, runTask } from "../api";
+import { addNote, createTask, loomApi, runTask, uploadFiles } from "../api";
 import type { Task } from "../types";
 
 vi.mock("../api", () => ({
+  loomApi: vi.fn().mockResolvedValue({ state: "disabled" }),
   addNote: vi.fn().mockResolvedValue({}),
   createSkill: vi.fn(),
   createTask: vi.fn(),
@@ -107,6 +108,24 @@ function deferred<T>() {
 }
 
 describe("Composer — сохранность поручений при отправке", () => {
+  it("отклоняет вложение до загрузки при выборе текстовой формулы", async () => {
+    vi.mocked(loomApi).mockResolvedValueOnce({
+      state: "ready", definitions: [{id: "review", active: 1,
+        versions: [{version: 1, inputs: {text: "string"}}]}],
+    });
+    const {container} = render(<Composer />);
+    fireEvent.change(await screen.findByLabelText("Формула для задачи"), {target:{value:"review@1"}});
+    fireEvent.change(screen.getByRole("textbox"), {target: {value: "Проверить"}});
+    fireEvent.change(container.querySelector('input[type="file"]')!, {
+      target: {files: [new File(["sample"], "sample.txt")]},
+    });
+    fireEvent.click(screen.getByRole("button", {name: "Отправить"}));
+    expect(await screen.findByText(/Для запуска формулы уберите вложения/)).toBeInTheDocument();
+    expect(uploadFiles).not.toHaveBeenCalled();
+    expect(createTask).not.toHaveBeenCalled();
+    expect(loomApi).toHaveBeenCalledTimes(1);
+  });
+
   it("позволяет выбрать явное уточнение вместо автоматического типа", async () => {
     render(<Composer taskId="a" taskStatus="in_progress" />);
     expect(screen.getByRole("combobox")).toHaveValue("auto");

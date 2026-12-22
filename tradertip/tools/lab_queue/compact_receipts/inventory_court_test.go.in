@@ -1,0 +1,34 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"testing"
+	"tradertip/internal/formulamarket"
+)
+
+func TestInventoryCourt(t *testing.T) {
+	var rows []minuteMixSource
+	if json.Unmarshal(inventoryPortfolios(t), &rows) != nil || len(rows) != 50 {
+		t.Fatal("portfolio count")
+	}
+	for i := range rows {
+		if err := rows[i].validate(make(map[string]formulamarket.MinutePortfolioDay)); err != nil {
+			t.Fatalf("portfolio %d", i)
+		}
+	}
+	fmt.Printf("court portfolios %d\n", len(rows))
+	for _, separate := range []bool{false, true} {
+		a, err := auditMinuteLedger(context.Background(), "plain.sqlite", separate)
+		if err != nil || a.Scopes == 0 || a.PortfolioScopes == 0 {
+			t.Fatal("original audit failed")
+		}
+		b, err := auditMinuteLedger(context.Background(), "restored.sqlite", separate)
+		if err != nil || !reflect.DeepEqual(a, b) {
+			t.Fatal("changed minute ledger audit")
+		}
+		fmt.Printf("court %t %d %d\n", separate, a.Scopes, a.PortfolioScopes)
+	}
+}

@@ -1,0 +1,27 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+
+	"tradertip/internal/formulamarket"
+)
+
+func main() {
+	var q formulamarket.MinuteScreenRequest
+	if json.NewDecoder(os.Stdin).Decode(&q) != nil {
+		os.Exit(2)
+	}
+	var chart formulamarket.MinuteChart
+	q.Chart = &chart
+	result, err := q.Replay(context.Background())
+	if err != nil || result.ExecutionAuthorized || result.ValidatedOOS {
+		os.Exit(3)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(result) != nil || enc.Encode(chart) != nil {
+		os.Exit(4)
+	}
+}

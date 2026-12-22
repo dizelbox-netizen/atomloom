@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+from runpy import run_path
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,7 @@ def build(tag, release, output, *, entry_study=False, pullback=False, reentry=Fa
     env = dict(os.environ, GOPROXY='off', GOMAXPROCS='2', GOFLAGS='-p=1 -mod=readonly')
     with TemporaryDirectory() as temp:
         base = Path(temp).resolve()
+        env = run_path(str(TOOLS.parent/'clean_build.py'))['build_environment'](base, env)
         archive, src = base/'dashboard', base/'src'
         restore(ARCHIVES, tag, release, archive)
         src.mkdir()

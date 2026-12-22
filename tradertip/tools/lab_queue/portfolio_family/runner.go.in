@@ -1,0 +1,74 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+	fm "tradertip/internal/formulamarket"
+	sf "tradertip/internal/strategyformula"
+)
+
+type item struct {
+	Name  string
+	Rules sf.Rules
+}
+type outcome struct {
+	Name   string
+	Result fm.MinutePortfolio
+	SHA    string
+	Fills  []fm.MinutePortfolioFill
+}
+
+func main() {
+	var job struct {
+		Request fm.MinutePortfolioRequest
+		Cases   []item
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&job); err != nil {
+		panic(err)
+	}
+	if job.Request.Policy.AllowShort || len(job.Cases) == 0 || len(job.Cases) > 16 {
+		panic("scope")
+	}
+	ctx := fm.WithMinuteEntryReuse(context.Background())
+	qs := make([]fm.MinutePortfolioRequest, len(job.Cases))
+	rows := make([]outcome, len(qs))
+	for i, c := range job.Cases {
+		q := job.Request
+		q.Rules = c.Rules
+		s, err := fm.VerifyMinuteFormula(q.Rules)
+		if err != nil {
+			panic(err)
+		}
+		if s.MayOpenShort() {
+			panic("direction")
+		}
+		dst := &rows[i]
+		dst.Name = c.Name
+		q.TraceFill = func(f fm.MinutePortfolioFill) { dst.Fills = append(dst.Fills, f) }
+		qs[i] = q
+	}
+	t := time.Now()
+	output, err := run(ctx, qs)
+	if err != nil {
+		panic(err)
+	}
+	for i, r := range output {
+		if r.ExecutionAuthorized || r.ValidatedOOS || len(r.Days) != len(qs[i].Days)-qs[i].WarmupSessions {
+			panic("scope")
+		}
+		b, e := json.Marshal([]any{r, rows[i].Fills})
+		if e != nil {
+			panic(e)
+		}
+		rows[i].SHA = fmt.Sprintf("%x", sha256.Sum256(b))
+		rows[i].Result = r
+	}
+	fmt.Fprintln(os.Stderr, time.Since(t).Milliseconds())
+	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"registry": sf.RegistryID(), "rows": rows}); err != nil {
+		panic(err)
+	}
+}

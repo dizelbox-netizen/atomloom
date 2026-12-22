@@ -1,0 +1,108 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"sort"
+	"testing"
+	"time"
+	"tradertip/internal/sessionfeed"
+)
+
+// Use the verified receipt and r807's own minute gate. Never reload runtime
+// state or ask the live engine to take a decision.
+func TestProtectionSessionReceiptReplay(t *testing.T) {
+	var req struct {
+		Root  string
+		Pins  map[string][]string
+		Slots []struct {
+			Symbol     string
+			End, Until time.Time
+		}
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		t.Fatal(err)
+	}
+	zone := time.FixedZone("MSK", 3*3600)
+	stop := time.Date(2026, 12, 21, 0, 0, 0, 0, zone)
+	versions := map[string][]scheduleCheckpoint{}
+	total := 0
+	for day, list := range req.Pins {
+		for _, pin := range list {
+			c, p, r, err := sessionfeed.OpenAccepted(req.Root, day, pin, stop)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !r.ObservedAt.Equal(p.ObservedAt) || !r.ReceivedAt.Before(p.ValidUntil) {
+				t.Fatal("receipt clock")
+			}
+			versions[day] = append(versions[day], scheduleCheckpoint{Calendar: c, ObservedAt: p.ObservedAt, ReceivedAt: r.ReceivedAt, ValidUntil: p.ValidUntil})
+			total++
+		}
+		v := versions[day]
+		sort.Slice(v, func(i, j int) bool { return v[i].ReceivedAt.Before(v[j].ReceivedAt) })
+		for i := 1; i < len(v); i++ {
+			if !v[i-1].ObservedAt.Before(v[i].ObservedAt) || !v[i-1].ReceivedAt.Before(v[i].ReceivedAt) {
+				t.Fatal("conflict or rollback")
+			}
+		}
+	}
+	if total != 344 || len(req.Slots) != 5805 {
+		t.Fatal("scope")
+	}
+	type span struct {
+		From, To int64
+		State    string
+	}
+	result := make([][]span, len(req.Slots))
+	for i, s := range req.Slots {
+		if !s.End.Truncate(time.Minute).Equal(s.End) || !s.Until.After(s.End) || s.Until.After(s.End.Add(time.Minute)) {
+			t.Fatal("bounds")
+		}
+		v := versions[s.End.In(zone).Format(time.DateOnly)]
+		cuts := []time.Time{s.End, s.Until}
+		for _, p := range v {
+			for _, edge := range []time.Time{p.ReceivedAt, p.ValidUntil} {
+				if s.End.Before(edge) && edge.Before(s.Until) {
+					cuts = append(cuts, edge)
+				}
+			}
+		}
+		sort.Slice(cuts, func(i, j int) bool { return cuts[i].Before(cuts[j]) })
+		classify := func(now time.Time) string {
+			k := sort.Search(len(v), func(i int) bool { return v[i].ReceivedAt.After(now) }) - 1
+			if k < 0 {
+				return "no_receipt"
+			}
+			p := v[k]
+			allowed := p.closedObservation(s.Symbol, s.End, now, time.Minute).InContinuousPhase(now)
+			if allowed {
+				return "eligible"
+			}
+			if !now.Before(p.ValidUntil) {
+				return "expired"
+			}
+			if !p.Calendar.HasInstrumentRecord(s.Symbol, now) {
+				return "missing_symbol"
+			}
+			return "phase"
+		}
+		for j := 1; j < len(cuts); j++ {
+			a, b := cuts[j-1], cuts[j]
+			if a.Equal(b) {
+				continue
+			}
+			state := classify(a)
+			if classify(b.Add(-time.Nanosecond)) != state {
+				t.Fatal("missing boundary")
+			}
+			result[i] = append(result[i], span{a.UnixNano(), b.UnixNano(), state})
+		}
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("windows", string(body))
+}

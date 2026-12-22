@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { applyRule, explainInbox, inboxAction, previewRule, type InboxRule, type InboxPreview, type InboxTarget } from "../api";
+import { applyRule, explainInbox, inboxAction, previewRule, type InboxRule, type InboxTrigger, type InboxPreview, type InboxTarget } from "../api";
 
 export function RuleExplanation({ id, scope }: { id: string; scope: string }) {
   const [text, setText] = useState<string[]>([]);
@@ -14,7 +14,7 @@ export function RuleExplanation({ id, scope }: { id: string; scope: string }) {
 }
 
 export function RulePreview({ rule, scope, reload, readOnly }: {
-  rule: Omit<InboxRule, "id"> & {id?: string}; scope: string; reload: () => void; readOnly: boolean;
+  rule: (Omit<InboxRule, "id"> & {id?: string}) | InboxTrigger; scope: string; reload: () => void; readOnly: boolean;
 }) {
   const [preview, setPreview] = useState<InboxPreview>();
   const [undo, setUndo] = useState<InboxTarget[]>([]);
@@ -59,7 +59,7 @@ export function RulePreview({ rule, scope, reload, readOnly }: {
     }
   }
   return <div className="rule-preview min-w-0 space-y-1 text-left text-xs">
-    <button className="text-accent-2 hover:underline" disabled={busy || !rule.value.trim()} onClick={() => void run("preview")}>
+    <button className="text-accent-2 hover:underline" disabled={busy || ("groups" in rule ? rule.groups.some(g=>g.some(c=>!c.value.trim())) : !rule.value.trim())} onClick={() => void run("preview")}>
       {busy ? "Проверяю…" : "Проверить на истории"}
     </button>
     {preview && <div className="my-2 rounded-lg border border-edge bg-panel p-3">

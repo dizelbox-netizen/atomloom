@@ -1,0 +1,134 @@
+if phase=="send" || phase=="settle" || phase=="again" {
+    if kind=="lost" && timing!="restart" || kind=="status" && timing=="early" {t.Fatal("unknown timeline")}
+    d:=e.decisionAudit
+    d.enableRotation(audit,time.Now())
+    financial:=func()runtimeChainInputs{
+        return runtimeChainInputs{Checkpoint:read(state),Fills:read(state+".fills.jsonl"),Submissions:read(state+".submissions.jsonl"),
+            Preflights:read(state+".entry-preflights.jsonl"),CodeID:decisionParametersCode()}
+    }
+    type seal struct{
+        segment, session, action string
+        start,finish runtimeChainInputs
+    }
+    var closed []seal
+    save:=func(action string){
+        r:=d.recordingStatus()
+        if r.MissedCycles!=0 || r.IncompleteSegments!=0 || r.RotationPending || r.State!="recording" {t.Fatal("recording")}
+        input:=financial()
+        closed=append(closed,seal{r.Segment,r.Session,action,before,input})
+        before=input
+    }
+    shift:=func(){
+        j:=d.activeSegment().journal
+        j.mu.Lock()
+        j.used=j.limit-j.limit/4
+        j.mu.Unlock()
+    }
+    poll:=func(){time.Sleep(time.Second);cycle()}
+    check:=func(){
+        t.Helper()
+        if len(b.requests)+account.Orders!=2 || b.sale.Order.ID=="" || e.Manual()!=manual {t.Fatal("duplicate order or changed execution control")}
+        b.checkLedger(t,e,store,account,path)
+    }
+    // Build exactly the same previous M1/M5 candles as the process that armed
+    // the position. The current minute is delivered only by the sending process.
+    prev:=100.0
+    for i,price:=range bids {
+        last:=i==len(bids)-1
+        cut:=at.Truncate(time.Minute).Add(time.Duration(i+2)*time.Minute)
+        if last && phase=="send" {
+            cycle()
+            checkHolding()
+            peak:=e.ledger["SBER"].profitPeaks
+            if len(b.requests)!=0 || !peak.LastMinute.Equal(cut.Add(-time.Minute)) ||
+               path=="peak" && peak.Bid!=101.50 || path=="rebound" && peak.Recovery.Negative!=9 {t.Fatal("arming changed")}
+            save("initial")
+            d.rotation.date=decisionAuditDate(time.Now().AddDate(0,0,-1))
+            time.Sleep(time.Until(cut.Add(20*time.Second)))
+        }
+        // INSERT_CANDLES
+    }
+    if phase=="send" {
+        cycle()
+        if manual {
+            time.Sleep(time.Millisecond)
+            if e.SetManualContext(ctx,true)!=nil {t.Fatal("manual confirmation not saved")}
+        }
+        check()
+        if b.afterSubmit!=0 {t.Fatal("unexpected account read before boundary")}
+        save("submitted")
+        if timing=="same" {shift()}
+    }
+    settle:=phase=="send" && timing=="same" || phase=="settle" && timing=="restart"
+    switch {
+    case phase!="send" && kind=="lost":
+        // Broker has already sold the five shares. The missing local
+        // receipt must block redispatch even when the bid is unchanged.
+        b.inspectMissing(t,e,financial)
+        poll()
+        poll()
+        if b.afterSubmit==0 {t.Fatal("no account observation")}
+        check()
+        b.inspectMissing(t,e,financial)
+        save("unresolved")
+    case settle:
+        poll()
+        check()
+        if b.quantity==0 || b.reads==0 {t.Fatal("pending status not read")}
+        if kind=="status" {
+            b.refused=1
+            poll()
+            if b.refused!=0 {t.Fatal("unexercised status delay")}
+            check()
+        }
+        b.advance(b.quantity,final+.05)
+        poll()
+        check()
+        poll()
+        check()
+        save("carried")
+    case phase=="settle" && timing=="early":
+        poll()
+        check()
+        poll()
+        check()
+        save("early")
+    case phase!="send":
+        poll()
+        check()
+        poll()
+        check()
+        save("finished")
+    }
+    if err:=e.closeDecisionAudit(); err!=nil {t.Fatal("close")}
+    var parent *decisionAuditParent
+    for i,part:=range closed {
+        name:="."
+        if i!=0 {name=fmt.Sprintf("segments/%s/%06d",decisionAuditDate(time.Now()),i+1)}
+        if part.segment!=name {t.Fatal("rotation sequence")}
+        for _,seen:=range account.Sessions {
+            if seen==part.session || part.session=="" {t.Fatal("repeated session")}
+        }
+        dir:=filepath.Join(audit,name)
+        input:=part.finish
+        input.Events=read(filepath.Join(dir,"events.jsonl"))
+        if part.action!="unresolved" {
+            input.Profiles=read(filepath.Join(dir,"parameter-profiles.jsonl"))
+            input.Opening=read(filepath.Join(dir,"opening.json"))
+        } else {
+            if _,err:=os.Stat(filepath.Join(dir,"opening.json")); !os.IsNotExist(err) {t.Fatal("unexpected opening")}
+            profiles,err:=os.ReadFile(filepath.Join(dir,"parameter-profiles.jsonl"))
+            if len(profiles)!=0 || err!=nil && !os.IsNotExist(err) {t.Fatal("unexpected profiles")}
+        }
+        b.verifyPart(t,input,part.start,part.session,part.action,manual,parent)
+        parent=&decisionAuditParent{Segment:name,Session:part.session}
+        account.Sessions=append(account.Sessions,part.session)
+    }
+    account.Cash,account.Qty,account.Orders,account.Now=b.cash,b.quantity,2,time.Now()
+    for file,obj:=range map[string]any{"exchange.json":account,"order.json":b.sale} {
+        raw,err:=json.Marshal(obj)
+        if err!=nil || os.WriteFile(file,raw,0600)!=nil {t.Fatal("exchange save")}
+    }
+    fmt.Printf("transition %s %d %d %.8f %d %t\n",phase,len(b.requests),b.quantity,b.cash,len(account.Sessions),e.Manual())
+    return
+}

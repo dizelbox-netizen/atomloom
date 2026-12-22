@@ -1,0 +1,119 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReviewStorageIncidentStaysBlocked(t *testing.T) {
+	const incident = "cannot checkpoint executions: open /sensitive-account/.checkpoint-1: no space left on device"
+	for reason, code := range map[string]string{incident: "EXECUTION_CHECKPOINT_STORAGE_FULL",
+		"other error: no space left on device":            "ACCOUNTING_RECONCILIATION",
+		incident + "; other issue":                        "ACCOUNTING_RECONCILIATION",
+		"cannot checkpoint executions: permission denied": "ACCOUNTING_RECONCILIATION"} {
+		d := &dashboard{br: &statusBroker{}, eng: &Engine{accountingIssues: map[string]string{"*": reason}}}
+		v := d.executionStatus()
+		data, err := json.Marshal(v)
+		if err != nil || !v.ReadOnly || v.ExecutionAuthorized || v.Status != "BLOCKED" || len(v.Restrictions) != 1 ||
+			v.Restrictions[0].Code != code || d.eng.accountingIssues["*"] != reason || strings.Contains(string(data), "sensitive-account") {
+			t.Fatal("incorrect disclosure or changed gate")
+		}
+	}
+}
+
+func TestReviewStaleQuoteIsNotFormulaError(t *testing.T) {
+	now := time.Now()
+	d := &cycleDecisionReport{CompletedAt: now, Symbols: []cycleSymbolDecision{
+		{Ticker: "A", InputsIssue: "entry_source_bar_expired", Laboratory: &labFormulaScan{Assigned: 2, Unavailable: 2,
+			Entries: []labFormulaEntryObservation{{State: "unavailable", Reason: "quote_unavailable"}, {State: "unavailable", Reason: "formula_error"}}}},
+		{Ticker: "B", Laboratory: &labFormulaScan{Assigned: 1, Unavailable: 1,
+			Entries: []labFormulaEntryObservation{{State: "unavailable", Reason: "quote_unavailable"}}}},
+	}}
+	if v := lastFormulaWarning(d, now, ""); !strings.Contains(v, "3 из 3") || !strings.Contains(v, "из них 1 ") {
+		t.Fatal(v)
+	}
+	if v := lastFormulaWarning(d, now, "B"); strings.Contains(v, "свеча") || !strings.Contains(v, "1 из 1") {
+		t.Fatal(v)
+	}
+	d.Restored = true
+	if lastFormulaWarning(d, now, "") != "" {
+		t.Fatal("restored observation presented as current")
+	}
+}
+
+func TestReviewInspectionKeepsAccountPrivate(t *testing.T) {
+	e, b := inspectionEngine(t)
+	files := inspectionFiles(t, e.statePath)
+	d := &dashboard{eng: e, br: b}
+	w := httptest.NewRecorder()
+	d.apiSubmissionInspectionHandler(w, httptest.NewRequest(http.MethodGet, "/api/reconciliation/submissions", nil))
+	var v submissionInspection
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil || len(v.Items) != 1 || v.Items[0].Observation == nil ||
+		v.Items[0].Observation.AccountID != "" || strings.Contains(w.Body.String(), b.SelectedAccountID()) || !v.RequiresReconciliation ||
+		v.Items[0].LocalDisposition != "" || v.Items[0].Observation.Order.FilledShares != 5 || !v.ReadOnly {
+		t.Fatal("wrong HTTP projection")
+	}
+	r, err := e.InspectSubmissions(context.Background(), 0)
+	if err != nil || r.Items[0].Observation.AccountID != b.SelectedAccountID() || !reflect.DeepEqual(files, inspectionFiles(t, e.statePath)) ||
+		b.buys+b.sells+b.cancels != 0 || !e.uncertainTickers["A"] {
+		t.Fatal("read compromised the original evidence")
+	}
+}
+
+func TestReviewUnsentNeedsNativeProof(t *testing.T) {
+	_, _, rows := preflightReceiptFixture(t)
+	p := rows[0]
+	req := p.Prepared.Request
+	account := adaptiveSourceHash([]byte(p.Prepared.Preflight.Account.AccountID))
+	r := submissionHistoryRecord{Intent: submissionEvent{ID: req.RequestID, Request: &req, Version: 1, BrokerBound: true, AccountSHA256: account,
+		CycleID: p.Prepared.CycleID, DecisionActionID: p.Prepared.ActionID, At: p.Prepared.At}, Completion: &submissionEvent{At: p.Concluded.At}}
+	p.Concluded.Response = nil
+	for _, name := range []string{"not_dispatched", "adapter_guard_unsent"} {
+		p.Concluded.Outcome = name
+		p.Concluded.AdapterCalled = name == "adapter_guard_unsent"
+		p.Concluded.ResponseAt = time.Time{}
+		if p.Concluded.AdapterCalled {
+			p.Concluded.ResponseAt = p.Concluded.At
+		}
+		if unsentInspectionEvidence(r, p, account) != name {
+			t.Fatal("lost local disposition", name)
+		}
+		for _, which := range []string{"time", "missing", "broker", "cycle", "account", "response", "called", "uncertain", "identity", "unbound"} {
+			q := p
+			fresh := *r.Completion
+			x := r
+			x.Completion = &fresh
+			switch which {
+			case "time":
+				fresh.At = p.Prepared.At.Add(-time.Second)
+			case "missing":
+				x.Completion = nil
+			case "broker":
+				fresh.BrokerOrderID = "recorded"
+			case "cycle":
+				x.Intent.CycleID += "different"
+			case "account":
+				x.Intent.AccountSHA256 = "other"
+			case "response":
+				q.Concluded.Response = rows[0].Concluded.Response
+			case "called":
+				q.Concluded.AdapterCalled = !q.Concluded.AdapterCalled
+			case "uncertain":
+				q.Concluded.Outcome = "uncertain_adapter_result"
+			case "identity":
+				q.Prepared.Request.Shares++
+			case "unbound":
+				q.Prepared.CodeID = ""
+			}
+			if unsentInspectionEvidence(x, q, account) != "" {
+				t.Fatal("insufficient evidence accepted", which)
+			}
+		}
+	}
+}

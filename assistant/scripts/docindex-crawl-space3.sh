@@ -30,7 +30,21 @@ end run
 on closeAgentWin()
   try
     if agentWinRef is not missing value then
-      tell application "Safari" to close (every window whose id is (id of agentWinRef)) -- T617: рабочая форма
+      -- T4289: фоновый Safari молча игнорирует close — activate -> close -> вернуть фокус
+      set prevApp to ""
+      try
+        tell application "System Events" to set prevApp to name of first application process whose frontmost is true
+      end try
+      tell application "Safari"
+        activate
+        delay 0.2
+        close (every window whose id is (id of agentWinRef)) -- T617: рабочая форма
+      end tell
+      if prevApp is not "" and prevApp is not "Safari" then
+        try
+          tell application "System Events" to set frontmost of application process prevApp to true
+        end try
+      end if
       set agentWinRef to missing value
     end if
   end try
@@ -64,7 +78,7 @@ on runInner(argv)
     set agentWinRef to agentWin -- T445: для обёртки closeAgentWin
     set myTab to make new tab at end of tabs of agentWin with properties {URL:"https://confluence.o3.ru/?__docindex=" & mark}
     try
-      set miniaturized of agentWin to true
+      set visible of agentWin to false -- T4289: скрытое окно (не мелькает, не в Dock)
     end try
     do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/logs/safari-agent-windows.log"
     set ok to false

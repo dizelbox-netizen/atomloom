@@ -1,0 +1,18 @@
+package main
+
+import (
+	"context"
+	fm "tradertip/internal/formulamarket"
+)
+
+func run(ctx context.Context, qs []fm.MinutePortfolioRequest) ([]fm.MinutePortfolio, error) {
+	rows := make([]fm.MinutePortfolio, len(qs))
+	for i, q := range qs {
+		r, err := q.Replay(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rows[i] = r
+	}
+	return rows, nil
+}

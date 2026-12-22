@@ -1,0 +1,212 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"tradertip/internal/broker"
+	"tradertip/internal/trades"
+)
+
+type accountInterruption struct {
+	*cashSandbox
+	kind          string
+	faults, reads int
+	reopen        time.Time
+}
+
+func (b *accountInterruption) AccountSnapshotContext(ctx context.Context) (broker.AccountSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return broker.AccountSnapshot{}, err
+	}
+	b.reads++
+	if time.Now().Before(b.reopen) {
+		return broker.AccountSnapshot{}, status.Error(codes.Unavailable, "too early")
+	}
+	if b.faults > 0 {
+		b.faults--
+		time.Sleep(10 * time.Millisecond)
+		if b.kind == "hint" {
+			b.reopen = time.Now().Add(100 * time.Millisecond)
+			return broker.AccountSnapshot{}, accountRetryHint(codes.Unavailable, 100*time.Millisecond, false)
+		}
+		return broker.AccountSnapshot{}, status.Error(codes.Unavailable, "INJECTED_GAP")
+	}
+	return b.cashSandbox.AccountSnapshot()
+}
+
+// Between two confirmed positions inject a failure before a decision.
+// The second cycle in "later" is a separate simulated poll, not a third RPC
+// by the cycle under test. The real scheduler is not changed here.
+func (b *accountInterruption) before(t *testing.T, e *Engine, run func(), i int) bool {
+	t.Helper()
+	if i != 1 {
+		return false
+	}
+	b.reads = 0
+	b.faults = 2
+	if b.kind == "retry" || b.kind == "hint" {
+		b.faults = 1
+	}
+	run()
+	s := e.CycleObservation()
+	g := s.LabGuard
+	if g == nil || !g.Recorded || !g.Retried || b.reads != 2 || b.faults != 0 || len(b.requests) != 1 || b.quantity != 5 || s.PlacementAttempts != 0 || s.Proposed != 0 {
+		t.Fatalf("incorrect retry at %s/%s reads=%d remaining=%d", s.State, s.Stage, b.reads, b.faults)
+	}
+	if b.kind == "retry" || b.kind == "hint" {
+		if g.Gap != nil || g.Minutes != 1 || s.State != "completed" {
+			t.Fatal("unconfirmed retry")
+		}
+		return true
+	}
+	if s.State != "blocked" || g.Gap == nil || g.Gap.Stage != "account" || g.Gap.Reason != "unavailable" || !g.Gap.AccountRetried {
+		t.Fatal("lost failure")
+	}
+	if b.kind == "later" {
+		time.Sleep(12 * time.Second)
+		return false
+	}
+	return true
+}
+
+func (b *accountInterruption) after(t *testing.T, e *Engine, i int) {
+	t.Helper()
+	if b.kind == "miss" && i == 9 {
+		p := e.ledger["SBER"]
+		if p == nil || p.profitScan == nil || p.profitScan.Recovery == nil || p.profitScan.Recovery.State != "confirm_loss" ||
+			p.profitPeaks.Recovery.Negative != 9 || b.quantity != 5 {
+			t.Fatal("unexpected loss confirmation after gap")
+		}
+	}
+}
+
+func TestNativeAccountInterruption(t *testing.T) {
+	for _, mode := range []string{"retry", "hint", "later", "miss"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				slots, in, closed, before := cashEvidenceFixture(t, "rebound", &accountInterruption{kind: mode})
+				if bytes.Contains(in.Events, []byte("INJECTED_GAP")) {
+					t.Fatal("raw error in journal")
+				}
+				base, err := protectionSettlement(slots, in, closed)
+				gaps := 1
+				if mode == "retry" || mode == "hint" {
+					gaps = 0
+					if err != nil || base.Fills == nil || *base.Fills != 1 {
+						t.Fatal("retry did not settle")
+					}
+				} else if err == nil || base.Fills != nil {
+					t.Fatal("gap was treated as a complete runtime")
+				}
+				if base.Expected != len(slots) || base.Gaps != gaps || base.Evaluated != 10 || base.Retried != 1 ||
+					base.Attempts != 1 || base.Signals != 1 || base.Success != 1 || base.Absent != 0 || base.Unproven != 0 {
+					t.Fatalf("wrong observation totals %+v %v", base, err)
+				}
+				recovered, issue := protectionCashAfterGap(slots, in, closed)
+				if gaps == 0 {
+					if issue == nil || recovered.ConfirmedSales != nil {
+						t.Fatal("invented gap")
+					}
+				} else {
+					if issue != nil {
+						t.Fatal(issue)
+					}
+					if recovered.Coverage != base || recovered.Coverage.Fills != nil || recovered.ConfirmedSales == nil || *recovered.ConfirmedSales != 1 ||
+						recovered.FailedCycles != 1 || recovered.MissedMinutes != base.Expected-10 || recovered.RecoveredMinutes != 11-base.Expected {
+						t.Fatal("wrong scope after interruption")
+					}
+					if mode == "miss" {
+						rejectBrokenInterruption(t, slots, in, closed, before)
+					}
+				}
+				fmt.Printf("account scenario %s %d %d %d %.8f %.8f\n", mode, base.Expected, base.Evaluated, base.Gaps, closed[0].ExitPrice, closed[0].PnL)
+			})
+		})
+	}
+}
+
+func rejectBrokenInterruption(t *testing.T, slots []coverageSlot, in runtimeChainInputs, closed []trades.Trade, before []byte) {
+	t.Helper()
+	cases := []string{"denial", "mixed", "another_stage", "foreign_ticker", "retry_missing", "unsealed",
+		"missing_previous", "clock_before", "clock_after", "multiple", "no_calendar", "other_entry",
+		"wrong_quantity", "closed_early", "missing_opening", "old_checkpoint", "changed_cash", "changed_sale", "no_submissions", "wrong_fee"}
+	for _, name := range cases {
+		got := in
+		calendar := append([]coverageSlot(nil), slots...)
+		ledger := append([]trades.Trade(nil), closed...)
+		switch name {
+		case "no_calendar":
+			calendar = append(calendar[:1], calendar[2:]...)
+		case "other_entry":
+			calendar[1].Entered = calendar[1].Entered.Add(time.Second)
+		case "wrong_quantity":
+			calendar[1].Qty++
+		case "closed_early":
+			calendar[1].Until = calendar[1].End.Add(time.Second)
+		case "missing_opening":
+			got.Opening = nil
+		case "old_checkpoint":
+			got.Checkpoint = before
+		case "changed_cash":
+			ledger[0].PnL -= .01
+		case "changed_sale":
+			ledger[0].ExitPrice -= .01
+		case "wrong_fee":
+			ledger[0].Commission += .01
+		case "no_submissions":
+			got.Submissions = nil
+		case "unsealed":
+			got.Events = got.Events[:len(got.Events)-40]
+		default:
+			got.Events = runtimeRechain(t, in.Events, func(rows []decisionAuditRecord) []decisionAuditRecord {
+				for i := range rows {
+					r := &rows[i]
+					if r.Stage != "lab_protection_gap" {
+						continue
+					}
+					g := r.LabGap
+					switch name {
+					case "denial":
+						g.Reason = "access"
+					case "mixed":
+						g.Reason = "unconfirmed"
+					case "another_stage":
+						g.Stage, g.Reason = "quotes", "unconfirmed"
+					case "foreign_ticker":
+						g.LocalLongs = []string{"OZON"}
+					case "retry_missing":
+						g.AccountRetried = false
+					case "missing_previous":
+						return append(rows[:i-1], rows[i:]...)
+					case "clock_before":
+						g.Started = rows[i-1].At.Add(-time.Nanosecond)
+					case "clock_after":
+						r.At = rows[i+1].At
+					case "multiple":
+						return append(append(append([]decisionAuditRecord(nil), rows[:i]...), *r), rows[i:]...)
+					default:
+						t.Fatal("bad corruption")
+					}
+					return rows
+				}
+				t.Fatal("missing gap")
+				return nil
+			})
+		}
+		a, err := protectionCashAfterGap(calendar, got, ledger)
+		if err == nil || a.ConfirmedSales != nil || a.Coverage.Fills != nil {
+			t.Errorf("unsupported gap accepted %s", name)
+		}
+	}
+	fmt.Printf("account rejected %s\n", strings.Join(cases, ","))
+}

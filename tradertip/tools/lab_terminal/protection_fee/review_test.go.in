@@ -1,0 +1,212 @@
+package reconciliation
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"tradertip/internal/broker"
+	"tradertip/internal/filljournal"
+)
+
+func TestPartialFeeReview(t *testing.T) {
+	for _, path := range []string{"peak", "rebound"} {
+		for _, kind := range []string{"ok", "dayMissing", "dayDuplicate", "beforeFill", "differentAccount", "active", "differentSide", "differentTicker",
+			"differentVolume", "dayPrice", "dayFee", "dayNoFee", "differentParent", "unknownFee", "cash", "nativeQuantity", "confirmed", "unconfirmedFirst", "dayOld", "differentOperationFee",
+			"sourceQuantity", "otherFill", "sameTotal", "earlyCharge", "wrongID", "missingCharge", "cancelled"} {
+			t.Run(path+"_"+kind, func(t *testing.T) {
+				x := fixture()
+				x.Opening.At = x.Opening.At.Add(-3 * time.Hour)
+				x.Closing.At = x.Opening.At.Add(12 * time.Hour)
+				x.Closing.Positions["instrument-A"] = 2
+				x.FeesFinal = false
+				x.CoverageComplete = false
+				unit := int64(10070)
+				if path == "rebound" {
+					unit = 9983
+				}
+				// Integer nanorubles avoid reconstructing a fee from rounded output.
+				moneyPB := func(n int64) *pb.MoneyValue {
+					return &pb.MoneyValue{Currency: "rub", Units: n / 1e9, Nano: int32(n % 1e9)}
+				}
+				dec := func(n int64) string {
+					v, err := sourceMoney(moneyPB(n))
+					if err != nil {
+						t.Fatal("amount")
+					}
+					return decimal(v)
+				}
+				val := func(n int64) float64 { return float64(n) / 1e9 }
+				first := unit * 1e7
+				last := first + 5e7
+				notional := first*2 + last
+				estimate := notional / 2000
+				observed := estimate + 1e7
+				buy := x.Opening.At.Add(10 * time.Hour)
+				start := buy.Add(time.Hour)
+				end := start.Add(time.Minute)
+				charge := end.Add(5 * time.Second)
+				if kind == "earlyCharge" {
+					charge = start.Add(-time.Second)
+				}
+				const id = "source-sell"
+				x.Closing.Cash = dec(949975e7 + notional - observed)
+				x.Operations = []Operation{
+					{ID: "purchase", At: buy, Kind: "BUY", Instrument: "instrument-A", OrderID: "source-buy", Quantity: 5, Price: "100", CashDelta: "-500"},
+					{ID: "buyCost", At: buy, Kind: "FEE", OrderID: "source-buy", CashDelta: "-0.25"},
+					{ID: "one", At: start, Kind: "SELL", Instrument: "instrument-A", OrderID: id, Quantity: 2, Price: dec(first), CashDelta: dec(2 * first)},
+					{ID: "two", At: end, Kind: "SELL", Instrument: "instrument-A", OrderID: id, Quantity: 1, Price: dec(last), CashDelta: dec(last)},
+					{ID: "sellCost", At: charge, Kind: "FEE", OrderID: id, CashDelta: dec(-observed)},
+				}
+				x.LocalOrders = []LocalOrder{{OrderID: "source-buy", Instrument: "instrument-A", Side: "BUY", Quantity: 5, Notional: "500", Fee: "0.25"},
+					{OrderID: id, Instrument: "instrument-A", Side: "SELL", Quantity: 3, Notional: dec(notional), Fee: dec(estimate)}}
+				x, bindings, capture, _ := sourceFixtureForExport(t, x, func(c *broker.AccountEvidence) {
+					editSourceOperations(t, c, func(page *pb.GetOperationsByCursorResponse) {
+						purchase, cost, sale, fee := page.Items[0], page.Items[1], page.Items[2], page.Items[3]
+						trade := func(num string, n, price int64, at time.Time) *pb.OperationItemTrade {
+							return &pb.OperationItemTrade{Num: num, Quantity: n, Date: timestamppb.New(at), Price: moneyPB(price)}
+						}
+						purchase.Date = timestamppb.New(buy)
+						purchase.Quantity, purchase.QuantityDone = 5, 5
+						purchase.TradesInfo.Trades = []*pb.OperationItemTrade{trade("t0", 5, 100e9, buy)}
+						purchase.Payment = moneyPB(-500e9)
+						purchase.Commission = moneyPB(25e7)
+						cost.Date, cost.Payment = purchase.Date, moneyPB(-25e7)
+						sale.Date = timestamppb.New(end)
+						sale.Quantity, sale.QuantityDone, sale.QuantityRest = 5, 3, 2
+						sale.TradesInfo.Trades = []*pb.OperationItemTrade{trade("t1", 2, first, start), trade("t2", 1, last, end)}
+						sale.Price = moneyPB((notional + 1) / 3)
+						sale.Payment, sale.Commission = moneyPB(notional), moneyPB(observed)
+						fee.Date, fee.Payment = timestamppb.New(charge), moneyPB(-observed)
+						switch kind {
+						case "differentParent":
+							fee.ParentOperationId = "source-buy"
+						case "unknownFee":
+							sale.Commission = nil
+						case "differentOperationFee":
+							sale.Commission = moneyPB(estimate)
+						case "sourceQuantity":
+							sale.QuantityDone = 4
+						case "missingCharge":
+							page.Items = page.Items[:3]
+						case "otherFill":
+							sale.TradesInfo.Trades[1].Num = "unknown"
+						case "wrongID":
+							sale.Id = "other"
+							fee.ParentOperationId = sale.Id
+						}
+					})
+				})
+				page := x.SourceSHA256[0]
+				opID := id
+				if kind == "wrongID" {
+					opID = "other"
+				}
+				bindings.Links = []SourceLink{
+					{"purchase", page, "source-buy", "t0"}, {"buyCost", page, "source-buy-fee", ""},
+					{"one", page, opID, "t1"}, {"two", page, opID, "t2"}, {"sellCost", page, "source-sell-fee", ""},
+				}
+				if kind == "cash" {
+					x.Closing.Cash = dec(949975e7 + notional - observed + 1e7)
+				}
+				if kind == "nativeQuantity" {
+					x.LocalOrders[1].Quantity = 2
+				}
+				if kind == "sameTotal" {
+					first += 1e7
+					last -= 2e7
+				}
+				estimated := "estimated"
+				if kind == "confirmed" {
+					estimated = "broker"
+				}
+				journal := filepath.Join(t.TempDir(), "native.jsonl")
+				var raw bytes.Buffer
+				appendRow := func(order string, side bool, n, total int, price, value, fee, totalFee int64, src string, at time.Time) {
+					r := filljournal.Record{Version: 1, Ticker: "SYNTH", Buy: side, Shares: n, Price: val(price), Fee: val(fee), FeeSource: src, At: at,
+						Order: &filljournal.OrderEvidence{OrderID: order, Ticker: "SYNTH", Buy: side, RequestedShares: 5, CumulativeShares: total,
+							CumulativeNotional: val(value), CumulativeCommission: val(totalFee)}}
+					if json.NewEncoder(&raw).Encode(r) != nil {
+						t.Fatal("encode")
+					}
+				}
+				appendRow("source-buy", true, 5, 5, 100e9, 500e9, 25e7, 25e7, "broker", buy.Add(time.Second))
+				source := "broker"
+				if kind == "unconfirmedFirst" {
+					source = "estimated"
+				}
+				appendRow(id, false, 2, 2, first, 2*first, first/1000, first/1000, source, start.Add(time.Second))
+				appendRow(id, false, 1, 3, last, notional, estimate-first/1000, estimate, estimated, end.Add(time.Second))
+				if err := os.WriteFile(journal, raw.Bytes(), 0600); err != nil {
+					t.Fatal(err)
+				}
+				fee := val(observed)
+				o := &broker.Order{ID: id, Ticker: "SYNTH", Shares: 5, FilledShares: 3, FilledPrice: val(notional) / 3, Status: "отменена", Commission: &fee}
+				entry := broker.DayOrder{ID: id, Order: o, VenueStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_CANCELLED.String(), CreatedAt: start.Add(-time.Second)}
+				day := broker.SandboxDayOrders{AccountSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(x.Account))), From: x.Opening.At,
+					Through: end.Add(time.Minute), ReceivedAt: end.Add(time.Minute + time.Second), RequestSHA256: strings.Repeat("a", 64), ResponseSHA256: strings.Repeat("b", 64), Rows: []broker.DayOrder{entry}}
+				ctx := context.Background()
+				switch kind {
+				case "dayMissing":
+					day.Rows = nil
+				case "dayDuplicate":
+					day.Rows = append(day.Rows, entry)
+				case "beforeFill":
+					day.Rows[0].CreatedAt = end
+				case "differentAccount":
+					day.AccountSHA256 = strings.Repeat("d", 64)
+				case "active":
+					o.Status = broker.StatusPartial
+				case "differentSide":
+					o.IsBuy = true
+				case "differentTicker":
+					o.Ticker = "ANOTHER"
+				case "differentVolume":
+					o.FilledShares = 4
+				case "dayPrice":
+					o.FilledPrice += .01
+				case "dayFee":
+					fee = val(estimate)
+				case "dayNoFee":
+					o.Commission = nil
+				case "dayOld":
+					day.Through = start
+				case "cancelled":
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithCancel(ctx)
+					cancel()
+				}
+				r, err := InspectPartialSaleFee(ctx, x, capture, journal, bindings, day, id)
+				if !r.ReadOnly || r.MayClearHolds || r.ExecutionAuthorized {
+					t.Fatal("authority changed")
+				}
+				same, readErr := os.ReadFile(journal)
+				if readErr != nil || !bytes.Equal(same, raw.Bytes()) {
+					t.Fatal("journal changed")
+				}
+				if kind != "ok" {
+					if err == nil || r.Status != "REQUIRES_RECONCILIATION" || r.DifferenceRub != "" {
+						t.Fatal("accepted invalid input")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal("valid review rejected", err)
+				}
+				if r.Status != "OBSERVED_FEE_DIFFERENCE" || r.RecordedRub != dec(estimate) || r.ObservedRub != dec(observed) || r.DifferenceRub != "0.010000000" ||
+					r.CaptureSHA256 != bindings.ManifestSHA256 || r.FillsSHA256 != fmt.Sprintf("%x", sha256.Sum256(raw.Bytes())) || r.DayResponseSHA256 != day.ResponseSHA256 {
+					t.Fatal("difference")
+				}
+				fmt.Printf("feeReview %s %s %s %s %s %s\n", path, r.RecordedRub, r.ObservedRub, r.DifferenceRub, dec(notional), x.Closing.Cash)
+			})
+		}
+	}
+}

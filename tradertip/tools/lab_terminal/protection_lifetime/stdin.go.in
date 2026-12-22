@@ -1,0 +1,70 @@
+// Derive only position sizes and local timestamps. No raw ledger output.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+
+	"tradertip/internal/filljournal"
+	"tradertip/internal/trades"
+)
+
+type request struct {
+	Journal []byte
+	Trades  []trades.Trade
+	Orders  []struct {
+		OrderID        string
+		RecordedDeltas int
+		FilledShares   int
+		IsBuy          bool
+		Ticker         string
+	}
+}
+
+func reconstruct(r request) ([][][2]int64, bool) {
+	ctx := context.Background()
+	j, err := filljournal.Parse(ctx, r.Journal)
+	if err != nil || !j.Available || j.LegacyRecords != 0 || len(j.Orders) != len(r.Orders) || len(r.Trades) == 0 {
+		return nil, false
+	}
+	seen := map[string]bool{}
+	for _, row := range r.Orders {
+		o, ok := j.Orders[row.OrderID]
+		if !ok || seen[row.OrderID] || o.RecordedDeltas != row.RecordedDeltas ||
+			o.CumulativeShares != row.FilledShares || o.Ticker != row.Ticker || o.Buy != row.IsBuy {
+			return nil, false
+		}
+		seen[row.OrderID] = true
+	}
+	used := map[string]bool{}
+	out := make([][][2]int64, len(r.Trades))
+	for i, t := range r.Trades {
+		h, err := closedShareHistory(ctx, r.Journal, t)
+		if err != nil || used[t.EntryDecision.ID] {
+			return nil, false
+		}
+		used[t.EntryDecision.ID] = true
+		for _, p := range h.points {
+			out[i] = append(out[i], [2]int64{p.at.UnixNano(), int64(p.remaining)})
+		}
+	}
+	return out, true
+}
+
+func main() {
+	var req request
+	var extra any
+	d := json.NewDecoder(os.Stdin)
+	if d.Decode(&req) != nil || d.Decode(&extra) != io.EOF {
+		os.Exit(2)
+	}
+	h, ok := reconstruct(req)
+	if !ok {
+		os.Exit(3)
+	}
+	if json.NewEncoder(os.Stdout).Encode(h) != nil {
+		os.Exit(4)
+	}
+}

@@ -167,18 +167,23 @@ def _wait_response(req_id, out_q, timeout_s, method):
 
 def _pump(stdout, out_q, err_buf):
     try:
-        for line in stdout:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-                if isinstance(msg, dict) and "id" in msg and (
-                        "result" in msg or "error" in msg):
-                    out_q.put(msg)
-            except json.JSONDecodeError:
-                if len(err_buf) < 4000:
-                    err_buf.append(line[:200])
+        try:
+            for line in stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                    if isinstance(msg, dict) and "id" in msg and (
+                            "result" in msg or "error" in msg):
+                        out_q.put(msg)
+                except json.JSONDecodeError:
+                    if len(err_buf) < 4000:
+                        err_buf.append(line[:200])
+        except (ValueError, OSError):
+            # stdout уже закрыт (сессия завершена/убрана при cleanup) —
+            # штатный конец пайпа, а не трейсбек в лог (20.12, T4151)
+            pass
     finally:
         out_q.put(None)
 
@@ -291,6 +296,14 @@ def _stdio_rpc(server, cfg, method, params, timeout_s):
     with _sessions_lock:
         session = _sessions.setdefault(server, _StdioSession())
     return session.rpc(cfg, method, params, timeout_s)
+
+
+def reset_session(server: str) -> None:
+    """Discard a failed handshake and its backoff after an interactive login."""
+    with _sessions_lock:
+        session = _sessions.pop(server, None)
+    if session:
+        session.close()
 
 
 def close_sessions() -> None:

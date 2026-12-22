@@ -505,27 +505,28 @@ def _goal_event_text(kind: str, payload: dict) -> str | None:
 
 def on_goal_event(ev: dict) -> None:
     """Подписка events.on_event (main): Telegram-уведомления о значимых
-    переходах целей. Fire-and-forget; вне живого event-loop уходит в
-    общий цикл сервера (run_coroutine_threadsafe), как notify_final_answer
-    из фоновых потоков."""
+    переходах целей. Из фонового потока ставим в очередь саму подготовку
+    сообщения, чтобы не потерять событие при отсутствии рабочего цикла."""
     kind = str(ev.get("type") or "")
     if not kind.startswith("GOAL_"):
         return
-    text = _goal_event_text(kind, ev.get("payload") or {})
-    if not text:
-        return
-    coro = _safe(tg_send(text))
+    def dispatch():
+        text = _goal_event_text(kind, ev.get("payload") or {})
+        if text:
+            asyncio.create_task(_safe(tg_send(text)))
+
     try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(coro)
+        asyncio.get_running_loop()
     except RuntimeError:
         try:
             from server import main as server_main
             loop = getattr(server_main, "_MAIN_LOOP", None)
             if loop is not None and loop.is_running():
-                asyncio.run_coroutine_threadsafe(coro, loop)
+                loop.call_soon_threadsafe(dispatch)
         except Exception as e:  # noqa: BLE001
             log.warning("notify_goal: %s", e)
+    else:
+        dispatch()
 
 
 # --- команды ------------------------------------------------------------------

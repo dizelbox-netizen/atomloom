@@ -241,7 +241,7 @@ def span(name: str, *, level: str = "step", trace_id: str | None = None,
                                task_id=task_id, attrs=attrs))
 
 
-def tail_lines(path: Path, max_lines: int) -> list:
+def tail_lines(path: Path, max_lines: int, *, keep_empty: bool = False) -> list:
     """Последние max_lines строк файла, чтение с конца блоками — время и
     память не растут от всей истории (assistant-014, аудит 12.11: trace_tail
     читал весь trace-файл ~57.8 MB вопреки TRACES_MAX_LINES). Общий хелпер
@@ -264,9 +264,11 @@ def tail_lines(path: Path, max_lines: int) -> list:
         return []
     # файл, завершённый \n, даёт фантомный пустой элемент в хвосте —
     # он не должен съедать слот в окне (у splitlines его не было)
-    while lines and lines[-1] == b"":
+    if lines and lines[-1] == b"":
         lines.pop()
-    if pos == 0 and buf:
+    while not keep_empty and lines and lines[-1] == b"":
+        lines.pop()
+    if pos == 0 and (buf or (keep_empty and lines)):
         lines.insert(0, buf)  # первая строка файла — без завершающего \n
     return [l.decode("utf-8", "replace") for l in lines[-max(max_lines, 0):]]
 

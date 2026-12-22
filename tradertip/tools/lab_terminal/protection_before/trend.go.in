@@ -1,0 +1,42 @@
+package formulamarket
+
+import (
+	"math"
+	"time"
+	"tradertip/internal/moex"
+)
+
+// Only the replay's own same-session prefix may be read. Never use the opening
+// quote or volume of the bar that will fill the order.
+func beforeTrend(at time.Time, rows []moex.Candle) (int, bool) {
+	if len(rows) == 0 || !rows[0].Begin.Equal(rows[0].Begin.Truncate(5*time.Minute)) ||
+		!rows[len(rows)-1].Begin.Add(time.Minute).Equal(at) || at.Second() != 0 || at.Nanosecond() != 0 {
+		panic("inconsistent M1 range")
+	}
+	var prices [20]float64
+	count := 0
+	end := at.Truncate(5 * time.Minute)
+	for i := len(rows) - 1; i >= 0 && count < len(prices); i-- {
+		row := rows[i]
+		if !row.Begin.Equal(at.Add(time.Duration(i-len(rows)) * time.Minute)) {
+			panic("missing grid slot")
+		}
+		if !row.Begin.Before(end) || row.Volume == 0 {
+			continue
+		}
+		if !(row.Close > 0) || math.IsInf(row.Close, 0) || row.Volume < 0 {
+			panic("invalid trade")
+		}
+		prices[len(prices)-1-count] = row.Close
+		count++
+		end = row.Begin.Truncate(5 * time.Minute)
+	}
+	if count != len(prices) {
+		return count, true
+	}
+	sum := 0.
+	for _, p := range prices {
+		sum += p
+	}
+	return count, prices[len(prices)-1] > sum/float64(len(prices))
+}

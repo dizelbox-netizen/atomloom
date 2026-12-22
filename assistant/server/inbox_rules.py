@@ -21,7 +21,7 @@ import re
 import threading
 from pathlib import Path
 
-from server import config
+from server import config, inbox_triggers
 from server.store import atomic_write_text
 
 _LOCK = threading.RLock()
@@ -38,12 +38,18 @@ def _path() -> Path:
     return Path(config.STATE) / "inbox_items" / "_rules.json"
 
 
-def load_rules() -> list:
+def load_rules(*, strict=False) -> list:
     try:
         data = json.loads(_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
     except (OSError, ValueError):
+        if strict:
+            raise
         return []
     rules = data.get("rules") if isinstance(data, dict) else None
+    if strict and (not isinstance(rules, list) or any(not isinstance(r, dict) for r in rules)):
+        raise ValueError("Повреждены правила входящих")
     if not isinstance(rules, list):
         return []
     rules = [r for r in rules if isinstance(r, dict)]
@@ -59,6 +65,11 @@ def load_rules() -> list:
             rule["id"] = rid
         used.add(rid)
     return rules
+
+
+def legacy_list():
+    """Legacy clients can only represent single-condition rules."""
+    return [r for r in load_rules() if "groups" not in r]
 
 
 def _unique_id(base: str, reserved: set) -> str:
@@ -81,6 +92,14 @@ def validate(rule: dict) -> list:
     errors = []
     if "enabled" in rule and not isinstance(rule["enabled"], bool):
         errors.append("enabled должно быть логическим значением")
+    if "groups" in rule:
+        if rule.get("action") not in ACTIONS:
+            return ["Для запуска скила нужен обработчик событий."]
+        try:
+            inbox_triggers.validate(rule.get("source"), rule["groups"], local=True)
+        except ValueError as exc:
+            errors.append(str(exc))
+        return errors
     if str(rule.get("source") or "") not in SOURCES:
         errors.append("source: разрешены %s" % ", ".join(SOURCES))
     if str(rule.get("field") or "") not in FIELDS:
@@ -99,11 +118,13 @@ def validate(rule: dict) -> list:
 def add_rule(rule: dict) -> dict:
     """Добавить правило (решение владельца); возвращает сохранённое
     правило с id. Ошибки валидации — ValueError."""
+    if "groups" in rule:
+        raise ValueError("Используйте конструктор правил")
     errs = validate(rule)
     if errs:
         raise ValueError("; ".join(errs))
     with _LOCK:
-        rules = load_rules()
+        rules = load_rules(strict=True)
         if len(rules) >= _MAX_RULES:
             raise ValueError("правил не больше %s" % _MAX_RULES)
         key = (str(rule["source"]), str(rule["field"]), str(rule["op"]),
@@ -130,8 +151,8 @@ def add_rule(rule: dict) -> dict:
 
 def delete_rule(rule_id: str) -> dict:
     with _LOCK:
-        rules = load_rules()
-        kept = [r for r in rules if str(r.get("id")) != str(rule_id)]
+        rules = load_rules(strict=True)
+        kept = [r for r in rules if "groups" in r or str(r.get("id")) != str(rule_id)]
         if len(kept) == len(rules):
             raise LookupError("правило не найдено: %s" % rule_id)
         _save(kept)
@@ -144,6 +165,8 @@ def matches(rule: dict, item: dict) -> bool:
         return False
     if rule["source"] not in ("any", item.get("source")):
         return False
+    if "groups" in rule:
+        return inbox_triggers.evaluate(rule, item)["matched"]
     field = rule["field"]
     if field == "subject":
         # «Тема/текст»: «равно» и «начинается с» применяются к каждому
@@ -166,4 +189,4 @@ def matches(rule: dict, item: dict) -> bool:
 
 def matching_rules(item: dict) -> list:
     """Только подбор. Inbox объединит действия до первой записи элемента."""
-    return [rule for rule in load_rules() if matches(rule, item)]
+    return [rule for rule in load_rules() if rule.get("action") in ACTIONS and matches(rule, item)]

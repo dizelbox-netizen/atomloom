@@ -1,3 +1,4 @@
+import AgentSwitches from "./AgentSwitches";
 import { useEffect, useState } from "react";
 import Page from "./ui/Page";
 import {
@@ -34,26 +35,65 @@ const OZON_EWS = "https://mailsec.o3t.ru/EWS/Exchange.asmx";
 const readOnlyMail = (provider: EmailAccount["provider"]) =>
   provider === "exchange" || provider === "microsoft365";
 
-function EmailSection() {
+const mailField = "mt-1 block w-full min-w-0 rounded-lg border border-edge bg-panel-2 px-2 py-1.5 text-sm text-text";
+const mailButton = "rounded-lg border border-edge bg-panel-2 px-2 py-1 text-xs hover:border-accent disabled:opacity-50";
+const validPort = (value: string) => /^\d{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535;
+
+export function EmailSection({ connector = false }: { connector?: boolean }) {
   const [accs, setAccs] = useState<EmailAccount[] | null>(null);
   const [status, setStatus] = useState("");
+  const [checking, setChecking] = useState("");
+  const [report, setReport] = useState<{ id: string; text: string } | null>(null);
+  const [passwordEdit, setPasswordEdit] = useState<{ id: string; value: string } | null>(null);
   const [msgs, setMsgs] = useState<Record<string, { from: string; subject: string; date: string }[]>>({});
   const [form, setForm] = useState({
-    label: "", provider: "mailru" as EmailAccount["provider"], login: "", password: "",
-    imap_host: "imap.mail.ru", smtp_host: "smtp.mail.ru", collect: true, send: false,
+    label: "", provider: (connector ? "custom" : "mailru") as EmailAccount["provider"], login: "", password: "",
+    imap_host: connector ? "" : "imap.mail.ru", smtp_host: connector ? "" : "smtp.mail.ru",
+    imap_port: "993", smtp_port: "465", collect: !connector, send: false,
     ews_url: "", tenant: "", client_id: "",
   });
   const [device, setDevice] = useState<{ login_id: string; user_code: string } | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [compose, setCompose] = useState<{ acc: string; to: string; subject: string; body: string } | null>(null);
-  const load = () => getEmailAccounts().then((r) => setAccs(r.accounts)).catch((e) => setStatus("ошибка: " + e));
+  const load = () => getEmailAccounts().then((r) => setAccs(r.accounts))
+    .catch(() => setStatus("Не удалось загрузить список ящиков. Попробуйте ещё раз."));
   useEffect(() => { load(); }, []);
   const act = (p: Promise<unknown>, okText = "готово ✓") => {
     setStatus("…");
     p.then(() => { setStatus(okText); load(); })
-      .catch((e) => setStatus("ошибка: " + e));
+      .catch(() => setStatus("Не удалось выполнить действие. Проверьте настройки ящика."));
   };
-  const preset = (provider: EmailAccount["provider"]) => {
+  const check = async (account: EmailAccount) => {
+    setChecking(account.id);
+    setReport(null);
+    try {
+      const result = await checkEmailAccount(account.id);
+      const text = readOnlyMail(account.provider)
+        ? result.ok ? `${EMAIL_PROVIDERS[account.provider]} подключён. Входящие доступны.` : "Не удалось войти. Подключите ящик заново."
+        : [result.imap ? "IMAP подключён" : "Не удалось подключиться к IMAP",
+           account.smtp_host && (result.smtp ? "SMTP подключён" : "Не удалось подключиться к SMTP"),
+           !result.ok && "Проверьте адреса серверов, порты и пароль"].filter(Boolean).join(". ");
+      setReport({ id: account.id, text });
+    } catch {
+      setReport({ id: account.id, text: "Не удалось проверить подключение. Повторите проверку позже." });
+    } finally {
+      setChecking("");
+    }
+  };
+  const updatePassword = async (id: string) => {
+    if (passwordEdit?.id !== id || !passwordEdit.value.trim()) return;
+    setConnecting(true);
+    try {
+      await patchEmailAccount(id, { password: passwordEdit.value });
+      setReport({ id, text: "Пароль сохранён. Проверьте подключение." });
+    } catch {
+      setReport({ id, text: "Не удалось сохранить пароль. Введите его заново." });
+    } finally {
+      setPasswordEdit(null);
+      setConnecting(false);
+    }
+  };
+  const preset = (provider: EmailAccount["provider"], existing?: EmailAccount) => {
     const hosts: Partial<Record<EmailAccount["provider"], [string, string]>> = {
       mailru: ["imap.mail.ru", "smtp.mail.ru"],
       gmail: ["imap.gmail.com", "smtp.gmail.com"],
@@ -61,17 +101,33 @@ function EmailSection() {
     const [imap_host, smtp_host] = hosts[provider] ?? ["", ""];
     setForm((f) => ({
       ...f, provider, imap_host, smtp_host, password: "", ews_url: "", tenant: "", client_id: "",
-      collect: readOnlyMail(provider) ? false : f.collect || readOnlyMail(f.provider),
-      send: readOnlyMail(provider) ? false : f.send,
+      imap_port: "993", smtp_port: "465",
+      collect: !connector && !readOnlyMail(provider) && (f.collect || readOnlyMail(f.provider)),
+      send: !connector && !readOnlyMail(provider) && f.send,
+      ...(existing && { login: existing.login, label: existing.label, ews_url: existing.ews_url || "" }),
     }));
+    setPasswordEdit(null);
+    setStatus("");
   };
   const isReadOnly = readOnlyMail(form.provider);
   const isOzon = form.login.trim().toLowerCase().endsWith("@ozon.ru");
   const replacing = isReadOnly && accs?.find((a) =>
     a.login.toLowerCase() === form.login.trim().toLowerCase());
   const connect = async () => {
+    if (!form.login.trim() || (form.provider !== "microsoft365" && !form.password.trim())) {
+      setStatus("Укажите почтовый адрес и данные для входа.");
+      return;
+    }
+    if (form.provider === "custom" && !form.imap_host.trim()) {
+      setStatus("Укажите сервер входящей почты IMAP.");
+      return;
+    }
+    if (!validPort(form.imap_port) || !validPort(form.smtp_port)) {
+      setStatus("Укажите целое число от 1 до 65535 для каждого порта.");
+      return;
+    }
     setConnecting(true);
-    setStatus("Проверяю подключение…");
+    setStatus(isReadOnly ? "Проверяю подключение…" : "Сохраняю ящик…");
     const label = form.label || (replacing ? replacing.label : "");
     const replaceId = replacing ? replacing.id : undefined;
     try {
@@ -87,14 +143,18 @@ function EmailSection() {
       const { provider, login, password, imap_host, smtp_host, collect, send } = form;
       await addEmailAccount({
         label, provider, login, password, imap_host, smtp_host, collect, send,
+        imap_port: Number(form.imap_port), smtp_port: Number(form.smtp_port),
         ews_url: provider === "exchange" ? form.ews_url || (isOzon ? OZON_EWS : "") : undefined,
         replace_id: replaceId,
       });
-      setForm((f) => ({ ...f, login: "", password: "", ews_url: "" }));
-      setStatus(isReadOnly ? "Входящие доступны ✓" : "добавлено ✓");
+      setForm((f) => ({ ...f, label: "", login: "", password: "", ews_url: "" }));
+      setStatus(isReadOnly ? "Входящие доступны ✓" : "Ящик сохранён. Нажмите «Проверить подключение» рядом с его названием.");
       load();
-    } catch (e) {
-      setStatus("Ошибка подключения. " + e);
+    } catch (error) {
+      setForm((f) => ({ ...f, password: "" }));
+      setStatus((error as { status?: number })?.status === 409
+        ? "Ящик с таким адресом уже подключён. Проверьте его в списке выше."
+        : "Не удалось подключить ящик. Проверьте данные для входа и настройки сервера.");
     } finally {
       setConnecting(false);
     }
@@ -112,69 +172,88 @@ function EmailSection() {
       setForm((f) => ({ ...f, login: "", client_id: "" }));
       setStatus("Microsoft 365 подключён. Входящие доступны ✓");
       load();
-    } catch (e) {
+    } catch {
       setDevice(null);
-      setStatus("Ошибка подключения. " + e);
+      setStatus("Microsoft не подтвердил вход. Проверьте адрес и начните вход заново.");
     } finally {
       setConnecting(false);
     }
   };
   return (
-    <section className="rounded-xl border border-edge bg-panel p-4 space-y-3">
-      <h3 className="text-sm font-medium text-muted">Почтовые ящики</h3>
-      <div className="text-xs text-muted">
-        Подключите ящики (mail.ru / Gmail — нужен «пароль приложения»: mail.ru → Безопасность →
-        Пароли для внешних приложений; Gmail → 2FA + App Password). Галочками выберите,
-        с каких ящиков собирать почту и с каких отправлять. Пароли не отображаются.
-      </div>
-      {!accs && <div className="text-xs text-muted">загрузка… (или секция появится после рестарта сервиса)</div>}
-      {accs && accs.length === 0 && <div className="text-xs text-muted">аккаунтов пока нет — добавьте ниже</div>}
-      {accs && accs.map((a) => (
-        <div key={a.id} className="rounded-lg border border-edge p-3 space-y-2">
+    <section className={connector ? "space-y-3" : "rounded-xl border border-edge bg-panel p-4 space-y-3"}>
+      <h3 className="text-sm font-medium">Почтовые ящики{accs?.length ? ` · ${accs.length}` : ""}</h3>
+      <p className="text-xs text-muted">
+        {connector
+          ? "Проверка соединения не отправляет писем. Для новых ящиков сбор и отправка выключены. Изменить это можно в настройках почты."
+          : "Выберите, с каких ящиков собирать почту и отправлять письма. Для Gmail и Mail.ru нужен пароль приложения."}
+      </p>
+      {!accs && !status && <p role="status" className="text-xs text-muted">Загружаю список ящиков…</p>}
+      {!accs && status && <button type="button" className={mailButton} onClick={() => void load()}>Повторить загрузку</button>}
+      {accs?.length === 0 && <p className="text-xs text-muted">Добавьте первый ящик ниже.</p>}
+      {accs?.map((a) => (
+        <div key={a.id} className="rounded-lg border border-edge p-3 space-y-2 break-words">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-sm font-medium">{a.label}</span>
-            <span className="text-[0.75rem] px-1.5 py-0.5 rounded bg-edge text-muted">{EMAIL_PROVIDERS[a.provider]}</span>
-            <span className="text-[0.75rem] text-muted">{a.login}</span>
-            {readOnlyMail(a.provider) ? <span className="text-xs text-muted">только ручное чтение</span> : <>
-            <label className="flex items-center gap-1 text-xs ml-2">
-              <input type="checkbox" checked={a.collect}
-                     onChange={(e) => act(patchEmailAccount(a.id, { collect: e.target.checked }), "сохранено ✓")} />
-              собирать почту
-            </label>
-            <label className="flex items-center gap-1 text-xs">
-              <input type="checkbox" checked={a.send} disabled={!a.smtp_host}
-                     onChange={(e) => act(patchEmailAccount(a.id, { send: e.target.checked }), "сохранено ✓")} />
-              отправлять
-            </label>
+            <span className="text-xs px-1.5 py-0.5 rounded bg-edge text-muted">{EMAIL_PROVIDERS[a.provider]}</span>
+            <span className="text-xs text-muted">{a.login}</span>
+            {readOnlyMail(a.provider) ? <span className="text-xs text-muted">только чтение</span> : !connector && <>
+              <label className="flex items-center gap-1 text-xs ml-2">
+                <input type="checkbox" checked={a.collect}
+                       onChange={(e) => act(patchEmailAccount(a.id, { collect: e.target.checked }), "сохранено ✓")} />
+                собирать почту
+              </label>
+              <label className="flex items-center gap-1 text-xs">
+                <input type="checkbox" checked={a.send} disabled={!a.smtp_host}
+                       onChange={(e) => act(patchEmailAccount(a.id, { send: e.target.checked }), "сохранено ✓")} />
+                отправлять
+              </label>
             </>}
-            <div className="ml-auto flex gap-1">
-              <button onClick={() => {
-                setStatus("Проверяю подключение…");
-                checkEmailAccount(a.id).then((r) => {
-                  const connected = readOnlyMail(a.provider)
-                    ? `${EMAIL_PROVIDERS[a.provider]} подключён. Входящие доступны ✓`
-                    : r.smtp ? "IMAP и SMTP подключены ✓" : "IMAP подключён ✓";
-                  setStatus(r.ok ? connected : "Ошибка подключения. " + r.errors.join(". "));
-                }).catch((e) => setStatus("Ошибка подключения. " + e));
-              }}
-                      className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">проверить</button>
+          </div>
+          {a.imap_host && <p className="text-xs text-muted">
+            IMAP · {a.imap_host}:{a.imap_port} · TLS
+            {a.smtp_host && <> ／ SMTP · {a.smtp_host}:{a.smtp_port} · TLS</>}
+          </p>}
+          {a.ews_url && <p className="text-xs text-muted break-all">{a.ews_url}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={connecting || !!checking} className={mailButton} onClick={() => void check(a)}>
+              {checking === a.id ? "Проверяю…" : "Проверить подключение"}
+            </button>
+            {readOnlyMail(a.provider) ?
+              <button type="button" className={mailButton} disabled={connecting || !!device} onClick={() => preset(a.provider, a)}>
+                Подключить заново
+              </button>
+              : <button type="button" className={mailButton} disabled={connecting || !!checking}
+                        onClick={() => { setPasswordEdit({ id: a.id, value: "" }); setReport(null); }}>
+                  Обновить пароль
+                </button>}
+            {!connector && <>
               <button onClick={() => fetchEmailMessages(a.id).then((r) => setMsgs((m) => ({
-                ...m, [a.id]: r.messages.map((x) => ({ from: x.from_addr, subject: x.subject, date: x.date })) }))).catch((e) => setStatus("ошибка: " + e))}
+                ...m, [a.id]: r.messages.map((x) => ({ from: x.from_addr, subject: x.subject, date: x.date })) }))).catch(() => setStatus("Не удалось загрузить письма."))}
                       className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">письма</button>
               {a.send && !readOnlyMail(a.provider) && <button onClick={() => setCompose({ acc: a.id, to: "", subject: "", body: "" })}
                       className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">написать</button>}
               <button onClick={() => { if (confirm(`Удалить ${a.label}?`)) act(deleteEmailAccount(a.id), "удалено ✓"); }}
                       className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">удалить</button>
-            </div>
+            </>}
           </div>
-          {msgs[a.id] && (
+          {passwordEdit?.id === a.id && <div className="flex flex-wrap gap-2 items-end">
+            <label className="min-w-0 flex-1 text-xs">Новый пароль приложения
+              <input type="password" autoComplete="new-password" className={mailField} value={passwordEdit.value}
+                     onChange={(e) => setPasswordEdit({ id: a.id, value: e.target.value })} />
+            </label>
+            <button type="button" className={mailButton} disabled={connecting || !passwordEdit.value.trim()}
+                    onClick={() => void updatePassword(a.id)}>Сохранить пароль</button>
+            <button type="button" className={mailButton} disabled={connecting} onClick={() => setPasswordEdit(null)}>Отмена</button>
+          </div>}
+          {report?.id === a.id && <p className="text-xs" role="status">{report.text}</p>}
+          {!connector && msgs[a.id] && (
             <div className="text-[0.75rem] text-muted space-y-0.5 border-t border-edge/60 pt-1">
               {msgs[a.id].map((x, i) => (
                 <div key={i}>✉ {x.date} · {x.from} — {x.subject || "(без темы)"}</div>
               ))}
             </div>
           )}
-          {compose && compose.acc === a.id && (
+          {!connector && compose && compose.acc === a.id && (
             <div className="space-y-1.5 border-t border-edge/60 pt-2">
               <input placeholder="кому (email)" value={compose.to}
                      onChange={(e) => setCompose({ ...compose, to: e.target.value })}
@@ -196,11 +275,12 @@ function EmailSection() {
         </div>
       ))}
       <div className="rounded-lg border border-edge p-3 space-y-2">
-        <div className="text-sm font-medium">Добавить ящик</div>
-        <fieldset disabled={connecting || !!device} className="flex flex-wrap gap-2 items-center">
+        <div className="text-sm font-medium">{replacing ? "Подключить ящик заново" : "Добавить ящик"}</div>
+        <fieldset disabled={connecting || !!device} className="grid min-w-0 gap-2 text-xs sm:grid-cols-2">
+          <label className="min-w-0">Тип почты
           <select aria-label="Тип почты" value={form.provider}
                   onChange={(e) => preset(e.target.value as EmailAccount["provider"])}
-                  className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm">
+                  className={mailField}>
             <option value="mailru">Mail.ru</option>
             <option value="gmail">Gmail</option>
             <option value="custom">Свой сервер</option>
@@ -208,18 +288,20 @@ function EmailSection() {
               <option value="exchange">Exchange Server (EWS)</option>
               <option value="microsoft365">Microsoft 365 (вход через Microsoft)</option>
             </optgroup>
-          </select>
-          <input placeholder="название (например «личный»)" value={form.label}
-                 onChange={(e) => setForm({ ...form, label: e.target.value })}
-                 className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
-          <input placeholder="почтовый адрес" type="email" value={form.login}
-                 onChange={(e) => setForm({ ...form, login: e.target.value })}
-                 className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
-          {form.provider !== "microsoft365" && <input type="password"
-                 placeholder={form.provider === "exchange" && isOzon ? "код приложения:доменный пароль" : "пароль приложения"}
-                 autoComplete="new-password" value={form.password}
-                 onChange={(e) => setForm({ ...form, password: e.target.value })}
-                 className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />}
+          </select></label>
+          <label className="min-w-0">Название ящика
+            <input placeholder="Например, Рабочая почта" value={form.label}
+                   onChange={(e) => setForm({ ...form, label: e.target.value })} className={mailField} />
+          </label>
+          <label className="min-w-0">Логин · почтовый адрес
+            <input placeholder="почтовый адрес" type="email" autoComplete="username" value={form.login}
+                   onChange={(e) => setForm({ ...form, login: e.target.value })} className={mailField} />
+          </label>
+          {form.provider !== "microsoft365" && <label className="min-w-0">Пароль приложения
+            <input type="password" autoComplete="new-password" value={form.password}
+                   placeholder={form.provider === "exchange" && isOzon ? "код приложения:доменный пароль" : "пароль приложения"}
+                   onChange={(e) => setForm({ ...form, password: e.target.value })} className={mailField} />
+          </label>}
           {form.provider === "exchange" && <>
             <input aria-label="Адрес Exchange Web Services" placeholder="https://сервер/EWS/Exchange.asmx"
                    value={form.ews_url || (isOzon ? OZON_EWS : "")}
@@ -246,17 +328,27 @@ function EmailSection() {
           После проверки входа новое подключение заменит существующее для {replacing.login}.
         </p>}
         {form.provider === "custom" && (
-          <div className="flex flex-wrap gap-2">
-            <input placeholder="imap_host" value={form.imap_host}
-                   onChange={(e) => setForm({ ...form, imap_host: e.target.value })}
-                   className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
-            <input placeholder="smtp_host (для отправки)" value={form.smtp_host}
-                   onChange={(e) => setForm({ ...form, smtp_host: e.target.value })}
-                   className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
-          </div>
+          <fieldset disabled={connecting} className="grid min-w-0 grid-cols-[minmax(0,1fr)_6rem] gap-2 text-xs">
+            <label>Входящая почта · сервер IMAP
+              <input className={mailField} placeholder="imap.example.com" value={form.imap_host}
+                     onChange={(e) => setForm({ ...form, imap_host: e.target.value })} />
+            </label>
+            <label>Порт IMAP · TLS
+              <input className={mailField} type="number" min={1} max={65535} value={form.imap_port}
+                     onChange={(e) => setForm({ ...form, imap_port: e.target.value })} />
+            </label>
+            <label>Исходящая почта · сервер SMTP (необязательно)
+              <input className={mailField} placeholder="smtp.example.com" value={form.smtp_host}
+                     onChange={(e) => setForm({ ...form, smtp_host: e.target.value })} />
+            </label>
+            <label>Порт SMTP · TLS
+              <input className={mailField} type="number" min={1} max={65535} value={form.smtp_port}
+                     onChange={(e) => setForm({ ...form, smtp_port: e.target.value })} />
+            </label>
+          </fieldset>
         )}
-        <div className="flex gap-3 items-center">
-          {!isReadOnly && <>
+        <div className="flex flex-wrap gap-3 items-center">
+          {!connector && !isReadOnly && <>
           <label className="flex items-center gap-1 text-xs">
             <input type="checkbox" checked={form.collect}
                    onChange={(e) => setForm({ ...form, collect: e.target.checked })} /> собирать почту
@@ -266,19 +358,19 @@ function EmailSection() {
                    onChange={(e) => setForm({ ...form, send: e.target.checked })} /> отправлять
           </label>
           </>}
-          {!device && <button onClick={connect} disabled={connecting}
+          {!device && <button type="button" onClick={connect} disabled={connecting || !accs}
                   className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm hover:bg-panel">
-            {form.provider === "microsoft365" ? "Войти через Microsoft" : isReadOnly ? "Подключить Exchange" : "добавить"}
+            {form.provider === "microsoft365" ? "Войти через Microsoft" : isReadOnly ? "Подключить Exchange" : "Сохранить ящик"}
           </button>}
         </div>
         {device && <div className="space-y-2 text-sm">
           <p>Откройте <a href="https://microsoft.com/devicelogin" target="_blank" rel="noreferrer"
                          className="underline">страницу входа Microsoft</a> и введите код <strong>{device.user_code}</strong>.</p>
           <div className="flex gap-2">
-            <button onClick={completeMicrosoftLogin} disabled={connecting}
+            <button type="button" onClick={completeMicrosoftLogin} disabled={connecting}
                     className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm">Завершить вход</button>
-            <button onClick={() => {
-                cancelMicrosoftMailLogin(device.login_id).catch((e) => setStatus("Ошибка отмены входа. " + e));
+            <button type="button" onClick={() => {
+                cancelMicrosoftMailLogin(device.login_id).catch(() => setStatus("Не удалось отменить вход. Попробуйте позже."));
                 setDevice(null);
                 setStatus("");
               }} disabled={connecting}
@@ -286,7 +378,7 @@ function EmailSection() {
           </div>
         </div>}
       </div>
-      {status && <div className="text-xs text-accent-2">{status}</div>}
+      {status && <div role="status" className="text-xs text-accent-2">{status}</div>}
     </section>
   );
 }
@@ -469,8 +561,8 @@ const PROVIDER_LABEL: Record<string, string> = {
 
 export default function SettingsPanel({ onClose }: { onClose: () => void }) {
   const [s, setS] = useState<Settings | null>(null);
-  const tabs = ["Модели", "Почта", "Уведомления", "Инструменты", "Телефон"] as const;
-  const [tab, setTab] = useState<typeof tabs[number]>("Модели");
+  const tabs = ["Модели", "Агенты", "Почта", "Уведомления", "Инструменты", "Телефон"] as const;
+  const [tab, setTab] = useState<typeof tabs[number]>(()=>new URLSearchParams(location.search).get("tab")==="agents"?"Агенты":"Модели");
   const [error, setError] = useState("");
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<Record<string, string>>({});
@@ -678,6 +770,7 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
         if (el && el.dataset.tab !== tab) { el.dataset.tab = tab; el.scrollTop = 0; }
       }}>
       <div className="settings-inner p-6">
+        {tab==="Агенты" && <AgentSwitches/>}
         <div hidden={tab !== "Модели"} className="space-y-6">
         <section className="space-y-3">
           <h3 className="text-sm font-medium text-muted">Модели и ключи доступа</h3>
@@ -837,9 +930,7 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
           <InterfaceSoundSection />
           <NotifySection s={s} onSaved={setS} />
         </div>
-        <div hidden={tab !== "Почта"}>
-          <EmailSection />
-        </div>
+        {tab === "Почта" && <EmailSection />}
         <div hidden={tab !== "Инструменты"} className="space-y-6">
         <section className="rounded-xl border border-edge bg-panel p-4 space-y-2">
           <div className="flex items-center justify-between gap-2">

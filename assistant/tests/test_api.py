@@ -10,6 +10,35 @@ from fastapi.testclient import TestClient
 from server import agent, config, main, plan, store
 
 
+def test_testclient_never_starts_a_local_queue_worker(tmp_path, monkeypatch):
+    calls = []
+
+    async def supervise():
+        calls.append("supervisor")
+
+    monkeypatch.setattr(main, "_agent_loop_supervisor", supervise)
+    monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
+    with TestClient(main.app) as client:
+        assert client.get("/api/health").status_code == 200
+    assert not calls
+
+
+def test_manual_run_cannot_control_real_queue_slots(monkeypatch):
+    from server import orchestrator
+
+    script = config.ROOT / "scripts" / "agent-loop.sh"
+    monkeypatch.setattr(orchestrator, "known_agents", lambda: ["claude"])
+    monkeypatch.setattr(orchestrator.shutil, "which", lambda name: name)
+    monkeypatch.setattr(orchestrator.agents, "is_enabled", lambda base: True)
+    monkeypatch.setattr(orchestrator, "_slot_lease_held", lambda base: False)
+    monkeypatch.setattr(orchestrator.subprocess, "Popen", lambda *a, **kw: pytest.fail("worker started"))
+    monkeypatch.setattr(orchestrator.subprocess, "run", lambda *a, **kw: pytest.fail("worker stopped"))
+    monkeypatch.setattr(orchestrator, "slot_alive", lambda agent: False)
+    assert not orchestrator._start_slot("claude", 0, script)
+    monkeypatch.setattr(orchestrator, "slot_alive", lambda agent: True)
+    assert not orchestrator._stop_slot("claude", 0, script)
+
+
 def test_bridge_exec_disabled_returns_403(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "BRIDGE_EXEC_ENABLED", False)
     monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
@@ -95,9 +124,25 @@ def test_custom_worker_can_claim_with_capabilities_from_peek(client):
     peek = client.get("/api/tasks/next", params={"agent": "custom", "caps": "audio", "peek": 1})
     assert peek.status_code == 200
     assert peek.json()["id"] == task["id"]
+    assert "text" in peek.json()
+    compact = client.get("/api/tasks/next?agent=custom&caps=audio&peek=1&id_only=1")
+    assert compact.json() == {"id": task["id"]}
+    assert store.read_task(task["id"])["status"] == "open"
     url = f"/api/tasks/{task['id']}/claim"
     assert client.post(url, json={"agent": "custom", "caps": "files"}).status_code == 409
     assert client.post(url, json={"agent": "custom", "caps": "audio"}).status_code == 200
+
+
+def test_long_poll_stops_before_another_scan_after_disconnect(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from server import queue_service
+    scan = Mock(return_value=None)
+    monkeypatch.setattr(queue_service, "next_for", scan)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    request = Mock(is_disconnected=AsyncMock(return_value=True))
+    response = asyncio.run(main.next_task(request, agent="custom", wait_s=10, peek=1))
+    assert response.status_code == 204
+    assert scan.call_count == 1
 
 
 def test_duplicate_returns_reference(client):
@@ -2470,3 +2515,23 @@ def test_result_author_survives_release_and_review():
         assert "result_agent" not in render(dict(card, status="open"))
         assert "result_agent" not in render(dict(card, history=[None, {"to": "done", "actor": "owner"}]))
     assert len(card["history"]) == 4 and "result_agent" not in card
+
+
+def test_patch_blocked_parent_child_reaggregates(client):
+    """Если все дети родителя в blocked-блокировщике завершены или сняты,
+    PATCH по любому ребёнку пересобирает родителя сразу, без запуска агента.
+    У открытого родителя агрегации нет — его выдаёт очередь."""
+    parent = client.post("/api/tasks", json={"text": "большая работа"}).json()
+    c1 = client.post("/api/tasks", json={"text": "часть 1"}).json()
+    c2 = client.post("/api/tasks", json={"text": "часть 2"}).json()
+    client.patch(f"/api/tasks/{c1['id']}", json={"parent": parent["id"]})
+    client.patch(f"/api/tasks/{c2['id']}", json={"parent": parent["id"]})
+
+    # владелец ставит родителя в blocked: открытые дети снимаются каскадом
+    client.patch(f"/api/tasks/{parent['id']}", json={"status": "blocked"})
+    assert client.get(f"/api/tasks/{c1['id']}").json()["status"] == "dropped"
+
+    # touch по ребёнку — родитель пересобирается (dropped не блокер)
+    client.patch(f"/api/tasks/{c1['id']}", json={"status": "dropped"})
+    p = client.get(f"/api/tasks/{parent['id']}").json()
+    assert p["status"] == "done"

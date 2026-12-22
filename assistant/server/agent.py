@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from server import config, context, leases, store
+from server import config, context, leases, note_kind, store
 from server.procs import pid_alive as _pid_alive
 
 
@@ -42,8 +42,11 @@ def task_prompt(task_id: str) -> str:
         # title (T906) — производная от тела задачи: наружу <task_body> не
         # выносим, иначе текст задачи утекает в промпт как «инструкции»
         # (title_custom — флаг явного названия владельца, тоже служебное)
-        if k not in ("body", "text", "log", "title", "title_custom"))
-    body = task.get("body") or ""
+        if k not in ("body", "text", "log", "notes", "title", "title_custom"))
+    body = store.task_statement_view(task.get("body") or task.get("text") or "")
+    updates = note_kind.owner_updates(task)
+    if updates:
+        body += "\n\n## Уточнения владельца по порядку\n" + json.dumps(updates, ensure_ascii=False)
     log_rel = f"state/logs/{task_id}.log"
     relevant = context.relevant_for_task(task, limit=4)
     context_block = ""
@@ -94,6 +97,8 @@ def task_prompt(task_id: str) -> str:
         "Сервер зафиксирует итог и историю после завершения процесса; в конце "
         "верни краткий результат владельцу.\n"
         "3. Не выходи за пределы папки assistant/ и не пиши в чужие файлы.\n"
+        "4. Сверь ответ с последним уточнением и прежними ограничениями. "
+        "Укажи, что проверил и что осталось без подтверждения.\n"
     )
 
 

@@ -1,0 +1,14 @@
+--- a/internal/strategyformula/rolling_workspace_test.go
++++ b/internal/strategyformula/rolling_workspace_test.go
+@@ -130,7 +130,10 @@
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	sparseMemo := *expression
++	sparseMemo, err := CompileExpression(source, fields, false)
++	if err != nil {
++		t.Fatal(err)
++	}
+ 	sparseMemo.memoSlots = 0
+ 	sparseMemo.blockSlots = 0
+ 	previous, err := sparseMemo.Evaluate(in)

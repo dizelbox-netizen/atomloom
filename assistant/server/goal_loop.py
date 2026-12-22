@@ -73,11 +73,7 @@ def goal_view(goal_id: str) -> dict:
         iteration["result"] = str(task.get("result") or "")[:2000]
         iteration["status"] = str(task.get("status") or "")
         iteration["assignee"] = str(task.get("assignee") or "")
-        plan = task.get("plan") or []
-        open_steps = [p for p in plan if isinstance(p, dict)
-                      and not p.get("done")]
-        if open_steps:
-            iteration["current_step"] = str(open_steps[0].get("text") or "")
+        iteration["current_step"] = view["search"]["current_step"]
         res = results.read_result(task_id)
         if res:
             iteration["result_outcome"] = str(res.get("outcome") or "")
@@ -286,12 +282,12 @@ def _adapt_goal(doc: dict, *, measure: bool = False) -> None:
     twice = empty and len(checks) >= 2 and checks[-2].get("progress_kind") == "flat"
     owner_input = (run.get("adapt_actions") or [{}])[-1].get("action") == "OWNER_INPUT"
     reason = ""
-    if (last.get("report") or {}).get("question"):
+    if goal_program.decision_required(doc):
         reason = "Для следующего шага исполнителю нужен ваш ответ."
     elif action["action"] == "STOP" or (action["action"] == "ASK_OWNER" and (
             not doc.get("program") or cat == "needs_human")):
         reason = str(action.get("reason") or "Дальше нужен ваш выбор.")
-    elif twice and not owner_input:
+    elif twice and not doc.get("program") and not owner_input and not goal_search.alternatives(doc):
         reason = "Две проверки подряд не улучшили показатель и не дали нового вывода с доказательствами."
     method = action["action"]
     if empty and cat in ("metric_not_met", "insufficient_data", "bad_plan", "unknown"):
@@ -310,7 +306,7 @@ def _adapt_goal(doc: dict, *, measure: bool = False) -> None:
               {"iteration": run.get("iteration"), "note": note[:200],
                "action": step["action"]})
     except goals.GoalError as exc:
-        if exc.code not in ("bad_status", "bad_stage", "stale_iteration"):
+        if exc.code not in ("bad_status", "bad_stage", "stale_iteration", "task_unavailable"):
             _adapt_needs_owner(doc, exc.message, exc.code, {})
     except Exception as exc:
         _adapt_needs_owner(doc, "Не удалось запустить следующий шаг.",
@@ -320,7 +316,7 @@ def _adapt_goal(doc: dict, *, measure: bool = False) -> None:
 def _watch_progress(doc: dict, task: dict) -> None:
     """Heartbeat говорит о живом процессе, но не доказывает сделанную работу."""
     run = doc["run"]
-    done = sum(1 for step in task.get("plan") or [] if isinstance(step, dict) and step.get("done"))
+    done = sum(1 for step in goal_search.plan_steps(task.get("plan")) if step.get("done"))
     checkpoint = run.get("checkpoint") or {}
     if done > checkpoint.get("done", 0):
         run["checkpoint"] = dict(done=done, at=goals._now_iso())
@@ -330,7 +326,7 @@ def _watch_progress(doc: dict, task: dict) -> None:
     start = checkpoint.get("at") or run.get("step_started_at") or doc["updated_at"]
     if run.get("warning") or goals._run_elapsed_s(dict(started_at=start)) < 1800:
         return
-    warning = "За 30 минут нет нового измерения или завершённого пункта плана. Проверьте ход задачи."
+    warning = "За последние 30 минут исполнитель не передал новый замер и не отметил ни одного пункта плана."
     run["warning"] = warning
     doc["revision"] += 1
     goals._append(doc, "progress_delayed", "goal-loop", warning)
@@ -347,16 +343,174 @@ def _observe_current(goal_id: str) -> None:
                 goal_program.checkpoint(doc)
             _observe_goal(doc)
         except goals.GoalError as exc:
+            if exc.code == "task_unavailable":
+                return  # A second read just before dispatch failed. Retry on the next tick.
             _adapt_needs_owner(doc, exc.message, exc.code, {})
+
+
+_REVIEW_STOP = "Отчёт не прошёл независимую проверку."
+
+
+def _review_recovery(doc: dict, task: dict) -> dict | None:
+    """A routing error permits a recheck. Exhausted reviews permit only new research."""
+    from server import review
+    run = doc["run"]
+    if run["stage"] == goals.RUN_NEEDS_OWNER and run.get("next_action") not in (
+            _REVIEW_STOP, goal_program.REVIEW_REQUIRED, goal_program.STALE_MEASUREMENT):
+        return None
+    tid = task["id"]
+    pending = run.get("pending") or {}
+    ev = pending.get("evaluation") or {}
+    if ev.get("task_id") != tid or (ev.get("report") or {}).get("question_kind") == "owner":
+        return None
+    full = results.read_result_full(tid) or {}
+    meta = full.get("meta") or {}
+    outcome = (full.get("result") or {}).get("outcome")
+    reason = meta.get("finalized_reason")
+    if not meta.get("saved_by") or meta.get("evidence_problems"):
+        return None
+    if outcome == "verified":
+        if task.get("auto_review_count", 0) <= pending.get("review_count", 0) + 1:
+            return None
+        try:
+            goal_program._verified_report(doc, task, full)
+        except goals.GoalError as exc:
+            if exc.code != "stale_measurement":
+                return None
+            reason = exc.message
+        else:
+            return None
+    elif outcome != "completed_unverified":
+        return None
+    elif reason == "ревью выполнено автором задачи":
+        if not review.pick_reviewer(meta["saved_by"]):
+            return None
+        return dict(action="RECHECK", method="validation", recovery_reason=reason,
+                    focus=(f"Перепроверить измерения задачи {tid} по исходным данным. "
+                           "Её проверил сам автор, поэтому отчёт не засчитан. Сверь исправления, "
+                           "испытай следующий доступный вариант без изменения критериев и передай "
+                           "новый отчёт на независимую проверку."))
+    # A review consumes a slot even if it did not request rework. Only the
+    # review service's final decision and its own slot counter establish this.
+    elif (reason != f"лимит итераций ревью ({review.MAX_REVIEWS_PER_TASK}) исчерпан"
+          or task.get("auto_review_count", 0) < review.MAX_REVIEWS_PER_TASK):
+        return None
+    if not review.pick_reviewer(meta["saved_by"]):
+        return None
+    # Never reopen the exhausted task or select a proposal from its pending report.
+    choice = goal_program.choose(doc, recovery=True)
+    choice.update(action="NEW_RESEARCH", recovery_reason=reason)
+    return choice
+
+
+def _recover_research(doc: dict, task: dict) -> bool:
+    """Try independent routes after a documented blocker. Never accept the lost measurement."""
+    run = doc["run"]
+    if not doc.get("program") or run.get("deferred_answer"):
+        return False
+    recovering = (run.get("adapt_actions") or [{}])[-1].get("action") in (
+        "RECHECK", "NEW_SOURCE", "NEW_RESEARCH")
+    tid = task["id"]
+    if (task.get("status") not in ("done", "blocked")
+            or (run.get("plan") or {}).get("mode") == "human_guided"
+            or "task.create" not in doc.get("allowed_actions", [])):
+        return False
+    from server import checkpoints, quality, review, uncertainty
+    if task["status"] == "blocked":
+        handoff = task.get("handoff") or {}
+        if (run["stage"] == goals.RUN_NEEDS_OWNER or run.get("pending")
+                or handoff.get("research_blocker") not in ("missing_tool", "missing_data")
+                or not handoff.get("run_id") or handoff["run_id"] != task.get("run_id")
+                or not handoff.get("next_step") or store.has_pending_clarify(tid)):
+            return False
+        try:
+            checkpoints.assert_complete(tid)
+        except checkpoints.CheckpointConflict:
+            return False
+        choice = goal_program.choose(doc, recovery=True)
+        if not (choice.get("candidate") or choice.get("from_report")):
+            focus = ("Найти и проверить другой источник данных" if handoff["research_blocker"] == "missing_data"
+                     else "Подобрать другой инструмент или собрать и проверить локальный прототип")
+            choice = dict(method="validation", focus=focus)
+        choice.update(action="NEW_SOURCE", rationale="Предыдущий подход не дал измерения. " +
+                      ("Не хватило данных." if handoff["research_blocker"] == "missing_data"
+                       else "Не хватило инструмента."))
+    else:
+        choice = _review_recovery(doc, task)
+        if not choice:
+            return False
+    # A second automatic recovery must have a distinct, previously reviewed
+    # option. Repeated self-review is a routing fault, not a new experiment.
+    if recovering and (choice["action"] == "RECHECK" or
+                       not (choice.get("candidate") or choice.get("from_report"))):
+        return False
+    focus = choice["focus"]
+    choice["source_task"] = tid
+    if (quality.blocking(task) or not uncertainty.summary(tid).get("allow_auto")
+            or not review.enabled()):
+        return False
+    if stop := goals._limit_stop(doc, run):
+        _adapt_needs_owner(doc, stop, tid, {})
+        return True
+    # The same task and its original report stay available for inspection.
+    # Use normal budget, schedule and idempotency checks for the new task.
+    when = goal_program.due(doc, datetime.now(timezone.utc))
+    if run["stage"] != goals.RUN_PLANNED or run.get("waiting_until") != (when or None):
+        run.update(stage=goals.RUN_PLANNED, next_action=focus, stage_since=goals._now_iso())
+        run.pop("warning", None)
+        run.pop("waiting_until", None)
+        if when:
+            run["waiting_until"] = when
+        doc["revision"] += 1
+        goals._append(doc, "review_recovery" if choice["action"] == "RECHECK" else "research_recovery",
+                      "goal-loop", focus)
+    if not when:
+        goals.next_iteration(doc["goal_id"], actor="goal-loop", revision=doc["revision"], choice=choice)
+    return True
+
+
+def _observe_availability(doc: dict, tid: str, task: dict | None) -> bool:
+    """Retry a missing read without replacing the task or losing the previous stage."""
+    run = doc["run"]
+    gap = run.get("task_read_gap") or {}
+    if run["stage"] == goals.RUN_NEEDS_OWNER:
+        # Earlier releases made even one failed read an irreversible owner
+        # question. Recover only a matching, system-recorded loss of this task.
+        last = (doc.get("timeline") or [{}])[-1]
+        if not (task and task.get("id") == tid and last.get("actor") == "goal-loop"
+                and last.get("event") == "iteration_lost" and last.get("detail") == f"task={tid}"
+                and run.get("next_action") == f"задача итерации {tid} недоступна: решение владельца"):
+            return True
+        run.update(stage=goals.RUN_VERIFYING if run.get("pending") else goals.RUN_EXECUTING,
+                   stage_since=goals._now_iso(), next_action="Задача снова доступна. Проверяю результат.")
+    elif task is None or task.get("id") != tid:
+        if gap.get("task_id") != tid:
+            run["task_read_gap"] = dict(task_id=tid, since=goals._now_iso())
+            doc["revision"] += 1
+            goals._append(doc, "iteration_read_delayed", "goal-loop", f"task={tid}")
+        return False
+    elif not gap:
+        return True
+    run.pop("task_read_gap", None)
+    doc["revision"] += 1
+    goals._append(doc, "iteration_restored", "goal-loop", f"task={tid}")
+    return True
 
 
 def _observe_goal(doc: dict) -> None:
     goal_id = doc["goal_id"]
     run = doc.get("run") or {}
-    if run.get("stage") in (goals.RUN_ACHIEVED, goals.RUN_NOT_ACHIEVED,
-                            goals.RUN_NEEDS_OWNER):
-        return  # терминальные стадии цикла не трогаем
     task_id, task = _current_task(doc)
+    if run.get("stage") in (goals.RUN_ACHIEVED, goals.RUN_NOT_ACHIEVED):
+        return
+    if task_id and not _observe_availability(doc, task_id, task):
+        return
+    if (run.get("stage") in (goals.RUN_NEEDS_OWNER, goals.RUN_PLANNED, goals.RUN_VERIFYING, goals.RUN_EXECUTING)
+            and task and (run.get("pending") or task.get("status") == "blocked")
+            and _recover_research(doc, task)):
+        return
+    if run.get("stage") == goals.RUN_NEEDS_OWNER:
+        return  # терминальные стадии цикла не трогаем
     if not task_id or task is None:
         goals.observe_run(
             goal_id, stage=goals.RUN_NEEDS_OWNER,
@@ -400,7 +554,7 @@ def _observe_goal(doc: dict) -> None:
             except goals.GoalError as exc:
                 _adapt_needs_owner(doc, exc.message, exc.code, {})
         elif outcome in ("rejected", "needs_rework", "completed_unverified"):
-            _adapt_needs_owner(doc, "Отчёт не прошёл независимую проверку.", task_id, {})
+            _adapt_needs_owner(doc, _REVIEW_STOP, task_id, {})
         elif goals._run_elapsed_s(dict(started_at=run.get("stage_since"))) >= 1800:
             _adapt_needs_owner(doc, "Задача завершена, но за 30 минут независимая проверка отчёта не началась.",
                                task_id, {})
@@ -411,8 +565,7 @@ def _observe_goal(doc: dict) -> None:
         if doc.get("program") and (stop := goals._limit_stop(doc, run)):
             _adapt_needs_owner(doc, stop, task_id, {})
             return
-        if doc.get("program") and not (
-                (run.get("last_evaluation") or {}).get("report") or {}).get("question"):
+        if doc.get("program") and not goal_program.decision_required(doc):
             when = goal_program.due(doc, datetime.now(timezone.utc))
             if when:
                 if run.get("waiting_until") != when:

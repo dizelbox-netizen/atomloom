@@ -1,0 +1,110 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+	"tradertip/internal/labqueue"
+)
+
+func TestQueueSpaceSteps(t *testing.T) {
+	cases := []struct {
+		symbols, done, total int
+		single, book         int64
+	}{
+		{1, 0, 0, 2, 0}, {1, 1, 2, 1, 0}, {15, 0, 0, 30, 2}, {15, 15, 32, 15, 2}, {15, 16, 32, 15, 1}, {15, 31, 32, 0, 1}, {15, 32, 32, 0, 0},
+	}
+	for _, c := range cases {
+		var s labSpaceEstimate
+		if err := s.add(labSpaceItem{Done: c.done, Total: c.total}, c.symbols); err != nil || s.Instruments != c.single || s.Portfolios != c.book || s.Jobs != 1 {
+			t.Fatal(c, s, err)
+		}
+	}
+	for _, c := range []labSpaceItem{{Done: -1}, {Done: 33, Total: 32}, {Total: 17}, {Done: 1}} {
+		var s labSpaceEstimate
+		if s.add(c, 15) == nil {
+			t.Fatal("accepted inconsistent progress")
+		}
+	}
+}
+func TestQueueSpaceCost(t *testing.T) {
+	s := labSpaceEstimate{Jobs: 1, Instruments: 3, Portfolios: 2}
+	a := labSpaceSampleRow{Logical: 500, Reusable: 100, Rows: 4, Instruments: 3, InstrumentBytes: 300, Portfolios: 1, PortfolioBytes: 900}
+	if s.size(a) != nil || s.Estimated != 2100 || s.Sample != 4 {
+		t.Fatal(s)
+	}
+	a.Portfolios = 0
+	if s.size(a) == nil {
+		t.Fatal("sample incomplete")
+	}
+	a.Rows = 3
+	if s.size(a) == nil {
+		t.Fatal("no sample for portfolio")
+	}
+	a.Reusable = 550
+	if s.size(a) == nil {
+		t.Fatal("impossible free pages")
+	}
+}
+func TestQueueSpaceMissing(t *testing.T) {
+	var m labSpaceMonitor
+	status := labqueue.Status{State: "running", ID: "a", ActiveID: "b"}
+	if m.measure(t.TempDir(), status) != nil {
+		t.Fatal("historical run")
+	}
+	status.ID = "b"
+	if m.measure(t.TempDir(), status).State != "unavailable" {
+		t.Fatal("misleading availability")
+	}
+}
+func TestQueueSpaceReadOnly(t *testing.T) {
+	root := os.Getenv("TT_SPACE_FIXTURE_ROOT")
+	if root == "" {
+		t.Skip("explicit local fixture required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+	defer cancel()
+	var current struct{ ID string }
+	if err := labSpaceRead(ctx, filepath.Join(root, "research", "lab-work", "backtests.sqlite3"),
+		"SELECT json_object('id',id) FROM batch WHERE state IN ('running','paused');", &current); err != nil || current.ID == "" {
+		t.Fatal("active batch", err)
+	}
+	status := labqueue.Status{State: "running", ID: current.ID, ActiveID: current.ID}
+	t0 := time.Now()
+	var m labSpaceMonitor
+	first := m.measure(root, status)
+	if first == nil || first.State != "measuring" {
+		t.Fatal("first", first)
+	}
+	latency := time.Since(t0)
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("timeout")
+		case <-time.After(100 * time.Millisecond):
+		}
+		v := m.measure(root, status)
+		if v.State == "unavailable" {
+			_, err := estimateLabSpace(ctx, root, current.ID)
+			t.Fatal("capacity calculation failed", err)
+		}
+		if v.State != "ready" {
+			continue
+		}
+		if v.Estimate == nil || v.Estimate.Jobs == 0 || v.Estimate.Instruments <= 0 || v.Estimate.Sample <= 0 {
+			t.Fatal(v)
+		}
+		again := m.measure(root, status)
+		if again.Estimate != v.Estimate {
+			t.Fatal("estimate not cached")
+		}
+		data, _ := json.Marshal(v)
+		fmt.Printf("CAPACITY %s\n", data)
+		t.Log("first:", latency, "total:", time.Since(t0))
+		break
+	}
+}

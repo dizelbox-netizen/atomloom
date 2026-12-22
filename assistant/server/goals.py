@@ -418,9 +418,12 @@ def _create_iteration_task(doc: dict, actor: str,
                      if marker in (t.get("context_links") or [])), None)
     if previous:
         return previous["id"]
+    from server import agents
+    tool_runner = (choice.get("method") == "tool" and agents.is_enabled("codex")
+                   and not agents.flags_error() and "codex" in config.AGENT_LOOP_AGENTS)
     task = store.create_task(text=text, source="goal", tags=tags, context_links=[marker],
                              importance=choice.get("importance", "normal"),
-                             runner="codex" if choice.get("method") == "tool" else None,
+                             runner="codex" if tool_runner else None,
                              allow_duplicate=True)
     _bump_counters(tasks_created=1)
     return task["id"]
@@ -563,7 +566,19 @@ def evaluate_goal(goal_id: str, observed_value, evidence_refs,
         raise GoalError("у цели нет активного прогона", "no_run")
     from server import goal_search
     current = run["task_ids"][-1]
-    if run["stage"] not in (RUN_EXECUTING, RUN_VERIFYING):
+    # Повторная сдача после доработки (g-3f9fd74b, 21.12): в needs_owner
+    # принимаем оценку, только если у программной цели есть pending-отчёт,
+    # отклонённый независимой проверкой, — исполнитель исправил отчёт и
+    # досдаёт его штатно. Инвариант «одна оценка на попытку» держит
+    # goal_program.prepare (attempt/review_count). Терминальный стоп
+    # (лимиты, бюджет, дедлайн — _limit_stop) поверх живого pending
+    # (goal_loop ставит needs_owner через observe_run, pending не снимая)
+    # сдачу НЕ открывает (находка ревью T4190): решение владельца.
+    rework = bool(doc.get("program")) and bool(run.get("pending")) \
+        and run["stage"] == RUN_NEEDS_OWNER
+    if rework and _limit_stop(doc, run):
+        rework = False
+    if run["stage"] not in (RUN_EXECUTING, RUN_VERIFYING) and not rework:
         raise GoalError("Эту проверку уже учли. Дождитесь следующего шага.", "bad_status")
     if (task_id and task_id != current) or (actor != "owner" and not task_id):
         raise GoalError("Оценка относится к другой задаче", "stale_iteration")
@@ -691,6 +706,8 @@ def next_iteration(goal_id: str, actor: str = "owner", note: str = "", *,
         raise GoalError("Требуется ответ владельца", "owner_required")
     _assert_allowed(doc, "task.create", actor)
     task = store.read_task(run["task_ids"][-1]) or {}
+    if task.get("id") != run["task_ids"][-1]:
+        raise GoalError("Не удалось прочитать предыдущую задачу. Проверю её ещё раз.", "task_unavailable")
     if (task.get("status") in ("in_progress", "review", "needs_review", "waits_owner")
             or ((doc.get("program") or enroll is not None) and task.get("status") in ("open", "scheduled"))):
         raise GoalError("Предыдущая задача ещё не завершена", "bad_stage")
@@ -756,18 +773,36 @@ def next_iteration(goal_id: str, actor: str = "owner", note: str = "", *,
         state["method"] = choice.get("method", "validation")
         state["candidate"] = choice.get("candidate") if isinstance(choice.get("candidate"), dict) else None
         state["next_at"] = ""
-        run.pop("pending", None)
+        pending = run.pop("pending", None)
+        if pending:
+            # Keep provenance when a later investigation replaces an unaccepted
+            # measurement. Never merge it into evaluations or programme history.
+            from server import results
+            previous = run["task_ids"][-1]
+            full = results.read_result_full(previous) or {}
+            run.setdefault("unconfirmed", []).append(dict(
+                task_id=previous, at=_now_iso(),
+                reason=choice.get("recovery_reason") or (full.get("meta") or {}).get("finalized_reason") or run["next_action"],
+                note=("" if choice.get("action") == "NEW_RESEARCH" else
+                      str((pending.get("evaluation") or {}).get("note") or "")[:500])))
+        elif choice.get("action") == "NEW_SOURCE":
+            run.setdefault("unconfirmed", []).append(dict(
+                task_id=run["task_ids"][-1], at=_now_iso(),
+                reason="Не удалось получить измерение. Ассистент сменил подход.",
+                note=str(task.get("result") or "")[:500]))
     _bump_counters(iterations_started=1)
     run["stage"] = RUN_EXECUTING
     run["task_ids"].append(task_id)
     run["iteration"] = len(run["task_ids"])
     run["step_started_at"] = _now_iso()
+    run["stage_since"] = run["step_started_at"]
     run["focus"] = focus
     run.setdefault("adapt_actions", []).append(dict(**choice, task_id=task_id))
     run.pop("warning", None)
     run.pop("waiting_until", None)
     run.pop("deferred_answer", None)
     run.pop("checkpoint", None)
+    run.pop("task_read_gap", None)
     run["plan"] = plan_doc
     run["next_action"] = focus
     doc["revision"] += 1
@@ -873,6 +908,7 @@ def observe_run(goal_id: str, *, stage: str, next_action: str, event: str,
     run["stage"] = stage
     if stage == RUN_NEEDS_OWNER:
         run.pop("waiting_until", None)
+        run.pop("warning", None)
     run["stage_since"] = _now_iso()
     run["next_action"] = next_action
     doc["revision"] += 1

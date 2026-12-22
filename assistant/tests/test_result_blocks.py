@@ -35,6 +35,10 @@ APPROVAL = {"block_id": "apr", "type": "approval", "version": 1,
                          "label": "Решение по кэшу"},
                         {"action_id": "dec-rec10", "target_item": "rec10",
                          "label": "Решение по индексу"}]}
+DECK = {"block_id": "deck", "type": "deck", "version": 1,
+        "data": {"title": "Презентация", "slides": [
+            {"title": "Резюме", "bullets": ["a", "b"], "notes": "посмотрел"},
+            {"body": "Текст второго слайда"}]}}
 
 
 def test_note_registers_blocks(client):
@@ -48,6 +52,19 @@ def test_note_registers_blocks(client):
     ids = [b["block_id"] for b in doc["blocks"]]
     assert ids == ["recs", "apr"]
     assert doc["blocks"][0]["rev"] == 1
+
+
+def test_note_registers_deck_block(client):
+    task_id = _task()
+    payload = {"schema_version": result_blocks.SCHEMA_VERSION, "blocks": [DECK]}
+    note = "```result-blocks\n" + json.dumps(payload) + "\n```\n"
+    client.post(f"/api/tasks/{task_id}/note",
+                json={"text": note, "actor": "agent"})
+    doc = client.get(f"/api/tasks/{task_id}/results/structured").json()
+    block = doc["blocks"][0]
+    assert block["type"] == "deck"
+    assert block["data"]["slides"][0]["title"] == "Резюме"
+    assert block["data"]["slides"][0]["notes"] == "посмотрел"
 
 
 def test_note_without_blocks_untouched(client):
@@ -74,6 +91,32 @@ def test_oversized_block_rejected(client):
            "data": {"text": "x" * (result_blocks.MAX_BLOCK_BYTES + 1)}}
     with pytest.raises(result_blocks.ResultBlockError):
         result_blocks.validate_block(raw)
+
+
+def test_deck_validation_and_limits(client):
+    raw = {"block_id": "d", "type": "deck", "version": 1,
+           "data": {"title": "x", "slides": [{}]}}
+    with pytest.raises(result_blocks.ResultBlockError):
+        result_blocks.validate_block(raw)
+    raw = {"block_id": "d", "type": "deck", "version": 1,
+           "data": {"title": "x", "slides": []}}
+    with pytest.raises(result_blocks.ResultBlockError):
+        result_blocks.validate_block(raw)
+    raw = {"block_id": "d", "type": "deck", "version": 1,
+           "data": {"title": "x", "slides": [
+               {"title": "y"}] * (result_blocks.MAX_DECK_SLIDES + 1)}}
+    with pytest.raises(result_blocks.ResultBlockError):
+        result_blocks.validate_block(raw)
+    norm = result_blocks.validate_block({**DECK, "block_id": "d"})
+    assert norm["data"]["slides"][1]["title"] is None
+
+
+def test_deck_bullets_non_strings_dropped():
+    raw = {"block_id": "d", "type": "deck", "version": 1,
+           "data": {"title": "x", "slides": [
+               {"title": "y", "bullets": [None, 5, "  ", "ok"]}]}}
+    norm = result_blocks.validate_block(raw)
+    assert norm["data"]["slides"][0]["bullets"] == ["ok"]
 
 
 def test_publish_bumps_revision(client):

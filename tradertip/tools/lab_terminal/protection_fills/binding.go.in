@@ -1,0 +1,152 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"tradertip/internal/filljournal"
+	"tradertip/internal/trades"
+)
+
+// Internal read-only join. An unverified or missing link leaves Fills unset.
+// Read the very same event bytes in both readers. Never accept a client-supplied
+// runtimeChainResult, an HTTP status or a time-only match as a settlement.
+type labCashAttempt struct {
+	session, code, cycle, decision, action string
+	at, attempted, entered                 time.Time
+	ticker, reason                         string
+	qty                                    int
+	limit                                  float64
+}
+
+func protectionSettlement(slots []coverageSlot, in runtimeChainInputs, closed []trades.Trade) (coverageTotals, error) {
+	a, err := newProtectionCoverage(slots)
+	if err != nil {
+		return coverageTotals{}, err
+	}
+	if err = a.read(bytes.NewReader(in.Events), runtimeChainMaxBytes); err != nil {
+		return coverageTotals{}, err
+	}
+	base, err := a.totals()
+	if err != nil || base.Attempts == 0 {
+		return base, err
+	}
+	chain, err := verifyRuntimeChain(in)
+	if err != nil {
+		return base, fmt.Errorf("incomplete runtime chain")
+	}
+	j, err := filljournal.Parse(context.Background(), in.Fills)
+	if err != nil {
+		return base, fmt.Errorf("incomplete cash journal")
+	}
+	return a.settled(chain, j, closed)
+}
+
+func (a *protectionCoverage) settled(chain runtimeChainResult, j filljournal.Journal, closed []trades.Trade) (coverageTotals, error) {
+	base, err := a.totals()
+	if err != nil {
+		return coverageTotals{}, err
+	}
+	unverified := func() (coverageTotals, error) { return base, fmt.Errorf("protective fills not established") }
+	if base.Attempts == 0 || base.Errors > 0 || base.Attempts != len(a.sales) || !chain.ReadOnly ||
+		chain.Status != "VERIFIED_RECORDED_RUNTIME_CHAIN" || !chain.RecordedExecutionLinked ||
+		!chain.CheckpointFillCursorMatched || !chain.ClosingAccountMatched || !j.Available ||
+		j.LegacyRecords != 0 || !validResearchHash(j.SourceSHA256) || chain.Inputs["fills"] != j.SourceSHA256 {
+		return unverified()
+	}
+	cycles := map[string]runtimeCycleBinding{}
+	for _, c := range chain.Cycles {
+		if _, exists := cycles[c.CycleID]; exists {
+			return unverified()
+		}
+		cycles[c.CycleID] = c
+	}
+	tradesByEntry := map[string]trades.Trade{}
+	for _, t := range closed {
+		if t.EntryDecision == nil {
+			continue
+		}
+		id := t.EntryDecision.ID
+		if _, exists := tradesByEntry[id]; exists {
+			return unverified()
+		}
+		tradesByEntry[id] = t
+	}
+	byEntry := map[string][]string{}
+	for id, r := range j.Orders {
+		for _, s := range r.StrategyAllocations {
+			byEntry[s.EntryDecisionID] = append(byEntry[s.EntryDecisionID], id)
+		}
+	}
+	used := map[string]bool{}
+	count := 0
+	for _, v := range a.sales {
+		c, ok := cycles[v.cycle]
+		if !ok || chain.Session != v.session || chain.CodeID != v.code || c.DecisionID != v.decision ||
+			!c.At.Equal(v.at) || v.reason == "" || v.limit <= 0 {
+			return unverified()
+		}
+		var action runtimeActionBinding
+		for _, x := range c.Actions {
+			if x.ActionID != v.action {
+				continue
+			}
+			if action.ActionID != "" {
+				return unverified()
+			}
+			action = x
+		}
+		id := action.BrokerOrderID
+		r, ok := j.Orders[id]
+		if !ok || id == "" || r.OrderID != id || r.Buy || r.LastRecordedAt.Before(v.attempted) ||
+			r.Ticker != v.ticker || r.LastFillReason != v.reason || action.Ticker != v.ticker || action.Side != "SELL" ||
+			action.Outcome != "placement_returned_success" || action.RequestID == "" || used["request/"+action.RequestID] ||
+			action.FilledShares != v.qty || r.CumulativeShares != v.qty || r.CumulativeNotional != action.FilledNotionalRub ||
+			r.CumulativeCommission != action.CommissionRub || len(r.StrategyAllocations) != 1 {
+			return unverified()
+		}
+		used["request/"+action.RequestID] = true
+		entry := r.StrategyAllocations[0].EntryDecisionID
+		t, ok := tradesByEntry[entry]
+		if !ok || len(byEntry[entry]) != 2 {
+			return unverified()
+		}
+		// Project just this pair after verifying the full journal. The display
+		// endpoint's 100-row limit must not silently remove earlier executions.
+		var p labCashPair
+		p.Trade = t
+		for _, k := range byEntry[entry] {
+			f := j.Orders[k]
+			if f.OrderID != k {
+				return unverified()
+			}
+			view := projectOrderHistory(filljournal.Journal{Orders: map[string]filljournal.OrderTotals{k: f}})
+			b, err := json.Marshal(view.Rows[0])
+			i := 1
+			if f.Buy {
+				i = 0
+			}
+			if err != nil || json.Unmarshal(b, &p.Rows[i]) != nil {
+				return unverified()
+			}
+		}
+		if verifyLabCashPair(p, used) != "exact" {
+			return unverified()
+		}
+		opened, _ := time.Parse(time.RFC3339Nano, t.EntryTime)
+		n := fmt.Sprintf(" · №%d · ", t.EntryDecision.StrategyOrigin.Number)
+		if !opened.Equal(v.entered) || !(strings.HasPrefix(v.reason, "Проактивная фиксация"+n) ||
+			strings.HasPrefix(v.reason, "Проактивное сопровождение"+n)) ||
+			(r.CumulativeNotional < v.limit*float64(v.qty) &&
+				!trades.CashAmountEqual(r.CumulativeNotional, v.limit*float64(v.qty))) {
+			return unverified()
+		}
+		count++
+	}
+	base.Fills = &count
+	return base, nil
+}

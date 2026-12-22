@@ -158,7 +158,9 @@ globalThis.fetch = async (url, options) => {
     snapshot["threads"][0].update(sent_at=datetime.now(timezone.utc).isoformat(), sent_text=draft)
     registry.write_text(json.dumps(snapshot))
     cli("sync", "light")
-    assert current()["status"] == "sent"
+    # Уточнение владельца 22.12 (T4272, строго): реестр максимально пустой —
+    # закрытые треды (sent/answered/resolved) выбрасываются при каждом sync.
+    assert json.loads(registry.read_text())["threads"] == []
     assert "Готовы к отправке (ревью ok)" not in cli("report", "--md")
 
 

@@ -346,9 +346,10 @@ def _reap_orphan_heartbeats() -> list[int]:
     """Гасит осиротевшие БЕСКОНЕЧНЫЕ heartbeat-циклы агентов. Два класса:
     1) `bash -c 'while true; do sleep 60; curl …/tasks/<id>/heartbeat; done' &`
        — признак прямо в cmdline (T307: утечка с 28.10, 972×409 за 30.10);
-    2) долгоживущий Python-цикл файлом (state/runtime/<id>-hb-loop.py),
-       cmdline без 'while true' — признаки ищем в самом файле скрипта
-       (T3424: шторм T3174, 617×409 за 11 ч, reap его не видел).
+    2) долгоживущий цикл ФАЙЛОМ (state/runtime/<id>-hb-loop.py или
+       bash-вариант <id>-hb.sh), cmdline без 'while true' — признаки ищем
+       в самом файле скрипта (T3424: Python-шторм T3174, 617×409 за 11 ч;
+       T4442: bash-шторм t4333-hb.sh, 462×409 — старый reap брал только .py).
     Убиваем ТОЛЬКО процессы, чья задача сейчас БЕЗ аренды (их удары всё
     равно 409); продлеватели живых аренд и компаньонов agent-loop.sh не
     трогаем."""
@@ -371,14 +372,16 @@ def _reap_orphan_heartbeats() -> list[int]:
         if m:
             tid = m.group(1)
         else:
-            # Python-скрипт файлом: cmdline без 'while true' — признаки
-            # зомби ищем в самом файле (T3424: класс t3174-hb-loop.py).
-            # ТОЛЬКО скрипты из рабочих каталогов ассистента (state/):
-            # без этого ограничения реап убивал любой процесс, читающий
-            # .py со строками heartbeat (кейс: pytest по тесту самого
-            # реапа был убит живым сервером).
+            # Скрипт файлом (Python ИЛИ bash): cmdline без 'while true' —
+            # признаки зомби ищем в самом файле (T3424: класс
+            # t3174-hb-loop.py; T4442: класс bash t4333-hb.sh — 462×409,
+            # старый reap брал только .py). ТОЛЬКО скрипты из рабочих
+            # каталогов ассистента (state/): без этого ограничения реап
+            # убивал любой процесс, читающий .py со строками heartbeat
+            # (кейс: pytest по тесту самого реапа был убит живым сервером).
             for tok in line.split():
-                if not tok.endswith(".py") or "state/" not in tok:
+                if (not tok.endswith((".py", ".sh"))
+                        or "state/" not in tok):
                     continue
                 try:
                     src = Path(tok).read_text(errors="ignore")
@@ -4207,6 +4210,42 @@ def artifact_read_endpoint(task_id: str, artifact_id: str, raw: bool = False):
     return art
 
 
+@app.get("/api/tasks/{task_id}/artifacts/{artifact_id}/deck")
+def artifact_deck_endpoint(task_id: str, artifact_id: str):
+    """Слайды артефакта-презентации (.pptx) в формате deck-JSON — данные
+    для кнопки «Просмотр» у «Результаты и артефакты» (уточнение владельца
+    22.12). Файл отдаётся только изнутри state/ — как в raw-режиме выше."""
+    art = store.read_artifact(task_id, artifact_id)
+    if not art:
+        raise HTTPException(404, "artifact not found")
+    p = art.get("path")
+    if not (p and Path(p).is_file() and str(p).lower().endswith(".pptx")):
+        raise HTTPException(404, "артефакт не является файлом .pptx")
+    if not Path(p).resolve().is_relative_to(config.STATE.resolve()):
+        raise HTTPException(403, "файл артефакта вне state/ не отдаётся")
+    from server import pptx_deck
+    try:
+        deck = pptx_deck.pptx_to_deck(Path(p))
+    except ImportError:
+        raise HTTPException(501, "python-pptx недоступен в окружении сервера")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    from server import pptx_render
+    return pptx_render.deck_with_images(deck, Path(p))
+
+
+@app.get("/api/deck-render/{key}/{name}")
+def deck_render_png(key: str, name: str):
+    """PNG слайда из кэша рендера pptx (server/pptx_render.py): ключ —
+    sha256 содержимого файла, имя — slide-N.png. Только чтение из
+    state/runtime/pptx-cache/; недопустимые ключ/имя — 404."""
+    from server import pptx_render
+    p = pptx_render.cache_png_path(key, name)
+    if not p:
+        raise HTTPException(404, "слайд не найден")
+    return FileResponse(p, media_type="image/png")
+
+
 @app.post("/api/tasks/{task_id}/stages/{stage_name}/decision")
 def decide_stage_endpoint(task_id: str, stage_name: str, payload: dict,
                           request: Request):
@@ -5539,6 +5578,34 @@ def inbox_links(item_id: str):
         raise HTTPException(404, "элемент не найден: %s" % item_id)
 
 
+@app.get("/api/inbox/deck/{file:path}")
+def inbox_file_deck(file: str):
+    """Слайды файла презентации (.pptx) в формате deck-JSON — данные для
+    кнопки «Просмотр» у ссылок на презентации (уточнение владельца 22.12).
+    Чтение, owner-решения не требует; роут объявлен ДО catch-all
+    /api/inbox/{file:path}, иначе он поглотит путь."""
+    if not file.lower().endswith(".pptx"):
+        raise HTTPException(404, "просмотр поддерживается для .pptx")
+    try:
+        p = store.inbox_file_path(file)
+    except ValueError:
+        raise HTTPException(404, "file not found")
+    if not p.is_file():
+        raise HTTPException(404, "file not found")
+    from server import pptx_deck
+    try:
+        deck = pptx_deck.pptx_to_deck(Path(p))
+    except ImportError:
+        raise HTTPException(501, "python-pptx недоступен в окружении сервера")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    # Полноценный рендер (уточнение владельца 22.12: текстовый разбор
+    # «упрощённый» — нужен вид с реальными стилями и фоном); при недоступности
+    # рендера отдаётся текстовый deck как фолбэк.
+    from server import pptx_render
+    return pptx_render.deck_with_images(deck, Path(p))
+
+
 @app.get("/api/inbox/{file:path}")
 def inbox_file(file: str):
     try:
@@ -6538,6 +6605,13 @@ def patch_task(task_id: str, payload: dict):
             reason="правка владельца через PATCH")
         store.append_log(task_id, "✎ Статус изменён правкой владельца: "
                                   f"{old.get('status')} → {t.get('status')}")
+    # Закрытый PATCH-ом ребёнок разблокирует родителя, застрявшего в blocked.
+    # Открытому родителю агрегация не нужна — его перевыдаёт очередь.
+    if t.get("parent") and (store.read_task(t["parent"]) or {}).get("status") == "blocked":
+        try:
+            plan.maybe_aggregate_parent(task_id)
+        except (KeyError, OSError, ValueError) as error:
+            store.append_log(task_id, "Сводка родителя не обновилась: " + str(error))
     loop = _event_loop()
     _post_event(loop, {"type": "task:status", "task_id": task_id,
                        "status": t.get("status")})

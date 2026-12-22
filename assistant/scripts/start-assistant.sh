@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 
 source scripts/server-process.sh
 BASE="http://127.0.0.1:8700"
-alive() { curl -sf -m 3 "$BASE/api/health" >/dev/null 2>&1; }
+alive() { curl -sf -m 3 "$BASE/api/health?live=1" >/dev/null 2>&1; }
 
 if alive; then
   PID="$(assistant_listener)"

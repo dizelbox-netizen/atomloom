@@ -1,0 +1,89 @@
+package broker
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"strings"
+	"time"
+)
+
+type SandboxDayPair struct {
+	Request, Response   []byte
+	Through, ReceivedAt time.Time
+}
+
+// The account, instrument lot and client order ID come from independent
+// test inputs. A matching protobuf is not a broker signature or a guarantee
+// that the service returned all orders. Never contact an endpoint here.
+type SandboxDayReference struct {
+	Account, Instrument, Ticker, Order, Client string
+	Lot, Shares                                int
+	Limit                                      float64
+}
+
+func RestorePartialSaleDay(ctx context.Context, pair SandboxDayPair, ref SandboxDayReference) (SandboxDayOrders, error) {
+	empty := SandboxDayOrders{}
+	bad := fmt.Errorf("sandbox day pair not verified")
+	if ctx == nil || ctx.Err() != nil || ref.Account == "" || ref.Ticker == "" || ref.Instrument == "" ||
+		ref.Order == "" || ref.Client == "" || ref.Lot <= 0 || ref.Shares <= 0 || ref.Shares%ref.Lot != 0 ||
+		!finite(ref.Limit) || ref.Limit <= 0 || len(pair.Request) == 0 || len(pair.Request) > 32768 ||
+		len(pair.Response) == 0 || len(pair.Response) > 8<<20 {
+		return empty, bad
+	}
+	through, received := pair.Through.UTC(), pair.ReceivedAt.UTC()
+	from := moscowMidnight(received)
+	if received.IsZero() || through.Before(from) || through.After(received) || !timestamppb.New(through).IsValid() {
+		return empty, bad
+	}
+	t := &Tinkoff{sandbox: true, accID: ref.Account,
+		byFigi: map[string]string{ref.Instrument: ref.Ticker},
+		figis:  map[string]figiInfo{ref.Ticker: {Figi: ref.Instrument, Lot: ref.Lot, Currency: "rub"}}}
+	// REQUEST_FROM_RELEASE
+	encode := proto.MarshalOptions{Deterministic: true}
+	raw, err := encode.Marshal(request)
+	if err != nil || !bytes.Equal(pair.Request, raw) {
+		return empty, bad
+	}
+	var answer pb.GetOrdersResponse
+	if err := proto.Unmarshal(pair.Response, &answer); err != nil {
+		return empty, bad
+	}
+	canonical, err := encode.Marshal(&answer)
+	if err != nil || !bytes.Equal(pair.Response, canonical) || len(answer.Orders) > 10000 {
+		return empty, bad
+	}
+	day, err := decodeRetainedSandboxDay(t, request, &answer, from, through, received)
+	if err != nil || ctx.Err() != nil {
+		return empty, bad
+	}
+	found := false
+	for i, row := range day.Rows {
+		if row.ID != ref.Order && row.RequestID != ref.Client {
+			continue
+		}
+		o := row.Order
+		if found || row.ID != ref.Order || row.RequestID != ref.Client || o == nil || o.ID != ref.Order ||
+			o.Ticker != ref.Ticker || o.IsBuy || o.Price != ref.Limit || o.Shares != ref.Shares ||
+			o.FilledShares <= 0 || o.FilledShares >= ref.Shares || o.Commission == nil ||
+			row.VenueStatus != pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_CANCELLED.String() ||
+			row.VenueType != pb.OrderType_ORDER_TYPE_LIMIT.String() || answer.Orders[i].Figi != ref.Instrument {
+			return empty, bad
+		}
+		found = true
+	}
+	if !found || ctx.Err() != nil {
+		return empty, bad
+	}
+	return day, nil
+}
+
+// Use the same identity, ordering and monetary projection as the release.
+func decodeRetainedSandboxDay(t *Tinkoff, request *pb.GetOrdersRequest, res *pb.GetOrdersResponse, from, through, received time.Time) (SandboxDayOrders, error) {
+	var out SandboxDayOrders
+	// DECODE_FROM_RELEASE
+}

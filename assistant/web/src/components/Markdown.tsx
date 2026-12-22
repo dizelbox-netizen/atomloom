@@ -10,10 +10,14 @@
  */
 import React, { memo } from "react";
 import { openLightbox } from "./Lightbox";
+import { openMarkdownFullscreen } from "./MdFullscreen";
 import ThreadRegistry from "./ThreadRegistry";
 import ClarifyCard from "./ClarifyCard";
 import CodeBlock from "./CodeBlock";
 import ResultBlocks from "./ResultBlocks";
+import PresentationLink, {
+  isPresentationHref,
+} from "./PresentationLink";
 import "katex/dist/katex.min.css";
 
 const URL_RE_G = /(https?:\/\/[^\s<>"']+)/g;
@@ -411,6 +415,15 @@ function inline(text: string, keyBase = "", fullText?: string, parentRefs?: Refs
           );
           continue;
         }
+        if (isPresentationHref(url)) {
+          // файл презентации — карточка с кнопкой «Просмотр»
+          // (полноэкранный вьюер), уточнение владельца 22.12
+          nodes.push(
+            <PresentationLink key={`${keyBase}pl${k++}`} href={hrefSafe(url)}
+              label={label} />,
+          );
+          continue;
+        }
         nodes.push(
           <a key={`${keyBase}a${k++}`} href={hrefSafe(url)} target="_blank"
              rel="noopener noreferrer" className="text-accent-2 underline
@@ -496,6 +509,12 @@ function inline(text: string, keyBase = "", fullText?: string, parentRefs?: Refs
                loading="lazy" onClick={clickImg(full, url)}
                title="Открыть в просмотрщике (клик — увеличить)"
                className="my-1 max-w-full rounded cursor-zoom-in" />,
+        );
+        continue;
+      }
+      if (isPresentationHref(url)) {
+        nodes.push(
+          <PresentationLink key={`${keyBase}pl${k++}`} href={hrefSafe(url)} />,
         );
         continue;
       }
@@ -956,6 +975,24 @@ function splitBlocks(src: string): Block[] {
   return blocks;
 }
 
+/** Кнопка «на весь экран» блока (T4040): открывает исходный markdown блока
+ *  в полноэкранном просмотрщике MarkdownFullscreen (событие из MdFullscreen).
+ *  Родительский блок оборачивается в «group relative» — кнопка видна при
+ *  наведении (group-hover), не мешает чтению. */
+function BlockFullscreenButton({ src, title }: { src: string; title?: string }): JSX.Element {
+  return (
+    <button
+      onClick={() => openMarkdownFullscreen({ text: src, title })}
+      title="На весь экран"
+      className="absolute right-1.5 top-1.5 z-10 rounded bg-panel/80 px-1.5 py-0.5
+        text-[0.75rem] text-muted shadow-sm opacity-0 transition-opacity
+        hover:text-text hover:bg-panel-2 group-hover:opacity-100"
+    >
+      ⛶
+    </button>
+  );
+}
+
 /** Полный рендер markdown-строки. Обёрнут в memo (T442): чат задачи
  *  перерисовывается на каждом шаге агента — уже отрендеренные отчёты
  *  (десятки КБ маркдауна) не должны парситься заново. */
@@ -1068,7 +1105,14 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
             // (T2885): карточка с прогрессом, чекбоксы, нумерация, вложенные
             // пункты, детали — в свёртке
             if (b.type === "plan") {
-              return <PlanCard key={key} body={b.text || ""} title={b.title} full={full} />;
+              const planSrc = ":::plan" + (b.title ? " " + b.title : "") + "\n" + (b.text || "") + "\n:::";
+              const planBody = b.text || "";
+              return (
+                <div key={key} className="group relative">
+                  <BlockFullscreenButton src={planSrc} title="План этапа" />
+                  <PlanCard body={planBody} title={b.title} full={full} />
+                </div>
+              );
             }
             if (b.type === "details") {
               const nl = body.indexOf("\n");
@@ -1076,9 +1120,13 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
               // без него — прежнее поведение, первая строка тела
               const title = b.title ?? (nl < 0 ? body : body.slice(0, nl));
               const rest = b.title === undefined ? (nl < 0 ? "" : body.slice(nl + 1)) : body;
+              const fsSrc = ":::details " + title.trim() + "\n" + rest + "\n:::";
+              const fsTitle = title.trim() || "Подробности";
               return (
-                <details key={key} className="rounded-lg border border-edge
-                  bg-panel-2/50 p-2 text-[0.8125rem]">
+                <div key={key} className="group relative">
+                  <BlockFullscreenButton src={fsSrc} title={fsTitle} />
+                  <details className="rounded-lg border border-edge
+                    bg-panel-2/50 p-2 text-[0.8125rem]">
                   <summary className="cursor-pointer text-muted hover:text-text
                     font-medium">
                     {inline(title.trim() || "Подробности", key + "sum", full)}
@@ -1091,10 +1139,15 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
                     )}
                   </div>
                 </details>
+                </div>
               );
             }
             const c = CALLOUTS[b.type || "info"] || CALLOUTS.info;
+            const calloutSrc = ":::" + b.type + (b.title ? " " + b.title : "") + "\n" + body + "\n:::";
+            const calloutName = "Блок " + (b.type || "info");
             return (
+              <div key={key} className="group relative">
+                <BlockFullscreenButton src={calloutSrc} title={calloutName} />
               <div key={key} className={"flex gap-2 rounded-lg border p-2.5 text-[0.8125rem] " + c.cls}>
                 <span className="shrink-0">{c.icon}</span>
                 <div className="min-w-0">
@@ -1104,13 +1157,17 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
                   {inline(body, "", full)}
                 </div>
               </div>
+              </div>
             );
           }
           case "table": {
             const head = b.head || [];
             const rows = b.rows || [];
+            const tblSrc = "| " + head.join(" | ") + " |\n| " + head.map(() => "---").join(" | ") + " |\n" + rows.map((r) => "| " + r.join(" | ") + " |").join("\n");
             return (
-              <div key={key} className="overflow-x-auto max-w-full rounded-lg border border-edge">
+              <div key={key} className="group relative">
+                <BlockFullscreenButton src={tblSrc} title="Таблица" />
+              <div className="overflow-x-auto max-w-full rounded-lg border border-edge">
                 <table className="w-full text-[0.8125rem] border-collapse">
                   <thead>
                     <tr className="bg-panel-2">
@@ -1135,6 +1192,7 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
                     ))}
                   </tbody>
                 </table>
+              </div>
               </div>
             );
           }

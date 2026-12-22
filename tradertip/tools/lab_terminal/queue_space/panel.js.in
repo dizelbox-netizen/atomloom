@@ -1,0 +1,58 @@
+  const capacityNumber = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:1});
+  function renderSpace(info, stale = false) {
+    const panel = get('Space');
+    if (!panel) return;
+    panel.hidden = !info;
+    if (!info) return;
+    const valid = x => Number.isSafeInteger(x) && x >= 0;
+    const gib = n => !valid(n) ? 'Нет данных' : n && n < 0.05*2**30 ?
+      'менее 0,1 ГиБ' : capacityNumber.format(n/2**30) + ' ГиБ';
+    const {freeBytes:free, fileBytes:file, limitBytes:limit, estimate:e} = info;
+    const known = valid(free) && valid(file) && valid(limit) && limit > 0;
+    const ready = known && info.state === 'ready' && e && valid(e.estimatedBytes) && e.estimatedBytes > 0 &&
+      valid(e.logicalBytes) && valid(e.reusableBytes) && e.reusableBytes <= e.logicalBytes &&
+      valid(e.jobs) && valid(e.excluded) && valid(e.sample) && valid(e.instruments) && valid(e.portfolios) &&
+      e.jobs && e.sample && Number.isFinite(Date.parse(e.asOf));
+    const ledger = ready ? Math.max(file, e.logicalBytes) : file;
+    const growth = ready ? Math.max(0, e.estimatedBytes-e.reusableBytes) : 0;
+    const overDisk = ready && growth > free;
+    const overLimit = ready && ledger + growth > limit;
+    const risk = [];
+    let summary = '';
+    let severity = 'normal';
+    if (stale) {
+      summary = 'Место для расчётов · данные устарели';
+    } else if (known && (!free || file >= limit)) {
+      severity = 'critical';
+      summary = !free ? 'На диске нет свободного места' : 'Реестр достиг предела чтения';
+    } else if (overDisk || overLimit) {
+      severity = 'warning';
+      summary = (overDisk ? 'Может не хватить места на диске' : 'Реестр может превысить предел чтения') +
+        ' · свободно ' + gib(free) + ' · оценка роста ' + gib(growth);
+    } else if (ready) {
+      summary = 'Место для расчётов · свободно ' + gib(free) + ' · оценка роста ' + gib(growth);
+    } else {
+      summary = info.state === 'measuring' ? 'Оцениваем место для расчётов…' : 'Не удалось оценить место для расчётов';
+      if (valid(free)) summary += ' · свободно ' + gib(free);
+    }
+    if (stale) risk.push('Нет свежего ответа сервера. Указаны последние известные значения.');
+    else {
+      if (overDisk) risk.push('Может не хватить примерно ' + gib(growth-free) + ' на диске. Освободите место для расчётов.');
+      if (overLimit || (known && file >= limit)) risk.push('При превышении ' + gib(limit) +
+        ' панель не сможет открыть реестр. Освобождение места на диске этот предел не изменит.');
+    }
+    panel.dataset.state = severity;
+    setText(get('SpaceSummary'), summary);
+    setText(get('FreeDisk'), gib(free));
+    setText(get('Ledger'), valid(ledger) && valid(limit) ? gib(ledger)+' из '+gib(limit) : 'Нет данных');
+    setText(get('Planned'), ready ? '≈ '+gib(e.estimatedBytes) : 'Нет оценки');
+    setText(get('SpaceRisk'), risk.join(' '));
+    setText(get('SpaceScope'), ready ? 'Оценка на '+timestamp(e.asOf)+' по последним '+format.format(e.sample)+
+      ' результатам. Учтено заданий — '+format.format(e.jobs)+', вне оценки — '+format.format(e.excluded)+
+      '. Осталось шагов по акциям — '+format.format(e.instruments)+', по портфелю — '+format.format(e.portfolios)+'.' :
+      info.state === 'measuring' && !stale ? 'Сверяем состав очереди и размеры последних результатов.' :
+      'Следующая проверка пройдёт автоматически при обновлении очереди.');
+    setText(get('SpaceNote'), ready ? 'Расчёт предполагает, что для каждого оставшегося шага потребуется новая запись. '+
+      'Повторное использование результатов и пропуски снизят расход. Индексы и временные файлы могут его увеличить.'+
+      (e.reusableBytes ? ' В реестре можно повторно использовать '+gib(e.reusableBytes)+'.' : '') : '');
+  }

@@ -1,0 +1,55 @@
+package formulamarket
+
+import (
+	"fmt"
+	"time"
+	"tradertip/internal/proactive/rescue"
+)
+
+// Diagnostic only. There is no action result and no access to the next bar.
+type pendingObservation struct {
+	Ticker               string
+	Opened, At, Eligible time.Time
+	Close, Limit, Low    float64
+	Ignored              string `json:",omitempty"`
+}
+
+func (a *minuteAccount) watchPending(i int, at time.Time, x minuteExecution) error {
+	t := &a.probe
+	if t.trace == nil || t.trace.Mode != "limit" || a.retry.mode != "active" || !t.pending.IsPositive() {
+		return nil
+	}
+	if a.short || a.quantity <= 0 || a.active == nil || a.active.noTrades || a.opened.IsZero() ||
+		!t.start.Equal(a.opened) || a.orderAt.IsZero() || at.After(a.orderAt) ||
+		!a.openingPrice.IsPositive() || !a.openingCostPerShare.IsPositive() || !(a.active.tick > 0) {
+		return fmt.Errorf("pending protection not bound to position")
+	}
+	r := a.active.rows[i]
+	if r.Begin.Before(a.opened) || !r.Begin.Add(time.Minute).Equal(at) ||
+		!at.After(t.causal.series.Last) {
+		return fmt.Errorf("pending observation time mismatch")
+	}
+	if r.Volume <= 0 {
+		return nil
+	}
+	if !(r.High >= r.Close && r.Close >= r.Low && r.Close > 0) {
+		return fmt.Errorf("invalid pending close")
+	}
+	mark, err := t.causal.quote(x, a.active.tick, r.Close)
+	if err != nil {
+		return err
+	}
+	net := x.netReturn(a.openingPrice, a.openingCostPerShare, mark, false)
+	kind, d := t.causal.observe(a.retry.mode, a.opened, at, rescue.Quote{
+		Entry: a.openingPrice.InexactFloat64(), Close: r.Close, Tick: a.active.tick,
+		Bid: r.Close * (1 - x.spread), Limit: mark.InexactFloat64(), Net: net, Arm: .01, Floor: .001, Steps: 1,
+	})
+	if d.State == "unavailable" || !d.Minute.Equal(at) {
+		return fmt.Errorf("invalid pending observation")
+	}
+	t.trace.Pending = append(t.trace.Pending, pendingObservation{
+		Ticker: a.active.ticker, Opened: a.opened, At: at, Eligible: a.orderAt, Close: r.Close,
+		Limit: t.pending.InexactFloat64(), Low: d.Low, Ignored: kind,
+	})
+	return nil
+}

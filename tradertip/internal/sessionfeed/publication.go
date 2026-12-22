@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"tradertip/internal/researchstore"
+	"tradertip/internal/evidencefile"
 	"tradertip/internal/sessioncalendar"
 	"tradertip/internal/strictjson"
 )
@@ -57,8 +57,8 @@ func Verify(path string, raw []byte, at time.Time) (*sessioncalendar.Calendar, P
 			if len(verified) >= 32 {
 				return nil, pub, "calendar_unverified_source"
 			}
-			source, err := researchstore.ReadFile(filepath.Join(filepath.Dir(path), r.SourceSHA256+".source"), budget)
-			if err != nil || len(source) == 0 || researchstore.Hash(source) != r.SourceSHA256 {
+			source, err := evidencefile.ReadFile(filepath.Join(filepath.Dir(path), r.SourceSHA256+".source"), budget)
+			if err != nil || len(source) == 0 || evidencefile.Hash(source) != r.SourceSHA256 {
 				return nil, pub, "calendar_unverified_source"
 			}
 			budget -= len(source)

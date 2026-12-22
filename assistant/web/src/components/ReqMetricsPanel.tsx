@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useVisiblePoll } from "../hooks/useVisiblePoll";
+import { useState } from "react";
 import { getReqMetrics, type ReqMetricsView } from "../api";
 
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} с` : `${ms.toFixed(0)} мс`);
@@ -8,20 +9,8 @@ const fmtWindow = (s?: number) => (s == null ? "—" : s < 3600 ? `${Math.round(
 export default function ReqMetricsPanel() {
   const [data, setData] = useState<ReqMetricsView | null>(null);
   const [err, setErr] = useState("");
-  useEffect(() => {
-    let closed = false;
-    const load = async () => {
-      try {
-        const d = await getReqMetrics();
-        if (!closed) { setData(d); setErr(""); }
-      } catch (e) {
-        if (!closed) setErr(e instanceof Error ? e.message : String(e));
-      }
-    };
-    load();
-    const timer = window.setInterval(load, 10_000);
-    return () => { closed = true; window.clearInterval(timer); };
-  }, []);
+  useVisiblePoll(getReqMetrics, d => { setData(d); setErr(""); }, 10_000,
+    () => setErr("Сервер не ответил. Повторю запрос автоматически."));
   const routes = data?.routes ?? [];
   const longPoll = data?.long_poll ?? [];
   return (

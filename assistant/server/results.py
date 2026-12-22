@@ -150,17 +150,17 @@ def _result_path(task_id):
     return config.RESULTS / (_check_id(task_id) + ".json")
 
 
-def _read_file(task_id):
+def _read_file(task_id, *, include_pending=False):
     p = _result_path(task_id)
     if not p.exists():
         return None
     try:
-        return _normalise_record(json.loads(p.read_text(encoding="utf-8")))
+        return _normalise_record(json.loads(p.read_text(encoding="utf-8")), include_pending=include_pending)
     except (OSError, ValueError):
         return None
 
 
-def _normalise_record(data):
+def _normalise_record(data, *, include_pending=False):
     """Read-only совместимость: старое system-verified не доказывает ревью.
 
     Исходная запись остаётся на диске. API и реестр показывают одинаковое
@@ -171,6 +171,16 @@ def _normalise_record(data):
     data = dict(data)
     res = dict(data["result"])
     meta = dict(data["meta"]) if isinstance(data.get("meta"), dict) else {}
+    # The queue's single task write publishes the receipt and the typed run
+    # together. Until then neither the registry nor the result API shows success.
+    if not include_pending and meta.get("formula_run") and res.get("status") == "completed":
+        tid = data.get("task_id")
+        task = store.read_task(tid) if isinstance(tid, str) and _ID_RE.fullmatch(tid) else None
+        if (not task or task.get("status") != "done" or not task.get("loom_commit")
+                or task.get("loom_run") != meta["formula_run"]
+                or task.get("run_id") != meta.get("attempt_id")
+                or task.get("loom_result") != _record_digest(data)):
+            return None
     proof = (meta.get("verification_method") == "independent_review"
              and bool(meta.get("version")) and bool(meta.get("attempt_id"))
              and meta.get("reviewed_version") == meta.get("version")
@@ -234,6 +244,39 @@ def read_result_full(task_id):
     """Полная запись: result + meta + rework_log, или None."""
     data = _read_file(task_id)
     return dict(data) if data else None
+
+
+def _record_digest(data):
+    raw = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def formula_digest(task_id, attempt_id, run_id):
+    """Identify the exact durable receipt, including its version and writer."""
+    data = _read_file(task_id, include_pending=True)
+    if not data or not attempt_id or not run_id:
+        return None
+    meta, record = data["meta"], data["result"]
+    if (data.get("task_id") != task_id or record.get("task_id") != task_id
+            or meta.get("formula_run") != run_id or meta.get("saved_by") != "fastpath"
+            or meta.get("attempt_id") != attempt_id or record.get("attempt_id") != attempt_id
+            or record.get("status") != "completed" or record.get("outcome") != "completed_unverified"):
+        return None
+    return _record_digest(data)
+
+
+@_locked
+def reject_interrupted_attempt(task_id, attempt_id, reason, *, expected_digest=None):
+    """Keep evidence but never show an incomplete queue commit as a completed result."""
+    data = _read_file(task_id, include_pending=True)
+    if (not data or not attempt_id or data.get("task_id") != task_id
+            or data["meta"].get("attempt_id") != attempt_id or data["result"].get("attempt_id") != attempt_id
+            or data["meta"].get("saved_by") != "fastpath" or data["result"].get("status") != "completed"
+            or expected_digest and _record_digest(data) != expected_digest):
+        return False
+    data["result"].update(status="blocked", outcome="needs_rework", summary=reason)
+    _write_file(task_id, data)
+    return True
 
 
 def get_outcome(task_id):
@@ -353,9 +396,10 @@ def registry(category=None, outcome=None):
 
 
 @_locked
-def save_result(task_id, data, by="agent", attempt_id=None):
+def save_result(task_id, data, by="agent", attempt_id=None, *, formula_run=None):
     """Сохранить структурированный результат (L1-валидация обязательна).
-    Возвращает нормализованный контракт."""
+    Возвращает нормализованный контракт. Для отложенной публикации формулы
+    возвращает контрольную сумму всей подготовленной записи."""
     t = store.read_task(task_id)
     if not t:
         raise KeyError(task_id)
@@ -421,6 +465,17 @@ def save_result(task_id, data, by="agent", attempt_id=None):
                             feedback=((old.get("rework_log") or [{}])[-1].get("comment") or "")[:2000]))
     out = dict(task_id=task_id, result=r, meta=meta, versions=history[-6:],
                rework_log=old.get("rework_log") or [])
+    if formula_run:
+        if (by != "fastpath" or not attempt_id or t.get("run_id") != attempt_id
+                or t.get("loom_run") != formula_run or t.get("status") != "in_progress"):
+            raise ResultVersionConflict("Попытка выполнения формулы изменилась")
+        meta["formula_run"] = formula_run
+        _write_file(task_id, out)
+        digest = _record_digest(out)
+        if formula_digest(task_id, attempt_id, formula_run) != digest:
+            raise ResultVersionConflict("Не удалось сверить сохранённый результат формулы")
+        # No task revision, verification flag or public event before commit.
+        return digest
     _write_file(task_id, out)
     store.append_log(task_id, "Структурированный результат сохранён "
                      "(категория %s, находок %d)" % (r["category"], len(fs)))
@@ -432,13 +487,17 @@ def save_result(task_id, data, by="agent", attempt_id=None):
             store.update_task(task_id, verification="completed_unverified")
     except Exception:  # noqa: BLE001 — сохранение результата не блокируем
         pass
+    announce_saved(task_id, r)
+    return r
+
+
+def announce_saved(task_id, record):
     try:
         events_mod.emit("RESULT_SAVED", task_id=task_id,
-                        payload=dict(category=r["category"],
-                                     findings=len(fs), outcome=r["outcome"]))
+                        payload=dict(category=record["category"],
+                                     findings=len(record["findings"]), outcome=record["outcome"]))
     except Exception:
         pass
-    return r
 
 
 # --- Artifact Registry (интеграция с §28, T409: state/artifacts/<task_id>) --
@@ -937,6 +996,10 @@ def request_rework(task_id, finding_ids, comment="", by="reviewer",
     _write_file(task_id, data)
     note = "[rework] Адресная доработка: %s — %s" % (
         ", ".join(ids), comment or "замечания не указаны")
+    original = store.read_task(task_id) or {}
+    if "goal-program" in (original.get("tags") or []) and original.get("source") == "goal":
+        note += ("\nДля этой версии отчёта повторно передай оценку цели через evaluate до release, "
+                 "даже если итоговый показатель тот же. Приложи исправленные выводы и источники.")
     store.append_note(task_id, note)
     store.append_log(task_id, "Rework Controller: возврат на доработку (%s)"
                      % ", ".join(ids))

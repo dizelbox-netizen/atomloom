@@ -1,0 +1,58 @@
+package minutetrial
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDetachedSchema(t *testing.T) {
+	var request struct {
+		Directory string
+		Records   []struct{ Spec, Trial, Idea, Version, Ticker, Document, Receipt string }
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&request); err != nil || len(request.Records) != 1024 {
+		t.Fatal("bad scope list")
+	}
+	ctx := context.Background()
+	ids := make([]string, len(request.Records))
+	for i, row := range request.Records {
+		ids[i] = row.Spec
+	}
+	matches := func(body, expected string) bool {
+		data, err := hex.DecodeString(body)
+		if err != nil || len(data) == 0 {
+			t.Fatal("empty ledger blob")
+		}
+		return fmt.Sprintf("%x", sha256.Sum256(data)) == expected
+	}
+	for _, name := range []string{"plain", "packed", "restored"} {
+		l := ledger{path: filepath.Join(request.Directory, name+".sqlite")}
+		present, receipts, err := l.registeredScopes(ctx, ids)
+		if err != nil || !receipts || len(present) != len(ids) {
+			t.Fatalf("%s scope inventory", name)
+		}
+		for i, want := range request.Records {
+			doc, trial, err := l.scopeRecord(ctx, want.Spec, true)
+			if err != nil || !present[want.Spec] || doc.SHA != want.Document || trial.ID != want.Trial ||
+				trial.SHA != want.Receipt || trial.ReceiptSHA != want.Receipt || trial.Scope != want.Ticker ||
+				trial.Version != want.Version || trial.Idea != want.Idea {
+				t.Fatalf("%s record %d", name, i)
+			}
+			direct, err := l.document(ctx, want.Spec)
+			if err != nil || direct != doc {
+				t.Fatalf("%s direct read %d", name, i)
+			}
+			expected := name != "packed"
+			if matches(doc.Hex, want.Document) != expected || matches(trial.ReceiptHex, want.Receipt) != expected {
+				t.Fatalf("%s content %d", name, i)
+			}
+		}
+		fmt.Printf("%s %d\n", name, len(ids))
+	}
+}

@@ -1,0 +1,13 @@
+  <details class="lab-queue-space" id="labQueueSpace" hidden>
+    <summary><span id="labQueueSpaceSummary"></span></summary>
+    <div id="labQueueSpaceBody">
+      <div class="lab-space-values">
+        <div>Доступно на диске<strong id="labQueueFreeDisk"></strong></div>
+        <div>Реестр и предел чтения<strong id="labQueueLedger"></strong></div>
+        <div>Оценка для новых результатов<strong id="labQueuePlanned"></strong></div>
+      </div>
+      <p id="labQueueSpaceRisk"></p>
+      <p id="labQueueSpaceScope"></p>
+      <p id="labQueueSpaceNote"></p>
+    </div>
+  </details>

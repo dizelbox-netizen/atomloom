@@ -1,0 +1,44 @@
+package formulamarket
+
+import (
+	"testing"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"tradertip/internal/moex"
+)
+
+func TestReplayRetryPairedSales(t *testing.T) {
+	start := time.Date(2026, 3, 12, 11, 0, 0, 0, moscow)
+	var i minuteInstrument
+	i.ticker, i.tick, i.lot, i.offered = "OZON", 0.5, 10, 975
+	for n, v := range []int{2000, 0, 199, 200, 1999} {
+		i.rows = append(i.rows, moex.Candle{Begin: start.Add(time.Duration(n) * time.Minute), Open: 100, Volume: v})
+	}
+	p := pairPosition{result: &pairResult{Left: 30}}
+	b := &p.held
+	b.orderAt = start.Add(time.Minute)
+	b.quantity = 30
+	b.openingPrice = decimal.NewFromInt(100)
+	b.openingCostPerShare = b.openingPrice
+	b.traceFill = func(f MinutePortfolioFill) { p.result.Left -= f.Shares }
+	x := minuteExecution{creditFactor: decimal.NewFromInt(1), debitFactor: decimal.NewFromInt(1)}
+	for n, want := range []int{30, 30, 30, 20, 0} {
+		now := start.Add(time.Duration(n+1) * time.Minute)
+		if err := p.settle(&i, n, now, x, .05); err != nil {
+			t.Fatal(err)
+		}
+		if b.quantity != want || p.result.Left != want || b.active != nil || i.offered != 975 {
+			t.Fatal(n, b.quantity)
+		}
+	}
+	if b.closed != 1 || !b.orderAt.IsZero() {
+		t.Fatal("unfinished sale")
+	}
+	if err := p.begin("2026-03-13", &i); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.begin("2026-03-12", &i); err == nil {
+		t.Fatal("date reversal")
+	}
+}

@@ -1,0 +1,149 @@
+--- a/engine.go
++++ b/engine.go
+@@ -102,6 +102,7 @@
+ 
+ // Action — решение автоторгового движка по одной бумаге
+ type Action struct {
++	formulaReprice                                     *formulaReprice
+ 	automaticExecution                                 bool                // trusted automatic call path, never supplied by clients
+ 	decisionOrigin                                     decisionCorrelation // trusted engine context, never decoded from clients
+ 	reductionBook                                      *broker.Quote       // observed by the cycle or the price lift
+--- a/engine_cycle.go
++++ b/engine_cycle.go
+@@ -1289,7 +1289,7 @@
+ 		} else {
+ 			// Urgent exits reconcile all conflicting limits and late fills inside
+ 			// place's serialized submission boundary; no separate EOD cancellation.
+-			if !a.EODExit {
++			if !a.EODExit && !e.planFormulaReprice(a, pos[a.Ticker], timeStopMarks[a.Ticker]) {
+ 				skip, note := e.dedupeWorkingContext(ctx, a, pos[a.Ticker])
+ 				if skip {
+ 					entryFree += lastEntryReserve
+--- a/engine_orders.go
++++ b/engine_orders.go
+@@ -1958,6 +1958,11 @@
+ 	if err := ctx.Err(); err != nil {
+ 		return unsentReductionError(a, err)
+ 	}
++	if a.formulaReprice != nil {
++		if skip, err := e.prepareFormulaRepriceSerial(ctx, &a); err != nil || skip {
++			return err
++		}
++	}
+ 	if urgentMarketExit(a) {
+ 		skip, err := e.prepareUrgentExitSerial(ctx, &a, ref)
+ 		if err != nil || skip {
+--- /dev/null
++++ b/engine_formula_reprice.go
+@@ -0,0 +1,111 @@
++package main
++
++import (
++	"context"
++	"fmt"
++	"strings"
++	"time"
++
++	"tradertip/internal/broker"
++)
++
++// A cycle-local reference. It cannot be supplied by an API caller, persisted,
++// or carried into the next position. The order itself is owned by the engine.
++type formulaReprice struct {
++	order            *PendingOrder
++	orderID, entryID string
++}
++
++// Only a full long exit from the pinned formula can supersede the lab's own
++// nearby non-marketable limit. The normal stale-limit path remains unchanged.
++func (e *Engine) planFormulaReprice(a *Action, held int, mark positionPriceObservation) bool {
++	if a == nil || held <= 0 || a.Shares != held || a.IsBuy || a.Short || a.Cover || a.Protect ||
++		a.EODExit || a.ExitIntentID != "" || a.Reason != "выход по формуле Лаборатории" ||
++		!fillNumber(a.Price) || a.Price <= 0 || !e.sandboxFormulaMode() || !e.observesDetailedOrders() ||
++		mark.Basis != "broker_l1_bid" || mark.book == nil || mark.Price != mark.book.Bid || !mark.At.Equal(mark.book.At) {
++		return false
++	}
++	if _, ok := e.br.(broker.AccountSnapshotter); !ok {
++		return false
++	}
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	p, w := e.formulaRepriceTargetLocked(*a, mark.book)
++	if w == nil {
++		return false
++	}
++	a.formulaReprice = &formulaReprice{w, w.OrderID, p.entryDecision.ID}
++	a.positionAccepted, a.positionRequired, a.positionMaxShares = true, true, held
++	a.PositionLifeID = w.PositionLifeID
++	a.preserveLimit = true
++	return true
++}
++
++// Caller holds mu. Require a fresh book covering the full requested size.
++// Never cancel an executable order, a proposal or an unrelated reservation.
++func (e *Engine) formulaRepriceTargetLocked(a Action, book *broker.Quote) (*ledgerPos, *PendingOrder) {
++	p := e.ledger[a.Ticker]
++	if e.manual || !p.labOwned() || p.qty != a.Shares || p.entryDecision.ID == "" ||
++		book == nil || book.TopOfBookIssue(a.Ticker, time.Now()) != "" || !book.At.After(p.entryTime) ||
++		book.Book.InstrumentUID == "" || book.Bid < a.Price || book.Book.LotSize <= 0 ||
++		a.Shares%book.Book.LotSize != 0 || book.Book.BidLots < int64(a.Shares/book.Book.LotSize) {
++		return nil, nil
++	}
++	if _, ok := e.exitContinuations[a.Ticker]; ok {
++		return nil, nil
++	}
++	var target *PendingOrder
++	for _, w := range e.pending {
++		if w == nil {
++			return nil, nil
++		}
++		if w.Ticker != a.Ticker || w.Status != statusProposed && w.Status != statusWorking && w.Status != statusPartial {
++			continue
++		}
++		if target != nil || !e.pendingUsableLocked(w) || w.Status == statusProposed || w.IsBuy || w.Short || w.Cover ||
++			w.Protect || w.ExecutionType != "limit" || w.ExitIntentID != "" || w.OrderID == "" || w.CycleID == "" ||
++			w.DecisionActionID == "" || w.PositionLifeID == "" || w.PositionLifeID != e.positionLifeLocked(a.Ticker) ||
++			w.Shares-w.Filled != p.qty || !fillNumber(w.Price) || w.Price <= book.Bid || w.Price > a.Price*(1+staleSellGap) ||
++			!(strings.HasPrefix(w.Reason, "Проактивная фиксация · №") || strings.HasPrefix(w.Reason, "Проактивное сопровождение · №")) {
++			return nil, nil
++		}
++		target = w
++	}
++	return p, target
++}
++
++// Called under orderMu after the ordinary working-order, risk and account
++// checks. The normal pre-submission checks still run for the residual.
++func (e *Engine) prepareFormulaRepriceSerial(ctx context.Context, a *Action) (bool, error) {
++	plan := a.formulaReprice
++	if venue, ok := e.br.(broker.TradingAvailability); ok {
++		if err := venue.TradingAvailableContext(ctx, a.Ticker, false); err != nil {
++			return false, errReductionVenueUnavailable
++		}
++	}
++	e.mu.Lock()
++	p, w := e.formulaRepriceTargetLocked(*a, a.reductionBook)
++	valid := a.automaticExecution && a.preserveLimit && w != nil && w == plan.order && w.OrderID == plan.orderID &&
++		p.entryDecision.ID == plan.entryID && e.checkPositionActionLocked(*a) == nil && e.checkAccountingUncertaintyLocked(a.Ticker) == nil
++	e.mu.Unlock()
++	if !valid {
++		return false, fmt.Errorf("formula replacement no longer matches position, order or bid")
++	}
++	if err := e.cancelOrderSerialContext(ctx, w, "выход по формуле — сверка защитного лимита"); err != nil {
++		return false, err
++	}
++	if err := e.checkAccountingUncertainty(a.Ticker); err != nil {
++		return false, err
++	}
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	p = e.ledger[a.Ticker]
++	if p == nil || p.qty == 0 {
++		return true, nil
++	}
++	if !p.labOwned() || p.entryDecision.ID != plan.entryID || p.qty > a.Shares || e.checkPositionActionLocked(*a) != nil {
++		return false, positionReferenceError()
++	}
++	a.Shares = p.qty
++	return false, nil
++}

@@ -1,0 +1,433 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"tradertip/internal/execution"
+	"tradertip/internal/labqueue"
+	"tradertip/internal/moex"
+	"tradertip/internal/proactive"
+	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
+)
+
+// Only the synthetic broker and the test oracle cross the process boundary
+// here. The engine never reads this file. All of its records are native.
+type transitionAccount struct {
+	Qty, Orders int
+	Cash        float64
+	Entry       time.Time
+	Decision    string
+	Sessions    []string
+	Now         time.Time
+}
+
+func TestProtectionTransition(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transitionStep(t, os.Getenv("PHASE"), os.Getenv("PATH_CASE"), os.Getenv("MODE"))
+	})
+}
+
+func transitionStep(t *testing.T, phase, path, mode string) {
+	t.Helper()
+	root, err := os.Getwd()
+	if err != nil || root != os.Getenv("TMPDIR") || os.Getenv("TEST_TRANSITION") != "isolated" {
+		t.Fatal("temporary test directory required")
+	}
+	ctx := context.Background()
+	read := func(file string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal("missing test file", filepath.Base(file))
+		}
+		return data
+	}
+	at := scheduleTestDay(12, 0).Add(20 * time.Second)
+	account := transitionAccount{Cash: 10000, Now: at}
+	if phase != "buy" {
+		if json.Unmarshal(read("exchange.json"), &account) != nil || account.Now.Before(at) {
+			t.Fatal("exchange snapshot")
+		}
+		account.Now = account.Now.Add(time.Second)
+	}
+	time.Sleep(time.Until(account.Now))
+	state := filepath.Join(root, "engine.json")
+	b := &cashSandbox{executionOriginBroker: &executionOriginBroker{workflowTestBroker: &workflowTestBroker{cash: account.Cash, quantity: account.Qty}, path: state, t: t}, bid: 99.99}
+	if phase == "legacy" {
+		// Never call RestoreState when testing a known-incompatible reader.
+		e := recoveryEngine(t, state, b, nil)
+		e.cfg.Proactive = proactive.NewIsolated(proactive.DefaultCfg())
+		e.cfg.SandboxLabProfitLock = true
+		if !e.runtimeEntryLimitsEditable() || e.restoreRuntimeSettings() == nil {
+			t.Fatal("legacy accepted v6 settings")
+		}
+		if _, err := LoadEngineState(state); err == nil {
+			t.Fatal("legacy accepted tagged position")
+		}
+		fmt.Println("transition legacy rejected")
+		return
+	}
+	var before runtimeChainInputs
+	if phase != "buy" {
+		before = runtimeChainInputs{Checkpoint: read(state), Fills: read(state + ".fills.jsonl"), Submissions: read(state + ".submissions.jsonl"), Preflights: read(state + ".entry-preflights.jsonl")}
+	}
+	store, err := trades.NewStore(filepath.Join(root, "trades"))
+	if err != nil {
+		t.Fatal("trades")
+	}
+	schedule := filepath.Join(root, "calendar.json")
+	known, end := scheduleTestDay(9, 0), scheduleTestDay(18, 55)
+	if phase == "buy" {
+		scheduleTestPublish(t, schedule, known, end, scheduleTestRecord("", end), scheduleTestRecord("SBER", end))
+	}
+	e := recoveryEngine(t, state, b, store)
+	e.cfg.MaxShare = .1
+	e.cfg.PanicStopPct = .02
+	e.cfg.LivePrice = true
+	e.cost = execution.Default()
+	e.cfg.Proactive = proactive.NewIsolated(proactive.DefaultCfg())
+	e.cfg.SandboxLabProfitLock = true
+	e.sessionSchedule = newRuntimeSessionSchedule(schedule)
+	e.sessionSchedule.reviewedSessionHours = true
+	e.sessionSchedule.refreshAt(known)
+	if !e.restoreDashboardState(false) {
+		t.Fatal("startup mode")
+	}
+	if phase == "buy" {
+		e.labFormulaTrading = cashLabRule(t, root)
+	} else {
+		e.labFormulaTrading = &labFormulaTrading{ideas: filepath.Join(root, "ideas"), preferences: filepath.Join(root, "trading.json"), minutes: 5, archive: labqueue.Queue{Path: filepath.Join(root, "queue.sqlite3")}}
+	}
+	audit := filepath.Join(root, "segment-"+phase)
+	if err := configureDecisionAudit(e, audit, decisionParametersCode(), 8<<20); err != nil {
+		t.Fatal("new segment")
+	}
+	checkHolding := func() {
+		t.Helper()
+		p := e.ledger["SBER"]
+		if p == nil || !p.labOwned() || p.entryDecision == nil || p.entryDecision.ID != account.Decision || !p.entryTime.Equal(account.Entry) || p.qty != 5 || p.avg != 100 || p.commission != .25 || b.quantity != 5 || b.cash != 9499.75 {
+			t.Fatal("holding, entry or buy commission changed")
+		}
+	}
+	// A control-only session has no decision cycle. Validate its original
+	// bytes with the native control reader, never as financial evidence.
+	if phase == "manual" {
+		checkHolding()
+		if e.manual || mode != "manual" || len(account.Sessions) != 2 || e.SetManualContext(ctx, true) != nil || e.closeDecisionAudit() != nil {
+			t.Fatal("manual restriction not persisted")
+		}
+		events, err := readDecisionAudit(bytes.NewReader(read(filepath.Join(audit, "events.jsonl"))), 8<<20)
+		if err != nil || len(events) != 3 || events[1].Stage != "execution_control" || events[1].CodeID != decisionParametersCode() || events[1].Session == account.Sessions[0] || events[1].Session == account.Sessions[1] {
+			t.Fatal("invalid control segment")
+		}
+		cmd := events[1].ExecutionControl
+		if cmd == nil || cmd.Outcome != "applied" || cmd.Observed != "manual" || cmd.Checkpoint != "committed" || len(b.requests) != 0 {
+			t.Fatal("manual command not confirmed")
+		}
+		a, errA := decodeEngineCheckpoint(before.Checkpoint)
+		z, errZ := LoadEngineState(state)
+		if errA != nil || errZ != nil || z == nil || z.ExecutionControl == nil || !z.ExecutionControl.Manual || z.SavedAt.Before(a.SavedAt) || a.AccountingOrigin == nil || z.AccountingOrigin == nil || a.AccountingOrigin.RunID == z.AccountingOrigin.RunID || checkAccountingOriginNotWeakened(a.AccountingOrigin, z.AccountingOrigin) != nil {
+			t.Fatal("manual checkpoint")
+		}
+		a.ExecutionControl, a.SavedAt, a.AccountingOrigin = z.ExecutionControl, z.SavedAt, z.AccountingOrigin
+		if !reflect.DeepEqual(a, z) || !bytes.Equal(before.Fills, read(state+".fills.jsonl")) || !bytes.Equal(before.Preflights, read(state+".entry-preflights.jsonl")) || !bytes.Equal(before.Submissions, read(state+".submissions.jsonl")) {
+			t.Fatal("manual command changed financial state")
+		}
+		account.Now = time.Now()
+		account.Sessions = append(account.Sessions, events[1].Session)
+		data, err := json.Marshal(account)
+		if err != nil || os.WriteFile("exchange.json", data, 0600) != nil {
+			t.Fatal("control receipt")
+		}
+		fmt.Println("transition manual committed")
+		return
+	}
+	controls := func() {
+		t.Helper()
+		if phase == "arm" && mode == "manual" {
+			if e.manual {
+				t.Fatal("premature manual mode")
+			}
+			return
+		}
+		restricted := mode == "blocked" || mode == "hold"
+		if e.manual != (mode == "manual") || (e.accountingIssues["*"] == policySafetyHoldPrefix+"transition hold") != (mode == "hold") || (len(e.accountingIssues) > 0) != restricted || e.uncertainTickers["SBER"] != (mode == "blocked") || (e.checkAccountingUncertainty("SBER") != nil) != (mode == "blocked") {
+			t.Fatal("execution restrictions changed")
+		}
+	}
+	update := func(on bool) {
+		old := e.currentRuntimeSettings()
+		next := old
+		next.Protection.setEnabled(on)
+		next.MaxPosShare = .05
+		next.PerTradeRisk = .008
+		if err := e.updateRuntimeSettings(ctx, old, next); err != nil || e.labProtection().enabled() != on {
+			t.Fatalf("settings %v", err)
+		}
+	}
+	if phase != "buy" {
+		cfg := e.currentRuntimeSettings()
+		if cfg.MaxPosShare != .05 || cfg.PerTradeRisk != .008 || cfg.Protection.enabled() != (phase == "arm" || mode != "off") {
+			t.Fatal("saved settings not restored")
+		}
+		if account.Qty != 0 {
+			checkHolding()
+		}
+		if phase != "arm" {
+			controls()
+		}
+	}
+	fixture := &sandboxQuoteWindowFixture{at: at.Add(-time.Second), candles: map[int][]moex.Candle{}}
+	source := &sandboxTradingCandles{interval: 5, intraday: cashFeed{fixture}}
+	for i := 22; i > 0; i-- {
+		fixture.candles[5] = append(fixture.candles[5], moex.Candle{Begin: at.Truncate(5 * time.Minute).Add(-time.Duration(i) * 5 * time.Minute), Open: 99.9, High: 100.1, Low: 99.8, Close: 100, Volume: 10000, VolumeUnit: moex.VolumeShares})
+	}
+	cycle := func() {
+		fixture.at = time.Now().Add(-time.Second)
+		e.Cycle(ctx, source, mandatoryChoiceIndicator{strategy.Hold}, []Stock{{Ticker: "SBER"}}, 5, 2, 0, 0)
+	}
+	bids := []float64{99.20, 99.25, 99.37, 99.50, 99.62, 99.74, 99.87, 100.01, 99.97, 99.83}
+	if path == "peak" {
+		bids = []float64{101.50, 100.70}
+	}
+	final := bids[len(bids)-1]
+	sells := mode == "control"
+	changed := mode == "reset" || mode == "off"
+	if phase == "buy" {
+		update(true)
+		cycle()
+		if len(b.requests) != 1 || !b.requests[0].IsBuy || b.quantity != 5 {
+			t.Fatal("missing entry")
+		}
+		p := e.ledger["SBER"]
+		account.Entry, account.Decision = p.entryTime, p.entryDecision.ID
+		checkHolding()
+		// A post-fill account observation must close this audit segment.
+		time.Sleep(time.Second)
+		cycle()
+	} else {
+		if phase == "arm" {
+			prior, err := decodeEngineCheckpoint(before.Checkpoint)
+			if err != nil || !reflect.DeepEqual(prior.Ledger["SBER"].ProfitPeaks, e.ledger["SBER"].profitPeaks) {
+				t.Fatal("v5 observations changed before switch")
+			}
+			update(false)
+			update(true)
+		}
+		prev := 100.0
+		for i, price := range bids {
+			last := i == len(bids)-1
+			cut := at.Truncate(time.Minute).Add(time.Duration(i+2) * time.Minute)
+			if last && phase == "arm" {
+				break
+			}
+			if path == "peak" && last {
+				prev = price
+			}
+			fixture.candles[1] = append(fixture.candles[1], moex.Candle{Begin: cut.Add(-time.Minute), Open: prev, High: max(prev, price), Low: math.Min(prev, price), Close: price, Volume: 1000, VolumeUnit: moex.VolumeShares})
+			if cut.Minute()%5 == 0 {
+				bar := moex.Candle{Begin: cut.Add(-5 * time.Minute), Open: 100, High: 100, Low: 100, Close: price, Volume: 5000, VolumeUnit: moex.VolumeShares}
+				for _, m := range fixture.candles[1] {
+					if m.Begin.Before(bar.Begin) {
+						continue
+					}
+					bar.High = max(bar.High, m.High)
+					bar.Low = math.Min(bar.Low, m.Low)
+					if m.Begin.Equal(bar.Begin) {
+						bar.Open = m.Open
+					}
+				}
+				fixture.candles[5] = append(fixture.candles[5], bar)
+			}
+			prev = price
+			b.bid = price
+			if phase == "arm" || phase == "rollback" && last {
+				if last {
+					peak := e.ledger["SBER"].profitPeaks
+					if !peak.LastMinute.Equal(cut.Add(-time.Minute)) {
+						t.Fatal("M1 cursor lost")
+					}
+					if changed {
+						if peak.High != 0 || peak.Bid != 0 || peak.Recovery.Negative != 0 {
+							t.Fatal("stale signal after rollback")
+						}
+					} else if path == "peak" && peak.Bid != 101.50 || path == "rebound" && peak.Recovery.Negative != 9 {
+						t.Fatal("trigger history lost")
+					}
+				}
+				time.Sleep(time.Until(cut.Add(20 * time.Second)))
+				cycle()
+			}
+		}
+		switch phase {
+		case "arm":
+			checkHolding()
+			peak := e.ledger["SBER"].profitPeaks
+			if path == "peak" && peak.Bid != 101.50 || path == "rebound" && peak.Recovery.Negative != 9 {
+				t.Fatal("missing protection observations")
+			}
+			switch mode {
+			case "hold":
+				e.HoldNewEntries("transition hold")
+				e.saveState()
+			case "blocked":
+				e.mu.Lock()
+				e.uncertainExecutionLocked("SBER", "synthetic")
+				e.mu.Unlock()
+				e.saveState()
+			}
+			if changed {
+				previous := read(state)
+				update(false)
+				if mode == "reset" {
+					update(true)
+				}
+				if !bytes.Equal(previous, read(state)) {
+					t.Fatal("expected a settings-only commit")
+				}
+			}
+		case "rollback", "return":
+			// Poll the same quote again, also in a fresh candidate process.
+			time.Sleep(time.Second)
+			cycle()
+		default:
+			t.Fatal("unknown phase")
+		}
+		controls()
+	}
+	if err := e.closeDecisionAudit(); err != nil {
+		t.Fatal("close segment")
+	}
+	sold := sells && (phase == "rollback" || phase == "return")
+	wantOrders := 1
+	if sold {
+		wantOrders++
+	}
+	if len(b.requests)+account.Orders != wantOrders {
+		t.Fatalf("unexpected orders %d, prior %d, expected %d", len(b.requests), account.Orders, wantOrders)
+	}
+	closed, err := store.All()
+	if err != nil || len(closed) != wantOrders-1 {
+		t.Fatal("unexpected trades")
+	}
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-8 }
+	if sold {
+		x := closed[0]
+		fee := 5 * (100 + final) * .0005
+		net := 5*(final-100) - fee
+		reason := "Проактивная фиксация"
+		if path == "rebound" {
+			reason = "Проактивное сопровождение"
+		}
+		if x.Ticker != "SBER" || x.EntryDecision == nil || x.EntryDecision.ID != account.Decision || x.EntryPrice != 100 || x.ExitPrice != final || x.Qty != 5 || !strings.Contains(x.Reason, reason) || !near(x.PnL, net) || !near(x.Commission, fee) || x.CommissionSource != "broker" || b.quantity != 0 || !near(b.cash, 10000+net) {
+			t.Fatal("sale accounting")
+		}
+	} else {
+		checkHolding()
+	}
+	orders := readSubmissionEvents(t, state)
+	fills, err := readOrderFillJournal(ctx, state+".fills.jsonl")
+	if err != nil || len(orders) != 2*wantOrders || len(fills.Orders) != wantOrders || fills.LegacyRecords != 0 {
+		t.Fatal("journal sizes")
+	}
+	for i := 0; i < wantOrders; i++ {
+		row := orders[2*i+1]
+		price := 100.0
+		if i > 0 {
+			price = final
+		}
+		f, ok := fills.Orders[row.BrokerOrderID]
+		if !ok || !row.Done || f.Buy != (i == 0) || f.Ticker != "SBER" || !f.FeesConfirmed || !f.CoverageComplete || f.RecordedDeltas != 1 || f.CumulativeShares != 5 || !near(f.CumulativeNotional, price*5) || !near(f.CumulativeCommission, price*5*.0005) {
+			t.Fatal("fill not confirmed")
+		}
+	}
+	var doc struct {
+		Version         int
+		ProtectionReset string
+	}
+	version := 6
+	if phase == "buy" {
+		version = 5
+	}
+	if json.Unmarshal(read(e.runtimeSettingsPath()), &doc) != nil || doc.Version != version || (doc.ProtectionReset != "") != (version == 6) {
+		t.Fatal("wrong settings version")
+	}
+	input := runtimeChainInputs{Events: read(filepath.Join(audit, "events.jsonl")), Profiles: read(filepath.Join(audit, "parameter-profiles.jsonl")), Opening: read(filepath.Join(audit, "opening.json")), Submissions: read(state + ".submissions.jsonl"), Preflights: read(state + ".entry-preflights.jsonl"), Fills: read(state + ".fills.jsonl"), Checkpoint: read(state), CodeID: decisionParametersCode()}
+	segment, err := verifyRuntimeChain(input)
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	if segment.Session == "" || segment.CodeID != decisionParametersCode() || segment.OrderFills != len(b.requests) || segment.Requests != len(b.requests) || !segment.ReadOnly || !segment.ClosingAccountMatched || !segment.CheckpointFillCursorMatched || !segment.RecordedExecutionLinked || segment.ExecutionAuthorized || segment.ValidatedOOS || segment.FullProfileReady || segment.LiveApproved {
+		t.Fatalf("incomplete audit: orders %d fills %d closing %t cursor %t linked %t", segment.Requests, segment.OrderFills, segment.ClosingAccountMatched, segment.CheckpointFillCursorMatched, segment.RecordedExecutionLinked)
+	}
+	for _, prior := range account.Sessions {
+		if segment.Session == prior {
+			t.Fatal("reused session")
+		}
+	}
+	if phase != "buy" {
+		var opening runtimeOpeningEvidence
+		o := segment.Opening
+		if decisionStrictJSON(input.Opening, &opening) != nil || o == nil || !o.OriginalCaptureBound || !o.AccountLedgerMatched || !o.PrefixMatched || o.PrefixOrders != account.Orders || int(o.PrefixBytes) != len(before.Fills) || !bytes.HasPrefix(input.Fills, before.Fills) || opening.Submissions != string(before.Submissions) || opening.Preflights != string(before.Preflights) || !bytes.HasPrefix(input.Submissions, before.Submissions) || !bytes.HasPrefix(input.Preflights, before.Preflights) {
+			t.Fatal("archive changed")
+		}
+		prior, errA := decodeEngineCheckpoint(before.Checkpoint)
+		next, errB := decodeEngineCheckpoint([]byte(opening.Checkpoint))
+		if errA != nil || errB != nil || prior.AccountingOrigin == nil || next.AccountingOrigin == nil || prior.AccountingOrigin.RunID == next.AccountingOrigin.RunID || checkAccountingOriginNotWeakened(prior.AccountingOrigin, next.AccountingOrigin) != nil || next.SavedAt.Before(prior.SavedAt) {
+			t.Fatal("checkpoint sequence")
+		}
+		// Compare decoded copies only. The engine always sees original bytes.
+		prior.SavedAt, prior.AccountingOrigin = next.SavedAt, next.AccountingOrigin
+		if phase == "arm" {
+			// The first complete M1 has not closed. The explicit off/on
+			// before the opening observation discards the book-only peak.
+			v := prior.Ledger["SBER"]
+			if !v.ProfitPeaks.LastMinute.IsZero() || v.ProfitPeaks.Bid == 0 {
+				t.Fatal("unexpected v5 price history")
+			}
+			v.ProfitPeaks = labProfitPeaks{}
+			prior.Ledger["SBER"] = v
+		}
+		if phase == "rollback" && changed {
+			v := prior.Ledger["SBER"]
+			peak := v.ProfitPeaks
+			expected := labProfitPeaks{Decision: peak.Decision, Entry: peak.Entry, Shares: peak.Shares, Average: peak.Average, LastMinute: peak.LastMinute}
+			tag, _ := json.Marshal(map[string]string{"protectionReset": doc.ProtectionReset})
+			if json.Unmarshal(tag, &expected) != nil {
+				t.Fatal("reset marker")
+			}
+			v.ProfitPeaks = expected
+			prior.Ledger["SBER"] = v
+		}
+		if !reflect.DeepEqual(prior, next) {
+			a, z := reflect.ValueOf(prior).Elem(), reflect.ValueOf(next).Elem()
+			for i := 0; i < a.NumField(); i++ {
+				if !reflect.DeepEqual(a.Field(i).Interface(), z.Field(i).Interface()) {
+					t.Errorf("unexpected checkpoint change in %s", a.Type().Field(i).Name)
+				}
+			}
+			t.Fatal("unexpected checkpoint change")
+		}
+	}
+	account.Sessions = append(account.Sessions, segment.Session)
+	account.Cash, account.Qty, account.Orders, account.Now = b.cash, b.quantity, wantOrders, time.Now()
+	data, err := json.Marshal(account)
+	if err != nil || os.WriteFile("exchange.json", data, 0600) != nil {
+		t.Fatal("exchange save")
+	}
+	fmt.Printf("transition %s %d %d %d %.8f %d\n", phase, version, len(b.requests), b.quantity, b.cash, len(account.Sessions))
+}

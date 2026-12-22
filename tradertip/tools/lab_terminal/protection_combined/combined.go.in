@@ -1,0 +1,164 @@
+package broker
+
+import (
+	"context"
+	"math/big"
+	"reflect"
+	"strings"
+	"time"
+
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"github.com/shopspring/decimal"
+)
+
+// The debit belongs to the entire operation. Trades have no fee field.
+type combinedTrade struct {
+	shares int
+	price  string
+	at     time.Time
+}
+type combinedIdentity struct {
+	account, order, asset, figi, sale, debit string
+	request                                  OrderRequest
+	posted, created, recorded                time.Time
+	opening, gross                           string
+	trades                                   map[string]combinedTrade
+}
+
+type SandboxCombined struct {
+	settlement SandboxSettlement
+	identity   combinedIdentity
+	fee        string
+}
+
+func (x SandboxCombined) Summary() (SandboxSettlement, int) {
+	return x.settlement, len(x.identity.trades)
+}
+
+func (x SandboxCombined) ChangeFrom(prior SandboxCombined) string {
+	cur, old := x.settlement, prior.settlement
+	if len(x.identity.trades) < 2 || !reflect.DeepEqual(x.identity, prior.identity) ||
+		cur.ObservedAt.Before(old.ObservedAt) || !cur.ExecutedAt.Equal(old.ExecutedAt) {
+		return "conflict"
+	}
+	if x.fee == prior.fee {
+		if cur.DebitedAt.Equal(old.DebitedAt) && cur.Cash == old.Cash {
+			return "unchanged"
+		}
+		return "conflict"
+	}
+	if !cur.DebitedAt.After(old.ObservedAt) {
+		return "conflict"
+	}
+	return "fee_revised"
+}
+
+func (t *Tinkoff) ReadSandboxCombined(ctx context.Context, r OrderRequest, posted time.Time, first SubmissionObservation, opening float64) (SandboxCombined, error) {
+	var result SandboxCombined
+	v, err := t.readSandboxSettlement(ctx, r, posted, first, opening, &result)
+	if err != nil || len(result.identity.trades) < 2 || v != result.settlement {
+		return SandboxCombined{}, ErrSubmissionMismatch
+	}
+	return result, nil
+}
+
+func exactCombinedMoney(v float64, nanos *big.Int) bool {
+	return finite(v) && decimal.NewFromFloat(v).Shift(9).Equal(decimal.NewFromBigInt(nanos, 0))
+}
+
+func combinedKey(s string) bool {
+	return len(s) > 0 && len(s) <= 256 && strings.TrimSpace(s) == s
+}
+
+func verifyCombinedSale(ctx context.Context, r OrderRequest, posted time.Time, first SubmissionObservation,
+	opening float64, state *pb.OrderState, lot int, sale, fee *pb.OperationItem,
+	docs []EvidenceDocument, through, observed time.Time) (SandboxCombined, error) {
+	var empty SandboxCombined
+	bad := ErrSubmissionMismatch
+	if sale == nil || fee == nil || !combinedKey(sale.Id) || !combinedKey(fee.Id) || sale.Id == fee.Id ||
+		sale.Date.CheckValid() != nil || fee.Date.CheckValid() != nil ||
+		sale.InstrumentUid != state.InstrumentUid || sale.Figi != "" && sale.Figi != state.Figi ||
+		sale.Quantity != int64(r.Shares) || sale.QuantityDone != sale.Quantity || sale.QuantityRest != 0 ||
+		!sameWireRub(sale.Payment, state.ExecutedOrderPrice) || !sameWireRub(sale.Commission, state.ExecutedCommission) ||
+		fee.ParentOperationId != sale.Id || fee.Quantity != 0 || fee.QuantityDone != 0 || fee.QuantityRest != 0 ||
+		fee.TradesInfo != nil || fee.Commission != nil || fee.Price != nil ||
+		fee.InstrumentUid != "" && fee.InstrumentUid != state.InstrumentUid || fee.Figi != "" && fee.Figi != state.Figi {
+		return empty, bad
+	}
+	trades := sale.GetTradesInfo().GetTrades()
+	if len(trades) < 2 || len(trades) > 4096 || len(trades) != len(state.Stages) {
+		return empty, bad
+	}
+	recorded, debit := sale.Date.AsTime(), fee.Date.AsTime()
+	if debit.Before(recorded) || debit.After(through) || through.After(observed) || observed.After(time.Now()) {
+		return empty, bad
+	}
+	stages := make(map[string]*pb.OrderStage, len(trades))
+	for _, s := range state.Stages {
+		if s == nil || !combinedKey(s.TradeId) || stages[s.TradeId] != nil {
+			return empty, bad
+		}
+		stages[s.TradeId] = s
+	}
+	var latest time.Time
+	summed := new(big.Int)
+	left := r.Shares
+	matched := make(map[string]combinedTrade, len(trades))
+	for _, tr := range trades {
+		if tr == nil || tr.Date.CheckValid() != nil {
+			return empty, bad
+		}
+		s := stages[tr.Num]
+		if s == nil || !sameWireRub(tr.Price, s.Price) {
+			return empty, bad
+		}
+		delete(stages, tr.Num)
+		n, e := checkedLotShares(s.Quantity, lot)
+		at := tr.Date.AsTime()
+		if e != nil || n <= 0 || n > left || int64(n) != tr.Quantity || at.Before(state.OrderDate.AsTime()) ||
+			at.After(first.RetrievedAt) || at.After(recorded) {
+			return empty, bad
+		}
+		if at.After(latest) {
+			latest = at
+		}
+		left -= n
+		px := priceNanos(tr.Price)
+		matched[tr.Num] = combinedTrade{n, px.String(), at}
+		summed.Add(summed, new(big.Int).Mul(px, big.NewInt(int64(n))))
+	}
+	if left != 0 || len(stages) != 0 || summed.Cmp(priceNanos(sale.Payment)) != 0 {
+		return empty, bad
+	}
+	// Validate an explicit average via cross multiplication. Never reconstruct
+	// a missing execution from it or divide the operation's fee by share count.
+	if sale.Price != nil {
+		if _, e := checkedRUB(sale.Price); e != nil || new(big.Int).Mul(priceNanos(sale.Price), big.NewInt(sale.Quantity)).Cmp(summed) != 0 {
+			return empty, bad
+		}
+	}
+	gross, ge := checkedRUB(sale.Payment)
+	charge, ce := checkedRUB(sale.Commission)
+	paid, pe := checkedRUB(fee.Payment)
+	cost := priceNanos(sale.Commission)
+	if ge != nil || ce != nil || pe != nil || charge <= 0 || paid >= 0 || charge >= gross ||
+		cost.Cmp(new(big.Int).Neg(priceNanos(fee.Payment))) != 0 || !exactCombinedMoney(gross, summed) ||
+		!exactCombinedMoney(charge, cost) || !finite(opening) || opening < 0 {
+		return empty, bad
+	}
+	start := decimal.NewFromFloat(opening).Shift(9)
+	if !start.IsInteger() || len(docs) < 5 {
+		return empty, bad
+	}
+	want := new(big.Int).Add(start.BigInt(), summed)
+	want.Sub(want, cost)
+	before, ok := settlementCash(docs[:2], first.AccountID, want)
+	after, again := settlementCash(docs[len(docs)-2:], first.AccountID, want)
+	if !ok || !again || before != after || !exactCombinedMoney(after, want) || ctx.Err() != nil {
+		return empty, bad
+	}
+	id := combinedIdentity{account: first.AccountID, order: state.OrderId, asset: state.InstrumentUid, figi: state.Figi,
+		sale: sale.Id, debit: fee.Id, request: r, posted: posted, created: state.OrderDate.AsTime(), recorded: recorded,
+		opening: start.String(), gross: summed.String(), trades: matched}
+	return SandboxCombined{SandboxSettlement{latest, debit, observed, gross, charge, after}, id, cost.String()}, nil
+}

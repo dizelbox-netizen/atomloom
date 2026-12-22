@@ -1,0 +1,217 @@
+package reconciliation
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"time"
+	"tradertip/internal/researchstore"
+
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/encoding/protojson"
+	"tradertip/internal/broker"
+	"tradertip/internal/evidence"
+	"tradertip/internal/filljournal"
+)
+
+// PartialFeeReview describes an observed difference. It is deliberately not
+// an accounting entry. The native estimate and every existing hold remain.
+type PartialFeeReview struct {
+	Status                                                     string
+	ReadOnly, MayClearHolds, ExecutionAuthorized               bool
+	OrderSHA256, CaptureSHA256, FillsSHA256, DayResponseSHA256 string
+	RecordedRub, ObservedRub, DifferenceRub                    string
+}
+
+// InspectPartialSaleFee compares the same Sandbox sale in a retained operation
+// capture, a supplied day-order snapshot and a native journal. Restrict this
+// path to unambiguous, individually priced partial executions. Do not match
+// by time or instrument alone. Supplied snapshots are not authenticated here.
+func InspectPartialSaleFee(ctx context.Context, x Export, capture, fills string, links SourceBindings, day broker.SandboxDayOrders, id string) (PartialFeeReview, error) {
+	denied := PartialFeeReview{Status: "REQUIRES_RECONCILIATION", ReadOnly: true}
+	fail := func(reason string) (PartialFeeReview, error) { return denied, fmt.Errorf("partial fee: %s", reason) }
+	r, err := CheckSources(ctx, x, capture, fills, links)
+	if err != nil {
+		return denied, err
+	}
+	if id == "" || !r.ReadOnly || r.MayClearHolds || !r.SourceProjectionMatched || r.Capture.Environment != "SANDBOX" ||
+		r.Capture.AccountSHA256 != day.AccountSHA256 || r.Capture.Status != "OBSERVATION_COMPLETE" ||
+		len(r.Differences) != 0 || r.UncomparedNativeOrders != 0 || len(r.Arithmetic.Differences) != 1 {
+		return fail("inconsistent source or cash evidence")
+	}
+	change := r.Arithmetic.Differences[0]
+	if change.Kind != "local_fee" || change.Reference != id {
+		return fail("difference is not the target fee")
+	}
+	recorded, e1 := money(change.Observed)
+	observed, e2 := money(change.Expected)
+	if e1 != nil || e2 != nil || observed.Sign() <= 0 || recorded.Sign() < 0 {
+		return fail("invalid amounts")
+	}
+	for _, block := range r.Arithmetic.Blockers {
+		if block != "fees_not_final" && block != "export_coverage_incomplete" {
+			return fail("unresolved export")
+		}
+	}
+	raw, err := researchstore.ReadFile(fills, 64<<20)
+	if err != nil {
+		return denied, err
+	}
+	journal, err := filljournal.Parse(ctx, raw)
+	if err != nil || !journal.Available || journal.LegacyRecords != 0 || journal.SourceSHA256 != r.FillJournalSHA256 {
+		return fail("unverified journal")
+	}
+	for k, o := range journal.Orders {
+		if !o.CoverageComplete || o.Overfilled || o.HasFeeAdjustments || k != id && !o.FeesConfirmed {
+			return fail("additional unresolved execution")
+		}
+	}
+	local, ok := journal.Orders[id]
+	if !ok || local.Buy || local.FeesConfirmed || local.RecordedDeltas < 2 || local.CumulativeShares >= local.RequestedShares ||
+		local.EarliestRecordedAt.Before(x.Opening.At) || !local.LastRecordedAt.Before(x.Closing.At) {
+		return fail("expected a partial sale with an estimated fee")
+	}
+	ms := time.FixedZone("MSK", 3*60*60)
+	from := day.From.In(ms)
+	if from.IsZero() || from.Hour() != 0 || from.Minute() != 0 || from.Second() != 0 || from.Nanosecond() != 0 ||
+		!day.Through.Before(from.AddDate(0, 0, 1)) || day.ReceivedAt.Before(day.Through) || !day.ReceivedAt.Before(from.AddDate(0, 0, 1)) ||
+		day.Through.Before(local.LastRecordedAt) || day.Through.After(x.Closing.At) || day.From.Before(x.Opening.At) ||
+		day.RequestSHA256 == "" || day.ResponseSHA256 == "" {
+		return fail("day snapshot outside coverage")
+	}
+	var target *broker.DayOrder
+	for i := range day.Rows {
+		if day.Rows[i].ID == id {
+			if target != nil {
+				return fail("duplicate day order")
+			}
+			target = &day.Rows[i]
+		}
+	}
+	if target == nil || target.Order == nil || target.CreatedAt.Before(day.From) || target.CreatedAt.After(local.EarliestRecordedAt) ||
+		target.VenueStatus != pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_CANCELLED.String() {
+		return fail("missing terminal order")
+	}
+	o := target.Order
+	if o.ID != id || o.Ticker != local.Ticker || o.IsBuy || o.Status != "отменена" || o.Shares != local.RequestedShares ||
+		o.FilledShares != local.CumulativeShares || o.Commission == nil || fmt.Sprintf("%.9f", *o.Commission) != decimal(observed) ||
+		fmt.Sprintf("%.9f", o.FilledPrice*float64(o.FilledShares)) != fmt.Sprintf("%.9f", local.CumulativeNotional) {
+		return fail("day order differs")
+	}
+	original, err := evidence.Load(capture)
+	if err != nil || original.Inspection.ManifestSHA256 != r.Capture.ManifestSHA256 {
+		return fail("changed capture")
+	}
+	var sale, charge *pb.OperationItem
+	for _, d := range original.Documents {
+		if err := ctx.Err(); err != nil {
+			return denied, err
+		}
+		if d.Reference.Kind != "operations" {
+			continue
+		}
+		var page pb.GetOperationsByCursorResponse
+		if protojson.Unmarshal(d.Body, &page) != nil {
+			return fail("invalid page")
+		}
+		for _, op := range page.Items {
+			if op == nil || op.BrokerAccountId != x.Account {
+				return fail("foreign account")
+			}
+			if op.Id == id {
+				if sale != nil {
+					return fail("duplicate sale")
+				}
+				sale = op
+			}
+			if op.ParentOperationId == id && op.Type == pb.OperationType_OPERATION_TYPE_BROKER_FEE {
+				if charge != nil {
+					return fail("ambiguous fee")
+				}
+				charge = op
+			}
+		}
+	}
+	if sale == nil || charge == nil || sale.Type != pb.OperationType_OPERATION_TYPE_SELL ||
+		sale.State != pb.OperationState_OPERATION_STATE_EXECUTED || charge.State != sale.State ||
+		sale.InstrumentUid != links.Instruments[o.Ticker] || sale.QuantityDone != int64(o.FilledShares) ||
+		sale.Quantity != int64(o.Shares) || validateSourceTrade(sale) != "" || len(sale.GetTradesInfo().GetTrades()) != local.RecordedDeltas ||
+		sale.Date == nil || charge.Date == nil || charge.Date.AsTime().Before(sale.Date.AsTime()) || charge.Date.AsTime().After(day.Through) {
+		return fail("unbound operation")
+	}
+	for _, trade := range sale.GetTradesInfo().GetTrades() {
+		if trade.Date == nil || trade.Date.AsTime().Before(target.CreatedAt) || trade.Date.AsTime().After(charge.Date.AsTime()) {
+			return fail("trade time")
+		}
+	}
+	if fmt.Sprintf("%.9f", local.CumulativeCommission) != decimal(recorded) {
+		return fail("recorded amount differs")
+	}
+	index := 0
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	for decoder.More() {
+		if err := ctx.Err(); err != nil {
+			return denied, err
+		}
+		var delta filljournal.Record
+		if decoder.Decode(&delta) != nil || delta.Order == nil {
+			return fail("invalid journal row")
+		}
+		if delta.Order.OrderID != id {
+			continue
+		}
+		if index >= local.RecordedDeltas {
+			return fail("additional local fill")
+		}
+		trade := sale.GetTradesInfo().GetTrades()[index]
+		price, err := sourceMoney(trade.Price)
+		last := index+1 == local.RecordedDeltas
+		if err != nil || trade.Quantity != int64(delta.Shares) || decimal(price) != fmt.Sprintf("%.9f", delta.Price) || trade.Date.AsTime().After(delta.At) ||
+			last && delta.FeeSource != "estimated" || !last && delta.FeeSource != "broker" {
+			return fail("unverified execution details")
+		}
+		index++
+	}
+	if index != local.RecordedDeltas {
+		return fail("missing native delta")
+	}
+	// Each allocation must bind the original operation itself, including all
+	// of its component trades. A correct numeric total alone is not enough.
+	sourceIDs := map[string]string{}
+	for _, link := range links.Links {
+		sourceIDs[link.ExportID] = link.OperationID
+	}
+	n, fees := 0, 0
+	for _, op := range x.Operations {
+		if op.OrderID != id {
+			if sourceIDs[op.ID] == id || sourceIDs[op.ID] == charge.Id {
+				return fail("shared operation")
+			}
+			continue
+		}
+		if op.Kind == "SELL" && sourceIDs[op.ID] == id {
+			n++
+			continue
+		}
+		if op.Kind == "FEE" && sourceIDs[op.ID] == charge.Id {
+			fees++
+			continue
+		}
+		return fail("invalid order mapping")
+	}
+	if n != local.RecordedDeltas || fees != 1 {
+		return fail("incomplete allocation")
+	}
+	total, err := sourceMoney(sale.Commission)
+	payment, perr := sourceMoney(charge.Payment)
+	if err != nil || perr != nil || total.Cmp(observed) != 0 || new(big.Rat).Neg(payment).Cmp(observed) != 0 {
+		return fail("broker fees differ")
+	}
+	return PartialFeeReview{Status: "OBSERVED_FEE_DIFFERENCE", ReadOnly: true,
+		OrderSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(id))), CaptureSHA256: r.Capture.ManifestSHA256, FillsSHA256: journal.SourceSHA256,
+		DayResponseSHA256: day.ResponseSHA256, RecordedRub: decimal(recorded), ObservedRub: decimal(observed),
+		DifferenceRub: decimal(new(big.Rat).Sub(observed, recorded))}, nil
+}

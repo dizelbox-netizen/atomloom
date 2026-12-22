@@ -1,0 +1,116 @@
+package broker
+
+import (
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"time"
+)
+
+// The simulated venue reports one aggregated sale on the second page, with
+// a single debit on the first page. The order stages use the opposite order.
+func (x *PartsTape) Combined(tie bool) *PartsTape {
+	if x.Left != 0 || len(x.Ops.Items) != 4 {
+		panic("incomplete exchange fixture")
+	}
+	v := &PartsTape{State: proto.Clone(x.State).(*pb.OrderState), Ops: proto.Clone(x.Ops).(*pb.GetOperationsByCursorResponse), Cash: x.Cash}
+	items := v.Ops.Items
+	a, b, charge := items[0], items[2], items[3]
+	a.TradesInfo.Trades = append(a.TradesInfo.Trades, b.TradesInfo.Trades[0])
+	a.Quantity += b.Quantity
+	a.QuantityDone += b.QuantityDone
+	a.Date = b.Date
+	if tie {
+		a.TradesInfo.Trades[0].Date = b.Date
+	}
+	sum := func(l, r *pb.MoneyValue) float64 {
+		a, e := checkedRUB(l)
+		b, err := checkedRUB(r)
+		if e != nil || err != nil {
+			panic("fixture amount")
+		}
+		return a + b
+	}
+	gross := sum(a.Payment, b.Payment)
+	a.Payment = lostMoney(gross)
+	a.Price = lostMoney(gross / float64(a.Quantity))
+	a.Commission = lostMoney(sum(a.Commission, b.Commission))
+	charge.Payment = lostMoney(sum(items[1].Payment, charge.Payment))
+	charge.ParentOperationId = a.Id
+	v.Ops.Items = []*pb.OperationItem{a, charge}
+	return v
+}
+
+func (x *PartsTape) CombinedInputs(v *LostVenue, fault string, posted time.Time) *[3]int {
+	y := &PartsTape{State: proto.Clone(x.State).(*pb.OrderState), Ops: proto.Clone(x.Ops).(*pb.GetOperationsByCursorResponse), Cash: x.Cash, Left: x.Left}
+	ops := y.Ops.Items
+	a, f := ops[0], ops[1]
+	tr := a.TradesInfo.Trades
+	switch fault {
+	case "missing_leg":
+		a.TradesInfo.Trades = tr[:1]
+	case "extra_leg":
+		a.TradesInfo.Trades = append(tr, proto.Clone(tr[0]).(*pb.OperationItemTrade))
+	case "duplicate_leg":
+		tr[1].Num = tr[0].Num
+	case "unmatched_leg":
+		tr[1].Num = "unmatched"
+	case "swapped_refs":
+		tr[1].Num, tr[0].Num = tr[0].Num, tr[1].Num
+	case "swapped_qty":
+		tr[1].Quantity, tr[0].Quantity = tr[0].Quantity, tr[1].Quantity
+	case "equal_gross":
+		tr[0].Price.Nano += 3
+		tr[1].Price.Nano -= 2
+	case "last_price":
+		tr[1].Price.Nano++
+	case "last_qty":
+		tr[1].Quantity--
+	case "late_leg":
+		tr[1].Date = timestamppb.New(a.Date.AsTime().Add(time.Nanosecond))
+	case "empty_leg_time":
+		tr[1].Date = nil
+	case "before_leg":
+		a.Date = timestamppb.New(a.Date.AsTime().Add(-time.Nanosecond))
+	case "early_fee":
+		f.Date = timestamppb.New(a.Date.AsTime().Add(-time.Nanosecond))
+	case "bad_average":
+		a.Price.Nano++
+	case "fee_currency":
+		f.Payment.Currency = "eur"
+	case "id_collision":
+		f.Id = a.Id
+	case "extra_fee":
+		f.Commission = lostMoney(.001)
+	case "fee_with_volume":
+		f.Quantity = 1
+	case "fee_has_legs":
+		f.TradesInfo = proto.Clone(a.TradesInfo).(*pb.OperationItemTrades)
+	case "fee_link":
+		f.InstrumentUid = "unknown"
+	case "cancelled":
+		a.CancelReason = "cancel"
+	case "quantity_rest":
+		a.QuantityRest = 1
+	case "bad_account":
+		a.BrokerAccountId = "unmatched"
+	case "other_activity":
+		other := proto.Clone(f).(*pb.OperationItem)
+		other.Id = "extra"
+		other.Type = pb.OperationType_OPERATION_TYPE_BUY
+		y.Ops.Items = append(ops, other)
+	case "no_average":
+		a.Price = nil
+	case "reordered":
+		tr[1], tr[0] = tr[0], tr[1]
+	case "new_debit":
+		f.Id = "replacement"
+	case "old_debit":
+		f.Date = timestamppb.New(a.Date.AsTime().Add(time.Second))
+	case "changed_sale_time":
+		a.Date = timestamppb.New(a.Date.AsTime().Add(time.Nanosecond))
+	case "changed_debit_time":
+		f.Date = timestamppb.New(f.Date.AsTime().Add(-time.Nanosecond))
+	}
+	return y.Inputs(v, fault, posted)
+}

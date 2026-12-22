@@ -1,0 +1,22 @@
+package main
+
+import (
+    "bytes"
+    "os"
+    "path/filepath"
+    "testing"
+)
+
+func TestEarlierSegments(t *testing.T) {
+    if os.Getenv("TT_BOUNDARY")!="isolated" {t.Skip("test-only account")}
+    for _,phase:=range []string{"buy","arm","send"} {
+        data,err:=os.ReadFile(filepath.Join("segment-"+phase,"events.jsonl"))
+        if err!=nil {t.Fatal("missing segment")}
+        rows,err:=readDecisionAudit(bytes.NewReader(data),runtimeChainMaxBytes)
+        if phase=="buy" {
+            if err!=nil || len(rows)<3 {t.Fatal("baseline validation")}
+        } else if err==nil || rows!=nil {
+            t.Fatal("legacy reader accepted extension")
+        }
+    }
+}

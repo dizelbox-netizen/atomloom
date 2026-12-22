@@ -1,0 +1,110 @@
+package strategyformula
+
+import (
+	"encoding/json"
+	"math"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestStudyAvailability(t *testing.T) {
+	var expr map[string]string
+	if err := json.NewDecoder(os.Stdin).Decode(&expr); err != nil || len(expr) != 8 {
+		t.Fatal("missing expressions", err)
+	}
+	compiled := map[string]*Expression{}
+	for name, s := range expr {
+		e, err := CompileExpression(s, Fields{"bars": {"close": "RUB", "open": "RUB"}}, false)
+		if err != nil {
+			t.Fatalf("%s compile %v", name, err)
+		}
+		compiled[name] = e
+	}
+	const count = 160
+	rows := make([]Observation, count)
+	start := time.Date(2026, 6, 26, 7, 0, 0, 0, time.UTC)
+	fill := func() {
+		for i := range rows {
+			from := start.Add(time.Duration(i) * time.Minute)
+			at := from.Add(time.Minute)
+			rows[i] = Observation{FromAt: from, EventAt: at, KnownAt: at, Evidence: strings.Repeat("a", 64),
+				Values: map[string]float64{"close": float64(100 + (i*13)%17), "open": float64(100 + (i*5)%11)}}
+		}
+	}
+	fill()
+	input := Input{At: rows[count-1].EventAt, Days: []string{"2026-06-26"}, Feeds: map[string]Feed{"bars": {Rows: rows}}}
+	evaluate := func(name string) float64 {
+		t.Helper()
+		v, err := compiled[name].Evaluate(input)
+		if err != nil || !v.KnownAt.Equal(input.At) {
+			t.Fatalf("%s: %v %+v", name, err, v)
+		}
+		return v.Number
+	}
+	// A single pairwise difference at either end must suffice. A change
+	// immediately to the left of the sample must not enter it.
+	for _, width := range []int{21, 34} {
+		name := "short"
+		if width == 34 {
+			name = "long"
+		}
+		for _, last := range []float64{100, 100.1} {
+			fill()
+			for i := count - width; i < count; i++ {
+				rows[i].Values["close"] = last
+			}
+			if evaluate(name) != 0 {
+				t.Fatal("constant window passed", width)
+			}
+			for _, i := range []int{count - width, count - 1} {
+				rows[i].Values["close"] = 101
+				if evaluate(name) != 1 {
+					t.Fatal("ignored boundary change", width, i)
+				}
+				rows[i].Values["close"] = last
+			}
+		}
+	}
+	fill()
+	for _, field := range []string{"open", "close"} {
+		fill()
+		for i := count - 34; i < count; i++ {
+			rows[i].Values[field] = 100
+		}
+		if evaluate("pair") != 0 {
+			t.Fatal("constant operand accepted", field)
+		}
+	}
+	if _, err := compiled["original"].Evaluate(input); err == nil {
+		t.Fatal("expected current correlation to be undefined")
+	}
+	earlier := input
+	earlier.At = rows[count-2].EventAt
+	earlier.Feeds = map[string]Feed{"bars": {Rows: rows[:count-1]}}
+	expected, err := compiled["prior"].Evaluate(earlier)
+	if now := evaluate("shifted"); err != nil || math.Abs(expected.Number-now) > 1e-12 {
+		t.Fatalf("shifted correlation mismatch %.12f %.12f %v", expected.Number, now, err)
+	}
+	fill()
+	if evaluate("history") != 1 || evaluate("offset") != 1 {
+		t.Fatal("varying history rejected")
+	}
+	// Exactly one constant 21-bar window. It blocks the current decision
+	// and remains in the calibration for 55 more observations.
+	for _, age := range []int{0, 1, 55, 56, 68, 69} {
+		fill()
+		for i := count - age - 21; i < count-age; i++ {
+			rows[i].Values["close"] = 100.25
+		}
+		if (evaluate("history") == 0) != (age <= 55) || (evaluate("offset") == 0) != (age <= 68) {
+			t.Fatalf("misaligned calibration at age %d", age)
+		}
+	}
+	fill()
+	rows[count-7].Values = nil
+	if _, err := compiled["history"].Evaluate(input); err == nil {
+		t.Fatal("missing data was imputed")
+	}
+}

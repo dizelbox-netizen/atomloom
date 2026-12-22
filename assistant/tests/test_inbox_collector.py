@@ -292,6 +292,23 @@ def test_chatzone_post_markdown_cleaned(env):
     assert "gitlab.ozon.ru/oms/go/service/core" in items[0]["body"]
 
 
+def test_link_only_title_for_new_and_existing_direct_messages(env):
+    url = "https://gitlab.ozon.ru/qa/clients/ozoms/-/merge_requests/512"
+    title = "MR !512 · qa/clients/ozoms"
+    assert inbox_collector._cz_title("<" + url + "/diffs>") == title
+    assert inbox_collector._cz_title("https://example.org/private?q=hidden") == "Ссылка · example.org"
+    assert inbox_collector._cz_title("Нужен ответ\n" + url) == "Нужен ответ"
+    assert inbox_collector._cz_title("https://gitlab.ozon.ru.other/qa/clients/ozoms/-/merge_requests/512") == (
+        "Ссылка · gitlab.ozon.ru.other")
+    assert inbox_collector._ingest_post(dict(_post("fresh", "2026-12-03T12:30:00Z", url),
+                                             channel_type="direct"), "Автор")
+    old = inbox.ingest(dict(source="chatzone", channel_type="direct", scope="personal",
+                            external_id="old", title="(без текста)", text=url))["item"]
+    assert old["title"] == "(без текста)"
+    assert all(row["title"] == title and row["body"] == url for row in _items())
+    assert inbox.get(old["item_id"])["version"] == 1
+
+
 def test_chatzone_ingest_idempotent(env):
     post = _post("p1", "2026-12-03T11:00:00.000Z", "тред про релиз")
     assert inbox_collector._ingest_post(post, "oms-local") is True
@@ -304,6 +321,20 @@ def test_chatzone_ingest_idempotent(env):
 def test_chatzone_disabled_skips(env):
     st = inbox_collector.poll_chatzone(_cfg(chatzone=dict(enabled=False)))
     assert st["channels"] == 0 and st["ingested"] == 0
+
+
+def test_chatzone_expired_login_preserves_cursor_and_skips_channel_retries(env):
+    from server import mcp
+    before = "2026-12-03T09:00:00+00:00"
+    inbox.set_source_status("chatzone", ok=True, watermark=before)
+    def unauthorized():
+        raise mcp.MCPError("MCP tools/call: HTTP Error 401: private details")
+    env.setattr(inbox_collector, "_cz_identity", unauthorized)
+    env.setattr(inbox_collector, "_cz_posts", lambda _: pytest.fail("duplicate 401"))
+    assert inbox_collector.poll_chatzone(_cfg())["errors"] == 1
+    source = next(s for s in inbox.get_sources() if s["source"] == "chatzone")
+    assert not source["ok"] and source["watermark"] == before
+    assert "401" in source["error"] and "private details" not in source["error"]
 
 
 def test_chatzone_degraded_on_error(env):
@@ -463,6 +494,104 @@ def test_settings_chatzone_overrides(tmp_path, monkeypatch):
     assert cfg["chatzone"]["channels"] == ["oms-local"]
     assert cfg["chatzone"]["poll_s"] == 120
     assert cfg["jit"] is False and cfg["calendar_days"] == 3
+
+
+def test_settings_chatzone_poll_s_short_interval(tmp_path, monkeypatch):
+    # Задержка сообщений чатзона не больше 30 с: интервал 25 с допустим,
+    # слишком короткий срезается до 20.
+    import json
+    _prep(tmp_path, monkeypatch)
+    cfg_file = tmp_path / "settings.json"
+    cfg_file.write_text(json.dumps({"inbox": {"chatzone": {"poll_s": 25}}}),
+                        encoding="utf-8")
+    monkeypatch.setattr(inbox_collector, "read_settings",
+                        lambda: json.loads(cfg_file.read_text(encoding="utf-8")))
+    cfg = inbox_collector.config()
+    assert cfg["chatzone"]["poll_s"] == 25
+    cfg_file.write_text(json.dumps({"inbox": {"chatzone": {"poll_s": 5}}}),
+                        encoding="utf-8")
+    assert inbox_collector.config()["chatzone"]["poll_s"] == 20
+
+
+def test_chatzone_loop_backoff_grows_and_resets(env, monkeypatch):
+    """Бэкофф короткого интервала (rework T4249 F001/F002): ошибка прохода
+    удваивает паузу до 300 с и не обнуляется при длинном интервале,
+    исключение прохода тоже наращивает паузу, чистый проход сбрасывает."""
+    import asyncio as aio
+
+    waits = []
+
+    async def fake_wait_for(fut, timeout):
+        waits.append(timeout)
+        raise aio.TimeoutError
+
+    monkeypatch.setattr(aio, "wait_for", fake_wait_for)
+    monkeypatch.setattr(inbox_collector, "config", lambda: dict(
+        enabled=True, chatzone=dict(enabled=True, poll_s=25)))
+    seq = [dict(fetched=3, ingested=0, errors=1),
+           dict(fetched=3, ingested=0, errors=2),
+           None,  # исключение прохода
+           dict(fetched=3, ingested=0, errors=0),
+           dict(fetched=3, ingested=0, errors=0)]
+
+    def poll(cfg):
+        if not seq:
+            return dict(fetched=3, ingested=0, errors=0)
+        r = seq.pop(0)
+        if r is None:
+            raise RuntimeError("mcp down")
+        return r
+
+    monkeypatch.setattr(inbox_collector, "poll_chatzone", poll)
+
+    async def run():
+        task = aio.get_event_loop().create_task(
+            inbox_collector._chatzone_loop(aio.Event()))
+        deadline = aio.get_event_loop().time() + 5
+        while len(waits) < 5 and aio.get_event_loop().time() < deadline:
+            await aio.sleep(0.01)
+        task.cancel()
+        try:
+            await task
+        except aio.CancelledError:
+            pass
+
+    aio.run(run())
+    # первый wait_for идёт после первого прохода, начальный 25 не записывается
+    assert waits[:5] == [50, 100, 200, 25, 25]
+
+
+def test_chatzone_loop_backoff_long_interval_keeps_interval(env, monkeypatch):
+    """F001: при interval >= 300 множитель не обнуляется — пауза не короче
+    самого интервала, цикл не крутится без сна."""
+    import asyncio as aio
+
+    waits = []
+
+    async def fake_wait_for(fut, timeout):
+        waits.append(timeout)
+        raise aio.TimeoutError
+
+    monkeypatch.setattr(aio, "wait_for", fake_wait_for)
+    monkeypatch.setattr(inbox_collector, "config", lambda: dict(
+        enabled=True, chatzone=dict(enabled=True, poll_s=900)))
+    monkeypatch.setattr(inbox_collector, "poll_chatzone",
+                        lambda cfg: dict(fetched=3, ingested=0, errors=1))
+
+    async def run():
+        task = aio.get_event_loop().create_task(
+            inbox_collector._chatzone_loop(aio.Event()))
+        deadline = aio.get_event_loop().time() + 5
+        while len(waits) < 2 and aio.get_event_loop().time() < deadline:
+            await aio.sleep(0.01)
+        task.cancel()
+        try:
+            await task
+        except aio.CancelledError:
+            pass
+
+    aio.run(run())
+    assert waits[:2] == [900, 900]  # бэкофф не делает паузу короче интервала
 
 
 # --- JIT-выборка и правила (уточнение владельца 03.12) ----------------------------
@@ -707,3 +836,139 @@ def test_persistent_rate_limit_stops_pass_without_advancing_watermark(env):
     assert waits == [45] and calls == ["a", "a"]
     src = next(s for s in inbox.get_sources() if s["source"] == "chatzone")
     assert not src["ok"] and src["watermark"] == before
+
+
+def _personal(**overrides):
+    return _cfg(chatzone=dict({"enabled": True, "channels": [], "mention_only_in": [],
+                               "direct_messages": True, "mentions": True}, **overrides))
+
+
+def test_direct_and_mentions_everywhere(env):
+    when = "2026-12-03T12:30:00Z"
+    channels = [dict(id=kind, type=kind, name="other", last_post_at=when)
+                for kind in ("open", "private", "group", "direct")]
+    users = [dict(id="a1", username="author")]
+    posts = [dict(_post("reply-" + c["id"], when, "(@EDUDOROV), ответ"), channel_id=c["id"],
+                  root_id="old-" + c["id"]) for c in channels]
+    dm = dict(_post("same", when, "@edudorov."), channel_id="direct")
+    env.setattr(inbox_collector, "_cz_identity", lambda: dict(
+        user_id="me-id", username="edudorov", self_dm_channel_id="self"))
+    def read(tool, args):
+        if tool == "search_posts":
+            assert args["query"] == "@edudorov"
+            return dict(channels=channels, users=users, posts=posts + [dm,
+                _post("own", when, "@edudorov", "me-id"),
+                _post("noise", when, "q@edudorov.ru @edudorov-1 @edudorov.test @edudorov2"),
+                dict(_post("attached", when, ""), channel_id="private",
+                     attachments=[{"fields": [{"value": "@edudorov текст"}]}])])
+        if tool == "find_channels":
+            assert args == {"types": ["direct"]}
+            return dict(channels=channels + [dict(type="direct", id="self"),
+                                            dict(type="direct", id="arch", is_archived=True)])
+        assert tool == "get_channel_posts" and args["channel"] == "direct"
+        return dict(channel_id="direct", users=users, posts=[
+            _post("own-dm", when, "привет", "me-id"), _post("plain", when, "сообщение"),
+            dict(_post("system", when, "test"), type="system_add_to_channel"), dm])
+    env.setattr(inbox_collector, "_cz_read", read)
+    s = inbox_collector.poll_chatzone(_personal())
+    assert (s["errors"], s["ingested"], s["duplicates"]) == (0, 7, 1)
+    by_id = {i["external_id"]: i for i in _items()}
+    assert by_id["plain"]["is_mention"] is False and by_id["plain"]["author_name"] == "author"
+    assert by_id["attached"]["is_mention"] is True
+    assert by_id["reply-private"]["thread_ref"] == "old-private"
+    assert {i["external_id"] for i in inbox.list_items(scope="work")["items"]} == {
+        "attached", "reply-open", "reply-private"}
+    assert by_id["reply-group"]["scope"] == by_id["same"]["scope"] == "personal"
+    assert inbox_collector.poll_chatzone(_personal())["ingested"] == 0
+    rows = inbox.list_items(scope="personal", group_direct=True)["items"]
+    assert len(rows) == 2 and inbox.count()["new"] == 5
+    dialog, = [row for row in rows if row["channel_type"] == "direct"]
+    assert {m["external_id"] for m in [dialog, *dialog["direct_earlier"]]} == {
+        "same", "plain", "reply-direct"}
+    assert next(s for s in inbox.get_sources() if s["source"] == "chatzone")["generation"] == 1
+
+
+def test_search_continuation_and_delayed_index(env):
+    from server import inbox_chatzone
+    env.setitem(inbox_chatzone._BUDGET, "mentions", 1)
+    inbox.set_source_status("chatzone", ok=True, watermark="2026-12-03T12:59:59Z")
+    requests = []
+    def read(tool, args):
+        assert tool == "search_posts"
+        requests.append(args.get("next"))
+        page = len(requests)
+        when = "2026-12-03T12:45:00Z" if page == 3 else "2026-12-03T10:00:00Z"
+        return dict(channels=[dict(id="c", type="private", name="x")],
+                    posts=[dict(_post(str(page), when, "@edudorov"), channel_id="c")],
+                    next_cursor="further" if page == 1 else "")
+    env.setattr(inbox_collector, "_cz_read", read)
+    for _ in range(3):
+        assert inbox_collector.poll_chatzone(_personal(direct_messages=False))["ingested"] == 1
+    assert requests == [None, "further", None]
+
+
+def test_direct_unavailable_does_not_block_other_dialogs(env):
+    when = "2026-12-03T08:00:00Z"
+    attempts = []
+    def read(tool, args):
+        if tool == "find_channels":
+            return {"channels": [dict(type="direct", id=cid, last_post_at=when)
+                                 for cid in ("failed", "other")]}
+        assert tool == "get_channel_posts"
+        cid = args["channel"]
+        attempts.append(cid)
+        if len(attempts) == 1:
+            raise RuntimeError("private contents")
+        return dict(channel_id=cid, posts=[_post(cid, when, "text")])
+    env.setattr(inbox_collector, "_cz_read", read)
+    first = inbox_collector.poll_chatzone(_personal(mentions=False))
+    assert first["errors"] == first["ingested"] == 1
+    assert "private contents" not in str(inbox.get_sources())
+    assert inbox_collector.poll_chatzone(_personal(mentions=False))["ingested"] == 1
+    assert attempts == ["failed", "other", "failed"]
+
+
+def test_direct_continues_pages_and_stops_at_old_dialog(env):
+    from server import inbox_chatzone
+    env.setitem(inbox_chatzone._BUDGET, "direct", 2)
+    seen = []
+    def read(tool, args):
+        seen.append((tool, args.get("next")))
+        if tool == "find_channels" and not args.get("next"):
+            return dict(channels=[dict(type="direct", id="a")], next_cursor="channels")
+        if tool == "find_channels":
+            return dict(channels=[dict(id="old", type="direct", last_post_at="2026-11-01T00:00:00Z")],
+                        next_cursor="skip")
+        if not args.get("next"):
+            return dict(channel_id="a", posts=None, next_cursor="older")
+        return dict(channel_id="a", posts=[_post("older", "2026-12-03T09:00:00Z", "test")])
+    env.setattr(inbox_collector, "_cz_read", read)
+    for _ in range(2):
+        inbox_collector.poll_chatzone(_personal(mentions=False))
+    assert seen == [("find_channels", None), ("get_channel_posts", None),
+                    ("get_channel_posts", "older"), ("find_channels", "channels")]
+    assert len(_items()) == 1
+
+
+def test_personal_feeds_off_and_no_identity(env):
+    env.setattr(inbox_collector, "_cz_read", lambda *a: pytest.fail("unexpected read"))
+    env.setattr(inbox_collector, "_cz_identity", lambda: {})
+    assert inbox_collector.poll_chatzone(_personal(mentions=False, direct_messages=False))["errors"] == 0
+    assert inbox_collector.poll_chatzone(_personal())["errors"] == 1
+    assert not _items()
+
+
+@pytest.mark.parametrize("error,opens", [("HTTP 401", True), ("no oauth token", True), ("HTTP 403", False)])
+def test_only_expired_chatzone_credentials_request_a_browser(env, error, opens):
+    from server import gateway_auth, mcp
+    calls = []
+    env.setattr(gateway_auth, "start", lambda *, automatic: calls.append(automatic))
+    env.setattr(inbox_collector, "_cz_identity", lambda: {"user_id": "owner"})
+
+    def fail(_):
+        raise mcp.MCPError(error)
+
+    env.setattr(inbox_collector, "_cz_posts", fail)
+    result = inbox_collector.poll_chatzone(_cfg())
+    assert result["errors"]
+    assert calls == ([True] if opens else [])

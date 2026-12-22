@@ -339,23 +339,75 @@ EOF
 janitor_safari() {
   [ -d /tmp/duty-agent-safari.lock ] && return 0
   # слой 1: окно без вкладок — мусор агента (у владельца таких не бывает);
-  # ghost после 404-страницы AppleScript-ом не закрывается, но повторные
-  # попытки каждые тики обычно добивают
+  # T4289: фоновый Safari молча игнорирует close (проба 22.12) — закрытие
+  # только при активном Safari: activate -> close -> вернуть фокус
   osascript <<'AS' >/dev/null 2>&1 || true
+set blanks to {}
 tell application "Safari"
 repeat with i from (count of windows) to 1 by -1
 try
-if (count of tabs of window i) = 0 then close window i
+if (count of tabs of window i) = 0 then set blanks to blanks & {id of window i}
 end try
 end repeat
 end tell
+if (count of blanks) > 0 then
+set prevApp to ""
+try
+tell application "System Events" to set prevApp to name of first application process whose frontmost is true
+end try
+tell application "Safari"
+activate
+delay 0.3
+repeat with wid in blanks
+try
+close (every window whose id is wid)
+end try
+end repeat
+end tell
+if prevApp is not "" and prevApp is not "Safari" then
+try
+tell application "System Events" to set frontmost of application process prevApp to true
+end try
+end if
+end if
 AS
-  # слой 2: окно из WIDFILE (fetch2 не активен, а его окно живо = утечка)
+  # слой 2: окно из WIDFILE (fetch2 не активен, а его окно живо = утечка);
+  # T4289: та же причина — activate-рецепт вместо мёртвого фонового close
   local f=/tmp/duty-agent-safari-wid.txt
   [ -f "$f" ] || return 0
   local w; w=$(cat "$f" 2>/dev/null)
   [ -n "$w" ] || { rm -f "$f"; return 0; }
-  osascript -e "tell application \"Safari\" to if exists window id $w then close window id $w" >/dev/null 2>&1 || true
+  osascript - "$w" <<'AS' >/dev/null 2>&1 || true
+on run argv
+  set wid to (item 1 of argv) as integer
+  set prevApp to ""
+  try
+    tell application "System Events" to set prevApp to name of first application process whose frontmost is true
+  end try
+  tell application "Safari"
+    try
+      close (every window whose id is wid)
+    end try
+    set stillThere to false
+    try
+      set x to window id wid
+      set stillThere to true
+    end try
+    if stillThere then
+      activate
+      delay 0.2
+      try
+        close (every window whose id is wid)
+      end try
+    end if
+  end tell
+  if prevApp is not "" and prevApp is not "Safari" then
+    try
+      tell application "System Events" to set frontmost of application process prevApp to true
+    end try
+  end if
+end run
+AS
   rm -f "$f"
   log "janitor: закрыто утёкшее окно агента (window id $w)"
 }
@@ -579,8 +631,9 @@ function post(path, body) {
     let tag = '⏳ черновик готов';
     if (t.status === 'review') tag = '🔍 на ревью: ответ ждёт проверки вторым агентом — возьми ревью этим прогоном';
     else if (ready(t)) tag = '📨 готов к отправке (ревью ok): нужен клик владельца «Отправить»';
+    else if (t.status === 'preparing') tag = '🤖 готовится ответ (уточнение владельца 22.12 T4272)';
     else if (t.status === 'active') tag = '🔴 новый тред/сообщение';
-    return '- ' + tag + ': [' + t.title + '](' + t.link + ') · ' + t.author + ' · ' + (t.draft ? 'ответ подготовлен' : 'готовим ответ');
+    return '- ' + tag + ': [' + t.title + '](' + t.link + ') · ' + t.author + ' · ' + (t.status === 'preparing' ? 'готовится ответ' : (t.draft ? 'ответ подготовлен' : 'готовим ответ'));
   });
   // Полный свежий реестр (отсортирован по последнему обновлению) прикладываем
   // к каждому уведомлению: заметка в чате статична, без этого порядок в чате

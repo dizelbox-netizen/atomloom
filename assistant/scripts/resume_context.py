@@ -95,7 +95,15 @@ def compact_resume(data: dict, task_id: str, run_id: str) -> dict:
             omitted["handoff_" + key] = len(value) - len(handoff[key])
         else:
             handoff[key] = excerpt(value)
-    updates = data["owner_updates"][-5:]
+    updates = []
+    for item in data["owner_updates"][-5:]:
+        # Preserve kind, index and time even for a long decision. Its final
+        # sentence often qualifies the request at the beginning of the note.
+        text = item["text"]
+        if len(text) > 1200:
+            item = {**item, "text": text[:800] + "\n[…]\n" + text[-400:],
+                    "omitted_chars": len(text) - 1200}
+        updates.append(item)
     plan = data["remaining_plan"][:10]
     for name, rows in (("owner_updates", updates), ("remaining_plan", plan)):
         total = data.get(name + "_count", len(data[name]))
@@ -105,7 +113,7 @@ def compact_resume(data: dict, task_id: str, run_id: str) -> dict:
     omitted["execution_runs"] = execution.get("run_count", len(execution.get("runs") or []))
     return {"task_id": task_id, "run_id": run_id, "goal": data["goal"],
             "constraints": data["constraints"], "next_step": data["next_step"],
-            "handoff": handoff, "owner_updates": [excerpt(item) for item in updates],
+            "handoff": handoff, "owner_updates": updates,
             "remaining_plan": plan, "actions": selected_actions,
             "execution": {key: value for key, value in execution.items() if key != "runs"},
             "omitted": omitted,

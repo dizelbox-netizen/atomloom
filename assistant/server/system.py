@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 
 from fastapi import APIRouter, HTTPException
 
@@ -12,12 +13,100 @@ from server import (agents, audit, backup, cache, config, orchestrator, plugins,
 router = APIRouter(prefix="/api", tags=["system"])
 
 
+def disk_free_gb() -> float | None:
+    """Свободное место (ГБ) на томе состояния; None при ошибке (не-macOS)."""
+    try:
+        return round(shutil.disk_usage(config.STATE).free / (1 << 30), 1)
+    except OSError:
+        return None
+
+
+DISK_HYGIENE_COOLDOWN_S = 30 * 60  # T4150: гигиена по давлению не чаще раза в 30 мин
+
+
+def disk_pressure() -> bool:
+    """Дисковое давление — по факту (свободного места на томе STATE меньше
+    config.DISK_ALERT_FREE_GB), без кулдауна уведомления: ответом на давление
+    занимается гигиена (run_disk_hygiene), а не только алерт (F001
+    кросс-ревью T4155).
+    """
+    if config.DISK_ALERT_FREE_GB <= 0:
+        return False
+    free = disk_free_gb()
+    return free is not None and free < config.DISK_ALERT_FREE_GB
+
+
+def disk_pressure_alert(now: float | None = None) -> str:
+    """Разовый алерт о дисковом давлении (21.11, 18.12: том 97–100% —
+    sqlite не мог создать WAL, ручки падали 500-м, циклы стояли в probe-
+    бэкоффе на нечитаемом health). Возвращает текст уведомления владельцу,
+    когда свободного места на томе STATE меньше config.DISK_ALERT_FREE_GB,
+    иначе "". Спам гасится маркером state/runtime/disk-alert.last: повторное
+    уведомление не раньше чем через config.DISK_ALERT_COOLDOWN_S. Отправку
+    делает супервизор (_disk_alert_loop в main.py) через notify.notify_all.
+    """
+    if config.DISK_ALERT_FREE_GB <= 0:
+        return ""
+    now = time.time() if now is None else now
+    free = disk_free_gb()
+    if free is None or free >= config.DISK_ALERT_FREE_GB:
+        return ""
+    marker = config.RUNTIME / "disk-alert.last"
+    try:
+        last = float(marker.read_text().strip() or 0)
+    except (OSError, ValueError):
+        last = 0.0
+    if now - last < config.DISK_ALERT_COOLDOWN_S:
+        return ""
+    config.RUNTIME.mkdir(parents=True, exist_ok=True)
+    marker.write_text(str(now), encoding="utf-8")
+    return (f"🚨 Дисковое давление: на томе состояния осталось {free} ГБ "
+            f"(порог {config.DISK_ALERT_FREE_GB}) — при забитом диске sqlite "
+            f"роняет ручки 500-м, а бэкапы и циклы ломаются. Освободите "
+            f"место. Повтор этого алерта — не раньше чем через "
+            f"{config.DISK_ALERT_COOLDOWN_S // 3600} ч.")
+
+
+def run_disk_hygiene() -> str | None:
+    """Ответ на дисковое давление (T4150, 20.12): при тревоге disk_alert
+    супервизор запускает гигиену диска — единый скрипт навыка
+    «очистка-диска» (tmp-сессии, кэши, scratch) в apply-режиме. Скрипт сам
+    пишет журнал в state/logs/disk-hygiene.log и пропускает живые аренды.
+    Повторные запуски гасятся маркером state/runtime/disk-hygiene.last
+    (DISK_HYGIENE_COOLDOWN_S) — независимо от кулдауна алерта.
+    Возвращает хвост stdout (для лога супервизора) или None, если скрипта
+    нет/запуск не удался/кулдаун — алерт владельцу это не блокирует.
+    """
+    script = config.ROOT / "state" / "skills" / "очистка-диска" / "scripts" / "disk-hygiene.sh"
+    if not script.exists():
+        return None
+    # Собственный кулдаун (F001): супервизор проверяет давление каждые
+    # DISK_ALERT_CHECK_INTERVAL_S (5 мин), полный скан так часто недопустим;
+    # маркер независим от кулдауна уведомления disk-alert.last (6 ч).
+    now = time.time()
+    marker = config.RUNTIME / "disk-hygiene.last"
+    try:
+        if now - float(marker.read_text().strip() or 0) < DISK_HYGIENE_COOLDOWN_S:
+            return None
+    except (OSError, ValueError):
+        pass
+    config.RUNTIME.mkdir(parents=True, exist_ok=True)
+    marker.write_text(str(now), encoding="utf-8")
+    try:
+        proc = subprocess.run(
+            ["bash", str(script), "--apply"],
+            capture_output=True, timeout=600, cwd=str(config.ROOT))
+        out = (proc.stdout or b"").decode(errors="replace")
+        return out.strip().splitlines()[-1] if out.strip() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 @router.get("/system/status")
-async def system_status() -> dict:
+def system_status() -> dict:
     from server import learning
-    from server import queue_service
     return {
-        "orchestrator": orchestrator.status(len(queue_service.open_tasks())),
+        "orchestrator": orchestrator.status(snapshot=store.list_tasks(queue_order=False, use_snapshot=True)),
         "cache": cache.stats(),
         "learning": learning.stats(),
         "resources": resources.active(),
@@ -27,7 +116,7 @@ async def system_status() -> dict:
 
 
 @router.get("/system/say-voices")
-async def say_voices() -> dict:
+def say_voices() -> dict:
     """Список системных голосов macOS (say -v ?) — парсинг и кэш 5 минут
     в bridge.installed_say_voices (T684). На не-macOS или при ошибке say —
     пустой список."""
@@ -36,9 +125,8 @@ async def say_voices() -> dict:
 
 
 @router.get("/orchestrator/status")
-async def orchestrator_status() -> dict:
-    from server import queue_service
-    return orchestrator.status(len(queue_service.open_tasks()))
+def orchestrator_status() -> dict:
+    return orchestrator.status(snapshot=store.list_tasks(queue_order=False, use_snapshot=True))
 
 
 @router.post("/orchestrator/autoscale")
@@ -47,10 +135,9 @@ async def run_autoscale() -> dict:
 
 
 @router.get("/agents")
-async def list_agents() -> dict:
+def list_agents() -> dict:
     """ИИ-агенты очереди с флагами вкл/выкл и живостью слотов (T365)."""
-    from server import queue_service
-    return orchestrator.status(len(queue_service.open_tasks()))
+    return orchestrator.status(snapshot=store.list_tasks(queue_order=False, use_snapshot=True))
 
 
 @router.post("/agents/{name}/enabled")
@@ -73,7 +160,7 @@ async def set_agent_enabled(name: str, payload: dict) -> dict:
                      " владельцем (T365)")
     # при включении не ждём супервизора (до 60 с) — поднимаем базовый цикл сразу
     started = False
-    if enabled and not config.is_sandboxed():
+    if enabled and name.strip().lower() != agents.DOT_AGENT and not config.is_sandboxed():
         script = config.ROOT / "scripts" / "agent-loop.sh"
         if (script.exists() and shutil.which(orchestrator._agent_cli(name))
                 and not orchestrator.slot_alive(name)):

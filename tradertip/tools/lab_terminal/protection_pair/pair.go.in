@@ -1,0 +1,175 @@
+// One independent exit path per purchase, only in the private simulator.
+package formulamarket
+
+import (
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"tradertip/internal/backtest"
+)
+
+type pairSale struct {
+	Known                  int64
+	Qty                    int
+	Price, Commission, Net decimal.Decimal
+}
+type pairResult struct {
+	Symbol                 string
+	Number                 uint64
+	Opened, Decision       int64
+	Shares, Left, Checks   int
+	Entry, Mark, Dividends decimal.Decimal
+	MarkDay                string
+	Sales                  []pairSale
+}
+type pairPosition struct {
+	result *pairResult
+	held   minuteAccount
+	basis  int
+	day    string
+}
+
+func (a *minuteAccount) pairStart() {
+	trace := a.probe.trace
+	if trace == nil || a.retry.mode != "active" {
+		return
+	}
+	if a.intradayOwner == nil || a.intradayOwner.structure != nil || a.short || len(a.positions) != 0 || a.quantity <= 0 {
+		panic("unsupported paired purchase")
+	}
+	r := &pairResult{Symbol: a.active.ticker, Number: a.intradayOwner.number, Opened: a.opened.Unix(),
+		Entry: a.openingPrice, Shares: a.quantity, Left: a.quantity}
+	// Never copy the live trace, pending orders, cash book or mutable history.
+	p := &pairPosition{result: r, basis: a.active.shareBasis, day: a.opened.In(moscow).Format(time.DateOnly)}
+	b := &p.held
+	b.intradayOwner = a.intradayOwner
+	b.openingPrice, b.openingCostPerShare = a.openingPrice, a.openingCostPerShare
+	b.quantity, b.opened, b.peakNetReturn = a.quantity, a.opened, math.Inf(-1)
+	b.dividends.calendar = a.dividends.calendar
+	b.traceFill = func(f MinutePortfolioFill) {
+		if f.Entry || f.Buy || f.Ticker != r.Symbol || f.Shares <= 0 || f.Shares > r.Left ||
+			r.Decision == 0 || f.SourceMinute.Before(b.orderAt) {
+			panic("invalid paired fill")
+		}
+		r.Sales = append(r.Sales, pairSale{f.KnownAt.Unix(), f.Shares, f.Price, f.CommissionRub, f.RealizedNetRub})
+		r.Left -= f.Shares
+	}
+	trace.Pairs = append(trace.Pairs, r)
+	trace.holding = append(trace.holding, p)
+}
+
+func (p *pairPosition) begin(day string, i *minuteInstrument) error {
+	if day == p.day {
+		return nil
+	}
+	if day < p.day || p.basis != i.shareBasis || i.lot <= 0 || p.held.quantity%i.lot != 0 {
+		return fmt.Errorf("invalid carry %s %s", p.result.Symbol, day)
+	}
+	p.day = day
+	b := &p.held
+	b.active = i
+	p.result.Dividends = p.result.Dividends.Add(b.recordDividends(day))
+	b.active = nil
+	cal := i.calendar
+	if i.dailyFrame != nil {
+		cal = i.dailyFrame.Days
+	}
+	if len(cal) > 0 {
+		first, err := time.ParseInLocation(time.DateOnly, cal[0], moscow)
+		if err != nil {
+			return err
+		}
+		for len(b.positions) > 0 && b.positions[0].FromAt.Before(first) {
+			b.positions = b.positions[1:]
+		}
+	}
+	return nil
+}
+
+func (p *pairPosition) settle(i *minuteInstrument, index int, at time.Time, x minuteExecution, share float64) error {
+	b := &p.held
+	row := i.rows[index]
+	if b.orderAt.IsZero() || row.Begin.Before(b.orderAt) {
+		return nil
+	}
+	if !row.Begin.Add(time.Minute).Equal(at) || share != 0.05 {
+		return fmt.Errorf("wrong paired clock or volume")
+	}
+	// Separate one-minute participation budget. No fill consumes a quote
+	// or changes the offered volume on the account being observed.
+	budget, err := backtest.NewBasketParticipationBudget(backtest.BasketParticipationConfig{
+		SourceMinutes: 1, WindowMinutes: 1, Participation: share, Availability: 1, Lots: map[string]int{i.ticker: i.lot}})
+	if err != nil {
+		return err
+	}
+	tape := *i
+	if err = tape.observeVolume(index, at, budget); err != nil {
+		return err
+	}
+	b.active = &tape
+	err = b.fill(row, at, x, budget)
+	b.active = nil
+	if err != nil {
+		return err
+	}
+	if b.quantity != p.result.Left {
+		return fmt.Errorf("paired share balance")
+	}
+	return nil
+}
+
+func (t *protectionTrace) pairStep(day string, instruments []minuteInstrument, index int, at time.Time, x minuteExecution, delay time.Duration, policy MinutePolicy) error {
+	if t == nil || len(t.holding) == 0 {
+		return nil
+	}
+	active := t.holding[:0]
+	for _, p := range t.holding {
+		var i *minuteInstrument
+		for j := range instruments {
+			if instruments[j].ticker == p.result.Symbol {
+				i = &instruments[j]
+				break
+			}
+		}
+		if i == nil || i.noTrades || index >= len(i.rows) || !i.rows[index].Begin.Add(time.Minute).Equal(at) {
+			return fmt.Errorf("unavailable paired tape %s %s", day, p.result.Symbol)
+		}
+		if err := p.begin(day, i); err != nil {
+			return err
+		}
+		if err := p.settle(i, index, at, x, policy.VolumeShare); err != nil {
+			return err
+		}
+		b := &p.held
+		if b.quantity == 0 {
+			continue
+		}
+		if i.closedBar && b.orderAt.IsZero() {
+			ev, err := b.evaluateIntraday(i, index, at, x, true, false, policy.AllowShort)
+			if err != nil {
+				return err
+			}
+			if ev.intraday.Errors+ev.intraday.Unavailable != 0 {
+				return fmt.Errorf("paired formula unavailable")
+			}
+			p.result.Checks += ev.intraday.Evaluated
+			if ev.signal.Matched && (ev.signal.Direction >= 0 || policy.AllowShort) {
+				p.result.Decision = at.Unix()
+				b.orderAt = at.Add(delay)
+			}
+		}
+		if index == len(i.rows)-1 {
+			mark, err := x.price(i.tick, i.rows[index].Close, false)
+			if err != nil {
+				return err
+			}
+			p.result.Mark, p.result.MarkDay = mark, day
+		}
+		active = append(active, p)
+	}
+	clear(t.holding[len(active):])
+	t.holding = active
+	return nil
+}

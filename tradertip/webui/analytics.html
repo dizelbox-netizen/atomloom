@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="/assets/custom.css?v=54">
 <link rel="stylesheet" href="/assets/terminal.css?v=2">
+<link rel="stylesheet" href="/assets/performance_pairs.css?v=2">
 </head>
 <body class="bg-body-tertiary sidebar-on">
 
@@ -56,6 +57,7 @@
           <label class="form-label small text-secondary mb-1" for="group">Группировать по</label>
           <select class="form-select form-select-sm" id="group">
             <option value="ticker">акции</option>
+            <option value="pair">стратегии и акции</option>
             <option value="day">дни</option>
             <option value="week">недели</option>
             <option value="month">месяцы</option>
@@ -89,6 +91,7 @@
           <button data-mode="drawdown" aria-pressed="false">От пика</button>
         </div>
       </div>
+      <div id="pendingFees" class="pulse-caption" data-tone="warn" role="status" hidden>Брокер подтвердил не все комиссии. Суммы и доля прибыльных сделок могут измениться.</div>
       <canvas id="chart" class="pulse-chart" role="img" aria-label="Результат по закрытым сделкам"></canvas>
       <div id="chartLegend" class="pulse-legend"></div>
       <div class="pulse-caption">По порядку закрытия · Нажмите на точку, чтобы найти сделку в таблице</div>
@@ -98,6 +101,10 @@
       <dl class="result-breakdown">
         <div><dt>До комиссий</dt><dd id="vGross">—</dd></div>
         <div><dt>Комиссии</dt><dd id="vDelta">—</dd></div>
+        <div id="onPaid" hidden><dt>На 10 000 ₽ покупок</dt><dd id="vOnPaid">—</dd></div>
+        <div id="qaResult" hidden><dt id="qaLabel">Контрольные сделки</dt><dd id="vQA">—</dd></div>
+        <div id="restResult" hidden><dt>Остальные сделки</dt><dd id="vRest">—</dd></div>
+        <div id="costResult" hidden><dt>Прибыль ушла на комиссии</dt><dd id="vCostCount">—</dd></div>
         <div><dt>Макс. снижение от пика</dt><dd id="vDD">—</dd></div>
       </dl>
       <div class="pulse-head"><h2>Вклад акций</h2><button id="allTickers" class="pulse-link" hidden>Все акции</button></div>
@@ -110,8 +117,35 @@
     <div><dt>Прибыль / убыток</dt><dd id="vPF">—</dd></div>
     <div><dt>Средняя сделка</dt><dd id="vAvg">—</dd></div>
   </dl>
+  <details class="pulse-panel" id="accountCheck">
+    <summary class="fw-semibold">Сверить стоимость счёта со стартом</summary>
+    <div id="checkScope" class="mt-2">
+      Для сверки нужны все закрытия.
+      <button type="button" class="pulse-link" id="showLedger">Все акции за всё время</button>
+    </div>
+    <div id="checkBody" hidden>
+      <p class="pulse-caption mt-2">Укажите сумму до первой сделки в журнале. Учтите все последующие пополнения и выводы. Введённые суммы останутся только в этой вкладке.</p>
+      <div class="row g-3 align-items-end">
+        <label class="col-12 col-md-4">На старте, ₽
+          <input class="form-control mt-1" id="startRub" inputmode="decimal" maxlength="24" autocomplete="off">
+        </label>
+        <label class="col-12 col-md-4">Пополнения минус выводы, ₽
+          <input class="form-control mt-1" id="flowRub" inputmode="decimal" maxlength="24" value="0" autocomplete="off">
+        </label>
+        <div class="col-12 col-md-4"><button type="button" class="btn btn-primary" id="checkNow">Сверить с брокером</button></div>
+      </div>
+      <dl class="results-kpi mt-3 mb-2">
+        <div><dt>Стоимость счёта</dt><dd id="checkedEquity">—</dd></div>
+        <div><dt>Изменение без переводов</dt><dd id="checkedChange">—</dd><small id="checkedRate"></small></div>
+        <div><dt>Закрытия после комиссий</dt><dd id="checkedClosed">—</dd></div>
+        <div><dt>Разница с закрытиями</dt><dd id="checkedGap">—</dd></div>
+      </dl>
+      <div id="checkMessage" class="pulse-caption" role="status"></div>
+    </div>
+  </details>
   <section class="pulse-panel performance-list">
     <h2 id="groupsTitle">По акциям</h2>
+    <p class="pulse-caption px-3 mb-3" id="pairNote" hidden>Сначала показаны самые убыточные пары. Номер стратегии открывает её версию в Лаборатории. Раскройте причины выхода, чтобы увидеть суммы после комиссий. Оценить вклад защиты можно только сравнением с теми же входами без неё.</p>
     <div class="table-responsive" id="groupsBox"></div>
   </section>
   <section class="pulse-panel performance-list">
@@ -123,12 +157,14 @@
   </section>
   <details class="pulse-caption"><summary>Как читать показатели</summary>
     <p>В отчёт входят сделки по дате закрытия в Москве. Результат учитывает записанные комиссии до налогов. Открытые позиции показаны в портфеле отдельно. Для расчёта доходности всего счёта нужна история капитала, пополнений и выводов.</p>
+    <p>Контрольные сделки имеют метку Sandbox QA. Они входят в общий итог. Суммы округлены отдельно, поэтому при сложении возможна разница в копейку. Отдельно показано, сколько сделок дали прибыль до комиссии и нулевой результат или убыток после неё.</p>
+    <p>Результат на 10 000 ₽ покупок равен чистому итогу закрытых лонгов, делённому на сумму покупок до комиссий и умноженному на 10 000. Одна и та же сумма может участвовать в нескольких сделках. Доходность всего счёта смотрите в сверке со стартом. Для шортов и неполных данных показатель недоступен.</p>
     <p>«Без убытка» включает сделки с нулевым итогом. Коэффициент прибыли равен сумме положительных результатов, делённой на сумму убытков по модулю. Снижение от пика измеряется в рублях от наибольшего накопленного итога внутри периода, включая начальный ноль.</p>
   </details>
 </main>
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
 <script src="/assets/strategy_trade_links.js?v=3"></script>
 <script src="/assets/session_chart.js?v=1"></script>
-<script src="/assets/performance.js?v=2"></script>
+<script src="/assets/performance.js?v=5"></script>
 </body>
 </html>

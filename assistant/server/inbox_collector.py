@@ -5,7 +5,8 @@ Inbox (server/inbox.py, T1507):
 
 - почта: Exchange-аккаунты с галочкой «собирать» (collect=true) через
   готовый exchange_mail (EWS, только чтение — FindItem/GetItem);
-- чатзон: MCP get_channel_posts по белому списку каналов; канал из
+- чатзон: личные диалоги, точные упоминания во всех доступных тредах
+  и get_channel_posts по выбранным каналам. Для каналов из
   mention_only_in — только посты с упоминанием @<owner_handle> (апрув
   владельца 03.12: oms-public — только упоминания и участие);
 - JIT: MCP jira_search по JQL (дефолт — все нерешённые на владельце;
@@ -23,7 +24,7 @@ watermark источника (п. 10 inbox.py) переживает рестар
 Настройка — ключ «inbox» в state/settings.json, читается на каждом тике
 (включение без рестарта): enabled, poll_s (60–900, дефолт 180),
 lookback_h (дефолт 24), max_per_pass (дефолт 10), owner_handle (дефолт
-edudorov), chatzone {enabled, channels, mention_only_in, poll_s}, jit,
+edudorov), chatzone {enabled, channels, mention_only_in, direct_messages, mentions, poll_s (20–900)}, jit,
 jit_jql, jit_limit, calendar, calendar_days (дефолт 7).
 
 Graph-аккаунты (microsoft365) не опрашиваются: их токен-флоу живёт в
@@ -39,7 +40,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 
-from server import exchange_mail, inbox
+from server import exchange_mail, inbox, inbox_chatzone
 from server import email as email_mod
 from server.settings import read_settings
 
@@ -52,13 +53,14 @@ _MAX_TEXT = 20_000  # согласовано с лимитом хранения 
 _EWS_PROVIDERS = (exchange_mail.EWS_PROVIDER,)
 
 _POLL_TASK: dict = {}
+_cz_wakeup = None
 _CZ_CHANNELS = ["oms-public", "oms-local", "oms-platform-team",
                 "oms-mr-approval", "oms-releases"]
 _DEFAULTS = dict(
     enabled=True, poll_s=180, lookback_h=24, max_per_pass=10,
     owner_handle="edudorov",
     chatzone=dict(enabled=True, channels=list(_CZ_CHANNELS),
-                  mention_only_in=["oms-public"], poll_s=300),
+                  mention_only_in=["oms-public"], direct_messages=True, mentions=True, poll_s=300),
     jit=True, jit_jql=("assignee = currentUser() AND resolution = Unresolved "
                        "ORDER BY updated DESC"), jit_limit=50,
     calendar=True,
@@ -111,18 +113,18 @@ def config() -> dict:
         cz = raw.get("chatzone")
         if isinstance(cz, dict):
             merged = dict(cfg["chatzone"])
-            if isinstance(cz.get("enabled"), bool):
-                merged["enabled"] = cz["enabled"]
+            for key in ("enabled", "direct_messages", "mentions"):
+                if isinstance(cz.get(key), bool):
+                    merged[key] = cz[key]
             if isinstance(cz.get("channels"), list):
                 channels = [str(c).strip().lstrip("~") for c in cz["channels"] if str(c).strip()]
-                if channels:
-                    merged["channels"] = channels
+                merged["channels"] = channels
             if isinstance(cz.get("mention_only_in"), list):
                 merged["mention_only_in"] = [
                     str(c).strip().lstrip("~") for c in cz["mention_only_in"]
                     if str(c).strip()]
             try:
-                merged["poll_s"] = max(60, min(900, int(cz.get("poll_s") or merged["poll_s"])))
+                merged["poll_s"] = max(20, min(900, int(cz.get("poll_s") or merged["poll_s"])))
             except (TypeError, ValueError):
                 pass
             cfg["chatzone"] = merged
@@ -181,8 +183,7 @@ def _ingest_row(row: dict, account: str = "") -> bool:
         thread_ref=(row.get("thread_id") or "")[:300],
         account=account,
     )
-    result = inbox.ingest(payload, actor="collector")
-    return bool(result.get("created"))
+    return _deliver(payload)
 
 
 def poll_once(cfg: dict | None = None) -> dict:
@@ -244,7 +245,7 @@ def poll_once(cfg: dict | None = None) -> dict:
     return stats
 
 
-# --- чатзон (этап 2): MCP get_channel_posts по белому списку ---------------------
+# --- Чатзон: каналы, директ и упоминания ---------------------------------------
 
 def _source_watermark(source: str) -> datetime | None:
     for rec in inbox.get_sources():
@@ -271,7 +272,7 @@ def _mcp_json(result: dict) -> dict | list:
     return {}
 
 
-def _cz_posts(channel: str) -> list[dict]:
+def _cz_read(tool: str, arguments: dict) -> dict | list:
     from server import mcp as mcp_mod
     # Иногда Чатзон снова отвечает 429 через указанную им секунду.
     # Повторяем только чтение, с растущим интервалом и общим лимитом
@@ -279,8 +280,7 @@ def _cz_posts(channel: str) -> list[dict]:
     remaining = 60
     for attempt in range(3):
         try:
-            result = mcp_mod.call("chatzone", "get_channel_posts",
-                                  {"channel": channel}, timeout_s=30)
+            result = mcp_mod.call("chatzone", tool, arguments, timeout_s=30)
             break
         except mcp_mod.MCPError as ex:
             if attempt == 2 or not re.search(r"HTTP (?:Error )?429\b", str(ex)):
@@ -292,10 +292,19 @@ def _cz_posts(channel: str) -> list[dict]:
             time.sleep(delay)
             remaining -= delay
     if not result.get("ok"):
-        raise RuntimeError("chatzone get_channel_posts: not ok")
-    data = _mcp_json(result)
+        raise RuntimeError("chatzone " + tool + ": not ok")
+    return _mcp_json(result)
+
+
+def _cz_posts(channel: str) -> list[dict]:
+    data = _cz_read("get_channel_posts", {"channel": channel, "limit": 30})
     posts = data.get("posts") if isinstance(data, dict) else data
-    return [p for p in posts if isinstance(p, dict)] if isinstance(posts, list) else []
+    if not isinstance(posts, list):
+        return []
+    if isinstance(data, dict) and data.get("channel_id"):
+        return [dict(p, channel_id=data["channel_id"], channel_type="open")
+                for p in posts if isinstance(p, dict)]
+    return [p for p in posts if isinstance(p, dict)]
 
 
 def _cz_identity() -> dict:
@@ -306,9 +315,11 @@ def _cz_identity() -> dict:
     result = mcp_mod.call("chatzone", "whoami", {}, timeout_s=15)
     if not result.get("ok"):
         raise RuntimeError("chatzone whoami: not ok")
-    user = (_mcp_json(result) or {}).get("user") or {}
+    data = _mcp_json(result)
+    user = data.get("user") or {}
     return dict(user_id=str(user.get("id") or ""),
-                username=str(user.get("username") or ""))
+                username=str(user.get("username") or ""),
+                self_dm_channel_id=str(data.get("self_dm_channel_id") or ""))
 
 
 # Посты ботов (MR-approval и др.) несут markdown-экранирование (\\[тег\\])
@@ -336,7 +347,7 @@ def _cz_title(message: str) -> str:
         line = re.sub(r"<?https?://\S*>?", "", line).strip()
         if line:
             return _CZ_ESCAPE_RE.sub(r"\1", line)[:120]
-    return "(без текста)"
+    return inbox_chatzone.link_title(message) or "(без текста)"
 
 
 # --- чистка текста письма (уточнение владельца 03.12 19:33, T2916) ---------------
@@ -403,48 +414,109 @@ def _email_clean_text(text: str) -> str:
     return cleaned.strip()
 
 
-def _ingest_post(post: dict, channel: str) -> bool:
-    """Один пост/тред в Inbox. Дедуп по id поста; content_version «1» —
-    тред не переingest'ится на каждый новый ответ (ограничение v1)."""
+def post_payload(post: dict, channel: str) -> dict | None:
+    """Нормализация одинакова при сборе и проверке ссылки. Ничего не записывает."""
     created = _parse_date(post.get("create_at") or "")
     if created is None:
-        return False
+        return None
     message = str(post.get("message") or "").strip()
-    payload = dict(
+    kind = post.get("channel_type") or "open"
+    personal = kind in ("direct", "group")
+    title = "Вложение" if not message and post.get("files") else _cz_title(message)
+    return dict(
         source=_SOURCE_CZ,
         external_id=str(post.get("id") or "").strip(),
-        title=(_cz_title(message) or "(без текста)") + " · ~" + channel,
+        title=title if personal else title + " · ~" + channel,
         text=_cz_clean_text(message)[:_MAX_TEXT],
         sender=str(post.get("author_id") or "")[:300],
         received_at=created.isoformat(),
-        scope="work",
-        thread_ref=str(post.get("id") or "")[:300],
+        scope="personal" if personal else "work",
+        thread_ref=str(post.get("root_id") or post.get("id") or "")[:300],
         channel=channel,
+        channel_id=str(post.get("channel_id") or ""),
+        channel_type=kind,
+        is_mention=bool(post.get("is_mention")),
+        author_name=str(post.get("author_name") or "")[:120],
     )
+
+
+def _ingest_post(post: dict, channel: str) -> bool:
+    """Сохраняем пост и корень для ответа. Директ группируем при чтении очереди."""
+    payload = post_payload(post, channel)
+    return _deliver(payload) if payload else False
+
+
+def _deliver(payload):
     result = inbox.ingest(payload, actor="collector")
+    entry = result["item"]
+    if (result.get("created") or (entry.get("history") and entry["history"][0].get("by") == "collector"
+            and entry.get("sender") == payload["sender"] and entry.get("channel_id") == payload.get("channel_id")
+            and entry.get("body") == payload["text"][:inbox._MAX_TEXT].strip() and entry.get("received_at") == payload["received_at"])):
+        from server import inbox_automation
+        inbox_automation.capture(entry)
     return bool(result.get("created"))
 
 
+def _login_required(exc: Exception, stats: dict) -> bool:
+    if not re.search(r"HTTP (?:Error )?401\b|\bno oauth token\b", str(exc), re.I):
+        return False
+    # The same gateway identity serves all feeds. Preserve every cursor.
+    from server import gateway_auth
+    stats["errors"] += 1
+    inbox.set_source_status(_SOURCE_CZ, ok=False, error="ChatZone HTTP 401. Войдите в ChatZone заново.")
+    gateway_auth.start(automatic=True)
+    return True
+
+
 def poll_chatzone(cfg: dict | None = None) -> dict:
-    """Один проход по белому списку каналов. Правила (апрув владельца
-    03.12 15:47): канал из mention_only_in — только посты с упоминанием
-    @<username> и треды с участием владельца (автор = whoami id)."""
+    """Collect incoming DMs, mentions and configured channels with independent cursors."""
     cfg = cfg or config()
     stats = {"channels": 0, "fetched": 0, "ingested": 0, "duplicates": 0,
-             "filtered": 0, "errors": 0}
+             "filtered": 0, "errors": 0, "direct": 0, "mentions": 0}
     cz = cfg.get("chatzone") or {}
     channels = [c for c in (cz.get("channels") or []) if c]
-    if not cz.get("enabled", True) or not channels:
+    feeds = [feed for feed, key in (("mentions", "mentions"), ("direct", "direct_messages"))
+             if cz.get(key)]
+    if not cfg.get("enabled", True) or not cz.get("enabled", True):
+        return stats
+    from server import inbox_automation
+    watched = inbox_automation.active_channels()
+    watched_ids = inbox_automation.watched_channel_ids()
+    channels = list(dict.fromkeys([*channels, *sorted(watched)]))
+    if not (channels or feeds or watched_ids):
         return stats
     mention_only = set(cz.get("mention_only_in") or [])
-    handle = str(cfg.get("owner_handle") or "").strip()
+    handle = str(cfg.get("owner_handle") or "").strip().lstrip("@")
     identity = dict(user_id="", username=handle)
-    if mention_only:
+    feed_errors = []
+    limited = False
+    if mention_only or feeds or watched or watched_ids:
         try:
             identity = _cz_identity() or identity
-        except Exception:
-            pass
-    own_id, username = identity.get("user_id", ""), identity.get("username", "")
+        except Exception as ex:
+            if _login_required(ex, stats):
+                return stats
+            limited = bool(re.search(r"HTTP (?:Error )?429\b", str(ex)))
+        if feeds and not identity.get("user_id"):
+            stats["errors"] += 1
+            feed_errors.append("ChatZone HTTP 429" if limited else "ChatZone whoami")
+    own_id, username = identity.get("user_id", ""), identity.get("username") or handle
+    if own_id:
+        for feed in feeds:
+            try:
+                inbox_chatzone.poll(
+                    feed, identity=dict(identity, username=username),
+                    now=datetime.now(timezone.utc), lookback_h=cfg["lookback_h"],
+                    read=_cz_read, parse_date=_parse_date, ingest=_ingest_post, stats=stats)
+            except Exception as ex:
+                if _login_required(ex, stats):
+                    return stats
+                stats["errors"] += 1
+                limited = bool(re.search(r"HTTP (?:Error )?429\b", str(ex)))
+                label = "Упоминания" if feed == "mentions" else "Директ"
+                feed_errors.append(label + " " + ("HTTP 429" if limited else type(ex).__name__))
+                if limited:
+                    break
     watermark = _source_watermark(_SOURCE_CZ)
     if watermark is None:
         watermark = datetime.now(timezone.utc) - timedelta(hours=cfg["lookback_h"])
@@ -452,14 +524,56 @@ def poll_chatzone(cfg: dict | None = None) -> dict:
     # следующий проход должен охватить пропущенные сообщения в нём.
     source_error = ""
     last = watermark
+    # Resolve IDs in batches, then poll by the same ID. A renamed channel
+    # must not accidentally subscribe the owner to its namesake.
+    for start in range(0, len(watched_ids), 30):
+        if limited:
+            break
+        ids = watched_ids[start:start+30]
+        try:
+            found = _cz_read("find_channels", {"channel_ids": ids}).get("channels") or []
+            if len(found) != len(ids) or {row["id"] for row in found} != set(ids):
+                raise ValueError("ChatZone channel unavailable")
+            for row in found:
+                if row.get("type") in ("direct", "group"):
+                    continue
+                if row.get("is_archived") or row.get("type") not in ("open", "private") or not row.get("name"):
+                    raise ValueError("ChatZone channel changed")
+                if row["name"] not in watched:
+                    channels.append(row)
+        except Exception as ex:
+            if _login_required(ex, stats):
+                return stats
+            stats["errors"] += 1
+            source_error = "Каналы по ID " + type(ex).__name__
+            limited = bool(re.search(r"HTTP (?:Error )?429\b", str(ex)))
     for channel in channels:
+        if limited:
+            break
         stats["channels"] += 1
         try:
+            if isinstance(channel, dict) or channel in watched:
+                info = channel if isinstance(channel, dict) else inbox_automation.channel(channel)
+                def accept(post, name=info["name"]):
+                    stats["fetched"] += 1
+                    text = inbox_chatzone.message_text(post)
+                    own = post.get("author_id") == own_id
+                    match = inbox_chatzone.mentioned(text, username)
+                    # An enabled rule explicitly watches this channel, including unmentioned posts.
+                    created = _ingest_post(dict(post, message=text, is_mention=match and not own), name)
+                    stats["ingested" if created else "duplicates"] += 1
+                inbox_chatzone.poll_channel(
+                    info, now=datetime.now(timezone.utc),
+                    lookback_h=cfg["lookback_h"], read=_cz_read, parse_date=_parse_date, accept=accept)
+                continue
             posts = _cz_posts(channel)
         except Exception as ex:
+            if _login_required(ex, stats):
+                return stats
             stats["errors"] += 1
-            source_error = "%s: %s" % (type(ex).__name__, str(ex)[:200])
+            source_error = "Каналы " + type(ex).__name__
             if re.search(r"HTTP (?:Error )?429\b", str(ex)):
+                source_error += " HTTP 429"
                 # Лимит действует на клиента. Не повторяем ту же серию
                 # запросов для каждого из оставшихся каналов.
                 break
@@ -473,17 +587,15 @@ def poll_chatzone(cfg: dict | None = None) -> dict:
                        key=lambda p: _parse_date(p.get("create_at") or ""))
         for post in posts:
             created = _parse_date(post.get("create_at") or "")
-            if channel in mention_only:
-                author = str(post.get("author_id") or "")
-                message = str(post.get("message") or "")
-                mentioned = bool(username) and \
-                    ("@" + username.lower() in message.lower())
-                own_thread = bool(own_id) and author == own_id
-                if not (mentioned or own_thread):
-                    stats["filtered"] += 1
-                    continue
+            author = str(post.get("author_id") or "")
+            own_thread = bool(own_id) and author == own_id
+            text = inbox_chatzone.message_text(post)
+            mentioned = inbox_chatzone.mentioned(text, username)
+            if channel in mention_only and not (mentioned or own_thread):
+                stats["filtered"] += 1
+                continue
             try:
-                if _ingest_post(post, channel):
+                if _ingest_post(dict(post, message=text, is_mention=mentioned and not own_thread), channel):
                     stats["ingested"] += 1
                 else:
                     stats["duplicates"] += 1
@@ -491,8 +603,9 @@ def poll_chatzone(cfg: dict | None = None) -> dict:
                 stats["errors"] += 1
                 continue
             last = max(last, created)
+    error = ", ".join(filter(None, [source_error, *feed_errors]))
     inbox.set_source_status(
-        _SOURCE_CZ, ok=not source_error, error=source_error,
+        _SOURCE_CZ, ok=not error, error=error, ingested=stats["ingested"],
         watermark=last.isoformat() if last > watermark and not source_error else "")
     return stats
 
@@ -530,9 +643,10 @@ def chatzone_thread(item_id: str, cursor: str = "", limit: int = 30) -> dict:
         author_id = str(post.get("author_id") or "")
         return dict(
             id=str(post.get("id") or ""),
-            author=names.get(author_id, author_id),
+            author=names.get(author_id, ""),
             at=when.isoformat() if when else "",
-            text=_cz_clean_text(str(post.get("message") or ""))[:_MAX_TEXT],
+            text=_cz_clean_text(inbox_chatzone.message_text(post))[:_MAX_TEXT]
+                 or ("Вложение" if post.get("files") else ""),
         )
 
     root = data.get("root_post") if isinstance(data, dict) else None
@@ -624,8 +738,7 @@ def _ingest_issue(issue: dict) -> bool:
         received_at=(when or datetime.now(timezone.utc)).isoformat(),
         scope="work",
     )
-    result = inbox.ingest(payload, actor="collector")
-    return bool(result.get("created"))
+    return _deliver(payload)
 
 
 def poll_jira(cfg: dict | None = None) -> dict:
@@ -696,8 +809,7 @@ def _ingest_event(event: dict, account_name: str) -> bool:
         scope="work",
         account=account_name,
     )
-    result = inbox.ingest(payload, actor="collector")
-    return bool(result.get("created"))
+    return _deliver(payload)
 
 
 def poll_calendar(cfg: dict | None = None) -> dict:
@@ -740,9 +852,53 @@ def poll_calendar(cfg: dict | None = None) -> dict:
     return stats
 
 
+def wake_chatzone():
+    """After SSO, wake the existing collector instead of starting a second poll."""
+    task = _POLL_TASK.get("chatzone")
+    if task and not task.done() and _cz_wakeup is not None:
+        task.get_loop().call_soon_threadsafe(_cz_wakeup.set)
+
+
+def _cz_backoff_cap(interval: int) -> int:
+    """Множитель паузы после сбоя: интервалы до 150 с удваивают паузу
+    до капа 300 с, при 151–900 с множитель 1 — пауза не короче самого
+    интервала."""
+    return max(300 // max(int(interval), 1), 1)
+
+
+async def _chatzone_loop(wakeup: asyncio.Event) -> None:
+    lg = logging.getLogger("uvicorn")
+    backoff = 1
+    while True:
+        wakeup.clear()
+        interval = 300
+        try:
+            cfg = config()
+            settings = cfg["chatzone"]
+            interval = max(20, int(settings.get("poll_s") or 300))
+            if cfg["enabled"] and settings.get("enabled", True):
+                cz = await asyncio.to_thread(poll_chatzone, cfg)
+                if cz.get("ingested") or cz.get("errors"):
+                    lg.info("inbox collector chatzone: постов %s, новых %s, ошибок %s",
+                            cz["fetched"], cz["ingested"], cz["errors"])
+                # Короткий интервал не должен долбить API при сбое: чистый
+                # проход сбрасывает бэкофф, ошибочный удваивает паузу до 300 с.
+                backoff = (1 if not cz.get("errors")
+                           else min(backoff * 2, _cz_backoff_cap(interval)))
+        except Exception as ex:
+            lg.warning("inbox collector chatzone: %s", type(ex).__name__)
+            # Исключение прохода тоже наращивает паузу: устойчивый сбой
+            # не должен повторяться каждые interval секунд.
+            backoff = min(backoff * 2, _cz_backoff_cap(interval))
+        try:
+            await asyncio.wait_for(wakeup.wait(), timeout=interval * backoff)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def _loop() -> None:
     lg = logging.getLogger("uvicorn")
-    next_run = {"chatzone": 0.0, "jira": 0.0, "calendar": 0.0}
+    next_run = {"jira": 0.0, "calendar": 0.0}
     while True:
         cfg = dict(_DEFAULTS)
         try:
@@ -753,14 +909,6 @@ async def _loop() -> None:
                 if st.get("ingested") or st.get("errors"):
                     lg.info("inbox collector: письма %s, новые %s, ошибок %s",
                             st["fetched"], st["ingested"], st["errors"])
-                cz_cfg = cfg.get("chatzone") or {}
-                cz_poll_s = max(60, int(cz_cfg.get("poll_s") or 300))
-                if cz_cfg.get("enabled", True) and now >= next_run["chatzone"]:
-                    next_run["chatzone"] = now + cz_poll_s
-                    cz = await asyncio.to_thread(poll_chatzone, cfg)
-                    if cz.get("ingested") or cz.get("errors"):
-                        lg.info("inbox collector chatzone: постов %s, новых %s, ошибок %s",
-                                cz["fetched"], cz["ingested"], cz["errors"])
                 if cfg.get("jit", True) and now >= next_run["jira"]:
                     next_run["jira"] = now + cfg["poll_s"]
                     jr = await asyncio.to_thread(poll_jira, cfg)
@@ -781,12 +929,20 @@ async def _loop() -> None:
 
 def start() -> None:
     """Вызывается из main._lifespan рядом с email_mod.start_poller()."""
+    global _cz_wakeup
+    if "chatzone" not in _POLL_TASK:
+        _cz_wakeup = asyncio.Event()
+        _POLL_TASK["chatzone"] = asyncio.create_task(_chatzone_loop(_cz_wakeup))
     if "poll" not in _POLL_TASK:
         _POLL_TASK["poll"] = asyncio.create_task(_loop())
+    if "automation" not in _POLL_TASK:
+        from server import inbox_automation
+        _POLL_TASK["automation"] = asyncio.create_task(inbox_automation.worker())
 
 
 def stop() -> None:
     """Отмена петли при остановке сервера (как email.stop_poller)."""
-    t = _POLL_TASK.pop("poll", None)
-    if t:
-        t.cancel()
+    for name in ("poll", "chatzone", "automation"):
+        t = _POLL_TASK.pop(name, None)
+        if t:
+            t.cancel()

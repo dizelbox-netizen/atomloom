@@ -301,6 +301,15 @@ def _index_upsert(task: dict | None) -> None:
         pass
 
 
+@dataclass(frozen=True)
+class _SkillInstance:
+    name: str
+    version: int | None
+    sha256: str
+    formula_pin: dict | None
+    inbox_event: dict | None
+
+
 def create_task(*, text: str, attachments: list[str] | None = None,
                 source: str = "web", importance: str = "normal",
                 tags: list[str] | None = None, context_links: list[str] | None = None,
@@ -317,6 +326,7 @@ def create_task(*, text: str, attachments: list[str] | None = None,
                 duration_min: int | None = None,
                 schedule_occurrence: str | None = None,
                 skill_inputs: dict | None = None,
+                _instance: _SkillInstance | None = None,
                 allow_duplicate: bool = False) -> dict:
     text = (text or "").strip()
     if not text:
@@ -336,7 +346,7 @@ def create_task(*, text: str, attachments: list[str] | None = None,
                                    schedule_text=schedule_text,
                                    duration_min=duration_min,
                                    schedule_occurrence=schedule_occurrence,
-                                   skill_inputs=skill_inputs,
+                                   skill_inputs=skill_inputs, instance=_instance,
                                    allow_duplicate=allow_duplicate)
 
 
@@ -345,12 +355,25 @@ def _create_task_locked(*, text, attachments, source, importance, tags,
                         schedule_parent, needs, runner, kind, skill,
                         enabled, run_mode, schedule_text, duration_min,
                         schedule_occurrence, skill_inputs,
-                        allow_duplicate) -> dict:
+                        allow_duplicate, instance=None) -> dict:
     if schedule_parent and schedule_occurrence:
-        for existing in list_tasks():
+        for existing in list_tasks(queue_order=False):
             if (existing.get("schedule_parent") == schedule_parent
                     and existing.get("schedule_occurrence") == schedule_occurrence):
                 return existing
+    if instance and instance.formula_pin:
+        # The host preflight runs without the write lock. Recheck the template
+        # and reserve capacity before exposing a task only AtomLoom can claim.
+        skill_file = _skill_dir(instance.name) / "skill.md"
+        raw = skill_file.read_bytes() if skill_file.is_file() else None
+        if raw is None or hashlib.sha256(raw).hexdigest() != instance.sha256:
+            raise ValueError("Скил изменился. Откройте его заново перед запуском.")
+        template, _ = _parse_frontmatter(raw.decode("utf-8"))
+        limit = max(1, int(template.get("max_concurrent") or 1))
+        active = sum(1 for t in list_tasks(queue_order=False) if t.get("skill") == instance.name
+                     and t.get("status") in ("open", "in_progress"))
+        if active >= limit:
+            raise ValueError(f"skill already has {active} active task(s)")
     if not allow_duplicate:
         duplicates = attachments or []
         dup = find_duplicate(text, duplicates)
@@ -444,6 +467,16 @@ def _create_task_locked(*, text, attachments, source, importance, tags,
         meta["needs"] = needs if isinstance(needs, list) else str(needs)
     if runner:
         meta["runner"] = str(runner).strip().lower()
+    if instance is not None:
+        # The occurrence, version and event must survive together. A crash
+        # before a second write used to leave a task without its formula.
+        meta.update(skill=instance.name, skill_sha256=instance.sha256)
+        if instance.version is not None:
+            meta["skill_version"] = instance.version
+        if instance.inbox_event:
+            meta["inbox_event"] = instance.inbox_event
+        if instance.formula_pin or instance.inbox_event:
+            meta["formula_pin"] = instance.formula_pin or {}
     # Короткое название из описания (T906): карточки/шапка панели показывают
     # title, полное описание — по кнопке «Описание». Название владельца,
     # заданное через PATCH, помечается title_custom и не пересоздаётся
@@ -768,8 +801,11 @@ def update_task(task_id: str, **fields) -> dict:
         meta["rev"] = current_rev + 1
         atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
         result = read_task(task_id)
-        _index_upsert(result)
-        return result
+    # Индекс обновляем ПОСЛЕ освобождения _WRITE_LOCK: токенизация
+    # мегабайтного журнала в FTS не должна задерживать чужие записи
+    # (инцидент T4045). Чуть устаревшую строку индекса поправит следующий upsert.
+    _index_upsert(result)
+    return result
 
 
 def set_task_text(task_id: str, text: str) -> dict | None:
@@ -796,8 +832,11 @@ def set_task_text(task_id: str, text: str) -> dict | None:
         _bump_rev(meta)
         atomic_write_text(p, _dump_frontmatter(meta) + "\n" + new_body)
         result = read_task(task_id)
-        _index_upsert(result)
-        return result
+    # Индекс обновляем ПОСЛЕ освобождения _WRITE_LOCK: токенизация
+    # мегабайтного журнала в FTS не должна задерживать чужие записи
+    # (инцидент T4045). Чуть устаревшую строку индекса поправит следующий upsert.
+    _index_upsert(result)
+    return result
 
 
 def recalc_skill(task_id: str) -> dict:
@@ -1014,8 +1053,11 @@ def append_note(task_id: str, text: str,
         _bump_rev(meta)
         atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
         result = read_task(task_id)
-        _index_upsert(result)
-        return result
+    # Индекс обновляем ПОСЛЕ освобождения _WRITE_LOCK: токенизация
+    # мегабайтного журнала в FTS не должна задерживать чужие записи
+    # (инцидент T4045). Чуть устаревшую строку индекса поправит следующий upsert.
+    _index_upsert(result)
+    return result
 
 
 def delete_note(task_id: str, index: int) -> dict:
@@ -1036,8 +1078,11 @@ def delete_note(task_id: str, index: int) -> dict:
         _bump_rev(meta)
         atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
         result = read_task(task_id)
-        _index_upsert(result)
-        return result
+    # Индекс обновляем ПОСЛЕ освобождения _WRITE_LOCK: токенизация
+    # мегабайтного журнала в FTS не должна задерживать чужие записи
+    # (инцидент T4045). Чуть устаревшую строку индекса поправит следующий upsert.
+    _index_upsert(result)
+    return result
 
 
 def edit_note(task_id: str, index: int, text: str) -> dict:
@@ -1070,8 +1115,11 @@ def edit_note(task_id: str, index: int, text: str) -> dict:
         _bump_rev(meta)
         atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
         result = read_task(task_id)
-        _index_upsert(result)
-        return result
+    # Индекс обновляем ПОСЛЕ освобождения _WRITE_LOCK: токенизация
+    # мегабайтного журнала в FTS не должна задерживать чужие записи
+    # (инцидент T4045). Чуть устаревшую строку индекса поправит следующий upsert.
+    _index_upsert(result)
+    return result
 
 
 # --- План задачи (чек-лист агента) -------------------------------------------
@@ -1617,6 +1665,27 @@ def export_skill(name: str) -> dict | None:
     }
 
 
+def _guard_skill_destination(slug: str) -> None:
+    """A replacement or a new skill must never inherit an earlier skill's authority.
+
+    Called with _WRITE_LOCK, which also guards loom_repo.bind. No repository
+    lock here: creating skill templates is also part of task creation.
+    """
+    from server import inbox_rules, loom_repo as repo
+    if any(rule.get("action") == "skill" and rule.get("skill") == slug and rule.get("enabled")
+           for rule in inbox_rules.load_rules(strict=True)):
+        raise ValueError(f"Сначала приостановите правила входящих для скила «{slug}».")
+    binding = repo.path("skills", repo.key(slug))
+    if binding.exists():
+        if not repo.get("skills", repo.key(slug), optional=True):
+            return
+        if (_skill_dir(slug) / "skill.md").is_file():
+            raise ValueError(f"У скила «{slug}» есть формула. Импортируйте пакет под другим именем.")
+        # The previous template was removed outside the assistant. Preserve
+        # the orphan for recovery, outside the active *.json namespace.
+        binding.rename(binding.with_suffix(f".retired-{time.time_ns()}"))
+
+
 def import_skill(pack: dict, *, replace: bool = False) -> dict:
     """Импорт пакета навыка (§7) с sha256-проверкой каждого файла.
     replace=True перезаписывает существующий каталог, иначе — ошибка."""
@@ -1645,13 +1714,15 @@ def import_skill(pack: dict, *, replace: bool = False) -> dict:
         d = _skill_dir(name)
     except ValueError:
         raise ValueError("manifest.name: недопустимое имя навыка")
-    if d.exists() and not replace:
-        raise ValueError(f"навык {name} уже существует (replace=true для перезаписи)")
-    d.mkdir(parents=True, exist_ok=True)
-    for rel, content in files.items():
-        fp = d / rel
-        fp.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(fp, content)
+    with _WRITE_LOCK:
+        if d.exists() and not replace:
+            raise ValueError(f"навык {name} уже существует (replace=true для перезаписи)")
+        _guard_skill_destination(name)
+        d.mkdir(parents=True, exist_ok=True)
+        for rel, content in files.items():
+            fp = d / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(fp, content)
     _invalidate_due_skills_cache()
     return read_skill(name)
 
@@ -1681,12 +1752,18 @@ def ensure_skill(name: str, *, context: str | None = None) -> dict:
     runner, needs, importance… + тело «что нужно сделать»); experience.md —
     накопленный опыт решений; scripts/ — рабочий каталог для скриптов,
     описаний и алгоритмов агента."""
+    with _WRITE_LOCK:
+        return _ensure_skill_locked(name, context)
+
+
+def _ensure_skill_locked(name: str, context: str | None) -> dict:
     d = _skill_dir(name)
     slug = d.name
     skill_p = d / "skill.md"
     exp_p = d / "experience.md"
     scripts_d = d / "scripts"
     if not skill_p.exists():
+        _guard_skill_destination(slug)
         d.mkdir(parents=True, exist_ok=True)
         title = slug.replace("-", " ").strip().title()
         ctx = (context or "").strip()
@@ -2111,7 +2188,7 @@ def _validated_skill_inputs(meta: dict, supplied: dict | None) -> dict:
 
 
 def find_scheduled_occurrence(parent: str, occurrence: str) -> dict | None:
-    return next((t for t in list_tasks()
+    return next((t for t in list_tasks(queue_order=False)
                  if t.get("schedule_parent") == parent
                  and t.get("schedule_occurrence") == occurrence), None)
 
@@ -2145,6 +2222,10 @@ def preview_skill(name: str, inputs: dict | None = None) -> dict | None:
 def run_skill(name: str, *, inputs: dict | None = None,
               schedule_occurrence: str | None = None,
               trigger: str = "manual",
+              inbox_event: dict | None = None,
+              formula_pin: dict | None = None,
+              http_launch=None,
+              inbox_launch=None,
               context_links: list[str] | None = None) -> dict | None:
     """Создаёт экземпляр задачи из шаблона навыка (T030).
 
@@ -2161,11 +2242,17 @@ def run_skill(name: str, *, inputs: dict | None = None,
     skill_p = d / "skill.md"
     if not skill_p.exists():
         return None
-    meta, _ = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
+    skill_bytes = skill_p.read_bytes()
+    meta, _ = _parse_frontmatter(skill_bytes.decode("utf-8"))
+    if isinstance(meta.get("settings"), dict) and meta["settings"].get("event_only") and not inbox_event:
+        raise ValueError("Этот навык запускается только правилом входящих. Для проверки откройте редактор формул.")
     schedule_parent = f"skill:{slug}" if schedule_occurrence else None
     if schedule_parent and schedule_occurrence:
         existing = find_scheduled_occurrence(schedule_parent, schedule_occurrence)
         if existing:
+            if trigger == "schedule" and existing.get("formula_pin"):
+                from server import loom
+                return loom.resume_scheduled(existing, slug)
             return existing
     prepared = preview_skill(slug, inputs)
     if not prepared:
@@ -2174,7 +2261,7 @@ def run_skill(name: str, *, inputs: dict | None = None,
     if not text:
         return None
     max_concurrent = max(1, int(meta.get("max_concurrent") or 1))
-    outstanding = [t for t in list_tasks()
+    outstanding = [t for t in list_tasks(queue_order=False)
                    if t.get("skill") == slug
                    and t.get("status") in ("open", "in_progress")]
     if len(outstanding) >= max_concurrent:
@@ -2204,8 +2291,49 @@ def run_skill(name: str, *, inputs: dict | None = None,
                f"skill.md, experience.md, скрипты и накопленные значения)."
     if wf_warn:
         run_text += "\n\n" + wf_warn
+    demo = config.EVAL_REPLAY and trigger == "manual" and slug in config.DEMO_FORMULA_SKILLS
+    if trigger != "manual" or inbox_event or schedule_occurrence or context_links:
+        http_launch = None
+    if not inbox_event and trigger in ("manual", "schedule") and (not config.EVAL_REPLAY or demo):
+        from server import loom
+        formula_pin = (loom.prepare_binding(slug, prepared["inputs"], http_launch) if http_launch
+                       else loom.prepare_binding(slug, prepared["inputs"]))
+        if demo and not formula_pin:
+            raise ValueError("Сначала подключите формулу на вкладке «Формула».")
+        if formula_pin and (wf or meta.get("runner") not in (None, "", "any") or meta.get("needs")
+                            or meta.get("success_criteria") or meta.get("email_result")):
+            raise ValueError("Настройки скила несовместимы с запуском формулы. Проверьте подключение.")
+    else:
+        # Imported or scheduled tasks cannot silently bypass a live HTTP
+        # binding by falling back to the ordinary model/worker queue.
+        from server import loom_repo
+        bound = loom_repo.get("skills", loom_repo.key(slug), optional=True)
+        bound_version = bound and loom_repo.version_of(loom_repo.get("definitions", bound["name"]), bound["version"])
+        if inbox_launch is not None or bound and "inbox_link" in bound:
+            from server.loom_inbox_browser import InboxLaunch
+            if (not isinstance(inbox_launch, InboxLaunch) or not bound or "inbox_link" not in bound
+                    or not inbox_event or trigger != "inbox" or inputs or wf
+                    or context_links != ["/api/inbox/" + inbox_event["data"]["item_id"]]):
+                raise ValueError("Эту формулу запускает только правило входящих.")
+            inbox_launch.authorize_task(bound, bound_version, schedule_occurrence, inbox_event, formula_pin,
+                                        hashlib.sha256(skill_bytes).hexdigest())
+        elif bound_version and "browser" in bound_version:
+            raise ValueError("Браузерную формулу можно запустить только вручную из скила с отдельным разрешением.")
+        if bound_version and "http" in bound_version:
+            raise ValueError("Эту HTTP-формулу можно запустить только вручную из скила.")
     # runner/needs из шаблона прокидываем на экземпляр
     runner = meta.get("runner") if meta.get("runner") else None
+    if formula_pin and not inbox_event:
+        runner = "fastpath"
+        run_text += f"\n\nФормула AtomLoom · {formula_pin['formula']} v{formula_pin['version']}"
+    if inbox_event:
+        run_text += "\n\nИсточник — входящее " + inbox_event["data"]["item_id"] + ". Данные события находятся в inbox_event."
+        if formula_pin:
+            if slug == "oms-mr-approve":
+                data = inbox_event["data"]
+                run_text = f"Апрув MR !{data['iid']} · {data['repository']}\n\n" + run_text
+            runner = "fastpath"
+            run_text += f"\nФормула AtomLoom · {formula_pin['formula']} v{formula_pin['version']}"
     needs = meta.get("needs") if meta.get("needs") else None
     importance = meta.get("importance") if meta.get("importance") else "normal"
     t = create_task(
@@ -2221,15 +2349,10 @@ def run_skill(name: str, *, inputs: dict | None = None,
         schedule_parent=schedule_parent,
         schedule_occurrence=schedule_occurrence,
         skill_inputs=prepared["inputs"] or None,
+        _instance=_SkillInstance(slug, meta.get("published_version"), hashlib.sha256(skill_bytes).hexdigest(),
+                                 formula_pin, inbox_event),
         allow_duplicate=True,
     )
-    # привязываем экземпляр к навыку — для накопления опыта в release и UI
-    t = update_task(t["id"], skill=slug)
-    # фиксация версии: задача запускается на конкретной версии шаблона
-    # (published_version, либо черновик с контрольной суммой на момент запуска)
-    _pv = meta.get("published_version")
-    _sha = hashlib.sha256(skill_p.read_bytes()).hexdigest()
-    t = update_task(t["id"], skill_version=_pv, skill_sha256=_sha)
     # workflow-этапы под экземпляром (родителем); граф уже провалидирован
     if wf is not None:
         try:
@@ -2252,6 +2375,11 @@ def run_skill(name: str, *, inputs: dict | None = None,
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError:
         pass
+    if formula_pin and not inbox_event:
+        # All entry points (including the internal dispatcher) receive the
+        # same completed, waiting or blocked task. Inbox has its own guard.
+        loom.run_bound(t, http_launch=http_launch)
+        return read_task(t["id"])
     return t
 
 
@@ -2560,19 +2688,44 @@ def rename_skill(name: str, new_name: str) -> dict | None:
         return read_skill(slug_old)
     d_old = _skill_dir(slug_old)
     d_new = _skill_dir(slug_new)
-    if not d_old.is_dir():
-        return None
-    if d_new.exists():
-        raise ValueError(f"навык «{slug_new}» уже существует")
-    with _WRITE_LOCK:
-        d_new.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(d_old), str(d_new))
-        skill_p = d_new / "skill.md"
-        if skill_p.exists():
-            meta, body = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
-            meta["name"] = slug_new
-            meta["title"] = slug_new.replace("-", " ").strip().title()
-            atomic_write_text(skill_p, _dump_frontmatter(meta) + "\n" + body)
+    from server import inbox_rules, loom_repo as repo, skill_routes
+    with repo.LOCK, inbox_rules._LOCK, _WRITE_LOCK:
+        if not (d_old / "skill.md").is_file():
+            return None
+        if d_new.exists():
+            raise ValueError(f"навык «{slug_new}» уже существует")
+        if slug_old in skill_routes.POLICIES or slug_new in skill_routes.POLICIES:
+            raise ValueError("Защищённый скил нельзя переименовать или заменить другим скилом.")
+        if any(rule.get("action") == "skill" and rule.get("skill") == slug_old and rule.get("enabled")
+               for rule in inbox_rules.load_rules(strict=True)):
+            raise ValueError(f"Сначала приостановите правила входящих для скила «{slug_old}».")
+        _guard_skill_destination(slug_new)
+        binding = repo.get("skills", repo.key(slug_old), optional=True)
+        original = (d_old / "skill.md").read_text(encoding="utf-8")
+        meta, body = _parse_frontmatter(original)
+        meta["name"] = slug_new
+        meta["title"] = slug_new.replace("-", " ").strip().title()
+        if binding:
+            if binding["skill"] != slug_old:
+                raise ValueError("Имя скила в подключении формулы не совпадает с именем каталога.")
+            previous = repo.get("skills", repo.key(slug_new), optional=True, include_detached=True)
+            repo.save("skills", dict(binding, id=repo.key(slug_new), skill=slug_new, rev=(previous or {}).get("rev", 0)))
+        try:
+            d_old.rename(d_new)
+            atomic_write_text(d_new / "skill.md", _dump_frontmatter(meta) + "\n" + body)
+            if binding:
+                repo.path("skills", binding["id"]).unlink()
+        except OSError:
+            if not d_old.exists() and d_new.is_dir():
+                d_new.rename(d_old)
+                if (d_old / "skill.md").read_text(encoding="utf-8") != original:
+                    atomic_write_text(d_old / "skill.md", original)
+            if binding:
+                if previous:
+                    atomic_write_text(repo.path("skills", previous["id"]), json.dumps(previous, ensure_ascii=False))
+                else:
+                    repo.path("skills", repo.key(slug_new)).unlink(missing_ok=True)
+            raise
         # перепривязка экземпляров: поле skill + каталог/«Навык:» в тексте
         for p in sorted(config.TASKS.rglob("*.md")):
             try:
@@ -2584,6 +2737,9 @@ def rename_skill(name: str, new_name: str) -> dict | None:
             if meta.get("skill") == slug_old:
                 meta["skill"] = slug_new
                 changed = True
+            if meta.get("schedule_parent") == f"skill:{slug_old}":
+                meta["schedule_parent"] = f"skill:{slug_new}"
+                changed = True
             if body and f"state/skills/{slug_old}/" in body:
                 body = body.replace(f"state/skills/{slug_old}/",
                                     f"state/skills/{slug_new}/")
@@ -2593,6 +2749,7 @@ def rename_skill(name: str, new_name: str) -> dict | None:
                 meta["updated"] = now_iso()
                 atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
                 _index_upsert(read_task(p.stem))
+    _invalidate_due_skills_cache()
     return read_skill(slug_new)
 
 
@@ -2616,11 +2773,12 @@ def clone_skill(name: str, new_name: str) -> dict | None:
         raise ValueError("имя клона совпадает с исходным навыком")
     d_old = _skill_dir(slug_old)
     d_new = _skill_dir(slug_new)
-    if not (d_old / "skill.md").is_file():
-        return None
-    if d_new.exists():
-        raise ValueError(f"навык «{slug_new}» уже существует")
     with _WRITE_LOCK:
+        if not (d_old / "skill.md").is_file():
+            return None
+        if d_new.exists():
+            raise ValueError(f"навык «{slug_new}» уже существует")
+        _guard_skill_destination(slug_new)
         shutil.copytree(d_old, d_new)
         # у клона своя история: версии и запуски не наследуются
         shutil.rmtree(d_new / "versions", ignore_errors=True)
@@ -2760,6 +2918,27 @@ def read_skill(name: str) -> dict | None:
     }
 
 
+def skill_targets():
+    """Read routing metadata without loading experiences, runs or archived versions."""
+    if config.SKILLS.exists():
+        for d in sorted(config.SKILLS.iterdir()):
+            if d.is_symlink() or not d.is_dir():
+                continue
+            src = d / "skill.md"
+            if src.is_symlink() or not src.is_file():
+                continue
+            metadata, _ = _parse_frontmatter(src.read_text(encoding="utf-8"))
+            yield dict(metadata, name=d.name)
+
+
+def skill_catalog() -> list[dict]:
+    """Only fields needed for the sidebar. The selected card loads independently."""
+    return [dict(name=s["name"], title=s.get("title") or s["name"],
+                 enabled=s.get("enabled", True), run_mode=s.get("run_mode", "manual"),
+                 settings={"event_only": s["settings"].get("event_only") is True}
+                 if isinstance(s.get("settings"), dict) else {}) for s in skill_targets()]
+
+
 def list_skills() -> list[dict]:
     """Все навыки (без полного опыта — только сводки): имя, число запусков…"""
     if not config.SKILLS.exists():
@@ -2798,7 +2977,7 @@ def due_skills(now: datetime | None = None) -> list[dict]:
     if ts - _DUE_SKILLS_CACHE["at"] < _DUE_SKILLS_TTL_S:
         return list(_DUE_SKILLS_CACHE["items"])
     out: list[dict] = []
-    for s in list_skills():
+    for s in skill_targets():
         if s.get("enabled") is False:
             continue
         if s.get("run_mode") != "schedule" or not s.get("schedule"):
@@ -2864,9 +3043,9 @@ def read_log(task_id: str, tail: int | None = None) -> str:
         return ""
     if tail is None:
         return p.read_text(encoding="utf-8").rstrip("\n")
-    with p.open("r", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-    return "".join(lines[-max(1, tail):]).rstrip("\n")
+    from server.observability import tail_lines
+    lines = tail_lines(p, max(1, tail), keep_empty=True)
+    return "\n".join(line.removesuffix("\r") for line in lines).rstrip("\n")
 
 
 def merge_log(task_id: str) -> None:

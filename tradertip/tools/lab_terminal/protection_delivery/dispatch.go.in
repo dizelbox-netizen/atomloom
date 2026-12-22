@@ -1,0 +1,32 @@
+// Drive real request-ID reads and the independent day / exchange routes.
+func (b *priorityBroker) pairClient() *broker.Tinkoff {
+	return broker.PairReader(b.BuyRequest, b.ProtectRequest, b.Purchase, b.Old, b.BoughtAt, b.PlacedAt, b.mode)
+}
+
+func (b *priorityBroker) nativePair() bool {
+	return strings.HasPrefix(b.mode, "native-") || strings.HasPrefix(b.mode, "new-wire-")
+}
+
+func (b *priorityBroker) SubmitOrderContext(ctx context.Context, r broker.OrderRequest) (*broker.Order, error) {
+	if !strings.HasPrefix(b.mode, "new-wire-") || r.IsBuy || b.Old.ID == "" {
+		return b.SubmitOrder(r)
+	}
+	fault := strings.TrimPrefix(b.mode, "new-wire-")
+	venue := broker.NewLostVenue(r, 1, fault, func() broker.Order {
+		obj, err := b.SubmitOrder(r)
+		if err != nil || obj == nil {
+			b.t.Fatal("fixture submission")
+		}
+		return *obj
+	})
+	result, err := venue.Client.SubmitOrderContext(ctx, r)
+	b.Posts += venue.Posts
+	b.ByRequest += venue.ByRequest
+	b.ByDay += venue.Days
+	b.ByExchange += venue.ByOrder
+	if b.Posts != 1 || venue.ByRequest > 2 || venue.ByOrder > 1 || venue.Days > 1 {
+		b.t.Fatal("repeat or missing post")
+	}
+	b.Unresolved = err != nil
+	return result, err
+}

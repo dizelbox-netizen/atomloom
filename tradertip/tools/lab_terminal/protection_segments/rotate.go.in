@@ -1,0 +1,127 @@
+if phase == "rotate" {
+    lost := strings.HasSuffix(mode, "_loss")
+    mode = strings.TrimSuffix(mode, "_loss")
+    if mode=="panic" { bids[len(bids)-1]=97.90; final=97.90 }
+    handoff, immediate := mode=="handoff",mode=="immediate"
+    restrict := mode=="manual" || mode=="cancel" || mode=="panic" || mode=="release"
+    manual := restrict && mode!="release"
+    sale := !handoff && (!manual || mode=="panic") && mode!="hold" && mode!="blocked"
+    checkHolding()
+    if len(account.Sessions)!=2 || account.Orders!=1 || e.Manual() { t.Fatal("initial state") }
+    verifyLimits := func(m bool) {
+        t.Helper()
+        if e.Manual()!=m || (e.accountingIssues["*"]==policySafetyHoldPrefix+"transition hold")!=(mode=="hold") ||
+           e.uncertainTickers["SBER"]!=(mode=="blocked") || (e.checkAccountingUncertainty("SBER")!=nil)!=(mode=="blocked") ||
+           (len(e.accountingIssues)>0)!=(mode=="hold" || mode=="blocked") { t.Fatal("restrictions") }
+    }
+    snapshot:=func() runtimeChainInputs {
+        return runtimeChainInputs{Checkpoint:read(state),Fills:read(state+".fills.jsonl"),Preflights:read(state+".entry-preflights.jsonl"),Submissions:read(state+".submissions.jsonl"),CodeID:decisionParametersCode()}
+    }
+    d:=e.decisionAudit
+    d.enableRotation(audit,time.Now())
+    prev:=100.0
+    var first, second runtimeChainInputs
+    var observedSession [3]string
+    for i,price:=range bids {
+        last:=i==len(bids)-1
+        cut:=at.Truncate(time.Minute).Add(time.Duration(i+2)*time.Minute)
+        if last {
+            verifyLimits(false)
+            cycle()
+            observedSession[0]=d.activeSegment().journal.session
+            if restrict {
+                time.Sleep(time.Millisecond)
+                if e.SetManualContext(ctx,true)!=nil { t.Fatal("manual command") }
+            }
+            verifyLimits(restrict)
+            first=snapshot()
+            // Exercise the real date check without switching the exchange calendar.
+            d.rotation.date=decisionAuditDate(time.Now().AddDate(0,0,-1))
+            time.Sleep(time.Second)
+            cycle()
+            observedSession[1]=d.activeSegment().journal.session
+            verifyLimits(restrict)
+            time.Sleep(time.Millisecond)
+            switch mode {
+            case "release":
+                if e.SetManualContext(ctx,false)!=nil { t.Fatal("release") }
+            case "cancel":
+                parent,cancel:=context.WithCancel(ctx)
+                cancel()
+                if !errors.Is(e.SetManualContext(parent,false),context.Canceled) { t.Fatal("cancel") }
+            }
+            verifyLimits(manual)
+            checkHolding()
+            p:=e.ledger["SBER"].profitPeaks
+            if !p.LastMinute.Equal(cut.Add(-time.Minute)) || path=="peak" && p.Bid!=101.50 || path=="rebound" && p.Recovery.Negative!=9 || len(b.requests)!=0 { t.Fatal("lost or counted the same M1 twice") }
+            if handoff { break }
+        }
+        // INSERT_CANDLES
+        if last { time.Sleep(time.Until(cut.Add(20*time.Second))) }
+    }
+    if handoff { time.Sleep(time.Second) }
+    seg:=d.activeSegment()
+    parameters:=seg.parameters
+    if lost {
+        seg.parameters=func(tune.ParamProvider)(*executionprofile.Snapshot,error){ return nil,errors.New("PRIVATE_PROFILE_MARKER") }
+    }
+    cycle()
+    seg.parameters=parameters
+    verifyLimits(manual)
+    want,qty,cash:=0,5,9499.75
+    if sale {want,qty,cash=1,0,10000+5*(final-100)-5*(final+100)*.0005}
+    check:=func(){
+        t.Helper()
+        if len(b.requests)!=want || b.quantity!=qty || math.Abs(b.cash-cash)>1e-8 {
+            t.Fatalf("unexpected financial result orders %d qty %d cash %.8f",len(b.requests),b.quantity,b.cash)
+        }
+        if !sale { checkHolding() }
+        verifyLimits(manual)
+    }
+    check()
+    if !immediate { time.Sleep(time.Second); cycle(); check() }
+    second=snapshot()
+    // Force the native size threshold without adding junk records.
+    j:=seg.journal
+    j.mu.Lock()
+    j.used=j.limit-j.limit/4
+    j.mu.Unlock()
+    time.Sleep(time.Second)
+    cycle()
+    observedSession[2]=d.activeSegment().journal.session
+    check()
+    third:=snapshot()
+    if manual && !sale {
+        p:=e.ledger["SBER"].profitPeaks
+        if !p.LastMinute.Equal(at.Truncate(time.Minute).Add(time.Duration(len(bids)+1)*time.Minute)) ||
+            path=="rebound" && p.Recovery.Negative!=10 { t.Fatal("manual observation counted incorrectly") }
+    }
+    status:=d.recordingStatus()
+    if status.State!="recording" || status.MissedCycles!=0 || status.IncompleteSegments!=0 || status.RotationPending || e.closeDecisionAudit()!=nil { t.Fatal("rotation did not finish") }
+    day:=decisionAuditDate(time.Now())
+    names:=[]string{".","segments/"+day+"/000002","segments/"+day+"/000003"}
+    if status.Segment!=names[2] { t.Fatal("unexpected final segment") }
+    var parent *decisionAuditParent
+    for i,input:=range []runtimeChainInputs{first,second,third} {
+        dir:=filepath.Join(audit,names[i])
+        input.Events=read(filepath.Join(dir,"events.jsonl"))
+        input.Profiles=read(filepath.Join(dir,"parameter-profiles.jsonl"))
+        input.Opening=read(filepath.Join(dir,"opening.json"))
+        startOrders,endOrders:=1,1
+        if i==2 { startOrders+=want }
+        if i>=1 { endOrders+=want }
+        expected:=segmentExpectation{index:i,prior:before,session:observedSession[i],parent:parent,start:startOrders,end:endOrders,
+            cash:cash,missing:i==1 && lost,early:i==1 && immediate,manual:manual,restrict:restrict,mode:mode}
+        if err:=checkSegment(input,expected); err!=nil { t.Fatalf("segment %d: %v",i+1,err) }
+        rejectBroken(t,input,expected)
+        for _,s:=range account.Sessions { if observedSession[i]==s {t.Fatal("session reused")} }
+        account.Sessions=append(account.Sessions,observedSession[i])
+        parent=&decisionAuditParent{Segment:names[i],Session:observedSession[i]}
+        before=input
+    }
+    account.Cash,account.Qty,account.Orders,account.Now=b.cash,b.quantity,1+want,time.Now()
+    data,err:=json.Marshal(account)
+    if err!=nil || os.WriteFile("exchange.json",data,0600)!=nil { t.Fatal("save exchange") }
+    fmt.Printf("transition rotate 6 %d %d %.8f %d %t %t\n",want,b.quantity,b.cash,len(account.Sessions),lost,immediate)
+    return
+}

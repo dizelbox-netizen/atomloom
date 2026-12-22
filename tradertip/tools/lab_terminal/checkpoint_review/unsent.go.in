@@ -1,0 +1,19 @@
+// Only annotate a validated native request. A NotFound lookup alone says
+// nothing about dispatch. The broker result and the reconciliation hold stay put.
+func unsentInspectionEvidence(row submissionHistoryRecord, pair entryPreflightPair, account string) string {
+    i, p, c := row.Intent, pair.Prepared, pair.Concluded
+    if row.Completion == nil || row.Completion.BrokerOrderID != "" || i.Version != 1 ||
+        !i.BrokerBound || i.Request == nil || !i.Request.IsBuy || i.Request.RequestID != i.ID ||
+        i.AccountSHA256 != account || !decisionValidHash(account) || !decisionValidHash(p.CodeID) ||
+        p.CodeID != c.CodeID || p.Request != *i.Request || c.Request != p.Request ||
+        p.CycleID != i.CycleID || p.ActionID != i.DecisionActionID || p.At.Before(i.At) ||
+        p.Preflight == nil || p.Preflight.Action.Short || p.Preflight.Action.Cover ||
+        !submissionCompletionWithinPreflight(row, p, c) || c.Response != nil {
+        return ""
+    }
+    if !c.AdapterCalled && c.Outcome == "not_dispatched" && c.ResponseAt.IsZero() ||
+        c.AdapterCalled && c.Outcome == "adapter_guard_unsent" && !c.ResponseAt.IsZero() {
+        return c.Outcome
+    }
+    return ""
+}

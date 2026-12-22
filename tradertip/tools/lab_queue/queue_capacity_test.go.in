@@ -1,0 +1,130 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"testing"
+	"time"
+
+	"tradertip/internal/formulamarket"
+	"tradertip/internal/strategyformula"
+)
+
+// Offline probe linked against the selected dashboard. It deliberately stops
+// before loading market data, pinning a worker or registering any trials.
+func TestCapacityInventory(t *testing.T) {
+	type task struct {
+		ID, Attempt string
+		Ordinal     int
+	}
+	var request struct {
+		Root, Batch string
+		Tasks       []task
+	}
+	type record struct {
+		Ordinal                             int
+		Kind                                string
+		Minutes, Symbols, Portfolio, Passes int
+		Missing                             []string
+		HasPlan                             bool
+		PlanSessions, Warmup                int
+		RequestedDays                       int
+		Entry                               string
+		DirectionEligible                   bool
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&request); err != nil {
+		t.Fatal(err)
+	}
+	if len(request.Tasks) == 0 || !filepath.IsAbs(request.Root) {
+		t.Fatal("invalid inventory")
+	}
+	ideaID := regexp.MustCompile("^IDEA-[0-9a-f]{64}$")
+	out := make([]record, 0, len(request.Tasks))
+	for _, task := range request.Tasks {
+		if !ideaID.MatchString(task.ID) {
+			t.Fatal("invalid card key")
+		}
+		r := record{Ordinal: task.Ordinal, Kind: "missing_card"}
+		card, err := readStrategyIdea(filepath.Join(request.Root, strategyIdeaDir), task.ID)
+		if err == nil {
+			rules := strategyformula.Rules(card.strategyFormulas)
+			s, err := formulamarket.VerifyMinuteFormula(rules)
+			switch {
+			case structureProtocol(rules):
+				r.Kind = "structure"
+			case err != nil:
+				r.Kind = "invalid_formula"
+				if compiled, compileErr := strategyformula.Compile(rules); compileErr == nil {
+					r.Minutes, r.Symbols = compiled.Minutes(), len(compiled.Symbols())
+					missing := map[string]bool{}
+					for _, holding := range []bool{false, true} {
+						for _, name := range compiled.RequiredSources(holding) {
+							if !formulamarket.SupportsMinuteSource(name, holding) {
+								missing[name] = true
+							}
+						}
+					}
+					if len(missing) > 0 {
+						r.Kind = "unsupported_sources"
+						for key := range missing {
+							r.Missing = append(r.Missing, key)
+						}
+						sort.Strings(r.Missing)
+					}
+				}
+			default:
+				r.Kind = "minute"
+				if card.TestPeriod != nil {
+					start, e1 := time.Parse(time.DateOnly, card.TestPeriod.From)
+					end, e2 := time.Parse(time.DateOnly, card.TestPeriod.Through)
+					if e1 == nil && e2 == nil && !end.Before(start) {
+						r.RequestedDays = int(end.Sub(start)/(24*time.Hour)) + 1
+					}
+				}
+				r.Minutes, r.Symbols = s.Minutes(), len(s.Symbols())
+				if r.Symbols > 1 {
+					r.Portfolio = 1
+				}
+				r.Passes = 2
+				if entry, ok := s.CandleEntryCacheKey(); ok {
+					r.Entry = fmt.Sprintf("%x", entry)
+				}
+				r.DirectionEligible = !s.MayOpenShort() && (r.Minutes == 15 || r.Minutes == 5)
+				if r.Minutes == 5 {
+					for _, holding := range []bool{false, true} {
+						for _, name := range s.RequiredSources(holding) {
+							if name != "bars" && !(holding && name == "position") {
+								r.DirectionEligible = false
+							}
+						}
+					}
+				}
+				path := labMinutePlanPath(filepath.Join(request.Root, "research/lab-work/backtest-protocols"), request.Batch, task.ID, task.Attempt)
+				if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+					r.HasPlan = true
+					plan, err := readLabMinutePlan(path)
+					if err != nil {
+						r.Kind = "invalid_plan"
+						break
+					}
+					r.PlanSessions, r.Warmup = len(plan.Protocol.Days), len(plan.Protocol.WarmupDays)
+					if !plan.Protocol.Portfolio {
+						r.Portfolio = 0
+					}
+					// The pinned worker may be an older implementation.
+					r.DirectionEligible = false
+				} else if !os.IsNotExist(err) {
+					r.Kind = "invalid_plan"
+				}
+			}
+		}
+		out = append(out, r)
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+		t.Fatal(err)
+	}
+}

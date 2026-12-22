@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { addNote, createSkill, createTask, runTask, uploadFiles } from "../api";
+import LoomChoice from "./LoomChoice";
+import { loomApi, addNote, createSkill, createTask, runTask, uploadFiles } from "../api";
 import { Icon } from "../ui/Icon";
 import type { TaskRunner, TaskStatus } from "../types";
 import { browserName, useSpeech } from "../hooks/useSpeech";
@@ -94,13 +95,13 @@ export default function Composer({
   // ассистент его обработает (статус/объём/решение/отмена/обсуждение)
   const [noteKind, setNoteKind] = useState("auto");
   const [sentOk, setSentOk] = useState<string | null>(null);
-  // T227: галочка «отправить результат на e-mail» (по умолчанию выключена)
-  const [emailResult, setEmailResult] = useState(false);
   // T479: «Распараллелить» — советник разбивает задачу на этапы-флоу
   const [parallelize, setParallelize] = useState(false);
   // Типизированная задача (скил) v2 (T015): отдельная группа с контекстом и
   // опытом; включаемость (enabled) и тип запуска — вручную или по расписанию
   // (свободный формат, валидирует ИИ-агент) с опциональной длительностью.
+  const [formula,setFormula] = useState("");
+  const command = useRef<{key:string;id:string}>();
   const [skillMode, setSkillMode] = useState(false);
   const [taskRunner, setTaskRunner] = useState<TaskRunner>("any");
   const [skillName, setSkillName] = useState("");
@@ -254,6 +255,8 @@ export default function Composer({
         }
         return;
       }
+      if (!skillMode && formula && (files.length || parallelize || taskRunner !== "any"))
+        throw new Error("Для запуска формулы уберите вложения, выбор агента и разбиение на этапы.");
       const rels = files.length ? await uploadFiles(files) : [];
       if (skillMode) {
         // Скил v3 (T030): создаём ШАБЛОН (skill.md), не задачу. Задачи
@@ -289,11 +292,22 @@ export default function Composer({
         );
         return;
       }
+      if (formula) {
+        const [name, number] = formula.split("@");
+        const key = JSON.stringify([formula, text]);
+        if (command.current?.key !== key) command.current = {key, id:crypto.randomUUID()};
+        const run = await loomApi<{task:string}>("/run", {
+          name, version:Number(number), inputs:{text:text.trim()}, text:text.trim(), command:command.current.id,
+        });
+        command.current = undefined;
+        clearSubmitted();
+        if (isCurrent()) { setFormula(""); onCreated?.(run.task); }
+        return;
+      }
       const task = await createTask({
         text: text.trim(),
         attachments: rels,
         source: "web",
-        email_result: emailResult || undefined,
         parallelize: parallelize || undefined,
         runner: taskRunner,
       });
@@ -506,9 +520,10 @@ export default function Composer({
 
       {!isComment && (
         <div className="composer-options mb-2 flex flex-wrap items-center">
+          {!skillMode && <LoomChoice value={formula} onChange={setFormula} />}
           <ModeChip
             active={skillMode}
-            onClick={() => setSkillMode((v) => !v)}
+            onClick={() => {setFormula(""); setSkillMode((v) => !v);}}
             title="Типизированная задача: скил с контекстом и накоплением опыта"
           >
             <span className="inline-flex items-center gap-1.5 align-middle"><Icon name="skills" size={14} />Скил</span>
@@ -526,14 +541,6 @@ export default function Composer({
               <option value="codex">Codex</option>
               <option value="opencode">OpenCode</option>
             </select>
-          </label>
-          <label
-            className={`flex items-center gap-1 text-xs cursor-pointer ${emailResult ? "text-accent-2" : "text-muted"}`}
-            title="После завершения задачи отправить полный результат (со всеми файлами) письмом на аккаунты с галочкой «отправлять»"
-          >
-            <input type="checkbox" checked={emailResult}
-                   onChange={(e) => setEmailResult(e.target.checked)} />
-            Итог на почту
           </label>
           <label
             className={`flex items-center gap-1 text-xs cursor-pointer ${parallelize ? "text-accent-2" : "text-muted"}`}

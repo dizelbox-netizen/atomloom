@@ -1,0 +1,78 @@
+package broker
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"os"
+	"reflect"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+type chainReceipt struct {
+	Request     OrderRequest
+	Order       Order
+	Price, Cash float64
+	Qty         int
+	At          time.Time
+}
+
+func TestChainDay(t *testing.T) {
+	read := func(name string) chainReceipt {
+		var r chainReceipt
+		raw, err := os.ReadFile(name + ".json")
+		if err != nil || json.Unmarshal(raw, &r) != nil || r.Request.Validate() != nil {
+			t.Fatal("receipt", name)
+		}
+		q, o := r.Request, r.Order
+		if q.Ticker != "SBER" || q.Shares != 5 || o.Ticker != q.Ticker || o.IsBuy != q.IsBuy || o.ID != "exchange-"+q.RequestID ||
+			o.Shares != q.Shares || q.Limit <= 0 || o.Price != q.Limit || o.Commission == nil || r.Price <= 0 {
+			t.Fatal("order", name)
+		}
+		return r
+	}
+	a, s, c := read("bought"), read("sold"), read("cancelled")
+	if !a.Request.IsBuy || s.Request.IsBuy || s.Request != c.Request || a.Request.RequestID == s.Request.RequestID ||
+		a.Order.Status != StatusFilled || s.Order.Status != StatusPartial || c.Order.Status != "отменена" ||
+		a.Order.FilledShares != 5 || s.Order.FilledShares != 2 || c.Order.FilledShares != 3 ||
+		a.Qty != 5 || s.Qty != 3 || c.Qty != 2 || !a.At.Before(s.At) || !s.At.Before(c.At) ||
+		a.Price > a.Request.Limit || s.Price < s.Request.Limit || c.Price < s.Request.Limit {
+		t.Fatal("venue sequence")
+	}
+	nano := func(x float64) int64 { return int64(math.Round(x * 1e9)) }
+	money := func(n int64) *pb.MoneyValue {
+		return &pb.MoneyValue{Currency: "rub", Units: n / 1e9, Nano: int32(n % 1e9)}
+	}
+	first, last := nano(s.Price), nano(c.Price)
+	total := first*2 + last
+	if a.Price != a.Order.FilledPrice || s.Price != s.Order.FilledPrice || total != nano(c.Order.FilledPrice*3) ||
+		nano(a.Cash) != 10000e9-5*nano(a.Price)-nano(*a.Order.Commission) ||
+		nano(s.Cash) != nano(a.Cash)+2*first-nano(*s.Order.Commission) ||
+		nano(c.Cash) != nano(a.Cash)+total-nano(*c.Order.Commission) {
+		t.Fatal("venue balances")
+	}
+	ref := SandboxDayReference{Account: "fixture", Ticker: "SBER", Instrument: "FIXTURE-L1", Lot: 1, Order: s.Order.ID, Client: s.Request.RequestID, Shares: 5, Limit: s.Request.Limit}
+	b := &Tinkoff{sandbox: true, accID: ref.Account, lifetime: context.Background(),
+		byFigi: map[string]string{ref.Instrument: ref.Ticker},
+		figis:  map[string]figiInfo{ref.Ticker: {Figi: ref.Instrument, Lot: ref.Lot, Currency: "rub"}}}
+	answer := &pb.GetOrdersResponse{Orders: []*pb.OrderState{
+		{OrderId: a.Order.ID, OrderRequestId: a.Request.RequestID, OrderDate: timestamppb.New(a.At), Figi: ref.Instrument,
+			ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_FILL, OrderType: pb.OrderType_ORDER_TYPE_LIMIT,
+			Direction: pb.OrderDirection_ORDER_DIRECTION_BUY, LotsRequested: 5, LotsExecuted: 5,
+			InitialSecurityPrice: money(nano(a.Request.Limit)), ExecutedOrderPrice: money(5 * nano(a.Price)), ExecutedCommission: money(nano(*a.Order.Commission)),
+			Stages: []*pb.OrderStage{{TradeId: "t0-" + a.Order.ID, Quantity: 5, Price: money(nano(a.Price))}}},
+		{OrderId: ref.Order, OrderRequestId: ref.Client, OrderDate: timestamppb.New(s.At), Figi: ref.Instrument,
+			ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_CANCELLED, OrderType: pb.OrderType_ORDER_TYPE_LIMIT,
+			Direction: pb.OrderDirection_ORDER_DIRECTION_SELL, LotsRequested: 5, LotsExecuted: 3, InitialSecurityPrice: money(nano(ref.Limit)), ExecutedOrderPrice: money(total),
+			ExecutedCommission: money(nano(*c.Order.Commission)), Stages: []*pb.OrderStage{
+				{TradeId: "t1-" + ref.Order, Quantity: 2, Price: money(first)}, {TradeId: "t2-" + ref.Order, Quantity: 1, Price: money(last)}}},
+	}}
+	through := c.At.Add(time.Minute)
+	// CAPTURE
+}

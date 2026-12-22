@@ -1,0 +1,325 @@
+--- a/engine_lab_check.go
++++ b/engine_lab_check.go
+@@ -8,6 +8,8 @@
+ // One cycle, one observation per positive Sandbox holding. This is evidence
+ // before submission. A candidate need not survive confirmation or fill.
+ type labProtectionCheck struct {
++	Empty          *labEmptyReceipt `json:",omitempty"`
++	RecheckOf      string           `json:",omitempty"`
+ 	QuoteRead      *labQuoteRead    `json:",omitempty"`
+ 	CandleIssue    string           `json:",omitempty"`
+ 	Book           *labBookEvidence `json:",omitempty"`
+--- a/engine_lab_profit_lock.go
++++ b/engine_lab_profit_lock.go
+@@ -85,7 +85,7 @@
+ 	case obs.ObservedAt.Before(cut):
+ 		return labProfitMinute{}, "clock"
+ 	case len(obs.Candles) == 0:
+-		return labProfitMinute{}, "empty"
++		return labProfitMinute{known: obs.ObservedAt, receipt: id}, "empty"
+ 	case len(obs.Candles) != 1:
+ 		return labProfitMinute{}, "row_count"
+ 	}
+@@ -191,6 +191,26 @@
+ 			check.Minute = "timeout"
+ 		default:
+ 			minute, check.CandleIssue = readProfitMinute(limited, src, ticker, cut)
++			if extra, _ := ctx.Value(labEmptyKey{}).(*labEmptyPoll); extra != nil {
++				check.RecheckOf = extra.first.Receipt
++				now := clock()
++				if !extra.room(now) || limited.Err() != nil || !extra.samePosition(e, now) ||
++					(minute.receipt != "" && (minute.receipt == extra.first.Receipt || minute.known.Before(extra.target()) ||
++						minute.known.Before(marks[ticker].book.Book.ReceivedAt) || minute.known.After(now))) {
++					minute = labProfitMinute{}
++					check.CandleIssue = "unconfirmed"
++					check.Minute = "unavailable"
++					check.At, check.State = now, "unavailable"
++					continue
++				}
++			}
++			if check.CandleIssue == "empty" {
++				if minute.known.After(clock()) {
++					check.CandleIssue = "clock"
++				} else {
++					check.Empty = &labEmptyReceipt{End: cut, Known: minute.known, Receipt: minute.receipt}
++				}
++			}
+ 			switch {
+ 			case !minute.end.IsZero():
+ 				check.Minute = "not_eligible"
+--- a/engine_cycle_status.go
++++ b/engine_cycle_status.go
+@@ -14,6 +14,7 @@
+ // Transient observations of the trading loop. These fields never authorize
+ // an order and are not restored as evidence of a new process being healthy.
+ type cycleObservation struct {
++	emptyPoll             *labEmptyPoll
+ 	LabGuard              *labGuardStatus `json:"labGuard,omitempty"`
+ 	State                 string          `json:"state"`
+ 	Stage                 string          `json:"stage"`
+@@ -353,6 +354,9 @@
+ 				message = "Ошибка при размещении заявки"
+ 			}
+ 			message += fmt.Sprintf(" · цена спроса для защиты %d из %d · проверка M1 в этом цикле %d из %d · сигналов защиты %d", g.Priced, g.Observed, g.Minutes, g.Observed, g.Candidates)
++			if g.M1Recheck {
++				message += ". Повторная проверка после пустого ответа M1"
++			}
+ 			if g.Detail != "" {
+ 				message += ". " + g.Detail
+ 			}
+--- a/engine_lab_guard.go
++++ b/engine_lab_guard.go
+@@ -32,6 +32,7 @@
+ 	AccountRetried       bool
+ }
+ type labGuardStatus struct {
++	M1Recheck        bool              `json:"m1Recheck,omitempty"`
+ 	Detail           string            `json:"detail,omitempty"`
+ 	BookRetries      int               `json:"bookRetries,omitempty"`
+ 	BookIssues       int               `json:"bookIssues,omitempty"`
+@@ -89,7 +90,7 @@
+ 		return bad()
+ 	}
+ 	switch g.Stage {
+-	case "context", "account_precheck", "entry_cancellation", "quotes", "account", "behavior", "account_after_entry_cancellation", "account_refresh", "decision":
++	case "context", "account_precheck", "entry_cancellation", "quotes", "account", "behavior", "account_after_entry_cancellation", "account_refresh", "decision", "empty_recheck":
+ 	default:
+ 		return bad()
+ 	}
+@@ -100,6 +101,9 @@
+ 	}
+ 	switch g.Reason {
+ 	case "cancelled", "deadline", "interrupted", "unconfirmed":
++		if g.Stage == "empty_recheck" && g.AccountRetried {
++			return bad()
++		}
+ 	case "stale", "order_status", "cancellation", "access", "unavailable", "internal", "throttled":
+ 		if g.Stage != "account" {
+ 			return bad()
+@@ -159,6 +163,7 @@
+ 	for _, c := range checks {
+ 		if len(checks) == 1 {
+ 			info.Detail = labCheckDetail(c)
++			info.M1Recheck = c.RecheckOf != ""
+ 		}
+ 		if c.QuoteRead != nil {
+ 			if c.QuoteRead.RetryFrom != "" {
+--- a/engine_lab_quotes.go
++++ b/engine_lab_quotes.go
+@@ -235,6 +235,19 @@
+ 
+ func validateLabRead(c *labProtectionCheck) error {
+ 	bad := func() error { return fmt.Errorf("inconsistent lab price evidence") }
++	if u := c.Empty; u != nil {
++		if c.CandleIssue != "empty" || !validResearchHash(u.Receipt) || !u.End.Equal(u.End.Truncate(time.Minute)) ||
++			!labTimeOrder(u.End, u.Known, c.At) || c.Bar != nil || c.Receipt != "" {
++			return bad()
++		}
++	}
++	if c.RecheckOf != "" {
++		if !validResearchHash(c.RecheckOf) || c.Receipt == c.RecheckOf ||
++			c.Empty != nil && c.Empty.Receipt == c.RecheckOf || c.AccountRetried || c.QuoteRead == nil ||
++			c.QuoteRead.State != "observed" || c.QuoteRead.RetryFrom != "" {
++			return bad()
++		}
++	}
+ 	if q := c.QuoteRead; q != nil {
+ 		switch q.State {
+ 		case "not_requested", "before_close", "cancelled", "deadline", "unconfirmed", "throttled", "access", "unavailable", "missing_receipt", "identity", "thin", "expired",
+--- a/engine_lab_trace.go
++++ b/engine_lab_trace.go
+@@ -137,6 +137,7 @@
+ 		invalid, timed bool
+ 	}
+ 	open := map[string]*phase{}
++	var previous *decisionAuditRecord
+ 	bad := func() error { return fmt.Errorf("invalid protection trace") }
+ 	for i := range rows {
+ 		r := &rows[i]
+@@ -171,7 +172,7 @@
+ 			}
+ 			if t == nil {
+ 				for _, c := range r.LabProtection {
+-					if c.Book != nil || c.Bar != nil {
++					if c.Book != nil || c.Bar != nil || c.Empty != nil || c.RecheckOf != "" {
+ 						return bad()
+ 					}
+ 				}
+@@ -205,11 +206,31 @@
+ 				return bad()
+ 			}
+ 			for symbol, c := range r.LabProtection {
++				if c.RecheckOf != "" {
++					if previous == nil || previous.Session != r.Session || previous.Cycle == r.Cycle || t.Quotes == nil || !t.Quotes.Skipped ||
++						len(previous.LabProtection) != 1 || len(r.LabProtection) != 1 || p.first.Stage != "decision" {
++						return bad()
++					}
++					prior := previous.LabProtection[symbol]
++					if prior == nil || prior.Empty == nil || prior.Empty.Receipt != c.RecheckOf || prior.RecheckOf != "" ||
++						prior.Candidate || prior.Book == nil || prior.Shares != c.Shares || !labTimeOrder(previous.At, t.Requested) ||
++						prior.AccountRetried || prior.QuoteRead == nil || prior.QuoteRead.State != "observed" || prior.QuoteRead.RetryFrom != "" ||
++						previous.LabTiming == nil || previous.LabTiming.Quotes == nil || !previous.LabTiming.Quotes.Skipped || len(previous.Actions) != 0 ||
++						!prior.At.Before(prior.Empty.End.Add(orbRetryDelay)) || previous.At.Before(prior.At) ||
++						(c.Empty != nil && (!prior.Empty.End.Equal(c.Empty.End) || c.Empty.Known.Before(t.Requested))) ||
++						!labTimeOrder(prior.Empty.End, prior.Book.Exchange, prior.Book.Received, prior.Empty.Known, prior.At) ||
++						t.Requested.Before(prior.Empty.End.Add(orbRetryDelay)) || !t.Requested.Before(prior.Empty.End.Add(time.Minute)) ||
++						(c.Bar != nil && (!prior.Empty.End.Equal(c.Bar.End) || c.Bar.Known.Before(t.Requested))) ||
++						(c.Book != nil && (c.Book.Requested.Before(t.Requested) || !c.Book.Exchange.After(prior.Book.Exchange))) {
++						return bad()
++					}
++				}
+ 				if !validLabTicker(symbol) || !labTimeOrder(p.balance, c.At, r.At) ||
+ 					c.AccountRetried != (t.Retry != nil) || !c.validObservation() {
+ 					return bad()
+ 				}
+ 			}
++			previous = r
+ 			p.timed = true
+ 			p.sent = r.At
+ 		case "cycle_end":
+--- a/engine_cycle.go
++++ b/engine_cycle.go
+@@ -12,6 +12,7 @@
+ 	"math"
+ 	"os"
+ 	"runtime"
++	"slices"
+ 	"sort"
+ 	"strings"
+ 	"time"
+@@ -179,6 +180,11 @@
+ 	}
+ 	admitted := time.Now()
+ 	defer e.cycleMu.Unlock()
++	extra, _ := owner.Value(labEmptyKey{}).(*labEmptyPoll)
++	if extra != nil && (e.CycleObservation().emptyPoll != extra || interval != 5 || candleCycleTiming(src) != extra.timing ||
++		!extra.room(admitted) || !extra.samePosition(e, admitted)) {
++		return
++	}
+ 	profileEntryRestriction := e.portfolioProfile.cycleEntryRestriction(ind, stocks, interval, daysBack, buyBuf, sellBuf)
+ 	cycleAudit := e.decisionAudit.beginCycle(time.Now())
+ 	_, closedSandboxCandles := src.(*sandboxTradingCandles)
+@@ -235,6 +241,10 @@
+ 		entryQuoteUntil = e.sandboxEntryQuoteUntil(quoteStart, timing)
+ 		protectionOnly = e.sandboxPositionProtectionOnly(clock(), timing)
+ 	}
++	if extra != nil && (!protectionOnly || !extra.room(clock()) || !extra.samePosition(e, clock())) {
++		observation.finish("blocked", "empty_recheck")
++		return
++	}
+ 	protectionOnly = protectionOnly || e.sandboxHoldingExitDue(clock())
+ 	var quotes []Quote
+ 	var candlesBy map[string][]moex.Candle
+@@ -321,7 +331,9 @@
+ 	if protectionOnly && closedSandboxCandles && interval == 5 && timing.step == sandboxConfirmationInterval &&
+ 		entryQuoteUntil.IsZero() && e.sandboxFormulaMode() {
+ 		guard.timing = timing
+-		protectionRead = guard
++		if extra == nil {
++			protectionRead = guard
++		}
+ 	}
+ 	snapshot, err := e.readCycleAccountGuarded(accountCtx, accountTarget, clock, entryQuoteUntil, protectionRead)
+ 	if guard.trace != nil {
+@@ -907,6 +919,13 @@
+ 		acts = e.labAgeExits(clock(), labCycle, quotes, pos, positionMarks, acts)
+ 	}
+ 	if closedSandboxCandles {
++		if extra != nil && len(acts) == 0 {
++			if decisionTrace == nil || !decisionTrace.captured || prices == nil || prices.read[extra.ticker].State != "observed" ||
++				!extra.fresh(e, snapshot, positionMarks, clock()) || len(pos) != 1 || pos[extra.ticker] != extra.position.qty {
++				observation.finish("blocked", "empty_recheck")
++				return
++			}
++		}
+ 		acts = e.checkedLabProfitExits(ctx, src, clock, quotes, pos, positionMarks, acts, decisions)
+ 		guard.reached = true
+ 		for ticker, c := range decisions.protection {
+@@ -965,7 +984,12 @@
+ 	}
+ 	acts = e.exitContinuationActions(acts, pos)
+ 	acts = e.restrictSandboxScheduledActions(acts, pos)
+-
++	if extra != nil {
++		// Only an existing holding may be reduced. Never enter or scale on the extra wakeup.
++		acts = slices.DeleteFunc(acts, func(a Action) bool {
++			return a.Ticker != extra.ticker || a.IsBuy || a.Cover || a.Short || a.Shares > extra.position.qty
++		})
++	}
+ 	// Сначала исполняем выходы, затем приоритет «голубых фишек». Без этого
+ 	// приоритетная покупка могла обогнать неприоритетный стоп/тейк и временно
+ 	// увеличить экспозицию вместо сокращения.
+@@ -975,6 +999,17 @@
+ 	}
+ 	recorded := decisionTrace.executionCandidates(e, exitAt, acts, decisions)
+ 	guard.publish(observation, decisions.protection, recorded, decisionTrace != nil && decisionTrace.captured)
++	if extra != nil && !recorded {
++		if c := decisions.protection[extra.ticker]; c != nil && c.RecheckOf != "" && c.Candidate {
++			observation.finish("blocked", "empty_recheck")
++			return
++		}
++	}
++	if extra == nil && protectionRead != nil && len(acts) == 0 && recorded && decisionTrace != nil && decisionTrace.captured {
++		if hint := guard.emptyPoll(e, decisions.protection, snapshot); hint != nil {
++			observation.update(func(s *cycleObservation) { s.emptyPoll = hint })
++		}
++	}
+ 	recordExecutionOutcome := func(index int, action Action, outcome string) {
+ 		decisionTrace.action(index, action, outcome)
+ 		decisions.execution(action, pos[action.Ticker], outcome, nil)
+@@ -2928,6 +2963,8 @@
+ 	nightCycles := 0
+ 	var metadataWarmup sandboxMetadataWarmup
+ 	var lastM15Entry, lastDepthDecision time.Time
++	var pendingPoll *labEmptyPoll
++	var regular time.Time
+ 	for firstPass := true; ; firstPass = false {
+ 		select {
+ 		case <-ctx.Done():
+@@ -2935,6 +2972,8 @@
+ 			return
+ 		default:
+ 		}
++		poll := pendingPoll
++		pendingPoll = nil
+ 		cycleCtx := ctx
+ 		if len(preparedDaily.observations) > 0 {
+ 			cycleCtx = context.WithValue(ctx, sandboxDailyQuoteKey{}, preparedDaily)
+@@ -2991,6 +3030,14 @@
+ 				}
+ 			}()
+ 			at := time.Now()
++			if poll != nil {
++				if poll.room(at) && poll.samePosition(e, at) {
++					sub, cancel := poll.context(cycleCtx)
++					defer cancel()
++					e.Cycle(sub, src, ind, stocks, interval, daysBack, buyBuf, sellBuf)
++				}
++				return
++			}
+ 			if slot, window := e.sandboxDepth.windowAtOrAfter(at); slot >= 0 &&
+ 				!at.Before(window.DecisionAt) && !window.DecisionAt.Equal(lastDepthDecision) {
+ 				lastDepthDecision = window.DecisionAt
+@@ -3031,8 +3078,21 @@
+ 			os.Exit(1)
+ 		}
+ 		sp.Stop(fmt.Sprintf("● анализ рынка — готово за %.1fs", time.Since(started).Seconds()))
+-		next := e.nextTradeCycleAt(src, refresh, started, time.Now())
++		now = time.Now()
++		next := e.nextTradeCycleAt(src, refresh, started, now)
++		if poll != nil && regular.Before(next) {
++			next = regular
++		}
+ 		e.expireWindowEntriesBeforeTradeCycle(ctx, next, time.Now)
++		if poll == nil && interval == 5 {
++			if plan := e.planEmptyPoll(src, started, time.Now(), next); plan != nil {
++				regular, pendingPoll = next, plan
++				if !waitTradeUntil(ctx, plan.target()) {
++					return
++				}
++				continue
++			}
++		}
+ 		preparedDaily = waitForTradeCycle(ctx, src, stocks, next, interval, e.cfg.HTFBars, e.cfg.MTFBreakout)
+ 	}
+ }

@@ -1,0 +1,173 @@
+package formulamarket
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"sync"
+)
+
+// A family shares only the immutable data loaded for one market date.
+// A member owns its account, holding history, order book, indicator cache,
+// rolling tapes and its copy of the current slice header. A split rescales
+// a private copy of the old candles in normalizeSplitHistory.
+type familyDay struct {
+	ordinal int
+	tapes   []minuteTape
+	issue   string
+}
+
+// ReplayMinuteFamily is for standalone Laboratory research. The ordinary
+// Replay path stays serial and does not participate. A family cannot restore
+// another replay, replace its receipt, or submit a broker command.
+func ReplayMinuteFamily(parent context.Context, requests []MinutePortfolioRequest) ([]MinutePortfolio, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	if parent.Value(directionScope{}) != nil {
+		return nil, errors.New("family cannot restore direction results")
+	}
+	if len(requests) < 2 || len(requests) > 8 {
+		return nil, errors.New("expected 2 to 8 portfolio requests")
+	}
+	first := requests[0]
+	var symbols []string
+	for i, q := range requests {
+		if q.Checkpoint != nil || q.Attribution != nil || q.SessionProgress != nil || !q.Policy.CarryPositions || q.Policy.WarmupByTicker || q.Policy.Index != nil ||
+			q.WarmupSessions != first.WarmupSessions || q.ArchiveRoot != first.ArchiveRoot || q.TermsRoot != first.TermsRoot ||
+			!reflect.DeepEqual(q.Policy, first.Policy) || !reflect.DeepEqual(q.Days, first.Days) {
+			return nil, fmt.Errorf("incompatible session plan at index %d", i)
+		}
+		s, err := VerifyMinuteFormula(q.Rules)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			symbols = s.Symbols()
+		}
+		if !slices.Equal(s.Symbols(), symbols) || len(symbols) < 2 || s.Minutes() != 15 || q.WarmupSessions < 0 || q.WarmupSessions > q.Policy.WarmupLimit() ||
+			!validMinuteReplay(s, q.Policy, q.ArchiveRoot, q.TermsRoot, len(q.Days)-q.WarmupSessions) {
+			return nil, fmt.Errorf("incompatible formula at index %d", i)
+		}
+	}
+	// Only the original Replay validates the full calendar, source pins and
+	// coverage. The first member reaching each date loads it, after validation.
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	gate := &familyGate{members: len(requests), day: familyDay{ordinal: -1}}
+	reports := make([]MinutePortfolio, len(requests))
+	var wg sync.WaitGroup
+	var traceMu sync.Mutex
+	for i, q := range requests {
+		wg.Add(1)
+		go func(i int, q MinutePortfolioRequest) {
+			defer wg.Done()
+			defer func() {
+				if recover() != nil {
+					cancel(fmt.Errorf("portfolio member %d panicked", i))
+				}
+			}()
+			if trace := q.TraceFill; trace != nil {
+				q.TraceFill = func(f MinutePortfolioFill) {
+					traceMu.Lock()
+					defer traceMu.Unlock()
+					trace(f)
+				}
+			}
+			next := 0
+			get := func(ctx context.Context, archive string, terms *minuteTermsReader, p MinutePolicy, d MinutePortfolioDay, syms []string) ([]minuteTape, string) {
+				if next >= len(q.Days) || q.Days[next].Day != d.Day {
+					cancel(errors.New("unexpected session order"))
+					return nil, "session order"
+				}
+				index := next
+				next++
+				value, err := gate.take(ctx, index, func() familyDay {
+					tapes, issue := loadMinuteSession(ctx, archive, terms, p, d, syms)
+					return familyDay{ordinal: index, tapes: tapes, issue: issue}
+				})
+				if err != nil {
+					cancel(err)
+					return nil, "session cancelled"
+				}
+				return value.tapes, value.issue
+			}
+			r, err := q.replayWithSessionLoader(ctx, get)
+			if err != nil {
+				cancel(err)
+				return
+			}
+			if next != len(q.Days) || r.ExecutionAuthorized || r.ValidatedOOS {
+				cancel(errors.New("incomplete or invalid family replay"))
+				return
+			}
+			reports[i] = r
+		}(i, q)
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return reports, nil
+}
+
+type familyGate struct {
+	mu                 sync.Mutex
+	members, remaining int
+	day                familyDay
+	consumed           chan struct{}
+}
+
+// Readers advance strictly in calendar order. A fast reader waits for all
+// peers to take their current copy. No waiter can outlive a failed peer.
+func (g *familyGate) take(ctx context.Context, index int, load func() familyDay) (familyDay, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return familyDay{}, err
+		}
+		g.mu.Lock()
+		if index == g.day.ordinal+1 && g.remaining > 0 {
+			ch := g.consumed
+			g.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return familyDay{}, ctx.Err()
+			case <-ch:
+				continue
+			}
+		}
+		if index == g.day.ordinal+1 {
+			// Release the lock on all exits, including a failed archive reader.
+			return g.start(index, load)
+		}
+		return g.copyDay(index)
+	}
+}
+
+func (g *familyGate) start(index int, load func() familyDay) (familyDay, error) {
+	defer g.mu.Unlock()
+	g.day = load()
+	g.consumed = make(chan struct{})
+	g.remaining = g.members
+	return g.copyLocked(index)
+}
+
+func (g *familyGate) copyDay(index int) (familyDay, error) {
+	defer g.mu.Unlock()
+	return g.copyLocked(index)
+}
+
+func (g *familyGate) copyLocked(index int) (familyDay, error) {
+	if index != g.day.ordinal || g.remaining <= 0 {
+		return familyDay{}, errors.New("unmatched session")
+	}
+	value := g.day
+	value.tapes = slices.Clone(value.tapes)
+	g.remaining--
+	if g.remaining == 0 {
+		close(g.consumed)
+	}
+	return value, nil
+}

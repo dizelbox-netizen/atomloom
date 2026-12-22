@@ -1,0 +1,1531 @@
+diff --git a/engine_orders.go b/engine_orders.go
+--- a/engine_orders.go
++++ b/engine_orders.go
+@@ -17,6 +17,21 @@
+ 	"tradertip/internal/risk"
+ 	"tradertip/internal/trades"
+ )
++
++const uncertainPlacementText = "Ответ на отправку заявки не подтверждён. Требуется сверка заявок и позиции."
++
++func placementUnknown(err error) bool {
++	var uncertain *broker.UncertainExecutionError
++	return errors.As(err, &uncertain)
++}
++
++// Keep the original typed error for reconciliation, never expose its cause or request ID.
++func placementDiagnostic(err error) string {
++	if placementUnknown(err) {
++		return uncertainPlacementText
++	}
++	return err.Error()
++}
+ 
+ // staleSellGap limits repricing of ordinary limit exits. Market reductions
+ // resolve competing orders under orderMu in prepareUrgentExitSerial.
+@@ -2175,18 +2190,19 @@
+ 	}
+ 	if err != nil {
+ 		var uncertain *broker.UncertainExecutionError
++		errText := uncertainPlacementText
+ 		if errors.As(err, &uncertain) {
+ 			e.mu.Lock()
+ 			e.uncertainExecutionLocked(a.Ticker, uncertain.RequestID)
+ 			e.mu.Unlock()
+ 		} else {
+ 			e.finishSubmission(submissionID, a.Ticker, "")
+-		}
+-		errText := friendlyOrderErr(a.Ticker, err).Error()
++			errText = friendlyOrderErr(a.Ticker, err).Error()
++		}
+ 		ent.Status = statusError
+ 		ent.Message = a.Reason + " — ошибка: " + errText
+ 		e.recordExecution(a, ref, statusError, "", errText, executionType)
+-		log.Printf("[engine] ошибка %s %s: %v", arrow(a.IsBuy), a.Ticker, err)
++		log.Printf("[engine] ошибка %s %s: %s", arrow(a.IsBuy), a.Ticker, placementDiagnostic(err))
+ 		e.jn.Add(ent)
+ 		// Сбой защитной продажи не считается ошибкой входа и не паузит новые покупки.
+ 		if !a.Protect {
+diff --git a/engine_cycle_decisions.go b/engine_cycle_decisions.go
+--- a/engine_cycle_decisions.go
++++ b/engine_cycle_decisions.go
+@@ -291,6 +291,9 @@
+ }
+ 
+ func cycleExecutionFailure(err error, fallback string) string {
++	if placementUnknown(err) {
++		return "placement_unknown"
++	}
+ 	var refusal *rebuyRefusal
+ 	if errors.As(err, &refusal) {
+ 		return refusal.Error()
+diff --git a/webui/assets/cycle_decision.js b/webui/assets/cycle_decision.js
+--- a/webui/assets/cycle_decision.js
++++ b/webui/assets/cycle_decision.js
+@@ -96,6 +96,7 @@
+     proactive_entry_quota: "Заявка не отправлена. Исчерпан дневной лимит проактивной торговли",
+     proactive_daily_loss: "Заявка не отправлена. Достигнут дневной лимит убытка проактивной торговли",
+     proactive_budget_unverified: "Заявка не отправлена. Дневной бюджет проактивной торговли ждёт сверки",
++    placement_unknown: "Ответ на отправку заявки не подтверждён. Требуется сверка заявок и позиции.",
+     placement_refused: "Заявка не прошла проверку или отклонена",
+     placement_finished: "Обработка заявки завершена. Результат в списке заявок"
+   };
+diff --git a/engine_cycle_status.go b/engine_cycle_status.go
+--- a/engine_cycle_status.go
++++ b/engine_cycle_status.go
+@@ -44,6 +44,7 @@
+ 	PlacementAttempts     int                    `json:"placementAttempts"`
+ 	PlacementOK           int                    `json:"placementReturnedOK"` // not a broker fill acknowledgement
+ 	PlacementErrors       int                    `json:"placementErrors"`
++	PlacementUnknown      int                    `json:"placementUnknown,omitempty"`
+ 	ResearchBlocked       int                    `json:"researchReleaseBlocked"`
+ 	LongCapacity          *cyclePositionCapacity `json:"longCapacity,omitempty"`
+ 	Preparing             *[]cycleOrderPreview   `json:"preparing,omitempty"`
+@@ -299,6 +300,9 @@
+ 			s.PlacementOK++
+ 		} else {
+ 			s.PlacementErrors++
++			if placementUnknown(err) {
++				s.PlacementUnknown++
++			}
+ 			if researchEntryReleaseDenied(err) {
+ 				s.ResearchBlocked++
+ 			}
+@@ -339,6 +343,28 @@
+ 	if g := s.LabGuard; g != nil {
+ 		if g.Gap != nil {
+ 			message += ". Не удалось проверить защиту открытых позиций"
++		} else {
++			if s.State == "completed" && s.Stage == "position_protection" {
++				message = "Контроль позиций"
++			}
++			if s.PlacementUnknown > 0 {
++				message = "Результат отправки требует сверки"
++			} else if s.PlacementErrors > 0 {
++				message = "Ошибка при размещении заявки"
++			}
++			message += fmt.Sprintf(" · цена спроса для защиты %d из %d · проверка M1 в этом цикле %d из %d · сигналов защиты %d", g.Priced, g.Observed, g.Minutes, g.Observed, g.Candidates)
++			if g.Detail != "" {
++				message += ". " + g.Detail
++			}
++			if g.Observed > 1 && g.BookIssues+g.CandleIssues > 0 {
++				message += fmt.Sprintf(". Проблем со стаканом %d, со свечами %d", g.BookIssues, g.CandleIssues)
++			}
++			if g.BookRetries > 0 {
++				message += ". Стакан запрошен повторно"
++			}
++			if g.Retried {
++				message += ". Счёт запрошен повторно"
++			}
+ 		}
+ 		if !g.Recorded {
+ 			message += ". Запись проверки в журнал не подтверждена"
+@@ -377,6 +403,9 @@
+ 	case "cancelled", "interrupted":
+ 		return "цикл прерван: " + stage
+ 	case "completed":
++		if s.PlacementUnknown > 0 {
++			return "Результат отправки требует сверки"
++		}
+ 		if s.ResearchBlocked > 0 {
+ 			return fmt.Sprintf("последний цикл: %d входов запрещены — исследовательские модули не прошли независимый допуск", s.ResearchBlocked)
+ 		}
+diff --git a/decision_session_schedule.go b/decision_session_schedule.go
+--- a/decision_session_schedule.go
++++ b/decision_session_schedule.go
+@@ -5,9 +5,9 @@
+ 	"time"
+ )
+ 
+-func (c *decisionCycleAudit) executionCandidates(e *Engine, at time.Time, actions []Action, decisions *cycleDecisionBuilder) {
++func (c *decisionCycleAudit) executionCandidates(e *Engine, at time.Time, actions []Action, decisions *cycleDecisionBuilder) bool {
+ 	if c == nil {
+-		return
++		return false
+ 	}
+ 	r := decisionAuditRecord{Cycle: c.id, Stage: "execution_candidates", ActionIndex: -1, Actions: actions,
+ 		Confirmations: decisions.auditConfirmations()}
+@@ -22,7 +22,8 @@
+ 			}
+ 		}
+ 	}
+-	_ = c.journal.write(r)
++	written := c.journal.write(r) == nil
++	return written && c.captured && validateLabProtection(r) == nil
+ }
+ 
+ func (c *decisionCycleAudit) sessionRefused(index int, a Action, w sessionClockDecision) {
+diff --git a/webui/index.html b/webui/index.html
+--- a/webui/index.html
++++ b/webui/index.html
+@@ -2358,7 +2358,10 @@
+       summary=tradingFlow?"":`${title} · ${cycleTime(completed.finishedAt)} · ${counts(completed)}`;
+     }
+     const protectionOnly=s.state==="completed"&&s.stage==="position_protection";
+-    let text=protectionOnly?"Позиции проверены · ждём закрытую свечу M5":o.cycleMessage||states[s.state];
++    const detail=typeof o.cycleMessage==="string"?o.cycleMessage.trim():"";
++    let text=protectionOnly
++      ?(s.labGuard && detail ? detail : "Обход завершён · нет подробностей проверки защиты")
++      :detail||states[s.state];
+     if(protectionOnly){
+       text+=" · "+cycleTime(s.finishedAt);
+       if(s.placementAttempts)text+=` · попыток исполнения ${s.placementAttempts}`;
+diff --git a/engine_cycle.go b/engine_cycle.go
+--- a/engine_cycle.go
++++ b/engine_cycle.go
+@@ -219,7 +219,7 @@
+ 				stage = "entry_cancellation"
+ 			}
+ 			observation.finish("blocked", stage)
+-			log.Printf("[engine] проверка рабочих входов до котировок: %v", err)
++			log.Printf("[engine] проверка рабочих входов до котировок: %s", accountFailureLabel(err))
+ 			return
+ 		}
+ 	}
+@@ -334,7 +334,7 @@
+ 		}
+ 		guard.failure = accountFailureLabel(err)
+ 		observation.finish("blocked", "account")
+-		log.Printf("[engine] состояние счёта не подтверждено: %v", err)
++		log.Printf("[engine] состояние счёта не подтверждено: %s", accountFailureLabel(err))
+ 		return
+ 	}
+ 	e.sanitizeSourceQuotes(quotes, time.Now())
+@@ -423,7 +423,7 @@
+ 		snapshot, err = e.readCycleAccount(ctx, accountTarget, clock, time.Time{})
+ 		if err != nil {
+ 			observation.finish("blocked", "account_after_entry_cancellation")
+-			log.Printf("[engine] сверка после отмены: %v", err)
++			log.Printf("[engine] сверка после отмены: %s", accountFailureLabel(err))
+ 			return
+ 		}
+ 	}
+@@ -436,7 +436,7 @@
+ 		cancelRefresh()
+ 		if err != nil {
+ 			observation.finish("blocked", "account_refresh")
+-			log.Printf("[engine] повторное чтение счёта перед расчётом риска: %v", err)
++			log.Printf("[engine] повторное чтение счёта перед расчётом риска: %s", accountFailureLabel(err))
+ 			return
+ 		}
+ 		checkedAt := time.Now()
+@@ -830,7 +830,15 @@
+ 	if preferPositionBook || e.mandatoryCycleExitsDue(priceAt) {
+ 		priceCtx, cancelPrices = context.WithTimeout(priceCtx, mandatoryExitPriceReadBudget)
+ 	}
+-	positionMarks := e.positionPriceObservations(priceCtx, quotes, pos, preferPositionBook)
++	var prices *labQuoteCycle
++	if closedSandboxCandles && e.sandboxFormulaMode() && len(pos) > 0 {
++		prices = &labQuoteCycle{read: make(map[string]labQuoteRead)}
++		if protectionRead != nil && preferPositionBook && len(acts) == 0 && len(pos) == 1 && decisionTrace != nil && decisionTrace.captured &&
++			len(snapshot.Positions) == 1 && pos[snapshot.Positions[0].Ticker] == snapshot.Positions[0].Qty {
++			prices.retry = protectionRead.prepareQuoteRead(e, snapshot, priceAt)
++		}
++	}
++	positionMarks := e.guardedPriceObservations(priceCtx, quotes, pos, preferPositionBook, prices)
+ 	cancelPrices()
+ 
+ 	// The optional profit sweep precedes model exits. The mandatory hard cut
+@@ -892,8 +900,23 @@
+ 	if closedSandboxCandles {
+ 		acts = e.checkedLabProfitExits(ctx, src, clock, quotes, pos, positionMarks, acts, decisions)
+ 		guard.reached = true
+-		for _, c := range decisions.protection {
++		for ticker, c := range decisions.protection {
+ 			c.AccountRetried = guard.retried
++			if prices != nil {
++				read := prices.read[ticker]
++				if read.State == "" {
++					read.State = "not_requested"
++					if priceCtx.Err() == context.DeadlineExceeded {
++						read.State = "deadline"
++					}
++				}
++				if read.State == "observed" && c.State == "book" {
++					if b := positionMarks[ticker].book; b != nil && b.TopOfBookIssue(ticker, c.At) == "order_book_stale" {
++						read.State = "expired"
++					}
++				}
++				c.QuoteRead = &read
++			}
+ 		}
+ 	}
+ 
+@@ -938,8 +961,8 @@
+ 	// приоритетная покупка могла обогнать неприоритетный стоп/тейк и временно
+ 	// увеличить экспозицию вместо сокращения.
+ 	sortActionsForExecution(acts, pos)
+-	decisionTrace.executionCandidates(e, exitAt, acts, decisions)
+-	guard.publish(observation, decisions.protection)
++	capturedChecks := decisionTrace.executionCandidates(e, exitAt, acts, decisions)
++	guard.publish(observation, decisions.protection, capturedChecks)
+ 	recordExecutionOutcome := func(index int, action Action, outcome string) {
+ 		decisionTrace.action(index, action, outcome)
+ 		decisions.execution(action, pos[action.Ticker], outcome, nil)
+@@ -1345,7 +1368,7 @@
+ 				cancelRecheck()
+ 				if err != nil {
+ 					canEnter = risk.EntryResult{Reason: "не подтверждена сверка рабочих заявок после уменьшения размера"}
+-					log.Printf("[engine] сверка рабочих входов после уменьшения размера: %v", err)
++					log.Printf("[engine] сверка рабочих входов после уменьшения размера: %s", accountFailureLabel(err))
+ 				}
+ 				scale = adaptive.scale()
+ 			}
+@@ -1365,14 +1388,18 @@
+ 					// цикла уходила бы на тот же переоценённый из-за запаздывающего cash
+ 					// бюджет и тоже отклонялась бы кодом 30034 («покупаем слишком много,
+ 					// плодя новые заявки вместо остановки»). Выходы/защиты цикл не трогает.
+-					log.Printf("[engine] %v — новые входы в этом цикле остановлены (недостаточно средств)", err)
++					log.Printf("[engine] %v — новые входы в этом цикле остановлены (недостаточно средств)", placementDiagnostic(err))
+ 					entryFree = 0
+-					recordExecutionOutcome(i, *a, "insufficient_funds_after_placement")
++					if placementUnknown(err) {
++						recordExecutionOutcome(i, *a, "placement_unknown")
++					} else {
++						recordExecutionOutcome(i, *a, "insufficient_funds_after_placement")
++					}
+ 					continue
+ 				}
+ 				decisions.executionFailure(*a, pos[a.Ticker], err, "placement_refused")
+ 				entryFree += lastEntryReserve
+-				log.Printf("[engine] %v", err)
++				log.Printf("[engine] %s", placementDiagnostic(err))
+ 				continue
+ 			}
+ 			decisions.execution(*a, pos[a.Ticker], "placement_finished", nil)
+diff --git a/engine_position_market.go b/engine_position_market.go
+--- a/engine_position_market.go
++++ b/engine_position_market.go
+@@ -224,6 +224,9 @@
+ }
+ 
+ func (e *Engine) positionPriceObservations(ctx context.Context, quotes []Quote, pos map[string]int, preferBook bool) map[string]positionPriceObservation {
++	return e.guardedPriceObservations(ctx, quotes, pos, preferBook, nil)
++}
++func (e *Engine) guardedPriceObservations(ctx context.Context, quotes []Quote, pos map[string]int, preferBook bool, reads *labQuoteCycle) map[string]positionPriceObservation {
+ 	marks := map[string]positionPriceObservation{}
+ 	closedAt := map[string]time.Time{}
+ 	now := time.Now()
+@@ -257,12 +260,15 @@
+ 		if ctx.Err() != nil {
+ 			break
+ 		}
+-		q, err := broker.ReadQuote(ctx, e.br, ticker)
++		_, hasFallback := marks[ticker]
++		q, err := reads.quote(ctx, e, ticker, hasFallback, pos[ticker])
+ 		if err != nil {
+ 			continue
+ 		}
+ 		if m, ok := brokerPositionPrice(q, ticker, pos[ticker], time.Now()); ok && !m.At.Before(closedAt[ticker]) {
+ 			marks[ticker] = m
++		} else if q.At.Before(closedAt[ticker]) {
++			reads.record(ticker, "before_close")
+ 		}
+ 	}
+ 	for ticker, m := range marks {
+diff --git a/engine_lab_profit_lock.go b/engine_lab_profit_lock.go
+--- a/engine_lab_profit_lock.go
++++ b/engine_lab_profit_lock.go
+@@ -50,24 +50,39 @@
+ 	receipt     string
+ }
+ 
+-func readProfitMinute(ctx context.Context, src CandleSource, ticker string, cut time.Time) labProfitMinute {
++func readProfitMinute(ctx context.Context, src CandleSource, ticker string, cut time.Time) (labProfitMinute, string) {
+ 	if sandbox, ok := src.(*sandboxTradingCandles); ok {
+ 		src = sandbox.intraday
+ 	}
+ 	if _, ok := src.(sandboxCandleBatchReader); !ok {
+-		return labProfitMinute{}
++		return labProfitMinute{}, "reader"
+ 	}
+ 	from := cut.Add(-time.Minute)
+ 	obs, id, err := readCandleObservation(ctx, src, ticker, 1, from, cut)
+-	if err != nil || ctx.Err() != nil || !validResearchHash(id) || obs.ObservedAt.Before(cut) || len(obs.Candles) != 1 {
+-		return labProfitMinute{}
++	switch {
++	case err != nil || ctx.Err() != nil:
++		return labProfitMinute{}, labCandleFailure(ctx, err)
++	case !validResearchHash(id):
++		return labProfitMinute{}, "receipt"
++	case obs.ObservedAt.Before(cut):
++		return labProfitMinute{}, "clock"
++	case len(obs.Candles) == 0:
++		return labProfitMinute{}, "empty"
++	case len(obs.Candles) != 1:
++		return labProfitMinute{}, "row_count"
+ 	}
+ 	b := obs.Candles[0]
+-	if !b.Begin.Equal(from) || b.Volume <= 0 || !fillNumber(b.High) || !fillNumber(b.Low) || !fillNumber(b.Close) || !fillNumber(b.Open) ||
++	if !b.Begin.Equal(from) {
++		return labProfitMinute{}, "wrong_minute"
++	}
++	if b.Volume <= 0 {
++		return labProfitMinute{}, "no_volume"
++	}
++	if !fillNumber(b.High) || !fillNumber(b.Low) || !fillNumber(b.Close) || !fillNumber(b.Open) ||
+ 		b.Low <= 0 || b.High < max(b.Open, b.Close) || b.Low > b.Open || b.Low > b.Close {
+-		return labProfitMinute{}
+-	}
+-	return labProfitMinute{cut, obs.ObservedAt, b.High, b.Close, id}
++		return labProfitMinute{}, "invalid_price"
++	}
++	return labProfitMinute{cut, obs.ObservedAt, b.High, b.Close, id}, ""
+ }
+ 
+ func (e *Engine) labProfitExits(ctx context.Context, src CandleSource, clock func() time.Time, quotes []Quote, positions map[string]int, marks map[string]positionPriceObservation, actions []Action) []Action {
+@@ -157,7 +172,7 @@
+ 		case limited.Err() != nil:
+ 			check.Minute = "timeout"
+ 		default:
+-			minute = readProfitMinute(limited, src, ticker, cut)
++			minute, check.CandleIssue = readProfitMinute(limited, src, ticker, cut)
+ 			switch {
+ 			case !minute.end.IsZero():
+ 				check.Minute = "not_eligible"
+diff --git a/engine_lab_guard.go b/engine_lab_guard.go
+--- a/engine_lab_guard.go
++++ b/engine_lab_guard.go
+@@ -30,13 +30,17 @@
+ 	AccountRetried       bool
+ }
+ type labGuardStatus struct {
+-	Gap        *labProtectionGap `json:"gap,omitempty"`
+-	Observed   int               `json:"observed"`
+-	Priced     int               `json:"priced"`
+-	Minutes    int               `json:"minutes"`
+-	Candidates int               `json:"candidates"`
+-	Retried    bool              `json:"accountRetried"`
+-	Recorded   bool              `json:"recorded"`
++	Detail       string            `json:"detail,omitempty"`
++	BookRetries  int               `json:"bookRetries,omitempty"`
++	BookIssues   int               `json:"bookIssues,omitempty"`
++	CandleIssues int               `json:"candleIssues,omitempty"`
++	Gap          *labProtectionGap `json:"gap,omitempty"`
++	Observed     int               `json:"observed"`
++	Priced       int               `json:"priced"`
++	Minutes      int               `json:"minutes"`
++	Candidates   int               `json:"candidates"`
++	Retried      bool              `json:"accountRetried"`
++	Recorded     bool              `json:"recorded"`
+ }
+ 
+ func accountFailureLabel(err error) string {
+@@ -138,12 +142,26 @@
+ 	o.update(func(s *cycleObservation) { s.LabGuard = &labGuardStatus{Gap: gap, Retried: g.retried, Recorded: ok} })
+ }
+ 
+-func (g *labGuardCycle) publish(o *cycleObserver, checks map[string]*labProtectionCheck) {
++func (g *labGuardCycle) publish(o *cycleObserver, checks map[string]*labProtectionCheck, captured bool) {
+ 	if len(checks) == 0 {
+ 		return
+ 	}
+ 	info := &labGuardStatus{Observed: len(checks), Retried: g.retried}
+ 	for _, c := range checks {
++		if len(checks) == 1 {
++			info.Detail = labCheckDetail(c)
++		}
++		if c.QuoteRead != nil {
++			if c.QuoteRead.RetryFrom != "" {
++				info.BookRetries++
++			}
++			if c.QuoteRead.State != "observed" && c.QuoteRead.State != "not_requested" {
++				info.BookIssues++
++			}
++		}
++		if c.CandleIssue != "" {
++			info.CandleIssues++
++		}
+ 		if c.Bid > 0 {
+ 			info.Priced++
+ 		}
+@@ -154,7 +172,7 @@
+ 			info.Candidates++
+ 		}
+ 	}
+-	info.Recorded = g.audit != nil && g.audit.journal != nil && g.audit.journal.recordingStatus().State == "recording"
++	info.Recorded = captured && g.audit != nil && g.audit.journal != nil && g.audit.journal.recordingStatus().State == "recording"
+ 	o.update(func(s *cycleObservation) { s.LabGuard = info })
+ }
+ 
+diff --git a/engine_lab_check.go b/engine_lab_check.go
+--- a/engine_lab_check.go
++++ b/engine_lab_check.go
+@@ -8,7 +8,9 @@
+ // One cycle, one observation per positive Sandbox holding. This is evidence
+ // before submission. A candidate need not survive confirmation or fill.
+ type labProtectionCheck struct {
+-	AccountRetried bool `json:",omitempty"`
++	QuoteRead      *labQuoteRead `json:",omitempty"`
++	CandleIssue    string        `json:",omitempty"`
++	AccountRetried bool          `json:",omitempty"`
+ 	State          string
+ 	Minute         string
+ 	Recovery       string `json:",omitempty"`
+@@ -31,7 +33,8 @@
+ 		return fmt.Errorf("lab check outside candidate phase")
+ 	}
+ 	for ticker, c := range r.LabProtection {
+-		if ticker == "" || c == nil || c.State == "" || c.Minute == "" || c.At.IsZero() || c.Shares <= 0 ||
++		if ticker == "" || c == nil || validateLabRead(c) != nil ||
++			(r.Cycle != "" && c.CandleIssue != "" && c.QuoteRead == nil) || c.State == "" || c.Minute == "" || c.At.IsZero() || c.Shares <= 0 ||
+ 			(c.Candidate && (c.Limit <= 0 || c.Bid < c.Limit || c.State != "triggered" && c.Recovery != "profit_exit" && c.Recovery != "rebound_exit")) ||
+ 			(c.Minute == "evaluated" && (!validResearchHash(c.Receipt) || c.Close <= 0 || c.High < c.Close || c.Recovery == "" || c.Bid <= 0)) ||
+ 			(c.Minute != "evaluated" && (c.Receipt != "" || c.Recovery != "" || c.High != 0 || c.Close != 0)) {
+diff --git a/engine_lab_quotes.go b/engine_lab_quotes.go
+new file mode 100644
+--- /dev/null
++++ b/engine_lab_quotes.go
+@@ -0,0 +1,406 @@
++package main
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"maps"
++	"strings"
++	"time"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"tradertip/internal/broker"
++	"tradertip/internal/candlevolume"
++)
++
++// Local to one cycle. No raw errors, ticker identifiers from the broker,
++// credentials, or account numbers in the observations.
++type labQuoteRead struct {
++	State     string
++	RetryFrom string `json:",omitempty"`
++}
++type labQuoteCycle struct {
++	read  map[string]labQuoteRead
++	retry func(context.Context, string, error) (broker.Quote, error, bool)
++}
++
++func labQuoteError(err error) string {
++	if many, ok := err.(interface{ Unwrap() []error }); ok {
++		label := ""
++		for _, part := range many.Unwrap() {
++			if part == broker.ErrNoLiveQuote {
++				continue
++			}
++			next := labQuoteError(part)
++			if label != "" && next != label {
++				return "unconfirmed"
++			}
++			label = next
++		}
++		if label != "" {
++			return label
++		}
++	}
++	if errors.Is(err, context.Canceled) {
++		return "cancelled"
++	}
++	switch status.Code(err) {
++	case codes.ResourceExhausted:
++		return "throttled"
++	case codes.Unauthenticated, codes.PermissionDenied:
++		return "access"
++	case codes.Canceled:
++		return "cancelled"
++	case codes.Unavailable:
++		return "unavailable"
++	case codes.DeadlineExceeded:
++		return "deadline"
++	}
++	if errors.Is(err, context.DeadlineExceeded) {
++		return "deadline"
++	}
++	return "unconfirmed"
++}
++
++// Only consider typed transport failures. The native reader joins its
++// no-quote sentinel to the actual transport error. Mixed errors fail closed.
++func transientLabQuote(err error) bool {
++	if err == nil {
++		return false
++	}
++	if joined, ok := err.(interface{ Unwrap() []error }); ok {
++		temporary := false
++		for _, item := range joined.Unwrap() {
++			if item == broker.ErrNoLiveQuote {
++				continue
++			}
++			if !transientLabQuote(item) {
++				return false
++			}
++			temporary = true
++		}
++		return temporary
++	}
++	if cause := errors.Unwrap(err); cause != nil {
++		return transientLabQuote(cause)
++	}
++	return err == context.DeadlineExceeded || status.Code(err) == codes.Unavailable || status.Code(err) == codes.DeadlineExceeded
++}
++
++// A recovery read can only consume the original price budget. Never extend
++// a deadline, postpone an outstanding reduction or retry an order.
++func (g *labGuardCycle) prepareQuoteRead(e *Engine, snapshot broker.AccountSnapshot, started time.Time) func(context.Context, string, error) (broker.Quote, error, bool) {
++	if g == nil || g.retried || g.audit == nil || g.audit.journal == nil || !e.sandboxFormulaMode() ||
++		!e.cfg.SandboxLabProfitLock || e.cfg.Proactive == nil || e.sessionSchedule == nil ||
++		!e.sandboxPositionProtectionOnly(started, g.timing) || len(snapshot.Positions) != 1 ||
++		strings.TrimSpace(snapshot.AccountID) == "" || snapshot.Valuation != "broker_market" ||
++		snapshot.RetrievedAt.After(started) || snapshot.Validate(started) != nil || !snapshot.ReconcileMarkedEquity() {
++		return nil
++	}
++	b, ok := e.br.(interface {
++		broker.ContextQuoteBroker
++		SelectedAccountID() string
++	})
++	if !ok || b.SelectedAccountID() != snapshot.AccountID {
++		return nil
++	}
++	basis := e.guardReadBasis()
++	p := snapshot.Positions[0]
++	observed, ok := basis[p.Ticker]
++	cfg := e.labProtection()
++	if len(basis) != 1 || !ok || !cfg.enabled() || !observed.entry.Before(started) ||
++		!(positionObservationBasis{quantity: observed.qty, average: observed.average}).matches(p) {
++		return nil
++	}
++	limit := started.Truncate(time.Minute).Add(time.Minute)
++	ready := func(now time.Time) bool {
++		return !now.Before(started) && now.Before(limit) && !g.retried && snapshot.Validate(now) == nil &&
++			e.sandboxFormulaMode() && e.cfg.SandboxLabProfitLock && e.cfg.Proactive != nil && cfg == e.labProtection() &&
++			b.SelectedAccountID() == snapshot.AccountID && maps.Equal(basis, e.guardReadBasis()) &&
++			!g.audit.journal.needsRotation() && g.audit.journal.recordingStatus().State == "recording" &&
++			e.sandboxPositionProtectionOnly(now, g.timing) && !e.mandatoryCycleExitsDue(now) &&
++			e.sessionSchedule.closedObservation(p.Ticker, now, now, time.Second).InContinuousPhase(now)
++	}
++	if !ready(started) {
++		return nil
++	}
++	used := false
++	return func(ctx context.Context, ticker string, previous error) (broker.Quote, error, bool) {
++		var zero broker.Quote
++		if used || ticker != p.Ticker || ctx.Err() != nil || !transientLabQuote(previous) || labQuoteError(previous) == "unconfirmed" || !ready(time.Now()) {
++			return zero, previous, false
++		}
++		until, ok := ctx.Deadline()
++		if !ok {
++			return zero, previous, false
++		}
++		if limit.Before(until) {
++			until = limit
++		}
++		if expiry := snapshot.RetrievedAt.Add(broker.AccountSnapshotTTL); expiry.Before(until) {
++			until = expiry
++		}
++		if end := started.Add(mandatoryExitPriceReadBudget); end.Before(until) {
++			until = end
++		}
++		sub, done := context.WithDeadline(ctx, until)
++		defer done()
++		at := time.Now()
++		if sub.Err() != nil || !at.Before(until) {
++			return zero, previous, false
++		}
++		used = true
++		q, err := broker.ReadQuote(sub, e.br, ticker)
++		if err != nil {
++			return zero, err, true
++		}
++		now := time.Now()
++		if sub.Err() != nil || !now.Before(until) {
++			return zero, context.DeadlineExceeded, true
++		}
++		if !ready(now) || q.Book == nil || !q.Book.MatchReceipt(ticker, at, now) || q.Book.InstrumentUID == "" ||
++			q.At.Before(at.Truncate(time.Minute)) || q.TopOfBookIssue(ticker, now) != "" {
++			return zero, fmt.Errorf("unconfirmed recovery read"), true
++		}
++		return q, nil, true
++	}
++}
++
++func (g *labQuoteCycle) record(ticker, state string) {
++	if g == nil {
++		return
++	}
++	detail := g.read[ticker]
++	detail.State = state
++	g.read[ticker] = detail
++}
++func (g *labQuoteCycle) quote(ctx context.Context, e *Engine, ticker string, hasFallback bool, held int) (broker.Quote, error) {
++	q, err := broker.ReadQuote(ctx, e.br, ticker)
++	if g == nil || held <= 0 {
++		return q, err
++	}
++	if err != nil && !hasFallback && g.retry != nil {
++		first := labQuoteError(err)
++		var retried bool
++		q, err, retried = g.retry(ctx, ticker, err)
++		if retried {
++			g.read[ticker] = labQuoteRead{RetryFrom: first}
++		}
++	}
++	switch {
++	case err != nil:
++		g.record(ticker, labQuoteError(err))
++	case q.Book == nil:
++		g.record(ticker, "missing_receipt")
++	default:
++		if code := q.TopOfBookIssue(ticker, time.Now()); code != "" {
++			g.record(ticker, code)
++		} else if q.Book.InstrumentUID == "" {
++			g.record(ticker, "identity")
++		} else if q.Book.BidLots*int64(q.Book.LotSize) < int64(held) {
++			g.record(ticker, "thin")
++		} else {
++			g.record(ticker, "observed")
++		}
++	}
++	return q, err
++}
++
++func labCandleFailure(ctx context.Context, err error) string {
++	if ctx.Err() != nil {
++		return labQuoteError(ctx.Err())
++	}
++	var failure *candlevolume.Error
++	if errors.As(err, &failure) {
++		switch failure.Reason {
++		case "sandbox_volume_receipt_capacity", "sandbox_volume_receipt_disk_full":
++			return "capacity"
++		case "sandbox_volume_receipt_deadline":
++			return "receipt_deadline"
++		case "sandbox_volume_receipt_unavailable", "sandbox_volume_receipt_encoding_or_budget":
++			return "receipt"
++		case "sandbox_volume_source_failed":
++			return "source"
++		case "sandbox_volume_exchange_source_unverified":
++			return "venue"
++		case "volume_causal_lot_period_unavailable", "volume_lot_period_ambiguous", "sandbox_volume_metadata_not_captured_at_request":
++			return "metadata"
++		default:
++			return "rejected"
++		}
++	}
++	return labQuoteError(err)
++}
++
++func validateLabRead(c *labProtectionCheck) error {
++	bad := func() error { return fmt.Errorf("inconsistent lab price evidence") }
++	if q := c.QuoteRead; q != nil {
++		switch q.State {
++		case "not_requested", "before_close", "cancelled", "deadline", "unconfirmed", "throttled", "access", "unavailable", "missing_receipt", "identity", "thin", "expired",
++			"order_book_not_captured", "order_book_receipt_outside_boundary", "order_book_depth_invalid", "order_book_prices_invalid",
++			"order_book_exchange_clock_invalid", "order_book_stale", "order_book_size_unavailable", "order_book_size_overflow":
++			if c.Bid != 0 || c.Candidate || c.Minute == "evaluated" {
++				return bad()
++			}
++		case "observed":
++		default:
++			return bad()
++		}
++		if q.RetryFrom != "" && (c.AccountRetried || q.State == "not_requested" || (q.RetryFrom != "unavailable" && q.RetryFrom != "deadline")) {
++			return bad()
++		}
++	}
++	if c.CandleIssue != "" {
++		if c.Minute != "timeout" && c.Minute != "unavailable" {
++			return bad()
++		}
++		switch c.CandleIssue {
++		case "reader", "receipt", "capacity", "receipt_deadline", "source", "venue", "metadata", "rejected", "cancelled", "deadline",
++			"unconfirmed", "throttled", "access", "unavailable", "clock", "empty", "row_count", "wrong_minute", "no_volume", "invalid_price":
++		default:
++			return bad()
++		}
++	}
++	return nil
++}
++
++// The displayed counters describe this cycle only. An order acknowledgement
++// establishes neither an execution nor the completeness of the session.
++func labCheckDetail(c *labProtectionCheck) string {
++	switch c.State {
++	case "priority":
++		return "Уже есть заявка или другое действие с приоритетом"
++	case "manual":
++		return "Включён ручной режим"
++	case "disabled":
++		return "Защита Лаборатории отключена"
++	case "unmatched_position":
++		return "Позиция не подтверждена"
++	case "schedule_unavailable":
++		return "Нет подтверждённого расписания"
++	case "session":
++		return "Торговая фаза не подтверждена"
++	case "metadata_unavailable":
++		return "Не получены параметры бумаги"
++	case "controller_unavailable":
++		return "Контроллер недоступен"
++	case "cancelled":
++		return "Обход прерван"
++	}
++	if c.QuoteRead != nil {
++		switch c.QuoteRead.State {
++		case "thin":
++			return "Спроса по лучшей цене недостаточно для продажи всей позиции"
++		case "expired", "order_book_stale":
++			return "Котировка устарела"
++		case "access":
++			return "Доступ к стакану отклонён"
++		case "throttled":
++			return "Достигнут лимит запросов стакана"
++		case "deadline":
++			return "Время ожидания стакана истекло"
++		case "observed", "not_requested":
++		default:
++			return "Нет подтверждённого стакана"
++		}
++	}
++	switch c.CandleIssue {
++	case "empty":
++		return "Источник вернул пустой ответ по M1"
++	case "no_volume":
++		return "Объём торгов за минуту равен нулю"
++	case "source":
++		return "Ошибка источника свечей M1"
++	case "wrong_minute", "clock":
++		return "Время свечи M1 не подтверждено"
++	case "capacity":
++		return "Недостаточно места для записи свечи M1"
++	case "deadline", "receipt_deadline":
++		return "Время ожидания свечи M1 истекло"
++	case "receipt":
++		return "Запись свечи M1 не подтверждена"
++	case "":
++	default:
++		return "Данные свечи M1 не прошли проверку"
++	}
++	switch c.Minute {
++	case "priority":
++		return "Сначала выполняется другое действие"
++	case "already_checked":
++		return "Свеча M1 уже проверена раньше"
++	case "partial_minute":
++		return "После входа ещё нет полной минуты"
++	case "timeout":
++		return "Не хватило времени на M1"
++	}
++	if c.Bid <= 0 {
++		return "Цена для защиты не подтверждена"
++	}
++	if c.Minute != "evaluated" {
++		return "Свеча M1 не использована"
++	}
++	return labProtectionReason(c)
++}
++
++// Explain the actual branch chosen on the fresh minute. Never evaluate
++// the policy again from the dashboard, or label an estimate as a fill.
++func labProtectionReason(c *labProtectionCheck) string {
++	if c.Candidate {
++		if c.State == "triggered" {
++			return "Сигнал фиксации прибыли после отката"
++		}
++		switch c.Recovery {
++		case "rebound_exit":
++			return "Сигнал сокращения убытка после отскока"
++		case "profit_exit":
++			return "Сигнал фиксации прибыли после отскока"
++		}
++		return "Сигнал защитной продажи"
++	}
++	if c.State == "unavailable" || c.Recovery == "unavailable" {
++		return "Условия защиты не подтверждены"
++	}
++	lock := ""
++	switch c.State {
++	case "armed":
++		lock = "Рост достиг порога, ожидается откат. "
++	case "below_floor":
++		lock = "Прибыль по лимиту ниже заданного минимума. "
++	case "triggered":
++		return "Есть условие фиксации прибыли, заявка не сформирована"
++	}
++	var detail string
++	switch c.Recovery {
++	case "warming":
++		detail = "Для оценки восстановления ещё недостаточно последовательных свечей или времени после входа"
++	case "watch":
++		detail = "Порог снижения по закрытиям M1 не достигнут"
++		if c.State == "waiting" {
++			detail = "Ни рост для фиксации прибыли, ни снижение для сопровождения не достигли порога"
++		}
++	case "recovering":
++		detail = "Цена ещё не вернула 80% падения. Защита ждёт отскока"
++	case "trailing":
++		detail = "Отскок состоялся. Два снижения и величина отката пока не подтверждены вместе"
++	case "bid_check":
++		detail = "Цена спроса пока не подтверждает разворот после отскока"
++	case "below_floor":
++		if lock != "" {
++			return strings.TrimSuffix(lock, ". ")
++		}
++		detail = "После отскока прибыль по лимиту ниже заданного минимума"
++	case "loss_limit":
++		detail = "После отскока потери выше допустимых или цена лимита не выше минимума"
++	case "confirm_loss":
++		detail = "Для выхода в минус ещё недостаточно убыточных наблюдений"
++	case "profit_exit", "rebound_exit":
++		detail = "Условие выхода после отскока выполнено, заявка не сформирована"
++	default:
++		return "Причина отсутствия сигнала не подтверждена"
++	}
++	if c.Limit > 0 && fillNumber(c.Net) && c.Net < 0 {
++		detail += ". Оценка по лимиту с расходами " + strings.Replace(fmt.Sprintf("%.2f", c.Net), ".", ",", 1) + " ₽"
++	}
++	return lock + detail
++}
+diff --git a/engine_lab_quotes_test.go b/engine_lab_quotes_test.go
+new file mode 100644
+--- /dev/null
++++ b/engine_lab_quotes_test.go
+@@ -0,0 +1,641 @@
++//go:build go1.25
++
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/http/httptest"
++	"path/filepath"
++	"strings"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"tradertip/internal/broker"
++	"tradertip/internal/candlevolume"
++	"tradertip/internal/proactive/rescue"
++	"tradertip/internal/strategy"
++)
++
++type guardedBookFixture struct {
++	*labGuardBroker
++	plan          []error
++	hook          func(int, context.Context, *broker.Quote)
++	deadlinesSeen []time.Time
++}
++
++func (b *guardedBookFixture) QuoteContext(ctx context.Context, t string) (broker.Quote, error) {
++	b.quotes++
++	d, _ := ctx.Deadline()
++	b.deadlinesSeen = append(b.deadlinesSeen, d)
++	q := b.quote
++	book := *q.Book
++	q.Book = &book
++	book.RequestedAt = time.Now()
++	if b.hook != nil {
++		b.hook(b.quotes, ctx, &q)
++	}
++	book.ReceivedAt = time.Now()
++	if b.quotes <= len(b.plan) && b.plan[b.quotes-1] != nil {
++		return broker.Quote{}, b.plan[b.quotes-1]
++	}
++	return q, nil
++}
++
++type protectionBatchFixture struct {
++	*sandboxQuoteWindowFixture
++	apply func(*candlevolume.Batch) error
++}
++
++func (b *protectionBatchFixture) ReadBatch(ctx context.Context, t string, m int, from, to time.Time) (candlevolume.Batch, error) {
++	x, err := b.sandboxQuoteWindowFixture.ReadBatch(ctx, t, m, from, to)
++	if err == nil && m == 1 {
++		err = b.apply(&x)
++	}
++	return x, err
++}
++func TestProtectionBookCycle(t *testing.T) {
++	temporary := errors.Join(broker.ErrNoLiveQuote, status.Error(codes.Unavailable, "PRIVATE_TRANSPORT_MARKER"))
++	slow := errors.Join(broker.ErrNoLiveQuote, context.DeadlineExceeded, status.Error(codes.DeadlineExceeded, "late"))
++	for _, name := range []string{"regular", "retry", "rpc_deadline", "twice", "rate_limit", "denied", "cancelled", "opaque", "mixed", "account_retry",
++		"manual", "before_switched", "after_switched", "expired", "wrong_receipt", "old_exchange", "missing_uid", "mismatch", "thin", "stale", "no_price",
++		"no_bounce", "too_deep", "below_trigger", "after_bounce", "recovery_sale", "profit", "stop", "unknown", "refused", "minute_deadline", "rpc_budget", "over_budget", "wrong_depth", "invalid_position", "changed_policy", "single_limit"} {
++		t.Run(name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				at := scheduleTestDay(12, 3).Add(20 * time.Second)
++				if name == "old_exchange" {
++					at = scheduleTestDay(12, 3).Add(2 * time.Second)
++				}
++				if name == "minute_deadline" {
++					at = scheduleTestDay(12, 3).Add(59500 * time.Millisecond)
++				}
++				e, orig, src, path := guardFixture(t, at)
++				b := &guardedBookFixture{labGuardBroker: orig, plan: []error{temporary}}
++				e.br = b
++				e.cfg.PanicStopPct = .02
++				calls, price, minutes, sales, signal, state := 2, 1, 1, 0, 0, "observed"
++				fail := func(s string) { price, minutes, state = 0, 0, s }
++				once := func(s string) { calls = 1; fail(s) }
++				change := func(i int, fn func(*broker.Quote)) {
++					b.hook = func(n int, _ context.Context, q *broker.Quote) {
++						if n == i {
++							fn(q)
++						}
++					}
++				}
++				switch name {
++				case "regular":
++					b.plan = nil
++					calls = 1
++				case "retry":
++				case "rpc_deadline":
++					b.plan = []error{slow}
++				case "twice":
++					b.plan = []error{temporary, temporary}
++					fail("unavailable")
++				case "rate_limit":
++					b.plan = []error{status.Error(codes.ResourceExhausted, "quota")}
++					once("throttled")
++				case "denied":
++					b.plan = []error{status.Error(codes.PermissionDenied, "deny")}
++					once("access")
++				case "cancelled":
++					b.plan = []error{context.Canceled}
++					once("cancelled")
++				case "opaque":
++					b.plan = []error{broker.ErrNoLiveQuote}
++					once("unconfirmed")
++				case "mixed":
++					b.plan = []error{errors.Join(temporary, status.Error(codes.PermissionDenied, "deny"))}
++					once("unconfirmed")
++				case "account_retry":
++					b.responses = []error{temporary}
++					once("unavailable")
++				case "manual":
++					e.SetManual(true)
++					once("unavailable")
++				case "before_switched":
++					change(1, func(*broker.Quote) { b.selected = "different" })
++					once("unavailable")
++				case "after_switched":
++					change(2, func(*broker.Quote) { b.selected = "different" })
++					fail("unconfirmed")
++				case "expired":
++					change(2, func(q *broker.Quote) { q.At = at.Add(-20 * time.Second) })
++					fail("unconfirmed")
++				case "wrong_receipt":
++					change(2, func(q *broker.Quote) { q.Book.RequestedAt = at.Add(-time.Second) })
++					fail("unconfirmed")
++				case "old_exchange":
++					change(2, func(q *broker.Quote) { q.At = at.Add(-3 * time.Second) })
++					fail("unconfirmed")
++				case "missing_uid":
++					change(2, func(q *broker.Quote) { q.Book.InstrumentUID = "" })
++					fail("unconfirmed")
++				case "mismatch":
++					change(2, func(q *broker.Quote) { q.Book.Ticker = "OZON" })
++					fail("unconfirmed")
++				case "thin":
++					b.quote.Book.BidLots = 1
++					fail("thin")
++				case "stale":
++					b.plan = nil
++					b.quote.At = at.Add(-16 * time.Second)
++					once("order_book_stale")
++				case "no_price":
++					b.plan = nil
++					b.quote.Bid = 0
++					once("order_book_prices_invalid")
++				case "wrong_depth":
++					b.plan = nil
++					b.quote.Book.Depth = 3
++					once("order_book_depth_invalid")
++				case "invalid_position":
++					change(2, func(*broker.Quote) { e.mu.Lock(); e.ledger["VKCO"].entryTime = at.Add(-time.Hour); e.mu.Unlock() })
++					fail("unconfirmed")
++				case "changed_policy":
++					change(2, func(*broker.Quote) { e.SetManual(true) })
++					fail("unconfirmed")
++				case "minute_deadline", "rpc_budget", "over_budget":
++					b.hook = func(n int, ctx context.Context, _ *broker.Quote) {
++						if n == 2 || name == "over_budget" {
++							<-ctx.Done()
++						}
++					}
++					fail("deadline")
++					if name == "over_budget" {
++						calls = 1
++					}
++				case "no_bounce", "too_deep", "below_trigger", "after_bounce", "recovery_sale":
++					b.plan = nil
++					calls = 1
++					p := e.ledger["VKCO"]
++					p.entryTime = at.Add(-12 * time.Minute)
++					h := rescue.History{Negative: 10, Count: 3, Prev: 100, Close: 99.95, Low: 99, Top: 100, Worst: -.01, Last: at.Truncate(time.Minute).Add(-time.Minute)}
++					bid := 99.7
++					switch name {
++					case "no_bounce":
++						h.Prev, h.Close, h.Top = 99.45, 99.35, 99.5
++						bid = 99.25
++					case "too_deep":
++						bid = 99.4
++					case "below_trigger":
++						h.Low, h.Worst = 99.95, -.0005
++						bid = 99.9
++					case "after_bounce":
++						h.Prev, h.Close = 99.85, 99.9
++						bid = 99.95
++					case "recovery_sale":
++						sales, signal = 1, 1
++					}
++					p.profitPeaks = labProfitPeaks{Decision: p.entryDecision.ID, Entry: p.entryTime, Shares: p.qty, Average: p.avg, Recovery: h, RecoveryPolicy: rescue.Default(), LastMinute: h.Last}
++					b.quote.Bid, b.quote.Ask = bid, bid+.05
++					candle := &src.intraday.(*sandboxQuoteWindowFixture).candles[1][0]
++					candle.Open, candle.Close, candle.Low, candle.High = bid, bid, bid-.05, bid+.05
++				case "profit", "unknown", "refused", "single_limit":
++					sales, signal = 1, 1
++					b.quote.Bid, b.quote.Ask = 100.7, 100.75
++					candle := &src.intraday.(*sandboxQuoteWindowFixture).candles[1][0]
++					candle.High, candle.Close = 101.5, 100.7
++					if name == "unknown" {
++						b.sellErr = &broker.UncertainExecutionError{RequestID: "mock", Cause: temporary}
++					} else if name == "refused" {
++						b.sellErr = errors.New("refused by test broker")
++					}
++				case "stop":
++					b.quote.Bid, b.quote.Ask = 97.9, 97.95
++					sales, price, minutes = 1, 0, 0
++				}
++				run := func() { e.Cycle(context.Background(), src, mandatoryChoiceIndicator{strategy.Buy}, nil, 5, 2, 0, 0) }
++				run()
++				obs := e.CycleObservation()
++				s := obs.LabGuard
++				quoteDashboard(t, e, "book_"+name)
++				if s == nil || s.Observed != 1 || !s.Recorded || s.Priced != price || s.Minutes != minutes || s.BookRetries != calls-1 ||
++					s.Candidates != signal || s.CandleIssues != 0 || b.quotes != calls || b.sells != sales || b.buys+b.cancels != 0 || obs.PlacementAttempts != sales {
++					t.Fatalf("state=%s quotes=%d sells=%d guard=%+v", obs.State, b.quotes, b.sells, s)
++				}
++				if calls == 2 {
++					until := at.Truncate(time.Minute).Add(time.Minute)
++					if b.deadlinesSeen[1].After(until) || b.deadlinesSeen[1].After(b.deadlinesSeen[0]) ||
++						b.deadlinesSeen[1].After(at.Add(mandatoryExitPriceReadBudget)) {
++						t.Fatal("read budget extended")
++					}
++				}
++				if name == "unknown" && !e.requiresReconciliation() {
++					t.Fatal("unconfirmed placement")
++				}
++				if name == "unknown" || name == "single_limit" {
++					b.plan = []error{temporary, temporary, temporary}
++					run()
++					if b.sells != 1 || b.quotes > 3 || b.buys+b.cancels != 0 {
++						t.Fatal("duplicate sale or unsafe quote retry")
++					}
++				}
++				rows := guardRecords(t, e, path)
++				var c *labProtectionCheck
++				attempts := 0
++				for _, r := range rows {
++					if r.Stage == "execution_candidates" && c == nil {
++						c = r.LabProtection["VKCO"]
++					}
++					if r.Outcome == "placement_attempt" {
++						attempts++
++					}
++					if r.Outcome == "placement_returned_error" && (r.Failure == nil || (r.Failure.Code == "broker_outcome_unknown") != (name == "unknown")) {
++						t.Fatal("inconsistent broker outcome")
++					}
++				}
++				if c == nil || c.QuoteRead == nil || c.QuoteRead.State != state || (c.QuoteRead.RetryFrom != "") != (calls == 2) ||
++					c.AccountRetried != (name == "account_retry") || attempts != sales || (s.BookIssues != 0) != (state != "observed") {
++					t.Fatalf("missing check %+v", c)
++				}
++				if name == "stop" && (len(b.working) != 1 || b.working[0].Price != 0) {
++					t.Fatal("lost emergency sale")
++				}
++				if expected, ok := map[string]string{"no_bounce": "recovering", "too_deep": "loss_limit", "below_trigger": "watch", "after_bounce": "trailing", "recovery_sale": "rebound_exit"}[name]; ok {
++					if c.Recovery != expected || s.Detail == "" || !strings.Contains(cycleObservationText(obs), s.Detail) || (!c.Candidate && !strings.Contains(s.Detail, "Оценка по лимиту")) {
++						t.Fatal("wrong exit reason", c.Recovery, s.Detail)
++					}
++				}
++				if (name == "profit" || name == "recovery_sale") && (len(b.working) != 1 || b.working[0].Price != c.Limit || b.working[0].Shares != 10) {
++					t.Fatal("changed order")
++				}
++				data, err := json.Marshal(struct {
++					Reads, Sales int
++					State, Retry string
++					Guard        *labGuardStatus
++				}{calls, sales, state, c.QuoteRead.RetryFrom, s})
++				if err != nil || strings.Contains(string(data), "PRIVATE_TRANSPORT_MARKER") {
++					t.Fatal("unsafe representation")
++				}
++				fmt.Println("book", name, string(data))
++			})
++		})
++	}
++}
++func TestProtectionCandleCycle(t *testing.T) {
++	for _, name := range []string{"empty", "no_volume", "invalid_price", "row_count", "wrong_minute", "clock",
++		"source", "venue", "metadata", "capacity", "receipt_deadline", "receipt", "rejected", "deadline", "throttled", "opaque", "late", "bad_id", "no_reader"} {
++		t.Run(name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				at := scheduleTestDay(12, 3).Add(20 * time.Second)
++				e, b, src, path := guardFixture(t, at)
++				calls := 0
++				expected := name
++				f := &protectionBatchFixture{sandboxQuoteWindowFixture: src.intraday.(*sandboxQuoteWindowFixture)}
++				src.intraday = f
++				if name == "no_reader" {
++					src.intraday = nil
++					expected = "reader"
++				}
++				f.apply = func(batch *candlevolume.Batch) error {
++					calls++
++					switch name {
++					case "empty":
++						batch.Candles = nil
++					case "no_volume":
++						batch.Candles[0].Volume = 0
++					case "invalid_price":
++						batch.Candles[0].High = 97
++					case "row_count":
++						batch.Candles = append(batch.Candles, batch.Candles[0])
++					case "wrong_minute":
++						batch.Candles[0].Begin = at
++					case "clock":
++						batch.ObservedAt = at.Add(-time.Minute)
++					case "late":
++						time.Sleep(time.Second)
++						expected = "deadline"
++					case "bad_id":
++						batch.ReceiptID = ""
++						expected = "unconfirmed"
++					case "opaque":
++						expected = "unconfirmed"
++						return errors.New("PRIVATE_TRANSPORT_MARKER")
++					case "deadline":
++						return context.DeadlineExceeded
++					case "throttled":
++						return status.Error(codes.ResourceExhausted, "PRIVATE_TRANSPORT_MARKER")
++					default:
++						why := map[string]string{"source": "sandbox_volume_source_failed", "metadata": "volume_lot_period_ambiguous",
++							"receipt": "sandbox_volume_receipt_unavailable", "capacity": "sandbox_volume_receipt_disk_full",
++							"receipt_deadline": "sandbox_volume_receipt_deadline", "venue": "sandbox_volume_exchange_source_unverified",
++							"rejected": "PRIVATE_TRANSPORT_MARKER"}[name]
++						return &candlevolume.Error{Reason: why, ReceiptID: strings.Repeat("4", 64)}
++					}
++					return nil
++				}
++				e.Cycle(context.Background(), src, mandatoryChoiceIndicator{strategy.Buy}, nil, 5, 2, 0, 0)
++				view := e.CycleObservation().LabGuard
++				quoteDashboard(t, e, "candle_"+name)
++				if view == nil || !view.Recorded || view.Observed != 1 || view.Priced != 1 || view.CandleIssues != 1 ||
++					view.BookRetries+view.BookIssues+view.Candidates+view.Minutes+b.sells+b.buys+b.cancels != 0 || b.quotes != 1 ||
++					calls > 1 || (calls == 0) != (name == "no_reader") {
++					t.Fatalf("read count=%d view=%+v", calls, view)
++				}
++				rows := guardRecords(t, e, path)
++				n := 0
++				for _, r := range rows {
++					if r.Stage != "execution_candidates" {
++						continue
++					}
++					c := r.LabProtection["VKCO"]
++					if c == nil || c.CandleIssue != expected || c.Receipt != "" || c.Recovery != "" || c.Bid <= 0 || c.Minute == "evaluated" {
++						t.Fatalf("unexpected candle %+v", c)
++					}
++					n++
++					fmt.Println("candle", name, c.CandleIssue)
++				}
++				if n != 1 {
++					t.Fatal("missing outcome")
++				}
++			})
++		})
++	}
++}
++func TestProtectionReadValidation(t *testing.T) {
++	at := scheduleTestDay(12, 3)
++	for _, name := range []string{"foreign_issue", "foreign_book", "thin_priced", "mixed_retries", "blocked_retry", "bad_m1", "unrequested", "unattached"} {
++		t.Run(name, func(t *testing.T) {
++			c := &labProtectionCheck{State: "book", At: at, Shares: 1, Minute: "missing_book", QuoteRead: &labQuoteRead{State: "thin"}}
++			row := decisionAuditRecord{Stage: "execution_candidates", LabProtection: map[string]*labProtectionCheck{"VKCO": c}}
++			if validateLabProtection(row) != nil {
++				t.Fatal("invalid control")
++			}
++			switch name {
++			case "foreign_issue":
++				c.Minute = "unavailable"
++				c.CandleIssue = "PRIVATE_TRANSPORT_MARKER"
++			case "foreign_book":
++				c.QuoteRead.State = "PRIVATE_TRANSPORT_MARKER"
++			case "thin_priced":
++				c.Bid = 1
++			case "mixed_retries":
++				c.AccountRetried = true
++				c.QuoteRead.RetryFrom = "deadline"
++			case "blocked_retry":
++				c.QuoteRead.RetryFrom = "throttled"
++			case "bad_m1":
++				c.CandleIssue = "empty"
++			case "unattached":
++				c.QuoteRead = nil
++				c.CandleIssue = "empty"
++				c.Minute = "unavailable"
++				if validateLabProtection(row) != nil {
++					t.Fatal("bad intermediate observation")
++				}
++				row.Cycle = "fixture/1"
++			case "unrequested":
++				c.QuoteRead.State = "not_requested"
++				c.QuoteRead.RetryFrom = "unavailable"
++			}
++			if validateLabProtection(row) == nil {
++				t.Fatal("inconsistent evidence")
++			}
++		})
++	}
++}
++func TestProtectionReadGate(t *testing.T) {
++	for _, name := range []string{"not_native", "live", "missing_audit", "disabled", "no_controller", "unreconciled", "more_positions", "other_position", "other_qty", "missing_id", "wrong_id", "future", "stale_account", "working", "uncertain", "other_account", "unknown_entry", "outside_window", "before_schedule", "account_retried", "incomplete", "fallback", "cancel", "wrong_symbol", "no_deadline", "only_once"} {
++		t.Run(name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				at := scheduleTestDay(12, 3).Add(20 * time.Second)
++				e, orig, src, _ := guardFixture(t, at)
++				defer e.closeDecisionAudit()
++				b := &guardedBookFixture{labGuardBroker: orig}
++				e.br = b
++				g := &labGuardCycle{timing: candleCycleTiming(src), audit: e.decisionAudit}
++				s := b.snapshot.Clone()
++				switch name {
++				case "not_native":
++					e.br = orig
++				case "live":
++					b.live = true
++				case "missing_audit":
++					g.audit = nil
++				case "disabled":
++					e.cfg.SandboxLabProfitLock = false
++				case "no_controller":
++					e.cfg.Proactive = nil
++				case "unreconciled":
++					s.Equity += 100
++				case "more_positions":
++					s.Positions = append(s.Positions, broker.Position{Ticker: "MAGN", Qty: 10, AvgPrice: 50})
++					s.MarketPricesRUB["MAGN"] = 50
++					s.Equity += 500
++				case "other_position":
++					s.Positions[0].Ticker = "OZON"
++					s.MarketPricesRUB = map[string]float64{"OZON": 100}
++				case "other_qty":
++					s.Positions[0].Qty--
++					s.Equity -= 100
++				case "missing_id":
++					s.AccountID = ""
++				case "wrong_id":
++					s.AccountID = "other"
++				case "future":
++					s.RetrievedAt = at.Add(time.Second)
++				case "stale_account":
++					s.RetrievedAt = at.Add(-broker.AccountSnapshotTTL - time.Second)
++				case "working":
++					e.pending = []*PendingOrder{{Ticker: "VKCO", Status: statusProposed, Shares: 10}}
++				case "uncertain":
++					e.uncertainTickers = map[string]bool{"VKCO": true}
++				case "other_account":
++					b.selected = "other"
++				case "unknown_entry":
++					e.ledger["VKCO"].entryCaptured = false
++				case "outside_window":
++					at = scheduleTestDay(12, 1)
++					s.RetrievedAt = at
++				case "before_schedule":
++					e.sessionSchedule = nil
++				case "account_retried":
++					g.retried = true
++				case "incomplete":
++					e.ledger["VKCO"].opened++
++				}
++				f := g.prepareQuoteRead(e, s, at)
++				if name != "only_once" && name != "fallback" && name != "cancel" && name != "wrong_symbol" && name != "no_deadline" {
++					if f != nil {
++						t.Fatal("admitted unsafe recovery")
++					}
++					return
++				}
++				if f == nil {
++					t.Fatal("missing callback")
++				}
++				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
++				defer cancel()
++				temp := status.Error(codes.Unavailable, "transport")
++				if name == "fallback" {
++					b.plan = []error{temp}
++					q := &labQuoteCycle{read: map[string]labQuoteRead{}, retry: f}
++					if _, err := q.quote(ctx, e, "VKCO", true, 10); err == nil || b.quotes != 1 || q.read["VKCO"].RetryFrom != "" {
++						t.Fatal("retried with existing mark")
++					}
++					return
++				}
++				ticker := "VKCO"
++				if name == "cancel" {
++					cancel()
++				}
++				if name == "no_deadline" {
++					ctx = context.Background()
++				}
++				if name == "wrong_symbol" {
++					ticker = "OZON"
++				}
++				_, err, used := f(ctx, ticker, temp)
++				if name == "only_once" {
++					if err != nil || !used {
++						t.Fatal("did not recover")
++					}
++					if _, _, again := f(ctx, ticker, temp); again || b.quotes != 1 {
++						t.Fatal("unbounded retry")
++					}
++				} else if err == nil || used || b.quotes != 0 {
++					t.Fatal("read without valid context")
++				}
++			})
++		})
++	}
++}
++func quoteDashboard(t *testing.T, e *Engine, name string) {
++	t.Helper()
++	r := httptest.NewRecorder()
++	(&dashboard{eng: e, br: e.br}).apiOrdersHandler(r, httptest.NewRequest("GET", "/api/orders", nil))
++	var v struct {
++		Cycle   cycleObservation `json:"cycle"`
++		Message string           `json:"cycleMessage"`
++	}
++	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &v) != nil || v.Cycle.LabGuard == nil ||
++		strings.Contains(r.Body.String(), "PRIVATE_TRANSPORT_MARKER") || v.Message != cycleObservationText(v.Cycle) ||
++		!strings.Contains(v.Message, "проверка M1 в этом цикле") || strings.Contains(v.Message, "Позиции проверены") {
++		var view map[string]json.RawMessage
++		_ = json.Unmarshal(r.Body.Bytes(), &view)
++		for k, v := range view {
++			if strings.Contains(string(v), "PRIVATE_TRANSPORT_MARKER") {
++				t.Logf("unsafe field %s", k)
++			}
++		}
++		t.Fatalf("invalid dashboard, code=%d guard=%t same=%t details=%t", r.Code, v.Cycle.LabGuard != nil, v.Message == cycleObservationText(v.Cycle), strings.Contains(v.Message, "проверка M1 в этом цикле"))
++	}
++	if (v.Cycle.LabGuard.BookRetries > 0) != strings.Contains(v.Message, "Стакан запрошен повторно") {
++		t.Fatal("missing retry note")
++	}
++	unknown := name == "book_unknown"
++	if unknown != (v.Cycle.PlacementUnknown == 1) || unknown != strings.Contains(v.Message, "требует сверки") {
++		t.Fatal("uncertain submission")
++	}
++	if unknown || name == "book_refused" {
++		var api struct {
++			Orders   []PendingOrder
++			Decision *cycleDecisionReport
++		}
++		if err := json.Unmarshal(r.Body.Bytes(), &api); err != nil || api.Decision != nil || len(api.Orders) != 1 || v.Cycle.PlacementErrors != 1 ||
++			(api.Orders[0].ErrMsg == uncertainPlacementText) != unknown {
++			t.Fatal("bad error state")
++		}
++		// A protection-only cycle leaves the last full decision report intact.
++	}
++	v.Cycle.Preparing = nil
++	v.Cycle.Processing = nil
++	v.Cycle.LongCapacity = nil
++	v.Cycle.LabRoster = nil
++	data, err := json.Marshal(v)
++	if err != nil {
++		t.Fatal(err)
++	}
++	fmt.Println("panel", name, string(data))
++}
++
++func TestProtectionReadPlacement(t *testing.T) {
++	private := status.Error(codes.Unavailable, "PRIVATE_TRANSPORT_MARKER")
++	for _, tc := range []struct {
++		name    string
++		err     error
++		outcome string
++	}{
++		{"unknown", fmt.Errorf("wrapped: %w", &broker.UncertainExecutionError{RequestID: "mock", Cause: private}), "placement_unknown"},
++		{"refused", errors.New("local refusal"), "placement_refused"},
++		{"transport", private, "placement_refused"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			b := newCycleDecisionBuilder(nil, time.Now())
++			b.executionFailure(Action{Ticker: "VKCO", Shares: 10}, 10, tc.err, "placement_refused")
++			decisions := b.complete(time.Now()).Symbols
++			if len(decisions) != 1 || len(decisions[0].Execution) != 1 || decisions[0].Execution[0].Outcome != tc.outcome {
++				t.Fatal("wrong decision outcome")
++			}
++			if (placementDiagnostic(tc.err) == uncertainPlacementText) != (tc.name == "unknown") {
++				t.Fatal("wrong diagnostic")
++			}
++			fmt.Println("outcome", tc.name, decisions[0].Execution[0].Outcome)
++		})
++	}
++}
++
++func TestProtectionReadUnknownRestart(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "engine.json")
++	b := &restoreReductionBroker{}
++	e := recoveryEngine(t, path, b, nil)
++	e.ledger["A"] = &ledgerPos{qty: 10, opened: 10, avg: 100}
++	e.saveState()
++	req, err := e.beginSubmission(Action{Ticker: "A", Shares: 4, Price: 100}, 100)
++	if err != nil || req.RequestID == "" {
++		t.Fatal("missing submission intent")
++	}
++	e.mu.Lock()
++	e.uncertainExecutionLocked("A", req.RequestID)
++	e.mu.Unlock()
++	r := recoveryEngine(t, path, b, nil)
++	r.RestoreState()
++	pending, err := readPendingSubmissions(path + ".submissions.jsonl")
++	if err != nil || len(pending) != 1 || !r.requiresReconciliation() || !r.uncertainTickers["A"] ||
++		!strings.Contains(r.accountingIssues["A"], req.RequestID) {
++		t.Fatal("lost submission identity")
++	}
++	if err := r.ReducePosition(context.Background(), "A", 4, "long"); err == nil || b.buys+b.sells != 0 || r.ledger["A"].qty != 10 {
++		t.Fatal("unresolved submission reached broker")
++	}
++}
++
++func TestProtectionReadReason(t *testing.T) {
++	for name, phrase := range map[string]string{
++		"warming":      "недостаточно последовательных",
++		"watch":        "не достигли порога",
++		"recovering":   "не вернула 80%",
++		"trailing":     "величина отката",
++		"bid_check":    "Цена спроса пока",
++		"below_floor":  "ниже заданного минимума",
++		"loss_limit":   "выше допустимых",
++		"confirm_loss": "убыточных наблюдений",
++		"unavailable":  "не подтверждены",
++		"profit_exit":  "фиксации прибыли после отскока",
++		"rebound_exit": "сокращения убытка",
++		"other":        "не подтверждена",
++	} {
++		t.Run(name, func(t *testing.T) {
++			c := labProtectionCheck{State: "waiting", Minute: "evaluated", Recovery: name, Bid: 99, Limit: 98.95, Net: -11.5, Candidate: name == "profit_exit" || name == "rebound_exit"}
++			got := labCheckDetail(&c)
++			if !strings.Contains(got, phrase) || strings.Contains(got, "исполнена") || (strings.Contains(got, "Сигнал") != c.Candidate) {
++				t.Fatal("reason", got)
++			}
++			c.State = "priority"
++			if !strings.Contains(labCheckDetail(&c), "приоритетом") {
++				t.Fatal("missed higher priority")
++			}
++			c.State = "manual"
++			if !strings.Contains(labCheckDetail(&c), "ручной режим") {
++				t.Fatal("missed manual mode")
++			}
++		})
++	}
++}

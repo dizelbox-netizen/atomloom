@@ -1,0 +1,489 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+	"tradertip/internal/broker"
+	"tradertip/internal/execution"
+	"tradertip/internal/filljournal"
+	"tradertip/internal/labqueue"
+	"tradertip/internal/moex"
+	"tradertip/internal/proactive"
+	"tradertip/internal/researchstore"
+	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
+)
+
+// This file is injected into an isolated test copy only. Persist the exchange
+// separately. Never seed or edit engine checkpoints, decisions or fills.
+type priorityAccount struct {
+	Old                                    broker.Order
+	Qty, Orders, Cancels, NewQty, Verified int
+	NewLimit, NewBid, Cash                 float64
+	Decision                               string
+	Now                                    time.Time
+}
+
+type priorityBroker struct {
+	*cashSandbox
+	*priorityAccount
+	mode, phase string
+}
+
+func (b *priorityBroker) active() bool {
+	return b.Old.Status == broker.StatusWorking || b.Old.Status == broker.StatusPartial
+}
+
+func (b *priorityBroker) fill(n int) {
+	o := &b.Old
+	if !b.active() || n < 1 || n > b.quantity || b.quantity+o.FilledShares != 5 || o.Price > 100.70 {
+		b.t.Fatal("unexpected simulated fill")
+	}
+	o.FilledShares += n
+	o.FilledPrice = 100.70
+	fee := float64(o.FilledShares) * o.FilledPrice * .0005
+	o.Commission = &fee
+	o.Status = broker.StatusPartial
+	if o.FilledShares == 5 {
+		o.Status = broker.StatusFilled
+	}
+	b.quantity -= n
+	b.cash += float64(n) * o.FilledPrice * .9995
+}
+
+func (b *priorityBroker) SubmitOrder(r broker.OrderRequest) (*broker.Order, error) {
+	if r.Validate() != nil || r.Ticker != "SBER" || r.Shares <= 0 || r.Shares > 5 {
+		b.t.Fatal("bad request")
+	}
+	if r.IsBuy {
+		if b.Orders != 0 || r.Shares != 5 {
+			b.t.Fatal("second buy")
+		}
+		b.Orders++
+		return b.cashSandbox.SubmitOrder(r)
+	}
+	if b.active() || b.Old.ID != "" && b.Verified == 0 || b.NewQty != 0 || r.Shares != b.quantity || r.Shares == 0 {
+		b.t.Fatalf("unsafe replacement, qty=%d available=%d verified=%d", r.Shares, b.quantity, b.Verified)
+	}
+	b.Orders++
+	if b.mode == "control" || b.Old.ID != "" {
+		b.NewQty, b.NewLimit, b.NewBid = r.Shares, r.Limit, b.bid
+		if b.bid < r.Limit {
+			b.t.Fatalf("not executable %.4f vs %.4f", r.Limit, b.bid)
+		}
+		return b.cashSandbox.SubmitOrder(r)
+	}
+	rows := readSubmissionEvents(b.t, b.path)
+	if len(rows) != 3 || rows[2].Done || rows[2].Request == nil || *rows[2].Request != r ||
+		!rows[2].BrokerBound || rows[2].ID != r.RequestID || rows[2].CycleID == "" || rows[2].DecisionActionID == "" ||
+		r.Shares != 5 || r.Limit <= 0 || r.Limit > b.bid || b.bid != 100.70 {
+		b.t.Fatal("missing protective intent")
+	}
+	b.requests = append(b.requests, r)
+	time.Sleep(4 * time.Millisecond)
+	b.Old = broker.Order{ID: "exchange-" + r.RequestID, Ticker: r.Ticker, Shares: r.Shares, Price: r.Limit,
+		Status: broker.StatusWorking, ExecutionType: broker.OrderTypeLimit}
+	if strings.HasPrefix(b.mode, "partial") {
+		b.fill(2)
+	}
+	copy := b.Old
+	return &copy, nil
+}
+
+func (b *priorityBroker) Quote(ticker string) (broker.Quote, error) {
+	q, err := b.cashSandbox.Quote(ticker)
+	if b.active() && b.bid == 100.40 {
+		switch b.mode {
+		case "thin":
+			q.Book.BidLots = 1
+		case "stale":
+			q.At = q.At.Add(-time.Minute)
+		case "marketable":
+			q.Bid, q.Ask = 100.65, 100.66
+		case "below":
+			q.Bid, q.Ask = 100.30, 100.31
+		}
+	}
+	return q, err
+}
+
+func (b *priorityBroker) TradingAvailableContext(ctx context.Context, ticker string, market bool) error {
+	if ticker != "SBER" {
+		b.t.Fatal("instrument")
+	}
+	if b.mode == "venue" && b.active() && b.bid == 100.40 {
+		if market {
+			b.t.Fatal("unexpected market check")
+		}
+		return context.DeadlineExceeded
+	}
+	return ctx.Err()
+}
+
+func (b *priorityBroker) WorkingOrders() ([]broker.Order, error) {
+	if b.active() {
+		return []broker.Order{b.Old}, nil
+	}
+	return []broker.Order{}, nil
+}
+
+func (b *priorityBroker) OrderStateContext(ctx context.Context, id string) (*broker.OrderState, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return b.OrderState(id)
+}
+
+func (b *priorityBroker) OrderState(id string) (*broker.OrderState, error) {
+	o := b.Old
+	if id == "" || id != o.ID {
+		b.t.Fatal("unrelated lookup")
+	}
+	if !b.active() {
+		if b.mode == "unread" && b.phase == "signal" {
+			return nil, context.DeadlineExceeded
+		}
+		b.Verified++
+	}
+	return &broker.OrderState{Status: o.Status, FilledShares: o.FilledShares, Price: o.FilledPrice, Commission: o.Commission}, nil
+}
+
+func (b *priorityBroker) CancelOrderContext(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return b.CancelOrder(id)
+}
+
+func (b *priorityBroker) CancelOrder(id string) error {
+	if id == "" || id != b.Old.ID || !b.active() || b.Cancels > 0 {
+		b.t.Fatal("duplicate or foreign cancellation")
+	}
+	b.Cancels++
+	switch b.mode {
+	case "partial-race":
+		b.fill(1)
+	case "full":
+		b.fill(b.quantity)
+	case "lost":
+		return &broker.UncertainCancellationError{OrderID: id, Cause: context.DeadlineExceeded}
+	}
+	if b.active() {
+		b.Old.Status = "отменена"
+	}
+	if b.mode == "lost-after" {
+		return &broker.UncertainCancellationError{OrderID: id, Cause: context.DeadlineExceeded}
+	}
+	return nil
+}
+
+type priorityRecord struct {
+	OldLimit, NewLimit, Cash, PnL       float64
+	OldFilled, NewFilled, Qty, Cancels  int
+	Active, Verified, Frozen, Suspended bool
+	Candidates, Outcomes                []string
+	Closed                              string
+}
+
+func priorityReason(s string) string {
+	switch {
+	case strings.Contains(s, "панический стоп"):
+		return "stop"
+	case strings.Contains(s, "выход по формуле Лаборатории"):
+		return "formula"
+	case strings.Contains(s, "Проактивная фиксация"):
+		return "lock"
+	case strings.Contains(s, "вход по формуле Лаборатории"):
+		return "entry"
+	}
+	return "other"
+}
+
+func (b *priorityBroker) audit(e *Engine, store *trades.Store, dir string) priorityRecord {
+	t := b.t
+	t.Helper()
+	d := priorityRecord{Qty: b.quantity, OldLimit: b.Old.Price, NewLimit: b.NewLimit, OldFilled: b.Old.FilledShares,
+		NewFilled: b.NewQty, Cash: b.cash, Cancels: b.Cancels, Active: b.active(), Verified: b.Verified > 0,
+		Frozen: e.checkAccountingUncertainty("SBER") != nil, Suspended: e.exitContinuations["SBER"].Suspended}
+	data, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		t.Fatal("missing journal")
+	}
+	events, err := readDecisionAudit(bytes.NewReader(data), 8<<20)
+	if err != nil || len(events) < 2 {
+		t.Fatal("invalid journal")
+	}
+	for _, v := range events {
+		if v.CodeID != decisionParametersCode() || v.Session != events[0].Session {
+			t.Fatal("source/session")
+		}
+		if v.Stage == "execution_candidates" {
+			for _, a := range v.Actions {
+				if a.Ticker != "SBER" {
+					t.Fatal("other ticker")
+				}
+				d.Candidates = append(d.Candidates, priorityReason(a.Reason))
+			}
+		}
+		if v.Stage == "execution_outcome" {
+			d.Outcomes = append(d.Outcomes, v.Outcome)
+		}
+	}
+	eq := func(a, z float64) bool { return math.Abs(a-z) < 1e-8 }
+	total := float64(d.OldFilled)*100.70 + float64(d.NewFilled)*b.NewBid
+	st, err := LoadEngineState(b.path)
+	if err != nil || st == nil || st.FillJournal == nil {
+		t.Fatal("checkpoint unavailable")
+	}
+	pos := st.Ledger["SBER"]
+	if d.Qty < 0 || d.Qty+d.NewFilled+d.OldFilled != 5 || !eq(d.Cash, 9499.75+total*.9995) ||
+		pos.Qty != d.Qty || d.Qty > 0 && (pos.Avg != 100 || pos.EntryDecision == nil || pos.EntryDecision.ID != b.Decision) {
+		t.Fatal("balance or position mismatch")
+	}
+	rows := readSubmissionEvents(t, b.path)
+	if len(rows) != 2*b.Orders {
+		t.Fatal("submission count")
+	}
+	for i := 0; i < len(rows); i += 2 {
+		r, z := rows[i], rows[i+1]
+		if r.Done || !z.Done || r.Request == nil || !r.BrokerBound || r.ID != r.Request.RequestID || r.ID != z.ID ||
+			r.CycleID == "" || r.DecisionActionID == "" || z.BrokerOrderID != "exchange-"+r.ID || r.Request.IsBuy != (i == 0) {
+			t.Fatal("submission provenance")
+		}
+	}
+	working := 0
+	for _, p := range st.Pending {
+		if p.Status == statusWorking || p.Status == statusPartial {
+			working++
+			if p.OrderID != b.Old.ID || p.IsBuy || p.Filled != b.Old.FilledShares || p.Shares != 5 ||
+				p.CycleID != rows[2].CycleID || p.DecisionActionID != rows[2].DecisionActionID {
+				t.Fatal("reservation")
+			}
+		}
+	}
+	if working > 1 || !d.Frozen && (working == 1) != d.Active {
+		t.Fatal("pending count")
+	}
+	raw, err := os.ReadFile(b.path + ".fills.jsonl")
+	if err != nil || int(st.FillJournal.Bytes) != len(raw) || st.FillJournal.SHA256 != researchstore.Hash(raw) {
+		t.Fatal("fill cursor")
+	}
+	journal, err := filljournal.Read(context.Background(), b.path+".fills.jsonl")
+	if err != nil || journal.LegacyRecords != 0 {
+		t.Fatal("fill journal")
+	}
+	seen, sold, notional := 0, 0, 0.0
+	newReason := ""
+	for id, f := range journal.Orders {
+		if f.Ticker != "SBER" || !f.FeesConfirmed || !f.CoverageComplete || !eq(f.CumulativeCommission, f.CumulativeNotional*.0005) {
+			t.Fatal("fee or fill coverage")
+		}
+		if f.Buy {
+			if f.CumulativeShares != 5 || f.CumulativeNotional != 500 || f.EntryDecision == nil || f.EntryDecision.ID != b.Decision || id != rows[1].BrokerOrderID {
+				t.Fatal("original buy")
+			}
+			seen++
+		} else {
+			if id == b.Old.ID {
+				if f.CumulativeShares != d.OldFilled || priorityReason(f.LastFillReason) != "lock" {
+					t.Fatal("old sale")
+				}
+			} else if id != rows[len(rows)-1].BrokerOrderID || f.CumulativeShares != d.NewFilled {
+				t.Fatal("replacement sale")
+			} else {
+				newReason = priorityReason(f.LastFillReason)
+			}
+			sold += f.CumulativeShares
+			notional += f.CumulativeNotional
+		}
+	}
+	if seen != 1 || sold != 5-d.Qty || !eq(notional, total) {
+		t.Fatal("fill quantities")
+	}
+	tradesList, err := store.All()
+	if err != nil || len(tradesList) > 1 || (len(tradesList) == 1) != (d.Qty == 0) {
+		t.Fatal("closed count")
+	}
+	if d.Qty == 0 {
+		x := tradesList[0]
+		if x.Qty != 5 || x.EntryDecision == nil || x.EntryDecision.ID != b.Decision ||
+			!eq(x.Commission, .25+total*.0005) || !eq(x.PnL, b.cash-10000) || trades.VerifyLifecycleCash(x, time.Now()) != nil {
+			t.Fatal("cash flow")
+		}
+		d.Closed = priorityReason(x.Reason)
+		if d.NewFilled > 0 && d.Closed != newReason || d.NewFilled == 0 && d.Closed != "lock" {
+			t.Fatal("reason mismatch")
+		}
+		d.PnL = x.PnL
+	}
+	return d
+}
+
+func TestProtectionTransition(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root, err := os.Getwd()
+		if err != nil || root != os.Getenv("TMPDIR") || os.Getenv("TEST_TRANSITION") != "isolated" {
+			t.Fatal("isolated test only")
+		}
+		phase, path, mode := os.Getenv("PHASE"), os.Getenv("PATH_CASE"), os.Getenv("MODE")
+		ctx := context.Background()
+		at := scheduleTestDay(12, 0).Add(20 * time.Second)
+		acct := priorityAccount{Cash: 10000, Now: at}
+		startAccount := phase == "arm" || phase == "signal" && mode != "restart"
+		if !startAccount {
+			raw, err := os.ReadFile("exchange.json")
+			if err != nil || json.Unmarshal(raw, &acct) != nil || !acct.Now.After(at) {
+				t.Fatal("missing exchange history")
+			}
+			acct.Now = acct.Now.Add(time.Second)
+		}
+		time.Sleep(time.Until(acct.Now))
+		state := filepath.Join(root, "engine.json")
+		b := &priorityBroker{cashSandbox: &cashSandbox{executionOriginBroker: &executionOriginBroker{
+			workflowTestBroker: &workflowTestBroker{cash: acct.Cash, quantity: acct.Qty}, path: state, t: t}, bid: 99.99},
+			priorityAccount: &acct, mode: mode, phase: phase}
+		store, err := trades.NewStore(filepath.Join(root, "trades"))
+		if err != nil {
+			t.Fatal("store")
+		}
+		schedule := filepath.Join(root, "calendar.json")
+		known, end := scheduleTestDay(9, 0), scheduleTestDay(18, 55)
+		if startAccount {
+			scheduleTestPublish(t, schedule, known, end, scheduleTestRecord("", end), scheduleTestRecord("SBER", end))
+		}
+		e := recoveryEngine(t, state, b, store)
+		e.cfg.MaxShare = .1
+		e.cfg.PanicStopPct = .02
+		e.cfg.LivePrice = true
+		e.cost = execution.Default()
+		e.cfg.Proactive = proactive.NewIsolated(proactive.DefaultCfg())
+		e.cfg.SandboxLabProfitLock = true
+		e.sessionSchedule = newRuntimeSessionSchedule(schedule)
+		e.sessionSchedule.reviewedSessionHours = true
+		e.sessionSchedule.refreshAt(known)
+		if !e.restoreDashboardState(false) {
+			t.Fatal("startup")
+		}
+		if startAccount {
+			e.labFormulaTrading = cashLabRule(t, root)
+		} else {
+			e.labFormulaTrading = &labFormulaTrading{ideas: filepath.Join(root, "ideas"), preferences: filepath.Join(root, "trading.json"), minutes: 5, archive: labqueue.Queue{Path: filepath.Join(root, "queue.sqlite3")}}
+			if e.SyncWorking(ctx) != nil {
+				t.Fatal("working sync")
+			}
+		}
+		audit := filepath.Join(root, "segment-"+phase)
+		if configureDecisionAudit(e, audit, decisionParametersCode(), 8<<20) != nil {
+			t.Fatal("journal setup")
+		}
+		fx := &sandboxQuoteWindowFixture{at: at.Add(-time.Second), candles: map[int][]moex.Candle{}}
+		src := &sandboxTradingCandles{interval: 5, intraday: cashFeed{fx}}
+		add := func(minute, frame int, open, high, low, close float64) {
+			fx.candles[frame] = append(fx.candles[frame], moex.Candle{
+				Begin: at.Truncate(time.Minute).Add(time.Duration(minute-frame) * time.Minute),
+				Open:  open, High: high, Low: low, Close: close, Volume: 1000 * frame, VolumeUnit: moex.VolumeShares})
+		}
+		for i := 21; i >= 0; i-- {
+			add(-i*5, 5, 99.9, 100.1, 99.8, 100)
+		}
+		cycle := func(minute int, price float64) {
+			time.Sleep(time.Until(at.Add(time.Duration(minute) * time.Minute)))
+			b.bid = price
+			fx.at = time.Now().Add(-time.Second)
+			e.Cycle(ctx, src, mandatoryChoiceIndicator{strategy.Hold}, []Stock{{Ticker: "SBER"}}, 5, 2, 0, 0)
+		}
+		if startAccount {
+			old := e.currentRuntimeSettings()
+			next := old
+			next.Protection.setEnabled(true)
+			next.MaxPosShare = .05
+			next.PerTradeRisk = .008
+			if e.updateRuntimeSettings(ctx, old, next) != nil || !e.labProtection().enabled() {
+				t.Fatal("settings")
+			}
+			cycle(0, 99.99)
+			if b.quantity != 5 || b.cash != 9499.75 {
+				t.Fatal("entry")
+			}
+			b.Decision = e.ledger["SBER"].entryDecision.ID
+			time.Sleep(time.Second)
+			cycle(0, 99.99)
+		}
+		peak := 101.50
+		if mode == "control" {
+			peak = 100.05
+		}
+		start, price := 100.01, 100.40
+		switch path {
+		case "far":
+			price = 99.90
+		case "stop":
+			start, price = 100, 97.90
+		case "both":
+			price = 97.90
+		case "near":
+		default:
+			t.Fatal("path")
+		}
+		add(1, 1, start, 100.05, 100, 100)
+		add(2, 1, 100, peak, 100, peak)
+		if startAccount {
+			cycle(2, peak)
+		}
+		add(3, 1, 100.70, 100.70, 100.70, 100.70)
+		if startAccount && mode != "control" {
+			cycle(3, 100.70)
+			if !b.active() || b.Orders != 2 {
+				t.Fatal("no protective order")
+			}
+		}
+		add(4, 1, 100.70, 100.70, 100.70, 100.70)
+		add(5, 1, 100.70, 100.70, price, price)
+		add(5, 5, start, max(100.70, peak), math.Min(100, price), price)
+		if phase == "signal" {
+			cycle(5, price)
+		} else if phase != "arm" {
+			if phase == "later" && b.active() {
+				switch mode {
+				case "expire", "partial-expire", "early":
+					b.Old.Status = "отменена"
+				case "fill":
+					b.fill(b.quantity)
+				}
+			}
+			if mode == "early" && phase == "later" {
+				cycle(5, price)
+			}
+			for i := 6; i <= 10; i++ {
+				add(i, 1, 100, 100, 100, 100)
+			}
+			add(10, 5, 100, 100, 100, 100)
+			cycle(10, 100)
+			time.Sleep(time.Second)
+			cycle(10, 100)
+		}
+		if e.closeDecisionAudit() != nil {
+			t.Fatal("close")
+		}
+		result := b.audit(e, store, audit)
+		acct.Cash, acct.Qty, acct.Now = b.cash, b.quantity, time.Now()
+		for file, v := range map[string]any{"exchange.json": acct, "result.json": result} {
+			raw, err := json.Marshal(v)
+			if err != nil || os.WriteFile(file, raw, 0600) != nil {
+				t.Fatal("save")
+			}
+		}
+		fmt.Println("transition", phase)
+	})
+}

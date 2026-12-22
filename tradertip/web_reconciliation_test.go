@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -28,8 +29,18 @@ func TestSubmissionInspectionAPIIsReadOnlyAndNeverAdvertisesResume(t *testing.T)
 	w = httptest.NewRecorder()
 	d.apiSubmissionInspectionHandler(w, httptest.NewRequest(http.MethodGet, "/api/reconciliation/submissions", nil))
 	var report submissionInspection
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &report) != nil || !report.ReadOnly || !report.RequiresReconciliation || report.Items[0].Status != "observed_requires_review" {
-		t.Fatalf("bad response: %d %s", w.Code, w.Body.String())
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &report) != nil || !report.ReadOnly || !report.RequiresReconciliation || len(report.Items) != 1 || report.Items[0].Status != "observed_requires_review" {
+		t.Fatalf("bad diagnostic response, status %d", w.Code)
+	}
+	observation := report.Items[0].Observation
+	if observation == nil || observation.AccountID != "" || strings.Contains(w.Body.String(), b.SelectedAccountID()) {
+		t.Fatal("diagnostic response exposed broker identity or lost order evidence")
+	}
+	original, err := e.InspectSubmissions(context.Background(), 0)
+	if err != nil || len(original.Items) != 1 || original.Items[0].Observation == nil ||
+		original.Items[0].Observation.AccountID != b.SelectedAccountID() ||
+		original.Items[0].Observation.Order.FilledShares != observation.Order.FilledShares {
+		t.Fatal("inconsistent evidence after read")
 	}
 	if w.Header().Get("Cache-Control") != "no-store" || len(b.requests) != 0 || !e.uncertainTickers["A"] {
 		t.Fatal("diagnostic read changed execution")

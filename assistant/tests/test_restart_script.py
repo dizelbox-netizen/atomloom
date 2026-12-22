@@ -137,8 +137,8 @@ def test_idle_restart_does_not_stop_active_or_unconfirmed_server(tmp_path, busy)
     assert not (tmp_path / "state/runtime/service.lock").exists()
 
 
-@pytest.mark.parametrize("managed", [False, True])
-def test_wait_for_idle_then_resume_claims(tmp_path, managed):
+@pytest.mark.parametrize("managed,refresh", [(False, False), (True, False), (True, True)])
+def test_wait_for_idle_then_resume_claims(tmp_path, managed, refresh):
     source = Path(__file__).parents[1] / "scripts"
     scripts = tmp_path / "scripts"
     scripts.mkdir()
@@ -166,6 +166,7 @@ fi
         fake / "lsof": "echo listener >> trace; [ -f stopped ] && exit 1; echo 99999999",
         fake / "ps": "echo 'uvicorn server.main:app --host 127.0.0.1 --port 8700'",
         scripts / "start.sh": "echo start >> trace",
+        scripts / "install-loops.sh": 'test -d state/runtime/service.lock && echo "refresh $*" >> trace',
     }.items():
         path.write_text("#!/bin/bash\n" + code + "\n")
         path.chmod(0o755)
@@ -175,17 +176,120 @@ fi
     (tmp_path / "signals").write_text(
         'kill() { if [ "$1" = "-0" ]; then builtin kill "$@"; else echo "kill $*" >> trace; touch stopped; fi; }\n')
     env["BASH_ENV"] = str(tmp_path / "signals")
-    result = subprocess.run(["bash", "scripts/restart-once.sh", "--wait", "10"], cwd=tmp_path,
+    flags = ["--refresh-launchd"] if refresh else []
+    result = subprocess.run(["bash", "scripts/restart-once.sh", *flags, "--wait", "10"], cwd=tmp_path,
                             env=env, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
     trace = (tmp_path / "trace").read_text().splitlines()
     assert trace[:3] == ["busy", "ready", "listener"]
-    assert [s for s in trace if s.startswith("kill ")] == ["kill 99999999"]
+    assert [s for s in trace if s.startswith("kill ")] == ([] if refresh else ["kill 99999999"])
+    assert ("refresh --server-only" in trace) == refresh
     assert ("start" in trace) == (not managed)
     pending = tmp_path / "state/runtime/service-restart.pending"
     assert not pending.exists()
     pending.write_text(f"{os.getpid()} 1\n")
     assert subprocess.run(["bash", "guard"], cwd=tmp_path, env=env).returncode != 0
+
+
+@pytest.mark.parametrize("fail_build", [False, True])
+def test_wait_rechecks_host_and_leases_before_switch(tmp_path, fail_build):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("restart-once.sh", "stop.sh", "server-process.sh"):
+        shutil.copy2(Path(__file__).parents[1] / "scripts" / name, scripts / name)
+    (tmp_path / "state/atomloom").mkdir(parents=True)
+    (tmp_path / "state/atomloom/managed-host").touch()
+    (tmp_path / "go.mod").touch()
+    for name, code in {
+        "go": "exit 1",
+        "launchctl": "exit 0",
+        "sleep": "exit 0",
+        "curl": """
+echo idle >> trace
+echo '{"ok":true,"leases":{},"running":0,"in_progress":0,"code":{"restart_needed":false}}'
+""",
+        "lsof": "echo listener >> trace; echo 99999999",
+        "ps": "echo unrelated-process",
+        "build-atomloom.sh": """
+echo "$1" >> trace
+if [ "$1" = --check ]; then
+  test -d state/runtime/service.lock || exit 9
+  test -f fresh
+else
+  test ! -d state/runtime/service.lock || exit 10
+  if [ -f old ]; then
+    if [ "$FAIL_BUILD" = 1 ]; then exit 11; fi
+    touch fresh
+  fi
+  touch old
+fi
+""",
+    }.items():
+        path = scripts / name
+        path.write_text("#!/bin/bash\n" + code + "\n")
+        path.chmod(0o755)
+    env = dict(PATH=str(scripts) + os.pathsep + os.environ["PATH"], ATOMLOOM_LIB=str(tmp_path),
+               HOME=str(tmp_path), FAIL_BUILD=str(int(fail_build)))
+    result = subprocess.run(["bash", "scripts/restart-once.sh", "--wait", "10"], cwd=tmp_path,
+                            env=env, capture_output=True, text=True, timeout=5)
+    # The fake listener fails the identity check after the second idle probe.
+    trace = (tmp_path / "trace").read_text().splitlines()
+    assert trace[:4] == ["--if-changed", "idle", "--check", "--if-changed"]
+    if fail_build:
+        assert result.returncode == 11 and len(trace) == 4
+    else:
+        assert result.returncode == 1 and trace[4:] == ["idle", "--check", "listener"]
+    assert not (tmp_path / "state/runtime/service-restart.pending").exists()
+    assert not (tmp_path / "state/runtime/service.lock").exists()
+
+
+@pytest.mark.parametrize(("changes", "attempts", "installed"), [(0, 1, True), (1, 2, True), (3, 3, False)])
+def test_host_rechecks_changed_sources_before_install(tmp_path, changes, attempts, installed):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copy2(Path(__file__).parents[1] / "scripts/build-atomloom.sh", scripts)
+    lib, dev = tmp_path / "lib", tmp_path / "dev"
+    for folder in [tmp_path / "loomhost", lib, *(lib / name for name in ("std", "webdata", "textdsl", "event", "provenance"))]:
+        folder.mkdir()
+        (folder / "source.go").touch()
+    for name in ("go.mod", "go.sum", "loom.schema.json"):
+        (lib / name).touch()
+    (dev / "bin").mkdir(parents=True)
+    host = dev / "bin/atomloom-host"
+    stamp = dev / "bin/atomloom-host.sources"
+    host.write_text("running")
+    host.chmod(0o755)
+    stamp.write_text("previous")
+    go = scripts / "go"
+    go.write_text("""#!/bin/bash
+set -eu
+case "$1" in
+  mod|work) exit 0 ;;
+  list) echo "$ATOMLOOM_LIB" ;;
+  test|vet) echo "$1" >> "$ATOMLOOM_DEV/trace" ;;
+  build)
+    echo build >> "$ATOMLOOM_DEV/trace"
+    n=$(grep -c ^build "$ATOMLOOM_DEV/trace")
+    [ "$(cat "$ATOMLOOM_DEV/bin/atomloom-host")" = running ]
+    echo "$n" > "$4"
+    chmod +x "$4"
+    if [ "$n" -le "$CHANGES" ]; then echo "$n" >> "$ATOMLOOM_LIB/std/source.go"; fi ;;
+  *) exit 9 ;;
+esac
+""")
+    go.chmod(0o755)
+    env = dict(PATH=str(scripts) + os.pathsep + os.environ["PATH"], HOME=str(tmp_path),
+               ATOMLOOM_LIB=str(lib), ATOMLOOM_DEV=str(dev), CHANGES=str(changes))
+    command = ["bash", "scripts/build-atomloom.sh"]
+    run = subprocess.run([*command, "--if-changed"], cwd=tmp_path, env=env, capture_output=True, timeout=10)
+    assert (run.returncode == 0) is installed, run.stderr
+    assert (dev / "trace").read_text().splitlines() == ["test", "vet", "build"] * attempts
+    assert host.read_text().strip() == (str(attempts) if installed else "running")
+    assert (stamp.read_text() != "previous") is installed
+    assert (subprocess.run([*command, "--check"], cwd=tmp_path, env=env, timeout=5).returncode == 0) is installed
+    (lib / "textdsl" / "source.go").write_text("// changed HTTP formula parser")
+    assert subprocess.run([*command, "--check"], cwd=tmp_path, env=env, timeout=5).returncode != 0
+    assert not list((dev / "bin").glob("build.*"))
 
 
 def test_start_uses_registered_service_while_index_is_built(tmp_path):

@@ -1,0 +1,54 @@
+package formulamarket
+
+import (
+    "context"
+    "slices"
+    "time"
+
+    "tradertip/internal/labhistory"
+)
+
+// No trades can be simulated on an explicitly excluded, unpublished index
+// date. Require proof for every skipped date, not just the first ex-date.
+// No entitlement, short compensation or unsettled claim may be carried.
+func flatIndexGap(ctx context.Context, root string, p MinutePolicy, previous []MinuteScreenDay, next string, carry []minuteCarryPair) bool {
+    if p.Index == nil || !p.Index.valid() || !p.CarryPositions || p.DividendArchiveSHA256 == "" ||
+        len(previous) == 0 || len(carry) != len(minuteScenarios) {
+        return false
+    }
+    last := previous[len(previous)-1]
+    for i, scenario := range minuteScenarios {
+        pair := last.Stressed[scenario.id]
+        for _, score := range []MinuteScore{pair.Formula, pair.Control} {
+            if score.State != "COMPLETE" || score.Residual != 0 || score.NetRub == nil {
+                return false
+            }
+        }
+        for _, b := range []*minuteCarryBalance{&carry[i].formula, &carry[i].control} {
+            a := &b.account
+            if b.stopped || a.quantity != 0 || a.active != nil || !a.orderAt.IsZero() || !a.entryLimitUntil.IsZero() ||
+                !a.entryLimit.IsZero() || a.dividends.calendar == nil || len(a.dividends.pending) != 0 ||
+                !a.dividends.receivable.IsZero() || !a.dividends.payable.IsZero() {
+                return false
+            }
+        }
+    }
+    date, err := time.Parse(time.DateOnly, last.Day)
+    if err != nil || !orderedMinuteDay(next, last.Day) {
+        return false
+    }
+    for n := 1; n <= len(p.Index.Unpublished)+1; n++ {
+        day := date.AddDate(0, 0, n).Format(time.DateOnly)
+        if day == next {
+            return n > 1 && ctx.Err() == nil
+        }
+        if _, excluded := slices.BinarySearch(p.Index.Unpublished, day); !excluded {
+            return false
+        }
+        bars, err := labhistory.ReadMinuteIndex(ctx, root, day, p.Index.Snapshots[day])
+        if err != nil || len(bars) != 0 {
+            return false
+        }
+    }
+    return false
+}

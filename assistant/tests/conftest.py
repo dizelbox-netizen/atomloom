@@ -6,7 +6,27 @@ import os
 явная очистка)."""
 import pytest
 
-from server import config, llm, model_router, routing, search_index
+from server import config, llm, model_router, orchestrator, routing, search_index
+
+
+@pytest.fixture(autouse=True)
+def _isolate_queue_workers(monkeypatch, tmp_path):
+    # TestClient starts the supervisor during lifespan. A manual /run can
+    # also request a slot directly, even with the supervisor disabled.
+    # Real shell loops poll port 8700 regardless of the test's STATE.
+    monkeypatch.setattr(config, "AGENT_LOOP_SUPERVISE_S", 0)
+    monkeypatch.setenv("ASSISTANT_AGENT_LOOP_SUPERVISE_S", "0")
+
+    def isolated(operation):
+        def invoke(base, slot, script):
+            # Orchestrator tests use their own script under tmp_path.
+            if not script.resolve().is_relative_to(tmp_path.resolve()):
+                return False
+            return operation(base, slot, script)
+        return invoke
+
+    monkeypatch.setattr(orchestrator, "_start_slot", isolated(orchestrator._start_slot))
+    monkeypatch.setattr(orchestrator, "_stop_slot", isolated(orchestrator._stop_slot))
 
 
 @pytest.fixture(autouse=True)

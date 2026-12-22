@@ -1,0 +1,253 @@
+--- a/internal/labqueue/queue.go
++++ b/internal/labqueue/queue.go
+@@ -32,8 +32,9 @@
+     PRIMARY KEY(batch_id,idea), FOREIGN KEY(batch_id,idea) REFERENCES item(batch_id,idea) ON DELETE CASCADE);`
+ 
+ var errReplayStalled = errors.New("lab replay stalled")
++var errStorageReserve = errors.New("не подтверждён запас места для журналов")
+ var queueWriters sync.Map        // database path -> *queueWriter
+-var storagePausedQueues sync.Map // database path -> disk-full pause
++var storagePausedQueues sync.Map // database path -> true for reserve, false for a failed write
+ 
+ const tables = `CREATE TABLE IF NOT EXISTS batch (
+     id TEXT PRIMARY KEY, created TEXT NOT NULL, workers INTEGER NOT NULL,
+@@ -98,7 +99,10 @@
+ 	Path   string
+ 	Replay Replay
+ 	Verify Replay
+-	active *replayCancellation
++	// SpaceAvailable is optional. A returning worker may require more free
++	// space than a running one to avoid rapid restarts near the threshold.
++	SpaceAvailable func(resuming bool) bool
++	active         *replayCancellation
+ }
+ 
+ type replayCancellation struct {
+@@ -184,6 +188,7 @@
+ 	ActiveID                 string          `json:"activeId,omitempty"`
+ 	Recent                   []Batch         `json:"recent,omitempty"`
+ 	StoragePaused            bool            `json:"storagePaused,omitempty"`
++	StorageReserve           bool            `json:"storageReserve,omitempty"`
+ }
+ 
+ type StepProgress struct {
+@@ -208,7 +213,7 @@
+ 	if err == nil {
+ 		return false
+ 	}
+-	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
++	if errors.Is(err, errStorageReserve) || errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+ 		return true
+ 	}
+ 	if storageFullMessage(err.Error()) {
+@@ -901,7 +906,9 @@
+ 		err = json.Unmarshal(raw, &snapshot)
+ 	}
+ 	if err == nil && state.State == "running" {
+-		_, state.StoragePaused = storagePausedQueues.Load(q.Path)
++		if reserve, paused := storagePausedQueues.Load(q.Path); paused {
++			state.StoragePaused, state.StorageReserve = true, reserve.(bool)
++		}
+ 		if !state.StoragePaused && state.Counts["running"] > 0 {
+ 			if value, ok := activeSessionStages.Load(q.Path); ok {
+ 				current := value.(queueSessionStages)
+@@ -965,7 +972,7 @@
+ 	ctx = context.WithValue(ctx, queueWorkerWriteKey{}, true)
+ 	defer func() {
+ 		if StorageFull(err) {
+-			storagePausedQueues.Store(q.Path, true)
++			storagePausedQueues.Store(q.Path, errors.Is(err, errStorageReserve))
+ 		}
+ 	}()
+ 	raw, err := q.sql(ctx, true, `SELECT id FROM batch WHERE state='running' OR
+@@ -986,6 +993,10 @@
+ 		return err
+ 	}
+ 
++	_, resuming := storagePausedQueues.Load(q.Path)
++	if q.SpaceAvailable != nil && !q.SpaceAvailable(resuming) {
++		return errStorageReserve
++	}
+ 	batch := Quote(id)
+ 	if mode, err := q.sql(ctx, false, "PRAGMA journal_mode=WAL;"); err != nil {
+ 		return err
+@@ -1057,6 +1068,11 @@
+ 		<-attentionDone
+ 	}()
+ 	for run.Err() == nil {
++		// Use the normal interruption transaction while space is still
++		// available. No change to the owner's pause state or retry counters.
++		if q.SpaceAvailable != nil && !q.SpaceAvailable(false) {
++			return errStorageReserve
++		}
+ 		next, err := control.poll(run)
+ 		if err != nil {
+ 			return err
+--- /dev/null
++++ b/internal/labqueue/reserve_test.go
+@@ -0,0 +1,65 @@
++package labqueue
++
++import (
++	"context"
++	"errors"
++	"path/filepath"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestStorageReserveResumesInterruptedVerification(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
++	defer cancel()
++	var low atomic.Bool
++	var attempts atomic.Int32
++	q := Queue{Path: filepath.Join(t.TempDir(), "backtests.sqlite3")}
++	defer storagePausedQueues.Delete(q.Path)
++	q.SpaceAvailable = func(bool) bool { return !low.Load() }
++	q.Replay = func(context.Context, string, func(Progress)) Result {
++		t.Error("unexpected ordinary replay")
++		return Result{State: "failed"}
++	}
++	var attempt string
++	q.Verify = func(ctx context.Context, _ string, notify func(Progress)) Result {
++		if attempts.Add(1) == 1 {
++			attempt = VerificationAttempt(ctx)
++			notify(Progress{Done: 3, Total: 10})
++			low.Store(true)
++			<-ctx.Done()
++			return Result{State: "failed"}
++		}
++		if attempt == "" || VerificationAttempt(ctx) != attempt {
++			t.Error("verification identity changed")
++		}
++		notify(Progress{Done: 10, Total: 10})
++		return Result{State: "complete"}
++	}
++	id, err := q.RecheckCards(ctx, 1, []Card{{"one", "Расчёт"}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err = q.drain(ctx); !errors.Is(err, errStorageReserve) || !StorageFull(err) {
++		t.Fatalf("expected reserve pause, got %v", err)
++	}
++	before, err := q.Get(ctx, 0)
++	if err != nil || !before.StoragePaused || !before.StorageReserve || before.State != "running" ||
++		before.ID != id || before.Counts["queued"] != 1 || before.Items[0].Done != 3 {
++		t.Fatalf("lost progress on reserve pause: %+v, %v", before, err)
++	}
++	q.SpaceAvailable = func(resuming bool) bool { return !resuming }
++	if err = q.drain(ctx); !errors.Is(err, errStorageReserve) || attempts.Load() != 1 {
++		t.Fatal("ignored resume threshold", err)
++	}
++	low.Store(false)
++	q.SpaceAvailable = func(bool) bool { return true }
++	if err = q.drain(ctx); err != nil {
++		t.Fatal(err)
++	}
++	after, err := q.Get(ctx, 0)
++	if err != nil || after.StoragePaused || after.StorageReserve || after.ID != id ||
++		after.State != "done" || after.Counts["complete"] != 1 || attempts.Load() != 2 {
++		t.Fatalf("failed to resume: %+v, %v", after, err)
++	}
++}
+--- a/web_research_queue.go
++++ b/web_research_queue.go
+@@ -35,6 +35,9 @@
+ 		Path:   filepath.Join(d.researchRoot, "research", "lab-work", "backtests.sqlite3"),
+ 		Replay: replay.run,
+ 		Verify: replay.recheck,
++		SpaceAvailable: func(resuming bool) bool {
++			return labStorageAvailable(d.researchRoot, resuming)
++		},
+ 	}
+ }
+ 
+--- /dev/null
++++ b/web_research_queue_space_other.go
+@@ -0,0 +1,6 @@
++//go:build !darwin && !linux
++
++package main
++
++// Unsupported filesystems retain the existing write-error handling.
++func labStorageAvailable(string, bool) bool { return true }
+--- /dev/null
++++ b/web_research_queue_space_unix.go
+@@ -0,0 +1,20 @@
++//go:build darwin || linux
++
++package main
++
++import "golang.org/x/sys/unix"
++
++// Keep the same 4 GiB floor as sandboxmarketrecord. The extra GiB on
++// resume prevents repeated cancellations as free space fluctuates.
++func canRunLab(free uint64, resuming bool) bool {
++	if resuming {
++		return free >= 5<<30
++	}
++	return free >= 4<<30
++}
++
++func labStorageAvailable(root string, resuming bool) bool {
++	var fs unix.Statfs_t
++	return unix.Statfs(root, &fs) == nil && fs.Bsize > 0 && fs.Bavail > 0 &&
++		canRunLab(uint64(fs.Bavail)*uint64(fs.Bsize), resuming)
++}
+--- /dev/null
++++ b/web_research_queue_space_unix_test.go
+@@ -0,0 +1,19 @@
++//go:build darwin || linux
++
++package main
++
++import (
++	"path/filepath"
++	"testing"
++)
++
++func TestLabStorageReserve(t *testing.T) {
++	if canRunLab(4<<30-1, false) || !canRunLab(4<<30, false) ||
++		canRunLab(5<<30-1, true) || !canRunLab(5<<30, true) {
++		t.Fatal("invalid reserve thresholds")
++	}
++	d := dashboard{researchRoot: filepath.Join(t.TempDir(), "missing")}
++	if d.strategyQueue().SpaceAvailable(false) {
++		t.Fatal("missing volume was accepted")
++	}
++}
+--- a/webui/assets/research_queue.js
++++ b/webui/assets/research_queue.js
+@@ -267,7 +267,8 @@
+       idle: 'Проверка ещё не запускалась'
+     };
+     status.dataset.state = storagePaused ? 'paused' : state;
+-    setText(status, storagePaused ? 'На диске закончилось место' : summary[state] || '');
++    setText(status, batch.storageReserve ? 'Пауза для защиты журналов' :
++      storagePaused ? 'На диске закончилось место' : summary[state] || '');
+     // Keep unfinished runs below the next boundary, even when only one job remains.
+     const share = total ? percent.format(Math.floor(10000 * finished / total) / 100) + '%' : '';
+     const count = format.format(finished) + ' из ' + format.format(total);
+@@ -310,7 +311,9 @@
+     renderAttention(timingState, batch.attention, batch.observedAt, batch.sessionEstimate);
+     renderEstimate(timingState, batch.estimate, batch.sessionEstimate, batch.activeEstimate, counts.running || 0, batch.attention?.kind === 'stalled');
+     if (storagePaused) {
+-      setText(get('EstimateHint'), 'Очередь возобновит расчёт с сохранённого прогресса, когда появится место.');
++      setText(get('EstimateHint'), batch.storageReserve
++        ? 'Для журналов нужно 4 ГиБ. Очередь продолжит расчёты, когда на диске будет свободно не менее 5 ГиБ.'
++        : 'Очередь возобновит расчёт с сохранённого прогресса, когда появится место.');
+     }
+     renderItems(batch.items, batch.fullPeriods || {}, batch.dailyWarmup || {}, storagePaused);
+   }
+--- a/webui/research.html
++++ b/webui/research.html
+@@ -12,7 +12,7 @@
+ <script defer src="/assets/research_trade_chart.js?v=4"></script>
+ <script defer src="/assets/research_structure_results.js?v=5"></script>
+ <script defer src="/assets/research_overview.js?v=70"></script>
+-<script defer src="/assets/research_queue.js?v=34"></script>
++<script defer src="/assets/research_queue.js?v=35"></script>
+ <script defer src="/assets/research_atoms.js?v=3"></script>
+ </head>
+ <body class="sidebar-on lab-page">

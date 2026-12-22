@@ -1,0 +1,187 @@
+// This observer has no effect on the account. It does not reserve cash,
+// change the clock, consume volume, or return a decision to the simulator.
+package formulamarket
+
+import (
+	"fmt"
+	"github.com/shopspring/decimal"
+	"time"
+	"tradertip/internal/proactive/rescue"
+)
+
+type fixedRun struct {
+	Tick  float64
+	At    int64
+	Count int
+}
+
+type fixedPayment struct {
+	Day string
+	Rub decimal.Decimal
+}
+
+type fixedAttempt struct {
+	At, Due    int64
+	Limit      decimal.Decimal
+	State      string
+	Resolved   int64
+	Volume     int64
+	Price, Net decimal.Decimal
+}
+
+type fixedArm struct {
+	Signals  []int64
+	Attempts []*fixedAttempt
+}
+
+type fixedPosition struct {
+	Ticker           string
+	Owner            uint64
+	Opened           int64
+	Shares           int
+	Tick, Spread     float64
+	End              int
+	Price            decimal.Decimal
+	Samples          []fixedRun
+	Native           []int64
+	Accruals         []fixedPayment
+	Mark             decimal.Decimal
+	MarkDay          string
+	Weak, Persistent fixedArm
+	decline          rescue.Persistent
+}
+
+func (a *minuteAccount) fixedOpen(x minuteExecution) {
+	if a.probe.trace == nil || a.retry.mode != "active" {
+		return
+	}
+	if a.short || a.quantity <= 0 || a.intradayOwner == nil {
+		panic("unbound fixed entry")
+	}
+	p := &fixedPosition{Ticker: a.active.ticker, Owner: a.intradayOwner.number, Opened: a.opened.Unix(),
+		Shares: a.quantity, Tick: a.active.tick, Spread: x.spread, Price: a.openingPrice}
+	a.probe.trace.Fixed = append(a.probe.trace.Fixed, p)
+}
+
+func (a *minuteAccount) fixedRow() *fixedPosition {
+	if a.probe.trace == nil || a.retry.mode != "active" || a.quantity == 0 {
+		return nil
+	}
+	rows := a.probe.trace.Fixed
+	if len(rows) == 0 {
+		panic("missing fixed position")
+	}
+	p := rows[len(rows)-1]
+	if p.Opened != a.opened.Unix() || p.Ticker != a.active.ticker || p.Shares < a.quantity {
+		panic("fixed position drift")
+	}
+	return p
+}
+
+func (a *minuteAccount) fixedObserve(at time.Time, delay time.Duration, end int, prior rescue.History, q rescue.Quote, d rescue.Decision, mark decimal.Decimal, native bool) {
+	row := a.fixedRow()
+	if row == nil {
+		return
+	}
+	if row.Shares != a.quantity || a.active.tick != q.Tick || row.End != 0 && row.End != end {
+		panic("changed fixed basis")
+	}
+	row.End = end
+	now := at.Unix()
+	n := len(row.Samples)
+	if n > 0 && row.Samples[n-1].Tick == q.Tick && row.Samples[n-1].At+int64(row.Samples[n-1].Count)*60 == now {
+		row.Samples[n-1].Count++
+	} else {
+		row.Samples = append(row.Samples, fixedRun{q.Tick, now, 1})
+	}
+	p := rescue.Default()
+	basic := prior
+	weak := basic.Observe(p, a.opened, at, q.Entry, q.Close, q.Tick, q.Net, q.Floor)
+	persistent := row.decline.Observe(p, at, q, prior, d)
+	local := at.In(moscow)
+	if native || local.Hour()*60+local.Minute()+int(delay/time.Minute) >= end {
+		return
+	}
+	if weak.State == "weak" && (d.State == "watch" || d.State == "recovering") {
+		row.Weak.offer(at, delay, mark)
+	}
+	if persistent {
+		row.Persistent.offer(at, delay, mark)
+	}
+}
+
+func (s *fixedArm) last() *fixedAttempt {
+	if len(s.Attempts) == 0 {
+		return nil
+	}
+	return s.Attempts[len(s.Attempts)-1]
+}
+
+func (s *fixedArm) offer(at time.Time, delay time.Duration, limit decimal.Decimal) {
+	s.Signals = append(s.Signals, at.Unix())
+	if prev := s.last(); prev != nil && (prev.State == "pending" || prev.State == "filled") {
+		return
+	}
+	s.Attempts = append(s.Attempts, &fixedAttempt{At: at.Unix(), Due: at.Add(delay + time.Minute).Unix(), Limit: limit, State: "pending"})
+}
+
+func (a *minuteAccount) fixedPriority(at time.Time) {
+	row := a.fixedRow()
+	if row == nil {
+		return
+	}
+	row.Native = append(row.Native, at.Unix())
+	for _, arm := range []*fixedArm{&row.Weak, &row.Persistent} {
+		if o := arm.last(); o != nil && o.State == "pending" {
+			if at.Unix() >= o.Due || at.Unix() <= o.At {
+				panic("priority order")
+			}
+			o.State = "conflict"
+			o.Resolved = at.Unix()
+		}
+	}
+}
+
+func (a *minuteAccount) fixedSettle(i int, at time.Time, x minuteExecution) error {
+	row := a.fixedRow()
+	if row == nil {
+		return nil
+	}
+	for _, arm := range []*fixedArm{&row.Weak, &row.Persistent} {
+		o := arm.last()
+		if o == nil || o.State != "pending" || at.Unix() < o.Due {
+			continue
+		}
+		if o.Due != at.Unix() || row.Shares != a.quantity || a.active.noTrades || !a.orderAt.IsZero() {
+			return fmt.Errorf("missed fixed settlement")
+		}
+		r := a.active.rows[i]
+		if !r.Begin.Add(time.Minute).Equal(at) {
+			return fmt.Errorf("wrong minute")
+		}
+		o.Resolved = at.Unix()
+		o.Volume = int64(r.Volume)
+		if r.Volume <= 0 {
+			o.State = "no_print"
+			continue
+		}
+		px, err := x.price(a.active.tick, r.Open, false)
+		if err != nil {
+			return err
+		}
+		o.Price = px
+		short := o.Volume < 20*int64(row.Shares)
+		switch {
+		case short && px.LessThan(o.Limit):
+			o.State = "both"
+		case short:
+			o.State = "volume"
+		case px.LessThan(o.Limit):
+			o.State = "price"
+		default:
+			o.State = "filled"
+			o.Net = px.Mul(x.creditFactor).Sub(a.openingCostPerShare).Mul(decimal.NewFromInt(int64(row.Shares)))
+		}
+	}
+	return nil
+}

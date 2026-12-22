@@ -1,0 +1,111 @@
+//go:build go1.25
+
+package broker
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestLostSale(t *testing.T) {
+	for _, fault := range []string{"ordinary", "split", "wire", "second", "immediate",
+		"different_client", "id_collision", "missing_order", "wrong_instrument", "other_side", "other_type", "before", "future",
+		"price", "amount", "fee_absent", "fee_currency", "fee_excess", "stage_id", "count", "lag", "volume", "no_stages",
+		"wire_drift", "duplicate_trade", "below", "index_error", "contradiction", "changed_fee", "changed_trade",
+		"changed_id", "changed_request", "empty_point", "point_error", "late", "no_day", "day_error", "duplicate",
+		"duplicate_client", "duplicate_order", "unguarded", "unmarked", "mismatched", "cancelled", "expired", "short_budget"} {
+		t.Run(fault, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				req := contextRequest()
+				req.IsBuy = false
+				req.Shares = 30
+				fee := 1.50
+				venue := NewLostVenue(req, 10, fault, func() Order {
+					return Order{ID: "exchange", Ticker: req.Ticker, Shares: 30, FilledShares: 30, Price: req.Limit,
+						FilledPrice: 100.5, Commission: &fee, Status: StatusFilled}
+				})
+				b := venue.Client
+				duration := 4 * time.Second
+				if fault == "expired" {
+					duration = 100 * time.Millisecond
+				}
+				if fault == "short_budget" {
+					duration = 250 * time.Millisecond
+					venue = NewLostVenue(req, 10, "late", venue.Execute)
+					b = venue.Client
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), duration)
+				defer cancel()
+				checks := 0
+				if fault != "unguarded" {
+					var err error
+					ctx, err = WithSubmissionGuard(ctx, req, func(context.Context) error { checks++; return nil })
+					if err != nil {
+						t.Fatal("guard")
+					}
+				}
+				if fault != "unmarked" {
+					marked := req
+					if fault == "mismatched" {
+						marked.Shares++
+					}
+					ctx = WithSandboxSaleLookup(ctx, marked)
+				}
+				if fault == "cancelled" {
+					cancel()
+				}
+				result, err := b.SubmitOrderContext(ctx, req)
+				if fault == "cancelled" {
+					if err == nil || venue.Posts != 0 || venue.Days != 0 || result != nil {
+						t.Fatal("sent on cancel")
+					}
+					return
+				}
+				if venue.Posts != 1 || (checks == 1) != (fault != "unguarded") || venue.ByRequest > 2 ||
+					venue.Days > 1 || venue.ByOrder > 1 {
+					t.Fatal("wrong request counts")
+				}
+				switch fault {
+				case "ordinary", "split", "wire", "immediate", "second":
+					if err != nil || result == nil || result.Status != StatusFilled || result.FilledShares != 30 ||
+						result.FilledPrice != 100.5 || result.Commission == nil || *result.Commission != fee ||
+						result.ID != "exchange" || b.uncertainOrder != "" {
+						t.Fatal("not recovered")
+					}
+					if fault == "immediate" || fault == "second" {
+						if venue.Days != 0 || venue.ByOrder != 0 || (venue.ByRequest == 1) != (fault == "immediate") {
+							t.Fatal("unneeded read")
+						}
+					} else if venue.Days != 1 || venue.ByOrder != 1 || venue.ByRequest != 2 {
+						t.Fatal("missing double check")
+					}
+				default:
+					var unknown *UncertainExecutionError
+					if err == nil || result != nil || !errors.As(err, &unknown) || unknown.RequestID != req.RequestID ||
+						b.uncertainOrder != req.RequestID {
+						t.Fatal("did not retain uncertainty")
+					}
+					switch fault {
+					case "unguarded", "unmarked", "mismatched", "expired", "contradiction", "index_error":
+						if venue.Days != 0 || venue.ByOrder != 0 {
+							t.Fatal("unexpected alternate lookup")
+						}
+					default:
+						if venue.Days != 1 {
+							t.Fatal("day lookup not exercised")
+						}
+					}
+					retry := req
+					retry.RequestID = "d949c2c6-b181-4775-a7a0-d2c734c895c1"
+					again, retryErr := b.SubmitOrderContext(context.Background(), retry)
+					if again != nil || !errors.As(retryErr, &unknown) || unknown.RequestID != req.RequestID || venue.Posts != 1 {
+						t.Fatal("duplicate post after lost response")
+					}
+				}
+			})
+		})
+	}
+}

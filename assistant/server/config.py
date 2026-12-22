@@ -7,6 +7,9 @@ ROOT = Path(__file__).resolve().parent.parent  # assistant/
 
 
 EVAL_REPLAY = os.environ.get("ASSISTANT_EVAL_REPLAY", "0") == "1"
+# Only the disposable demo process sets this after checking its private
+# state directory. Normal replay cannot opt in through environment settings.
+DEMO_FORMULA_SKILLS: frozenset[str] = frozenset()
 
 
 def _load_dotenv() -> None:
@@ -127,6 +130,17 @@ PROBE_STORM_ALERT_COOLDOWN_S = int(os.environ.get(
     "ASSISTANT_PROBE_STORM_ALERT_COOLDOWN_S", str(4 * 3600)))
 PROBE_STORM_CHECK_INTERVAL_S = int(os.environ.get(
     "ASSISTANT_PROBE_STORM_CHECK_INTERVAL_S", "300"))
+
+# Разовый алерт о дисковом давлении (21.11 и 18.12: забитый том ронял sqlite
+# и ручки 500-м, окно Errno 28 длилось часами, пока владелец не освободил
+# место). Алерт при свободном месте на томе STATE меньше ALERT_FREE_GB;
+# уведомление — не чаще раза в ALERT_COOLDOWN_S (маркер в runtime),
+# проверка супервизором раз в CHECK_INTERVAL_S (0 отключает цикл).
+DISK_ALERT_FREE_GB = float(os.environ.get("ASSISTANT_DISK_ALERT_FREE_GB", "15"))
+DISK_ALERT_COOLDOWN_S = int(os.environ.get(
+    "ASSISTANT_DISK_ALERT_COOLDOWN_S", str(6 * 3600)))
+DISK_ALERT_CHECK_INTERVAL_S = int(os.environ.get(
+    "ASSISTANT_DISK_ALERT_CHECK_INTERVAL_S", "300"))
 
 # --- Мультиагентный оркестратор ------------------------------------------
 # Динамическое распределение: очередь выбирает не «первую попавшуюся» задачу,

@@ -136,6 +136,8 @@ var customCSS string
 //go:embed webui/assets
 var assetsFS embed.FS
 
+const defaultDashboardAddr = "127.0.0.1:18080"
+
 // dashboard хранит актуальный снимок анализов по всем бумагам и портфель,
 // раздаёт их через HTTP. Фоновый цикл опрашивает MOEX для всего списка параллельно.
 type dashboard struct {

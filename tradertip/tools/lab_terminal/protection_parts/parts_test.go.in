@@ -1,0 +1,410 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"tradertip/internal/broker"
+	"tradertip/internal/execution"
+	"tradertip/internal/labqueue"
+	"tradertip/internal/proactive"
+	"tradertip/internal/researchstore"
+	"tradertip/internal/trades"
+)
+
+func (b *stagedBroker) ReadSandboxParts(ctx context.Context, r broker.OrderRequest, posted time.Time, o broker.SubmissionObservation, cash float64) (broker.SandboxParts, error) {
+	v := b.venueForReview(r, "immediate")
+	calls := b.tape.Inputs(v, b.lookup, posted)
+	result, err := v.Client.ReadSandboxParts(ctx, r, posted, o, cash)
+	if v.Posts != 0 || v.Days != 0 || err == nil && (*calls != [3]int{2, 2, 2} || v.ByOrder != 1 || v.ByRequest != 1) {
+		b.t.Fatal("read routes")
+	}
+	return result, err
+}
+
+func partsEngine(t *testing.T, root string, b *stagedBroker, manual bool) (*Engine, *trades.Store) {
+	t.Helper()
+	store, err := trades.NewStore(filepath.Join(root, "trades"))
+	if err != nil {
+		t.Fatal("trade store")
+	}
+	e := recoveryEngine(t, filepath.Join(root, "engine.json"), b, store)
+	e.cfg.MaxShare = .1
+	e.cfg.PanicStopPct = .02
+	e.cfg.LivePrice = true
+	e.cost = execution.Default()
+	e.cfg.Proactive = proactive.NewIsolated(proactive.DefaultCfg())
+	e.cfg.SandboxLabProfitLock = true
+	if !e.restoreDashboardState(false) {
+		t.Fatal("startup")
+	}
+	e.labFormulaTrading = &labFormulaTrading{ideas: filepath.Join(root, "ideas"), preferences: filepath.Join(root, "trading.json"), minutes: 5, archive: labqueue.Queue{Path: filepath.Join(root, "queue.sqlite3")}}
+	partsHeld(t, e, b, manual)
+	return e, store
+}
+func partsHeld(t *testing.T, e *Engine, b *stagedBroker, manual bool) {
+	t.Helper()
+	if !e.requiresReconciliation() || e.Manual() != manual || e.checkAccountingUncertainty("SBER") == nil ||
+		e.checkAccountingOrder(Action{Ticker: "SBER", Shares: 3}) == nil || len(b.requests) != 0 {
+		t.Fatal("lost restrictions")
+	}
+}
+
+func TestSandboxParts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root, err := os.Getwd()
+		if err != nil || root != os.Getenv("TMPDIR") || os.Getenv("TEST_TRANSITION") != "isolated" {
+			t.Fatal("isolated only")
+		}
+		phase, mode := os.Getenv("PHASE"), os.Getenv("MODE")
+		manual := strings.Contains(mode, "_manual")
+		delta := .01
+		if strings.HasSuffix(mode, "_down") {
+			delta = -delta
+		}
+		var a transitionAccount
+		if json.Unmarshal(lateBytes(t, "exchange.json"), &a) != nil || a.Orders != 2 || a.Qty != 3 {
+			t.Fatal("partial venue")
+		}
+		var in runtimeChainInputs
+		if json.Unmarshal(lateBytes(t, "submitted.json"), &in) != nil || in.CodeID != decisionParametersCode() ||
+			!bytes.Equal(in.Submissions, lateBytes(t, "engine.json.submissions.jsonl")) || !bytes.Equal(in.Fills, lateBytes(t, "engine.json.fills.jsonl")) {
+			t.Fatal("archive")
+		}
+		time.Sleep(time.Until(a.Now.Add(4 * time.Second)))
+		path := filepath.Join(root, "engine.json")
+		round := func(x float64) float64 { return math.Round(x*1e9) / 1e9 }
+		b := &stagedBroker{cashSandbox: &cashSandbox{executionOriginBroker: &executionOriginBroker{workflowTestBroker: &workflowTestBroker{cash: round(a.Cash), quantity: 3}, path: path, t: t}}, kind: "lost", reviewMode: true}
+		if json.Unmarshal(lateBytes(t, "order.json"), &b.sale) != nil || b.sale.Order.FilledShares != 2 || b.sale.Order.Status != broker.StatusPartial {
+			t.Fatal("partial order")
+		}
+		b.tape = broker.NewPartsTape(b.venueForReview(b.sale.Request, "immediate").State, lateBytes(t, "operations.bin"), b.cash)
+		e, _ := partsEngine(t, root, b, manual)
+		ctx := context.Background()
+		src, ok := e.pendingSaleSource(ctx, submissionAccountSHA256(b))
+		if !ok {
+			t.Fatal("immutable original")
+		}
+		firstAt := src.Intent.At.Add(4 * time.Millisecond)
+		secondAt := firstAt.Add(time.Minute)
+		review := func(prior *partsReview) partsReview { return e.inspectSandboxParts(ctx, in, prior) }
+		denied := partsReview{sandboxSaleReview: sandboxSaleReview{Status: "unresolved", ReadOnly: true, RequiresReconciliation: true}}
+		reject := func(prior *partsReview, fault string) {
+			b.lookup = fault
+			if !reflect.DeepEqual(review(prior), denied) {
+				t.Fatal("accepted unsafe change", fault)
+			}
+			b.lookup = ""
+		}
+		check := func(x partsReview, left int, status string) {
+			t.Helper()
+			if x.Status != status || !x.ReadOnly || x.ExecutionAuthorized || !x.RequiresReconciliation || x.order.ID != b.sale.Order.ID ||
+				x.Remaining != left || x.Shares != 5-left || !exactRub(x.SaleFeeRub, *b.sale.Order.Commission) ||
+				!exactRub(x.GrossRub, b.sale.Order.FilledPrice*float64(x.Shares)) || !exactRub(x.settlement.Cash, b.cash) ||
+				left == 0 && !exactRub(x.EstimatedNetRub, b.cash-10000) || left > 0 && x.EstimatedNetRub != 0 {
+				o, err := b.LookupSubmission(ctx, b.sale.Request)
+				y, err2 := b.ReadSandboxParts(ctx, b.sale.Request, src.Intent.At, o, 9499.75)
+				t.Fatalf("review=%s lookup=%t broker=%t cash=%t left=%d", x.Status, err == nil, err2 == nil, y.Cash == b.cash, left)
+			}
+			pub, err := json.Marshal(x)
+			if err != nil || bytes.Contains(pub, []byte(x.order.ID)) || bytes.Contains(pub, []byte(b.sale.Request.RequestID)) ||
+				bytes.Contains(pub, []byte("fixture")) || bytes.Contains(pub, []byte(src.Intent.CycleID)) ||
+				left > 0 && bytes.Contains(pub, []byte("estimatedNetRub")) {
+				t.Fatal("disclosure")
+			}
+			if !x.settlement.Parts[0].At.Equal(firstAt) || x.settlement.Parts[0].Shares != 2 ||
+				left == 3 && x.Executions != 1 || left == 0 && (x.Executions != 2 || x.settlement.Parts[1].Shares != 3 || !x.settlement.Parts[1].At.Equal(secondAt)) {
+				t.Fatal("fill timeline")
+			}
+			partsHeld(t, e, b, manual)
+		}
+		badCount := 0
+		invalid := func(faults []string) {
+			o, err := b.LookupSubmission(ctx, b.sale.Request)
+			if err != nil {
+				t.Fatal("lookup")
+			}
+			for _, fault := range faults {
+				b.lookup = fault
+				v, err := b.ReadSandboxParts(ctx, b.sale.Request, src.Intent.At, o, 9499.75)
+				if err == nil || !reflect.DeepEqual(v, broker.SandboxParts{}) {
+					t.Fatal("accepted input", fault)
+				}
+				badCount++
+			}
+			b.lookup = ""
+		}
+		common := []string{"stale_cash", "still_five", "commission", "bad_lot", "gross", "orphan", "different_trade", "trade_quantity", "stage_quantity", "quantity_done", "wrong_debit", "wrong_fee", "wrong_payment", "wrong_price", "wrong_date", "bad_link", "fee_missing", "asset", "duplicate_fee", "duplicate_sale", "drift", "extra_share", "broken_page", "loop"}
+		partial := review(nil)
+		check(partial, 3, "partial_sale_pending")
+		if phase == "audit" {
+			invalid(append(common, "flat", "blocked_missing"))
+			reject(nil, "remaining")
+			reject(nil, "foreign_snapshot")
+			check(review(&partial), 3, "partial_sale_pending")
+		}
+		time.Sleep(time.Until(secondAt))
+		price := b.sale.InitialPrice + .05
+		b.advance(3, price)
+		b.cash = round(b.cash)
+		b.tape.Complete(b.sale.Order, price, b.cash)
+		if phase == "audit" {
+			reject(&partial, "")
+		}
+		time.Sleep(2 * time.Second)
+		completed := review(&partial)
+		check(completed, 0, "sale_and_fees_observed")
+		if completed.settlement.ChangeFrom(partial.settlement) != "more_fills" {
+			t.Fatal("prefix")
+		}
+		if phase == "audit" {
+			invalid(append(common, "duplicate_stage", "same_time", "crossed"))
+			for _, f := range []string{"changed_first", "moved_first", "remaining", "stale_snapshot"} {
+				reject(&partial, f)
+			}
+		}
+		beforeCash := b.cash
+		day := scheduleTestDay(0, 0).AddDate(0, 0, 1)
+		time.Sleep(time.Until(day.Add(time.Second)))
+		b.cash = round(b.cash - delta)
+		fee := round(*b.sale.Order.Commission + delta)
+		b.sale.Order.Commission = &fee
+		b.tape.Revise(delta, b.cash)
+		time.Sleep(time.Second)
+		revised := review(&completed)
+		check(revised, 0, "fee_revision_requires_review")
+		if revised.settlement.ChangeFrom(completed.settlement) != "fee_revised" ||
+			completed.settlement.ChangeFrom(revised.settlement) != "conflict" ||
+			!exactRub(completed.EstimatedNetRub-revised.EstimatedNetRub, delta) ||
+			!exactRub(beforeCash-b.cash, delta) || !revised.settlement.Parts[1].Debit.Equal(day.Add(time.Second)) {
+			t.Fatal("revision")
+		}
+		if phase == "audit" {
+			invalid(append(common, "two_revisions"))
+			for _, f := range []string{"fee_backdated", "renumbered", "changed_first"} {
+				reject(&completed, f)
+			}
+			repeat := review(&revised)
+			check(repeat, 0, "fee_revision_requires_review")
+			if repeat.settlement.ChangeFrom(revised.settlement) != "unchanged" {
+				t.Fatal("repeat")
+			}
+			fmt.Printf("series 2 3 0 %.8f %.8f %.8f %.8f %.8f %.8f %d 10\n", partial.settlement.Cash, completed.GrossRub, completed.SaleFeeRub, revised.SaleFeeRub, completed.EstimatedNetRub, revised.EstimatedNetRub, badCount)
+			return
+		}
+		// Reconstruct two independent views, never update the original, never
+		// patch an already published close in place and never send an order.
+		for _, view := range []struct {
+			name string
+			x    partsReview
+		}{{"first_view", completed}, {"fee_view", revised}} {
+			book := filepath.Join(root, view.name)
+			if phase == "first" {
+				if err := os.Mkdir(book, 0700); err != nil {
+					t.Fatal("book exists")
+				}
+				entries, err := os.ReadDir(root)
+				if err != nil {
+					t.Fatal("source list")
+				}
+				for _, f := range entries {
+					if !strings.HasPrefix(f.Name(), "engine.json") || !f.Type().IsRegular() {
+						continue
+					}
+					if os.WriteFile(filepath.Join(book, f.Name()), lateBytes(t, f.Name()), 0600) != nil {
+						t.Fatal("copy")
+					}
+				}
+			}
+			ledger, store := partsEngine(t, book, b, manual)
+			x := view.x
+			intended := 0
+			switch phase {
+			case "first":
+				intended = 1
+			case "last":
+				intended = 2
+			case "repeat":
+				intended = 2
+			default:
+				t.Fatal("phase")
+			}
+			if phase != "first" {
+				checkPartsBook(t, ledger, store, a, x, in, intendedForStart(phase))
+			}
+			if phase != "repeat" {
+				part := x.settlement.Parts[intended-1]
+				n, gross, charge := part.Shares, part.Gross, part.Fee
+				if intended == 2 {
+					n, gross, charge = x.Shares, x.GrossRub, x.SaleFeeRub
+				}
+				p := partsPending(t, ledger, x)
+				ledger.fillMu.Lock()
+				ledger.mu.Lock()
+				units, px := ledger.advanceFillLocked(p, n, gross/float64(n))
+				cost, source := ledger.cumulativeFeeLocked(p, units, px, &charge)
+				ref := orderFillEvidenceLocked(p)
+				ledger.mu.Unlock()
+				if units != part.Shares || !exactRub(px, part.Price) || !exactRub(cost, part.Fee) || source != "broker" {
+					t.Fatal("native fill delta")
+				}
+				ledger.applyFillRecordedSerial("SBER", false, units, px, cost, x.reason, "", nil, part.At, true, source, ref)
+				ledger.fillMu.Unlock()
+			}
+			checkPartsBook(t, ledger, store, a, x, in, intended)
+			if phase != "first" {
+				if view.name == "first_view" {
+					if phase == "last" {
+						recordPartsRevision(t, ledger, x, revised)
+					}
+					verifyPartsRevision(t, ledger, x, revised)
+				} else {
+					p := partsPending(t, ledger, x)
+					journal := ledger.statePath + ".fee-observations.jsonl"
+					prior := lateBytes(t, journal)
+					ledger.mu.Lock()
+					n, price := ledger.advanceFillLocked(p, x.Shares, x.order.FilledPrice)
+					cost, source := ledger.cumulativeFeeLocked(p, n, price, &x.SaleFeeRub)
+					ledger.mu.Unlock()
+					if n != 0 || cost != 0 || source != "broker" || !bytes.Equal(prior, lateBytes(t, journal)) {
+						t.Fatal("duplicate fee")
+					}
+				}
+				checkPartsBook(t, ledger, store, a, x, in, intended)
+			}
+			if !reflect.DeepEqual(ledger.inspectSandboxParts(ctx, in, nil), denied) {
+				t.Fatal("would double count")
+			}
+			partsHeld(t, ledger, b, manual)
+		}
+		partsHeld(t, e, b, manual)
+		fmt.Println("books", phase, 2)
+	})
+}
+
+// Restore the prior cumulative figures from verified fills only. Never
+// derive them from an observed change of position or a partial price.
+func partsPending(t *testing.T, e *Engine, x partsReview) *PendingOrder {
+	t.Helper()
+	j, err := readOrderFillJournal(context.Background(), e.statePath+".fills.jsonl")
+	if err != nil || j.LegacyRecords != 0 {
+		t.Fatal("native journal")
+	}
+	p := &PendingOrder{Ticker: "SBER", OrderID: x.order.ID, Price: x.order.Price, Shares: 5}
+	if prior, ok := j.Orders[p.OrderID]; ok {
+		if prior.Buy || prior.RequestedShares != 5 || !prior.CoverageComplete || !prior.FeesConfirmed || prior.HasFeeAdjustments {
+			t.Fatal("incomplete prefix")
+		}
+		p.Filled, p.FilledNotional, p.FilledCommission, p.FeeSource = prior.CumulativeShares, prior.CumulativeNotional, prior.CumulativeCommission, "broker"
+	}
+	return p
+}
+func recordPartsRevision(t *testing.T, e *Engine, x, newer partsReview) {
+	t.Helper()
+	p := partsPending(t, e, x)
+	for i := 0; i < 2; i++ {
+		e.mu.Lock()
+		n, price := e.advanceFillLocked(p, newer.Shares, newer.order.FilledPrice)
+		cost, source := e.cumulativeFeeLocked(p, n, price, &newer.SaleFeeRub)
+		e.mu.Unlock()
+		if n != 0 || cost != 0 || source != "broker" || p.FilledCommission != x.SaleFeeRub {
+			t.Fatal("revision rewrote sale")
+		}
+	}
+}
+func verifyPartsRevision(t *testing.T, e *Engine, x, newer partsReview) {
+	t.Helper()
+	rows := bytes.Split(bytes.TrimSpace(lateBytes(t, e.statePath+".fee-observations.jsonl")), []byte{'\n'})
+	records := 0
+	for _, line := range rows {
+		var item map[string]any
+		if json.Unmarshal(line, &item) != nil {
+			t.Fatal("fee record")
+		}
+		if item["order_id"] != x.order.ID {
+			continue
+		}
+		if item["allocation"] == "cumulative_only_requires_reconciliation" {
+			if records != 2 || item["new_shares"] != float64(0) || item["cumulative_shares"] != float64(5) ||
+				item["previous_commission"] != x.SaleFeeRub || item["previous_source"] != "broker" ||
+				item["reported_commission"] != strconv.FormatFloat(newer.SaleFeeRub, 'g', -1, 64) {
+				t.Fatal("incorrect adjustment")
+			}
+		} else if item["allocation"] != "increment_from_confirmed_prefix" || records >= 2 {
+			t.Fatal("commission classification")
+		}
+		records++
+	}
+	if records != 3 || e.checkAccountingOrder(Action{Ticker: "OTHER", IsBuy: true, Shares: 1}) == nil {
+		t.Fatal("missing fee observation or restriction")
+	}
+}
+func intendedForStart(phase string) int {
+	if phase == "repeat" {
+		return 2
+	}
+	return 1
+}
+
+func checkPartsBook(t *testing.T, e *Engine, store *trades.Store, a transitionAccount, x partsReview, in runtimeChainInputs, count int) {
+	t.Helper()
+	st, err := LoadEngineState(e.statePath)
+	if err != nil || st == nil || st.FillJournal == nil || len(st.ClosedOutbox) != 0 {
+		t.Fatal("checkpoint")
+	}
+	raw := lateBytes(t, e.statePath+".fills.jsonl")
+	if !bytes.Equal(lateBytes(t, e.statePath+".submissions.jsonl"), in.Submissions) || !bytes.HasPrefix(raw, in.Fills) ||
+		bytes.Count(raw[len(in.Fills):], []byte{'\n'}) != count || st.FillJournal.SHA256 != researchstore.Hash(raw) ||
+		int(st.FillJournal.Bytes) != len(raw) {
+		t.Fatal("cursor")
+	}
+	j, err := readOrderFillJournal(context.Background(), e.statePath+".fills.jsonl")
+	exit := j.Orders[x.order.ID]
+	gross, fee, n := x.GrossRub, x.SaleFeeRub, 5
+	if count == 1 {
+		first := x.settlement.Parts[0]
+		gross, fee, n = first.Gross, first.Fee, first.Shares
+	}
+	at := x.settlement.Parts[count-1].At
+	if err != nil || len(j.Orders) != 2 || exit.Buy || exit.Ticker != "SBER" || exit.RecordedDeltas != count ||
+		exit.CumulativeShares != n || exit.RequestedShares != 5 || !exit.CoverageComplete || !exit.FeesConfirmed ||
+		exit.HasFeeAdjustments || !exit.LastRecordedAt.Equal(at) || !exactRub(exit.CumulativeCommission, fee) ||
+		!exactRub(exit.CumulativeNotional, gross) || st.Ledger["SBER"].Qty != 5-n {
+		t.Fatal("journal")
+	}
+	rows, err := store.All()
+	if err != nil || len(rows) != count-1 {
+		t.Fatal("close count")
+	}
+	if count == 1 {
+		p := st.Ledger["SBER"]
+		if p.EntryDecision == nil || p.EntryDecision.ID != a.Decision || p.CashFlow == nil ||
+			p.CashFlow.ExitShares != 2 || !exactRub(p.CashFlow.FeesRub, .25+fee) || !st.LastLoss["SBER"].IsZero() {
+			t.Fatal("partial ledger")
+		}
+		return
+	}
+	tr := rows[0]
+	when, err := time.Parse(time.RFC3339Nano, tr.ExitTime)
+	if err != nil || !when.Equal(at) || tr.Qty != 5 || tr.EntryDecision == nil || tr.EntryDecision.ID != a.Decision ||
+		tr.Reason != x.reason || tr.CommissionSource != "broker" || !exactRub(tr.Commission, .25+fee) ||
+		!exactRub(tr.PnL, x.EstimatedNetRub) || !exactRub(tr.ExitPrice, gross/5) ||
+		tr.PnL < 0 && !st.LastLoss["SBER"].Equal(at) || tr.PnL >= 0 && !st.LastLoss["SBER"].IsZero() ||
+		trades.VerifyLifecycleCash(tr, time.Now()) != nil || tr.CashFlow.NativeEvents != 3 || tr.CashFlow.UnconfirmedFees ||
+		tr.CashFlow.Issue != "" || !exactRub(tr.CashFlow.ExitNotionalRub, gross) {
+		t.Fatal("settlement")
+	}
+}

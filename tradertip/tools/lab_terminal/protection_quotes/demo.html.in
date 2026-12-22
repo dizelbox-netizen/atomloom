@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'">
+<title>TraderTip · Проверка защиты</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#132b39;background:#eef3f5;font:16px/1.55 system-ui,sans-serif}main{margin:auto;max-width:940px;padding:clamp(14px,4vw,44px)}h1{font-size:clamp(26px,5vw,42px);letter-spacing:-.035em;line-height:1.14;margin:.35em 0}h2{font-size:1.12rem;margin:0 0 .55em}p{margin:.5rem 0}strong{color:#086859}section{margin-top:18px;padding:clamp(14px,3vw,27px);border:1px solid #cfdee4;border-radius:16px;background:white}label{font-weight:600}select,button{max-width:100%;font:inherit;border:1px solid #9cb4bf;border-radius:8px;padding:10px;background:white;color:inherit}select{display:block;width:100%;margin-top:8px}nav{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}button{font-size:.88em;cursor:pointer}button:hover,button[aria-pressed=true]{color:white;background:#174f5c}#orderCycle{font-size:1.07em;border-left:4px solid #14786c;padding-left:14px;margin:.6em 0}#orderLastCycle,footer{font-size:.88em;color:#4a6272}#cards{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:16px 0}#cards div{background:#edf5f5;border-radius:9px;padding:10px;font-size:.84em}#cards b{display:block;font-size:1.5rem}#meaning{font-weight:600}footer{margin-top:1.3rem}a{color:#155e74}main{overflow-wrap:anywhere}@media(max-width:720px){#cards{grid-template-columns:repeat(3,1fr)}}@media(max-width:460px){#cards{grid-template-columns:repeat(2,1fr)}}
+</style>
+<main>
+<strong>TraderTip · Тестовая копия r807</strong>
+<h1>Как проверить защиту позиции</h1>
+<p>Выберите ситуацию, чтобы увидеть ответ панели. Все данные учебные. Время взято с тестовых часов. Подключения к брокеру нет.</p>
+<section><label for="sample">Ситуация</label><select id="sample"></select><nav aria-label="Примеры"></nav></section>
+<section aria-live="polite">
+<h2>Что показал движок</h2>
+<div id="orderCycle"></div><div id="orderLastCycle"></div><div id="orderEntryProfile"></div><div id="orderDecisionAudit"></div>
+<div id="cards"></div><p id="meaning"></p><p id="decision"></p>
+</section>
+<footer>Показан один цикл сопровождения. M1 означает проверку закрытой минутной свечи. Успешный ответ на отправку заявки ещё не подтверждает продажу. Исполнение нужно сверять по данным брокера и денежному учёту.<br>
+<a href="../protection-costs-2026-12-20/index.html">Фактические сделки за 14–20 декабря</a></footer>
+</main>
+<script>
+@@DECISION@@
+</script>
+<script>
+const $=s=>document.querySelector(s);
+@@HOLD@@
+@@ORDERS@@
+const data=@@PANELS@@;
+const labels={
+book_no_bounce:"Нет отскока",book_too_deep:"Предел убытка",book_below_trigger:"Пороги не достигнуты",book_after_bounce:"Нет разворота",book_recovery_sale:"Сигнал после отскока",
+book_unknown:"Ответ потерян",book_refused:"Отказ",book_profit:"Заявка на фиксацию прибыли",book_stop:"Аварийный стоп",book_thin:"Мало спроса",book_retry:"Повторное чтение",candle_source:"Сбой M1",candle_no_volume:"Нет объёма",book_regular:"Штатная проверка",book_twice:"Два сбоя стакана",book_rate_limit:"Лимит запросов",book_denied:"Доступ запрещён",book_cancelled:"Запрос отменён",book_opaque:"Причина не подтверждена",book_mixed:"Несколько причин",book_account_retry:"Счёт уже запрошен повторно",book_manual:"Ручной режим",book_before_switched:"Смена счёта перед чтением",book_after_switched:"Смена счёта во время чтения",book_expired:"Срок действия истёк",book_wrong_receipt:"Квитанция не совпала",book_old_exchange:"Старое время биржи",book_missing_uid:"Нет кода инструмента",book_mismatch:"Данные не совпали",book_stale:"Стакан устарел",book_no_price:"Нет цены",book_minute_deadline:"Граница минуты",book_rpc_budget:"Истекло время чтения",book_over_budget:"Время на повтор вышло",book_wrong_depth:"Неверная глубина",book_invalid_position:"Позиция изменилась",book_changed_policy:"Правило изменилось",book_single_limit:"Повторный цикл с лимитной заявкой",book_rpc_deadline:"Истёк срок первого запроса",
+candle_empty:"M1 · пустой ответ",candle_invalid_price:"M1 · неверная цена",candle_row_count:"M1 · число свечей",candle_wrong_minute:"M1 · другая минута",candle_clock:"M1 · ошибка часов",candle_venue:"M1 · торги не подтверждены",candle_metadata:"M1 · данные инструмента",candle_capacity:"M1 · нет места для записи",candle_receipt_deadline:"M1 · истёк срок записи",candle_receipt:"M1 · запись не подтверждена",candle_rejected:"M1 · данные отклонены",candle_deadline:"M1 · время вышло",candle_throttled:"M1 · лимит запросов",candle_opaque:"M1 · причина неизвестна",candle_late:"M1 · поздний ответ",candle_bad_id:"M1 · неверный код",candle_no_reader:"M1 · источник не подключён",legacy:"Старый формат без подробностей"};
+const select=$('#sample');
+for(const [key,value] of Object.entries(labels))select.add(new Option(value,key));
+for(const key of Object.keys(labels).slice(0,13)){
+  const b=document.createElement('button');b.textContent=labels[key];b.dataset.id=key;
+  b.onclick=()=>{select.value=key;show()};$('nav').append(b);
+}
+function show(){
+  const name=select.value;
+  const row=structuredClone(data.panel[name==='legacy'?'book_regular':name]);
+  if(name==='legacy'){delete row.cycle.labGuard;row.cycleMessage='Позиции проверены'}
+  renderOrderDiagnostics(row);
+  for(const b of document.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.id===name));
+  const c=row.cycle,g=c.labGuard, cards=$('#cards'); cards.replaceChildren();
+  for(const [title,n] of [['Принята цена',g?.priced],['Проверена M1',g?.minutes],['Сигналы защиты',g?.candidates],['Попытки',c.placementAttempts],['Успешные ответы',c.placementReturnedOK],['Исполнения',null]]){
+    const card=document.createElement('div'),count=document.createElement('b');count.textContent=n??'—';card.append(count,title);cards.append(card);
+  }
+  $('#meaning').textContent=({book_stop:'У аварийной продажи приоритет. Для неё не требуется сигнал фиксации прибыли.',book_unknown:'Даже после следующего цикла в тесте была одна отправка. До сверки повтор заблокирован.',book_refused:'В тесте получен отказ. Продажа не подтверждена.',book_single_limit:'Во втором цикле новая продажа не отправлена.',legacy:'Старая запись не показывает, была ли проверена защита.'})[name]||
+    (c.placementAttempts?'Исполнение по этой записи установить нельзя.':g?.minutes?'Защита проверила свечу. Условий для продажи нет.':'В этом цикле проверка M1 не подтверждена.');
+  const code=data.outcome[name.slice(5)];
+  $('#decision').textContent=code?'Сообщение в полном цикле. '+window.TraderTipCycleDecision.summary({completedAt:c.finishedAt,symbols:[{ticker:'VKCO',execution:[{outcome:code}]}]},'VKCO').text:'';
+}
+select.onchange=show;show();
+</script></html>

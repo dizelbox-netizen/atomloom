@@ -1,0 +1,123 @@
+package main
+
+import (
+    "context"
+    "encoding/json"
+    "os"
+    "path/filepath"
+    "testing"
+    "tradertip/internal/broker"
+)
+
+type progressTimeoutBroker struct{
+    startupListFixture
+    fail bool
+}
+func (b *progressTimeoutBroker) OrderStateContext(ctx context.Context,id string)(*broker.OrderState,error){
+    if b.fail{return nil,context.DeadlineExceeded}
+    return b.startupListFixture.OrderStateContext(ctx,id)
+}
+
+func TestListedProgressRestart(t *testing.T) {
+    for _,kind:=range []string{"timeout","late","stale","price","fee","bigger","cancel","another","lost","active"}{
+        t.Run(kind,func(t *testing.T){
+            path:=filepath.Join(t.TempDir(),"engine.json")
+            ctx:=context.Background()
+            f:=.15
+            b:=&progressTimeoutBroker{fail:true}
+            b.working=[]broker.Order{{ID:"bx-sale",Ticker:"A",Price:99,Shares:5,FilledShares:3,FilledPrice:100,
+                Commission:&f,Status:broker.StatusPartial,ExecutionType:broker.OrderTypeLimit}}
+            b.positions=[]broker.Position{{Ticker:"A",Qty:2,AvgPrice:100}}
+            e:=recoveryEngine(t,path,b,nil)
+            e.ledger["A"]=&ledgerPos{qty:3,opened:5,avg:100}
+            addWorking(e,"sale","A",false,5,99)
+            p:=e.pending[0]
+            p.Status,p.ExecutionType=statusPartial,broker.OrderTypeLimit
+            p.Filled,p.FilledNotional,p.FilledCommission,p.FeeSource=2,200,.1,"broker"
+            e.saveState()
+            if kind=="another" {
+                e.mu.Lock()
+                e.uncertainExecutionLocked("A","independent uncertainty")
+                e.mu.Unlock()
+            }
+            if e.SyncWorking(ctx)==nil || !e.requiresReconciliation() || p.Filled!=2 || p.listedProgress==nil {t.Fatal("ignored newer list")}
+            block:=func(e *Engine)bool{return e.checkAccountingOrder(Action{Ticker:"A",Shares:1,Price:100})!=nil}
+            load:=func()*Engine{
+                r:=recoveryEngine(t,path,b,nil)
+                r.RestoreState()
+                return r
+            }
+            r:=load()
+            if !block(r) || r.heldShares("A")!=3 || len(r.pending)!=1 || r.pending[0].listedProgress==nil ||
+                r.pending[0].listedProgress.Filled!=3 || !r.pending[0].statusReadPending {t.Fatal("missing durable floor")}
+            b.working=nil
+            if err:=r.SyncWorking(ctx);err!=nil || !block(r){t.Fatal("empty list cleared hold")}
+            b.fail=false
+            quantity,price,fee:=3,100.,.15
+            switch kind {
+            case "timeout":b.fail=true
+            case "stale","cancel":quantity,fee=2,.1
+            case "price":price=100.25
+            case "fee":fee=.2
+            case "bigger":quantity,fee=4,.2
+            }
+            b.detail=broker.OrderState{Status:statusCanceled,FilledShares:quantity,Price:price,Commission:&fee}
+            if kind=="lost"{b.detail.Commission=nil}
+            if kind=="active"{b.detail.Status=broker.StatusPartial}
+            if kind=="cancel" {
+                if r.refreshFinalFill(r.pending[0])==nil {t.Fatal("stale cancellation accepted")}
+            }else{
+                r.refreshWorking(ctx)
+                r.refreshWorking(ctx)
+            }
+            again:=load()
+            clean:=kind=="late" || kind=="bigger" || kind=="active" || kind=="another"
+            if clean {
+                if again.heldShares("A")!=5-quantity || block(again)!=(kind=="another") || (len(again.pending)==1)!=(kind=="active") ||
+                    kind=="active" && (again.pending[0].listedProgress!=nil || again.pending[0].statusReadPending) {t.Fatal("failed to consume true cumulative fill")}
+            } else {
+                if !block(again) || again.heldShares("A")!=3 || len(again.pending)!=1 || again.pending[0].listedProgress==nil || again.pending[0].Filled!=2 {
+                    t.Fatal("bad status released a disputed reservation")
+                }
+                if _,err:=os.Stat(path+".fills.jsonl");!os.IsNotExist(err) {t.Fatal("unverified money recorded")}
+            }
+            if b.buys+b.sells+b.cancels!=0 {t.Fatal("unexpected broker side effect")}
+        })
+    }
+}
+
+func TestListedProgressShape(t *testing.T){
+    for _,kind:=range []string{"id","ticker","side","count","zero","tooMany","fee","hiddenFee","basis","limit","retry","null"} {
+        t.Run(kind,func(t *testing.T){
+            v:=&listedOrderProgress{OrderID:"one",Ticker:"A",Requested:5,Filled:3,Average:100,FeeKnown:true,Fee:.15}
+            p:=&PendingOrder{ID:"a",Ticker:"A",Shares:5,OrderID:"one",Status:statusPartial,ExecutionType:broker.OrderTypeLimit,
+                Price:99,Filled:2,FilledNotional:200,FeeSource:"broker",FilledCommission:.1,statusReadPending:true,listedProgress:v}
+            if pendingStateError(p)!=nil {t.Fatal("valid prefix rejected")}
+            switch kind {
+            case "id":v.OrderID="another"
+            case "ticker":v.Ticker="B"
+            case "side":v.Buy=true
+            case "count":v.Requested++
+            case "zero":v.Filled=2
+            case "tooMany":v.Filled=5
+            case "fee":v.Fee=.05
+            case "hiddenFee":v.FeeKnown=false
+            case "basis":v.Average=0
+            case "limit":v.Average=99.5
+            case "retry":p.statusReadPending=false
+            case "null":
+                state:=engineStateJSON{Pending:[]pendingOrderJSON{pendingCheckpointRow(p)}}
+                raw,err:=json.Marshal(state)
+                if err!=nil {t.Fatal(err)}
+                if _,err=decodeEngineCheckpoint(raw);err!=nil {t.Fatal("good checkpoint",err)}
+                var body map[string]any
+                if json.Unmarshal(raw,&body)!=nil {t.Fatal("decode")}
+                body["pending"].([]any)[0].(map[string]any)["listedProgress"]=nil
+                raw,_=json.Marshal(body)
+                if _,err=decodeEngineCheckpoint(raw);err==nil {t.Fatal("explicit null accepted")}
+                return
+            }
+            if pendingStateError(p)==nil {t.Fatal("unsafe progress accepted")}
+        })
+    }
+}

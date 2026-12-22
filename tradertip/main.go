@@ -469,7 +469,7 @@ func runTraderTip() (exitCode int) {
 	backtestFlag := flag.Bool("backtest", false, "прогнать бэктест по загруженным свечам и показать метрики")
 	webFlag := flag.Bool("web", false, "запустить web-дашборд для списка акций")
 	guiFlag := flag.Bool("gui", false, "графическая оболочка: нативное окно с дашбордом (сборка с -tags gui)")
-	addr := flag.String("addr", "127.0.0.1:8080", "адрес HTTP-сервера дашборда")
+	addr := flag.String("addr", defaultDashboardAddr, "адрес HTTP-сервера дашборда")
 	researchRoot := flag.String("research-root", ".", "каталог TraderTip с опубликованными отчётами для страницы лаборатории")
 	sandboxObservers := flag.Bool("sandbox-research-observers", false, "вести исследования ИИ и опыта сделок для веб-панели песочницы независимо от подключения их к движку")
 	configPath := flag.String("config", "config.json", "путь к JSON-конфигу списка акций (отсутствует → встроенный список)")
@@ -2425,12 +2425,7 @@ func runTraderTip() (exitCode int) {
 				log.Fatalf("[auto-tune] запуск профиля отклонён: %v", err)
 			}
 		}
-		// Для графической оболочки иной порт по умолчанию, чтобы не конфликтовать
-		// с одновременным --web (8080); явный --addr уважается.
 		appAddr := *addr
-		if *guiFlag && !flagSet("addr") {
-			appAddr = "127.0.0.1:8090"
-		}
 		// ИИ-модуль: запускаем фоновый цикл (сбор данных + рекомендации + дообучение
 		// в конце дня) и передаём дашборду ссылку — страница /ai-strategy читает
 		// рекомендации/метрики модели, а блок «подготовка заявок» показывает сигнал ИИ.

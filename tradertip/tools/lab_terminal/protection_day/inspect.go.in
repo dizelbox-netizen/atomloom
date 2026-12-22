@@ -1,0 +1,90 @@
+package reconciliation
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/proto"
+	"tradertip/internal/broker"
+	"tradertip/internal/researchstore"
+)
+
+// The caller must retain the pair digest independently. This comparison
+// does not authorize an accounting correction, order or hold release.
+func InspectRetainedSaleFee(ctx context.Context, x Export, capture, fills string, links SourceBindings,
+	raw []byte, pin string, ref broker.SandboxDayReference) (PartialFeeReview, error) {
+	denied := PartialFeeReview{Status: "REQUIRES_RECONCILIATION", ReadOnly: true}
+	bad := fmt.Errorf("retained evidence does not identify the same partial sale")
+	if ctx == nil || ctx.Err() != nil || ref.Account != x.Account || len(raw) > 12<<20 || researchstore.Hash(raw) != pin {
+		return denied, bad
+	}
+	var pair broker.SandboxDayPair
+	if json.Unmarshal(raw, &pair) != nil {
+		return denied, bad
+	}
+	original, err := json.Marshal(pair)
+	if err != nil || !bytes.Equal(raw, original) {
+		return denied, bad
+	}
+	day, err := broker.RestorePartialSaleDay(ctx, pair, ref)
+	if err != nil {
+		return denied, bad
+	}
+
+	// Match each day-order execution to its operation-page trade, in
+	// addition to checking the cumulative quantity and total amount.
+	var page pb.GetOrdersResponse
+	if proto.Unmarshal(pair.Response, &page) != nil {
+		return denied, bad
+	}
+	var order *pb.OrderState
+	for _, o := range page.Orders {
+		if o.OrderId == ref.Order {
+			order = o
+		}
+	}
+	if order == nil || len(order.Stages) < 2 {
+		return denied, bad
+	}
+	source := map[string]string{}
+	for _, link := range links.Links {
+		if link.OperationID == ref.Order && link.TradeNumber != "" {
+			if source[link.ExportID] != "" {
+				return denied, bad
+			}
+			source[link.ExportID] = link.TradeNumber
+		}
+	}
+	trades := map[string]Operation{}
+	for _, op := range x.Operations {
+		if op.Kind != "SELL" || op.OrderID != ref.Order {
+			continue
+		}
+		n := source[op.ID]
+		if _, exists := trades[n]; exists || n == "" || op.Instrument != links.Instruments[ref.Ticker] {
+			return denied, bad
+		}
+		trades[n] = op
+	}
+	if len(trades) != len(order.Stages) {
+		return denied, bad
+	}
+	for _, s := range order.Stages {
+		op, ok := trades[s.TradeId]
+		if !ok || s.Quantity <= 0 || op.Quantity <= 0 || op.Quantity%int64(ref.Lot) != 0 || op.Quantity/int64(ref.Lot) != s.Quantity {
+			return denied, bad
+		}
+		price, err := sourceMoney(s.Price)
+		amount, xerr := money(op.Price)
+		if err != nil || xerr != nil || price.Cmp(amount) != 0 {
+			return denied, bad
+		}
+		delete(trades, s.TradeId)
+	}
+	if len(trades) != 0 {
+		return denied, bad
+	}
+	return InspectPartialSaleFee(ctx, x, capture, fills, links, day, ref.Order)
+}

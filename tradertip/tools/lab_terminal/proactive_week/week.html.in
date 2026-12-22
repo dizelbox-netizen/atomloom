@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline'">
+<title>TraderTip · Как сработала защита</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5ef;color:#162d33;font:15px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}main{max-width:1140px;margin:auto;padding:28px}header,.pair,.top,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}header{border-bottom:1px solid #b7c4bc;padding-bottom:16px}header b{letter-spacing:.065em}header span,.muted,small{color:#51696b;font-size:13px}h1{letter-spacing:-.045em;line-height:1.08;font-size:clamp(32px,5vw,52px);margin:30px 0 15px}h2{font-size:23px;line-height:1.2;margin:0}p{margin:8px 0 14px}.intro{max-width:760px;font-size:17px}.kpis{display:grid;grid-template-columns:repeat(4,1fr);margin:24px 0 28px;gap:14px}.kpis div{padding-top:9px;border-top:2px solid #94a6a7}.kpis b{display:block;font-size:clamp(19px,2.4vw,28px);letter-spacing:-.025em}.bad{color:#9d3d24}.good{color:#006952}.grid{display:grid;grid-template-columns:310px minmax(0,1fr);gap:20px;align-items:start}section,aside{background:white;border:1px solid #dbdfd8;border-radius:15px;min-width:0;overflow:hidden}section{padding:22px}button,select,input{font:inherit;cursor:pointer;color:inherit}nav{padding:12px;gap:3px}button{background:transparent;border:0}nav button{font-size:13px;flex:1;padding:8px 2px;border-radius:8px;white-space:nowrap}nav button[aria-pressed=true]{background:#143e44;color:white}.row{width:100%;padding:10px 14px;text-align:left;line-height:1.36;border-top:1px solid #ecede8}.row:hover,.row[aria-pressed=true]{background:#e3f3ef}.row[aria-pressed=true]{box-shadow:inset 4px 0 #087a6e}.row small{display:block}.row strong{white-space:nowrap}#list{max-height:512px;overflow:auto}.top{align-items:baseline;flex-wrap:wrap}.top b{font-size:24px}#reason{padding:14px;background:#f6f6f0;border-radius:9px;margin-top:15px}.plot{margin-top:18px;position:relative}svg{width:100%;display:block}input{width:100%;accent-color:#106a6b;margin:5px 0 10px}.pair{flex-wrap:wrap}.pair span{font-size:13px}#point{font-weight:600}footer{max-width:880px;padding:24px 0}footer p{font-size:14px;color:#476365}.legend{font-size:12px;color:#51696b;margin-top:7px}.legend b{color:#975111}#tags{font-size:14px;color:#51696b}
+@media(max-width:800px){main{padding:16px}.grid{grid-template-columns:1fr;gap:12px}.kpis{grid-template-columns:1fr 1fr;margin:18px 0}#list{max-height:150px}section{padding:15px}header{flex-wrap:wrap}#reason{font-size:14px}.row{padding:7px 14px}nav{padding:7px}h2{font-size:20px}}
+</style></head>
+<body><main>
+<header><b>TraderTip &nbsp; / &nbsp; SANDBOX</b><span>14–20 декабря 2026 · 15:32 МСК</span></header>
+<h1>Как сработала защита</h1>
+<p class="intro">Пять продаж на откате принесли 1 983,10 ₽. Самые большие потери пришлись на падения, при которых цена не отыграла 80% снижения. Без такого возврата модуль не даёт сигнал на выход после просадки.</p>
+<div class="kpis"><div>Итог 20 сделок<b class="bad">−3 087,04 ₽</b></div><div>8 прибыльных<b class="good">+2 431,84 ₽</b></div><div>12 убыточных<b class="bad">−5 518,88 ₽</b></div><div>Комиссии за неделю¹<b>946,99 ₽</b></div></div>
+<div class="grid"><aside><nav aria-label="Итог сделок"><button data-mode="loss" aria-pressed="true">Убытки · 12</button><button data-mode="profit" aria-pressed="false">Прибыль · 8</button><button data-mode="all" aria-pressed="false">Все · 20</button></nav>
+<div id="list" aria-label="Сделки по времени покупки"></div></aside>
+<section><div class="top"><h2 id="title"></h2><b id="net"></b></div>
+<div id="tags"></div><div id="reason"></div>
+<div class="plot"><b>Цена к входу, %</b><div class="legend">Закрытие каждой полной минуты с торгами. <b>Риски снизу</b> отмечают минуты без совпадения с журналом решений.</div><svg id="plot" role="img" aria-label="Движение цены внутри сделки"></svg></div>
+<input type="range" min="0" max="1" value="0" aria-label="Выберите закрытую минуту" id="cursor">
+<div class="pair"><span id="point"></span><span id="observed"></span></div>
+<p class="muted" id="evidence"></p>
+<div class="pair"><span id="cash"></span><span id="fee"></span></div></section></div>
+<footer><b>Что можно проверить по этим данным</b><p>¹ Комиссии обеих сторон уже вычтены из результата каждой сделки. Пять тестовых операций исключены. Покупки и продажи сверены по исполненному объёму и денежному журналу.</p><p>На оси времени только завершённые минуты с торгами. Промежутки без сделок сжаты. Пунктир обозначает пороги роста на 1% и снижения на 0,5%. Для первого важен также максимум внутри минуты, для второго — закрытие. Время указано по Москве.</p><p>Совпадение с журналом означает, что за эту минуту движок записал решение при открытой позиции. В архиве нет полного спроса на момент каждой проверки. Повтор r807 по свечам показывает возможный сигнал. Он не доказывает, что продажа состоялась бы.</p></footer>
+</main>
+<script>
+const data=__WEEK__, get=id=>document.getElementById(id), out=(id,text)=>get(id).textContent=text;
+const fmt=(v,d=2)=>Number(v).toLocaleString('ru-RU',{minimumFractionDigits:d,maximumFractionDigits:d}),money=v=>(+v>0?'+':'')+fmt(v)+' ₽', stamp=s=>s.slice(8,10)+'.12 '+s.slice(11,16), tone=v=>+v<0?'bad':'good';
+const reason={
+lock:'Защита зафиксировала прибыль на откате. В журнале есть сигнал, попытка отправки и ответ об успешном размещении. Объём совпадает с фактом продажи.',
+formula:'Позицию с прибылью закрыла исходная стратегия.',
+earlier:'В момент сделки правило ещё не выполняло такие продажи.',
+shallow:'Не достигнуты ни рост на 1% для фиксации прибыли, ни снижение по закрытиям на 0,5% для наблюдения за отскоком.',
+noRebound:'Цена опустилась на 0,5% или больше. При повторе r807 на минутных данных не было восстановления на 80% падения, необходимого для сигнала.',
+limit:'Цена отскочила. В повторе r807 при подтверждении разворота расчётная цена продажи не прошла ограничение убытка. В тот день эта версия ещё не работала.'
+};
+let current=1, mode='loss';
+function list(){
+ const target=get('list');target.replaceChildren();
+ const items=data.rows.filter(r=>mode==='all'||(mode==='profit')===(+r.net>0));
+ if(!items.some(r=>r.index===current+1)) current=items[0].index-1;
+ for(const r of items){
+  const btn=document.createElement('button');btn.className='row';btn.dataset.i=r.index-1;
+  btn.innerHTML='<span><b>'+r.ticker+' · №'+r.strategy+'</b><small>'+stamp(r.entry)+'</small></span><strong class="'+tone(r.net)+'">'+money(r.net)+'</strong>';
+  btn.onclick=()=>select(r.index-1);target.append(btn)
+ }
+ select(current);target.scrollTop=0;
+}
+function select(i){
+ current=i;const r=data.rows[i],bars=data.minutes[i];
+ for(const b of document.querySelectorAll('.row')) b.setAttribute('aria-pressed',String(+b.dataset.i===i));
+ out('title',r.ticker+' · №'+r.strategy);out('net',money(r.net));get('net').className=tone(r.net);
+ const exit={formula:'выход по формуле',stop:'аварийный стоп',profitLock:'фиксация прибыли'}[r.exitType];
+ out('tags',stamp(r.entry)+' → '+stamp(r.exit)+' · '+r.qty+' шт. · '+exit);
+ let detail=reason[r.category];
+ if(r.index===3)detail='На момент этой сделки защита прибыли на откате для Лаборатории ещё не была установлена.';
+ if(r.index===11)detail='На момент этой сделки правило сопровождения отскока работало в режиме наблюдения. Оно не могло отправить заявку.';
+ if(r.modelAt) detail+=' В повторе r807 на свечах первый сигнал возник '+stamp(r.modelAt)+'.';
+ if(!r.highCoversFees)detail+=' Даже максимум полной минуты не покрывал обе комиссии.';
+ out('reason',detail);out('cash','До комиссий '+money(r.gross));out('fee','Комиссии '+fmt(r.fees)+' ₽');
+ out('evidence','Совпали с журналом '+r.sameMinute+' из '+r.minutes+' минут. Максимум внутри минуты к входу '+fmt(r.peakPct,3)+'%.');
+ const cursor=get('cursor');cursor.max=bars.length-1;cursor.value=Math.max(0,bars.findIndex(b=>b[0]===r.modelAt));draw();
+}
+function draw(){
+ const i=current, r=data.rows[i],bars=data.minutes[i], entry=+r.paid/r.qty, gaps=data.checks[i], j=+get('cursor').value;
+ const v=bars.map(b=>100*(+b[2]/entry-1)),lo=Math.min(-.7,...v)-.12,hi=Math.max(1.1,...v)+.12;
+ const svg=get('plot'),W=svg.getBoundingClientRect().width,H=205,L=40,R=9,span=W-L-R;
+ svg.setAttribute('viewBox','0 0 '+W+' '+H);
+ const x=k=>L+span*k/(v.length-1), y=a=>10+160*(hi-a)/(hi-lo);
+ let s='';
+ for(const level of [1,0,-.5,-1,-2].filter(a=>a>lo)){
+  const ay=y(level);
+  s+='<path stroke="'+(level===0?'#627c7c':'#c5d5d0')+'" stroke-dasharray="'+(level?'4 4':'none')+'" d="M'+L+' '+ay+'H'+(W-R)+'"/><text x="0" y="'+(ay+4)+'" fill="#506767" font-size="12">'+fmt(level,1)+'</text>'
+ }
+ s+='<polyline fill="none" stroke-width="2" stroke="#086d70" points="'+v.map((a,k)=>x(k)+','+y(a)).join(' ')+'"/>';
+ for(const k of gaps)s+='<path stroke="#b16016" d="M'+x(k)+' 175v7"/>';
+ s+='<path stroke="#143e44" d="M'+x(j)+' 9V182"/><circle r="4" cx="'+x(j)+'" cy="'+y(v[j])+'" fill="#173745" stroke="white"/>';
+ s+='<g fill="#536568" font-size="11"><text x="'+L+'" y="199">'+stamp(bars[0][0])+'</text><text x="'+(W-R)+'" y="199" text-anchor="end">'+stamp(bars.at(-1)[0])+'</text></g>';svg.innerHTML=s;
+ out('point',stamp(bars[j][0])+' · '+fmt(bars[j][2],3)+' ₽ · '+fmt(v[j],3)+'%');
+ out('observed',gaps.includes(j)?'Нет совпадения по времени':'Есть запись решения');
+ svg.onclick=e=>{get('cursor').value=Math.round((e.clientX-svg.getBoundingClientRect().left-L)/span*(v.length-1));draw()}
+}
+get('cursor').oninput=draw;
+for(const b of document.querySelectorAll('nav button')) b.onclick=()=>{mode=b.dataset.mode;for(const a of document.querySelectorAll('nav button'))a.setAttribute('aria-pressed',String(a===b));list()};
+list();window.addEventListener('resize',draw);
+</script></body></html>

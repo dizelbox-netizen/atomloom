@@ -177,3 +177,26 @@ def test_on_goal_event_ignores_non_goal_events():
     notify.on_goal_event(dict(type="RESULT_SAVED", payload={}))
     # без исключений и без нового состояния
     assert notify._GOAL_NOTIFIED == {}
+
+
+def test_goal_event_without_loop_can_be_delivered_from_worker(env, monkeypatch):
+    from server import main
+    sent = []
+
+    async def collect(text):
+        sent.append(text)
+
+    monkeypatch.setattr(notify, "tg_send", collect)
+    monkeypatch.setattr(notify, "_GOAL_NOTIFIED", {})
+    monkeypatch.setattr(main, "_MAIN_LOOP", None)
+    event = dict(type="GOAL_PLANNED", payload=dict(goal_id="worker"))
+    notify.on_goal_event(event)
+    assert not notify._GOAL_NOTIFIED
+
+    async def worker():
+        monkeypatch.setattr(main, "_MAIN_LOOP", asyncio.get_running_loop())
+        await asyncio.to_thread(notify.on_goal_event, event)
+        await asyncio.sleep(0)
+
+    asyncio.run(worker())
+    assert len(sent) == 1

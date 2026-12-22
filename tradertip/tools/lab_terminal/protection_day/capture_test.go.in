@@ -1,0 +1,174 @@
+//go:build go1.25
+
+package broker
+
+import (
+	"context"
+	"encoding/json"
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"os"
+	"reflect"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestRetainedDay(t *testing.T) {
+	for _, kind := range []string{"peak", "rebound"} {
+		t.Run(kind, func(t *testing.T) {
+			buy := time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC)
+			sent := buy.Add(time.Hour - time.Second)
+			through := buy.Add(time.Hour + 2*time.Minute)
+
+			price := int64(10070)
+			if kind == "rebound" {
+				price = 9983
+			}
+			money := func(n int64) *pb.MoneyValue {
+				return &pb.MoneyValue{Currency: "rub", Units: n / 1e9, Nano: int32(n % 1e9)}
+			}
+			first, last := price*1e7, (price+5)*1e7
+			total := 2*first + last
+			ref := SandboxDayReference{Account: "fixture", Ticker: "SYNTH", Instrument: "instrument-A", Lot: 1, Order: "source-sell", Client: "client-sell", Shares: 5, Limit: float64(price) / 100}
+			b := &Tinkoff{sandbox: true, accID: ref.Account, lifetime: context.Background(),
+				byFigi: map[string]string{ref.Instrument: ref.Ticker},
+				figis:  map[string]figiInfo{ref.Ticker: {Figi: ref.Instrument, Lot: ref.Lot, Currency: "rub"}}}
+			cancelled := pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_CANCELLED
+			answer := &pb.GetOrdersResponse{Orders: []*pb.OrderState{
+				{OrderId: "source-buy", OrderRequestId: "client-buy", OrderDate: timestamppb.New(buy), Figi: ref.Instrument,
+					ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_FILL, OrderType: pb.OrderType_ORDER_TYPE_LIMIT,
+					Direction: pb.OrderDirection_ORDER_DIRECTION_BUY, LotsRequested: 5, LotsExecuted: 5,
+					InitialSecurityPrice: money(100e9), ExecutedOrderPrice: money(500e9), ExecutedCommission: money(25e7)},
+				{OrderId: ref.Order, OrderRequestId: ref.Client, OrderDate: timestamppb.New(sent), Figi: ref.Instrument,
+					ExecutionReportStatus: cancelled, OrderType: pb.OrderType_ORDER_TYPE_LIMIT, Direction: pb.OrderDirection_ORDER_DIRECTION_SELL,
+					LotsRequested: 5, LotsExecuted: 3, InitialSecurityPrice: money(first), ExecutedOrderPrice: money(total),
+					ExecutedCommission: money(total/2000 + 1e7), Stages: []*pb.OrderStage{
+						{TradeId: "t1", Quantity: 2, Price: money(first)}, {TradeId: "t2", Quantity: 1, Price: money(last)}}},
+			}}
+			marshal := func(m proto.Message) []byte {
+				raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(m)
+				if err != nil {
+					t.Fatal("marshal")
+				}
+				return raw
+			}
+			calls := 0
+			pair := SandboxDayPair{Through: through}
+			b.reads.orders = func(ctx context.Context, request *pb.GetOrdersRequest) (*pb.GetOrdersResponse, error) {
+				calls++
+				pair.Request = marshal(request)
+				pair.Response = marshal(answer)
+				return answer, nil
+			}
+			ctx := context.Background()
+			var native SandboxDayOrders
+			var err error
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(through.Add(time.Second)))
+				native, err = b.ReadSandboxDayOrders(ctx, through)
+			})
+			if err != nil || calls != 1 || len(native.Rows) != 2 {
+				t.Fatal("native capture")
+			}
+			pair.ReceivedAt = native.ReceivedAt
+			raw, err := json.Marshal(pair)
+			name := kind + ".pair.json"
+			if err != nil || os.WriteFile(name, raw, 0600) != nil {
+				t.Fatal("save")
+			}
+			saved, err := os.ReadFile(name)
+			var replay SandboxDayPair
+			if err != nil || json.Unmarshal(saved, &replay) != nil {
+				t.Fatal("restore")
+			}
+			got, err := RestorePartialSaleDay(ctx, replay, ref)
+			if err != nil || !reflect.DeepEqual(native, got) || calls != 1 {
+				t.Fatal("changed projection")
+			}
+			for _, fault := range []string{"request", "reply", "filter", "unknown", "account", "ticker", "lot", "instrument", "client", "number", "limit", "qty", "yesterday", "early", "truncated", "duplicate", "foreign", "alias", "unfilled", "noFee", "wrongSide", "wrongType", "stages", "wrongPrice", "missing", "cancelled"} {
+				t.Run(fault, func(t *testing.T) {
+					var x SandboxDayPair
+					if json.Unmarshal(raw, &x) != nil {
+						t.Fatal("pair")
+					}
+					r := ref
+					a := proto.Clone(answer).(*pb.GetOrdersResponse)
+					s := a.Orders[1]
+					c, cancel := context.WithCancel(ctx)
+					defer cancel()
+					switch fault {
+					case "request":
+						x.Request = nil
+					case "reply":
+						x.Response = nil
+					case "filter":
+						var q pb.GetOrdersRequest
+						if proto.Unmarshal(x.Request, &q) != nil {
+							t.Fatal("input")
+						}
+						q.AdvancedFilters.ExecutionStatus = q.AdvancedFilters.ExecutionStatus[:4]
+						x.Request = marshal(&q)
+					case "unknown":
+						x.Request = append(x.Request, 0x98, 0x06, 1)
+					case "account":
+						r.Account = "other"
+					case "ticker":
+						r.Ticker = ""
+					case "lot":
+						r.Lot = 5
+					case "instrument":
+						r.Instrument = "other"
+					case "client":
+						r.Client = "other"
+					case "number":
+						r.Order = "other"
+					case "limit":
+						r.Limit += .01
+					case "qty":
+						r.Shares++
+					case "yesterday":
+						x.ReceivedAt = x.ReceivedAt.AddDate(0, 0, 1)
+					case "early":
+						x.ReceivedAt = x.Through.Add(-time.Second)
+					case "truncated":
+						x.Response = x.Response[:len(x.Response)-1]
+					case "cancelled":
+						cancel()
+					default:
+						switch fault {
+						case "duplicate":
+							a.Orders = append(a.Orders, s)
+						case "foreign":
+							s.Figi = "another"
+						case "alias":
+							a.Orders[0].OrderRequestId = s.OrderRequestId
+						case "unfilled":
+							s.ExecutionReportStatus = pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_PARTIALLYFILL
+						case "noFee":
+							s.ExecutedCommission = nil
+						case "wrongSide":
+							s.Direction = pb.OrderDirection_ORDER_DIRECTION_BUY
+						case "wrongType":
+							s.OrderType = pb.OrderType_ORDER_TYPE_MARKET
+						case "stages":
+							s.Stages[1].TradeId = s.Stages[0].TradeId
+						case "wrongPrice":
+							s.Stages[0].Price = money(first - 1e7)
+						case "missing":
+							a.Orders = a.Orders[:1]
+						default:
+							t.Fatal("unknown case")
+						}
+						x.Response = marshal(a)
+					}
+					v, e := RestorePartialSaleDay(c, x, r)
+					if e == nil || !reflect.DeepEqual(v, SandboxDayOrders{}) || calls != 1 {
+						t.Fatal("accepted fault")
+					}
+				})
+			}
+		})
+	}
+}

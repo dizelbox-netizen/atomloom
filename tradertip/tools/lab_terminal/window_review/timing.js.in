@@ -1,0 +1,19 @@
+  function carryReview(node, stocks) {
+    const open = [...stocks.values()].filter(r => r.carryPositions &&
+      (r.baseMarkedSessions > 0 || r.markedSessions > 0));
+    node.hidden = !open.length;
+    node.replaceChildren();
+    if (!open.length) return;
+    const ends = new Set(open.map(r => r.window?.sessionUntil));
+    const end = ends.size === 1 ? open[0].window?.sessionUntil : null;
+    const title = document.createElement('strong');
+    title.textContent = Number.isInteger(end) && end >= 0 && end < 1440 ?
+      'После ' + minuteClock(end) + ' МСК модель не проверяла выход до следующей сессии.' :
+      'Вне окна расчёта модель не проверяла выход.';
+    const symbols = open.map(r => r.ticker).sort();
+    const more = symbols.length > 4 ? ' и ещё ' + (symbols.length - 4) : '';
+    const explanation = document.createElement('span');
+    explanation.textContent = 'На конец окна оставалась позиция по ' + symbols.slice(0, 4).join(', ') + more +
+      '. Если движок продолжает торговать, цена и время продажи могут измениться.';
+    node.append(title, explanation);
+  }

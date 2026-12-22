@@ -26,7 +26,7 @@ fails=0
 [ -f "$STATE" ] && fails="$(cat "$STATE" 2>/dev/null || echo 0)"
 fails=$(( fails + 0 ))
 
-if curl -sf -m 10 "$BASE_URL/api/health" >/dev/null 2>&1; then
+if curl -sf -m 10 "$BASE_URL/api/health?live=1" >/dev/null 2>&1; then
   if [ "$fails" -gt 0 ]; then
     log "recover: health ok после $fails сбоев"
   fi
@@ -42,7 +42,7 @@ if [ "$fails" -ge 2 ]; then
   log "attempt: поднимаю сервис (scripts/start.sh)"
   ( cd "$ROOT" && bash scripts/start.sh >> "$LOG" 2>&1 )
   sleep 20
-  if curl -sf -m 10 "$BASE_URL/api/health" >/dev/null 2>&1; then
+  if curl -sf -m 10 "$BASE_URL/api/health?live=1" >/dev/null 2>&1; then
     log "recover: сервис поднят вотчдогом"
     echo 0 > "$STATE"
     exit 0

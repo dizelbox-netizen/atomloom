@@ -1,0 +1,845 @@
+--- a/accounting_original_journal.go
++++ b/accounting_original_journal.go
+@@ -34,6 +34,7 @@
+ 	adaptiveResolution      *adaptiveAttributionResolution
+ 	startupReadResolution   *startupReadResolution
+ 	formulaCloseResolution  *formulaCloseResolution
++	storageResolution       *storageResolution
+ 	exists, failed          bool
+ }
+ 
+@@ -53,6 +54,7 @@
+ 	out.AdaptiveResolution = s.AdaptiveResolution
+ 	out.StartupReadResolution = s.StartupReadResolution
+ 	out.FormulaCloseResolution = s.FormulaCloseResolution
++	out.StorageResolution = s.StorageResolution
+ 	for ticker, reason := range s.Issues {
+ 		out.Issues[ticker] = reason
+ 	}
+@@ -72,6 +74,10 @@
+ }
+ 
+ func validateAccountingHold(row accountingHold) error {
++	if (row.Version == 6) != (row.StorageResolution != nil) || row.Version == 6 &&
++		(row.Ticker != "*" || row.Uncertain || row.Cause != "" || !row.StorageResolution.validAt(row.At)) {
++		return fmt.Errorf("invalid storage resolution")
++	}
+ 	if strings.TrimSpace(row.Ticker) == "" || len(row.Ticker) > 128 || strings.TrimSpace(row.Reason) == "" || len(row.Reason) > 8192 || len(row.Cause) > 8192 {
+ 		return fmt.Errorf("invalid independent hold input")
+ 	}
+@@ -107,6 +113,15 @@
+ }
+ 
+ func applyAccountingHold(s *accountingSafetyState, row accountingHold) error {
++	if row.Version == 6 {
++		if s.StorageResolution != 0 || len(s.Issues) != 1 || len(s.Uncertain) != 0 ||
++			s.Issues["*"] != row.Reason || row.Sequence != s.FormulaCloseResolution+2 {
++			return fmt.Errorf("storage resolution has no matching hold")
++		}
++		s.Issues["*"] = row.StorageResolution.Prior
++		s.StorageResolution = row.Sequence
++		return nil
++	}
+ 	if row.Version == 5 {
+ 		if s.Issues["*"] != adaptiveReviewReason || len(s.Uncertain) != 0 || s.FormulaCloseResolution != 0 {
+ 			return fmt.Errorf("formula-close resolution has no matching hold")
+@@ -181,7 +196,7 @@
+ 				return bad()
+ 			}
+ 			j.legacy++
+-		case 1, 2, 3, 4, 5:
++		case 1, 2, 3, 4, 5, 6:
+ 			canonical, err := json.Marshal(row)
+ 			if err != nil || !bytes.Equal(canonical, line) || row.Sequence != j.records+1 ||
+ 				row.Previous != hex.EncodeToString(hasher.Sum(nil)) || row.Digest != accountingHoldDigest(row) ||
+@@ -212,6 +227,12 @@
+ 				return bad()
+ 			}
+ 			j.formulaCloseResolution = row.FormulaCloseResolution
++		}
++		if row.Version == 6 {
++			if !journalStorageMatch(j, raw[:consumed], row) {
++				return bad()
++			}
++			j.storageResolution = row.StorageResolution
+ 		}
+ 		if applyAccountingHold(j.state, row) != nil {
+ 			return bad()
+@@ -353,6 +374,9 @@
+ 	}
+ 	if row.FormulaCloseResolution != nil {
+ 		row.Version = 5
++	}
++	if row.StorageResolution != nil {
++		row.Version = 6
+ 	}
+ 	row.Sequence, row.Previous = j.records+1, adaptiveSourceHash(j.raw)
+ 	row.Digest = accountingHoldDigest(row)
+@@ -363,6 +387,7 @@
+ 		row.Version == 2 && !quantityResolutionCausesMatchVersion(j.raw, row.Ticker, row.Resolution.Version) ||
+ 		row.Version == 4 && !startupReadMatchesPrefix(j, j.raw, row) ||
+ 		row.Version == 5 && !formulaCloseMatchesPrefix(j.raw, *row.FormulaCloseResolution) ||
++		row.Version == 6 && !journalStorageMatch(j, j.raw, row) ||
+ 		applyAccountingHold(next, row) != nil || validateAccountingSafetyState(next) != nil {
+ 		j.failed = true
+ 		return fmt.Errorf("original independent hold event invalid or over budget")
+@@ -384,6 +409,9 @@
+ 	}
+ 	if row.FormulaCloseResolution != nil {
+ 		j.formulaCloseResolution = row.FormulaCloseResolution
++	}
++	if row.StorageResolution != nil {
++		j.storageResolution = row.StorageResolution
+ 	}
+ 	j.records++
+ 	j.native++
+--- a/engine_accounting.go
++++ b/engine_accounting.go
+@@ -30,6 +30,7 @@
+ 	AdaptiveResolution     *adaptiveAttributionResolution `json:"adaptiveAttributionResolution,omitempty"`
+ 	StartupReadResolution  *startupReadResolution         `json:"startupReadResolution,omitempty"`
+ 	FormulaCloseResolution *formulaCloseResolution        `json:"formulaCloseResolution,omitempty"`
++	StorageResolution      *storageResolution             `json:"storageResolution,omitempty"`
+ }
+ 
+ func appendAccountingJSON(path string, v any) error {
+--- a/engine_accounting_checkpoint.go
++++ b/engine_accounting_checkpoint.go
+@@ -18,6 +18,7 @@
+ 	AdaptiveResolution     int            `json:"adaptiveAttributionResolution,omitempty"`
+ 	StartupReadResolution  int            `json:"startupReadResolution,omitempty"`
+ 	FormulaCloseResolution int            `json:"formulaCloseResolution,omitempty"`
++	StorageResolution      int            `json:"storageResolution,omitempty"`
+ }
+ 
+ func validateAccountingSafetyState(s *accountingSafetyState) error {
+@@ -55,6 +56,10 @@
+ 	if n := s.FormulaCloseResolution; n != 0 && (n < 3 || n > maxAccountingOriginalRecords || n == s.StartupReadResolution) {
+ 		return bad()
+ 	}
++	if s.StorageResolution != 0 && (s.FormulaCloseResolution == 0 || s.StorageResolution != s.FormulaCloseResolution+2 ||
++		s.StorageResolution > maxAccountingOriginalRecords || s.Issues["*"] == "") {
++		return bad()
++	}
+ 	raw, err := json.Marshal(s)
+ 	if err != nil || len(raw) > 4<<20 {
+ 		return bad()
+@@ -70,8 +75,10 @@
+ 		return nil
+ 	}
+ 	bad := func() error { return fmt.Errorf("cannot weaken checkpointed independent accounting restrictions") }
+-	for ticker := range previous.Issues {
+-		if next == nil || next.Issues[ticker] == "" {
++	for ticker, reason := range previous.Issues {
++		// Turning an operational block into a performance advisory requires
++		// the same durable proof as clearing the block.
++		if next == nil || next.Issues[ticker] == "" || canReplaceSustainabilityHold(ticker, next.Issues[ticker], reason) {
+ 			return bad()
+ 		}
+ 	}
+@@ -89,6 +96,9 @@
+ 		return bad()
+ 	}
+ 	if previous.StartupReadResolution != 0 && (next == nil || next.StartupReadResolution != previous.StartupReadResolution) {
++		return bad()
++	}
++	if previous.StorageResolution != 0 && next == nil || next != nil && previous.StorageResolution != next.StorageResolution {
+ 		return bad()
+ 	}
+ 	if next == nil && previous.FormulaCloseResolution != 0 ||
+@@ -117,6 +127,7 @@
+ 		s.AdaptiveResolution = j.state.AdaptiveResolution
+ 		s.StartupReadResolution = j.state.StartupReadResolution
+ 		s.FormulaCloseResolution = j.state.FormulaCloseResolution
++		s.StorageResolution = j.state.StorageResolution
+ 	}
+ 	if err := validateAccountingSafetyState(s); err != nil {
+ 		return nil, err
+@@ -143,8 +154,9 @@
+ 		e.uncertainTickers = map[string]bool{}
+ 	}
+ 	startupResolved := startupReadResolutionSupersedesCheckpoint(e.accountingOriginal, st)
++	storageResolved := storageSupersedes(e.accountingOriginal, st)
+ 	for ticker, reason := range s.Issues {
+-		if ticker == "*" && startupResolved {
++		if ticker == "*" && (startupResolved || storageResolved) {
+ 			continue
+ 		}
+ 		if ticker == "*" && reason == adaptiveReviewReason && e.adaptiveAttributionReady &&
+--- a/engine_quantity_reconciliation.go
++++ b/engine_quantity_reconciliation.go
+@@ -224,8 +224,13 @@
+ 		resolved.state.StartupReadResolution == j.state.StartupReadResolution
+ 	formulaCloseResolved := formulaCloseResolutionSupersedesCheckpoint(j, previous) &&
+ 		resolved.state.FormulaCloseResolution == j.state.FormulaCloseResolution
++	resolved.exists = j.exists
++	storageResolved := storageSupersedes(resolved, previous) && resolved.storageResolution.verifySources(path, true) == nil
++	if previous.AccountingSafety.StorageResolution != next.AccountingSafety.StorageResolution && !storageResolved {
++		return bad()
++	}
+ 	for ticker, reason := range previous.AccountingSafety.Issues {
+-		if ticker == "*" && (reason == adaptiveReviewReason && (adaptiveResolved || formulaCloseResolved) || startupResolved) {
++		if ticker == "*" && (reason == adaptiveReviewReason && (adaptiveResolved || formulaCloseResolved) || startupResolved || storageResolved) {
+ 			continue
+ 		}
+ 		if next.AccountingSafety.Issues[ticker] != reason {
+--- a/engine_state.go
++++ b/engine_state.go
+@@ -54,6 +54,7 @@
+ 	e.mu.Lock()
+ 	e.verifyRestoredStartupReadSourcesLocked()
+ 	e.verifyRestoredFormulaCloseLocked()
++	e.verifyRestoredStorageLocked()
+ 	_ = e.restoreAccountingSafetyLocked(st)
+ 	_ = e.restoreAccountingOriginLocked(st)
+ 	_ = e.restoreFillCheckpointLocked(st)
+--- /dev/null
++++ b/engine_storage_reconciliation.go
+@@ -0,0 +1,425 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"math"
++	"path/filepath"
++	"regexp"
++	"strings"
++	"time"
++
++	"tradertip/internal/broker"
++	"tradertip/internal/filljournal"
++)
++
++func unsentInspectionEvidence(row submissionHistoryRecord, pair entryPreflightPair, account string) string {
++	intent, prepared, concluded := row.Intent, pair.Prepared, pair.Concluded
++	if row.Completion == nil || row.Completion.BrokerOrderID != "" || intent.Version != 1 ||
++		!intent.BrokerBound || intent.Request == nil || !intent.Request.IsBuy || intent.Request.RequestID != intent.ID ||
++		intent.AccountSHA256 != account || !decisionValidHash(account) || !decisionValidHash(prepared.CodeID) ||
++		prepared.CodeID != concluded.CodeID || prepared.Request != *intent.Request || concluded.Request != prepared.Request ||
++		prepared.CycleID != intent.CycleID || prepared.ActionID != intent.DecisionActionID || prepared.At.Before(intent.At) ||
++		prepared.Preflight == nil || prepared.Preflight.Action.Short || prepared.Preflight.Action.Cover ||
++		!submissionCompletionWithinPreflight(row, prepared, concluded) || concluded.Response != nil {
++		return ""
++	}
++	if !concluded.AdapterCalled && concluded.Outcome == "not_dispatched" && concluded.ResponseAt.IsZero() ||
++		concluded.AdapterCalled && concluded.Outcome == "adapter_guard_unsent" && !concluded.ResponseAt.IsZero() {
++		return concluded.Outcome
++	}
++	return ""
++}
++
++type storageBoundary struct {
++	Bytes  int
++	SHA256 string
++}
++
++type storageRequest struct {
++	Account                        string
++	Incident                       string
++	Submissions, Fills, Preflights storageBoundary
++}
++
++type storageResolution struct {
++	Request                            storageRequest
++	Prior                              string
++	IncidentAt, StartedAt, CompletedAt time.Time
++	Before, After                      broker.AccountSnapshot
++	OrdersBefore, OrdersAfter          quantityOrderSet
++	Observed                           []broker.SubmissionObservation
++	Unsent                             []string
++}
++
++// This recovery applies only to the funded pilot with its original deposit.
++// Transfers or an incomplete history must go through a separate review.
++const storagePilotInitialCash = 1_000_000
++
++var errStorageMismatch = errors.New("состояние, поручения или исполнения не совпали со сверкой Sandbox")
++
++func storageIncident(raw []byte, account string) (accountingHold, bool) {
++	var incident accountingHold
++	line := bytes.TrimSuffix(raw, []byte{'\n'})
++	if json.Unmarshal(line[bytes.LastIndexByte(line, '\n')+1:], &incident) != nil ||
++		incident.Version != 1 || incident.Ticker != "*" || incident.Uncertain || incident.Cause != "" {
++		return incident, false
++	}
++	name, ok := strings.CutPrefix(incident.Reason, "cannot checkpoint executions: open ")
++	name, suffix := strings.CutSuffix(name, ": no space left on device")
++	return incident, ok && suffix && account != "" && filepath.Base(filepath.Dir(name)) == account &&
++		filepath.Clean(name) == name && regexp.MustCompile(`^[.]checkpoint-[0-9]+$`).MatchString(filepath.Base(name))
++}
++
++func journalStorageMatch(journal *accountingOriginalJournal, prefix []byte, row accountingHold) bool {
++	proof := row.StorageResolution
++	incident, ok := storageIncident(prefix, proof.Request.Account)
++	return ok && journal.legacy == 0 && journal.formulaCloseResolution != nil &&
++		journal.state.FormulaCloseResolution == incident.Sequence-1 && journal.storageResolution == nil &&
++		incident.Reason == row.Reason && incident.Digest == proof.Request.Incident && incident.At.Equal(proof.IncidentAt) &&
++		proof.Prior == journal.formulaCloseResolution.performanceHold()
++}
++
++func storageSupersedes(journal *accountingOriginalJournal, state *engineStateJSON) bool {
++	if journal == nil || journal.storageResolution == nil || !quantityCheckpointSource(journal, state) ||
++		state.AccountingSafety.StorageResolution != 0 || state.AccountingOrigin.Source.Records != journal.state.StorageResolution-1 {
++		return false
++	}
++	proof := journal.storageResolution
++	incident, ok := storageIncident(journal.raw[:state.AccountingOrigin.Source.Bytes], proof.Request.Account)
++	return ok && incident.Digest == proof.Request.Incident && state.AccountingSafety.Issues["*"] == incident.Reason
++}
++
++func (proof *storageResolution) validAt(at time.Time) bool {
++	input := proof.Request
++	if !decisionValidHash(input.Incident) || input.Account == "" || tuneSustainabilityHoldDetail(proof.Prior) == "" ||
++		proof.IncidentAt.IsZero() || !proof.IncidentAt.Before(proof.StartedAt) ||
++		proof.CompletedAt.After(at) || at.Sub(proof.StartedAt) > 4*time.Minute ||
++		len(proof.Observed) == 0 || len(proof.Observed)+len(proof.Unsent) > 200 {
++		return false
++	}
++	for _, boundary := range []storageBoundary{input.Submissions, input.Fills, input.Preflights} {
++		if !decisionValidHash(boundary.SHA256) || boundary.Bytes <= 0 || boundary.Bytes > engineCheckpointMaxBytes {
++			return false
++		}
++	}
++	for _, snapshot := range []broker.AccountSnapshot{proof.Before, proof.After} {
++		if snapshot.AccountID != input.Account || !snapshot.ReconcileMarkedEquity() || len(snapshot.Positions) != 0 ||
++			snapshot.BlockedCash != 0 || !sameFillAmount(snapshot.Cash, snapshot.AvailableCash) {
++			return false
++		}
++	}
++	if proof.OrdersBefore.Orders == nil || len(proof.OrdersBefore.Orders) != 0 || proof.OrdersAfter.Orders == nil || len(proof.OrdersAfter.Orders) != 0 ||
++		proof.Before.RetrievedAt.Before(proof.StartedAt) || proof.Before.RetrievedAt.After(proof.OrdersBefore.At) ||
++		proof.Before.Validate(proof.OrdersBefore.At) != nil || proof.OrdersAfter.At.After(proof.After.RetrievedAt) ||
++		proof.After.RetrievedAt.After(proof.CompletedAt) || proof.After.Validate(at) != nil ||
++		at.Sub(proof.OrdersAfter.At) > broker.AccountSnapshotTTL || !sameFillAmount(proof.Before.Cash, proof.After.Cash) {
++		return false
++	}
++	last := proof.OrdersBefore.At
++	for _, observed := range proof.Observed {
++		if observed.AccountID != input.Account || observed.RetrievedAt.Before(last) || observed.RetrievedAt.After(proof.OrdersAfter.At) {
++			return false
++		}
++		last = observed.RetrievedAt
++	}
++	return true
++}
++
++func (boundary storageBoundary) read(path string, exact bool) ([]byte, error) {
++	raw, err := readEngineCheckpoint(path)
++	if err != nil || boundary.Bytes <= 0 || boundary.Bytes > len(raw) || exact && boundary.Bytes != len(raw) ||
++		adaptiveSourceHash(raw[:boundary.Bytes]) != boundary.SHA256 {
++		return nil, errStorageMismatch
++	}
++	return raw[:boundary.Bytes], nil
++}
++
++func (input storageRequest) history(path string, exact bool) ([]submissionHistoryRecord, error) {
++	raw, err := input.Submissions.read(path+".submissions.jsonl", exact)
++	if err != nil {
++		return nil, err
++	}
++	history, err := parseSubmissionHistory(raw)
++	if err != nil || len(history) == 0 || len(history) > 200 {
++		return nil, errStorageMismatch
++	}
++	for _, row := range history {
++		intent := row.Intent
++		if row.Completion == nil || intent.Version != 1 || !intent.BrokerBound || intent.Request == nil ||
++			intent.AccountSHA256 != adaptiveSourceHash([]byte(input.Account)) || intent.Request.RequestID != intent.ID {
++			return nil, errStorageMismatch
++		}
++	}
++	return history, nil
++}
++
++func (proof *storageResolution) verifySources(path string, exact bool) error {
++	input := proof.Request
++	history, err := input.history(path, exact)
++	if err != nil || len(history) != len(proof.Observed)+len(proof.Unsent) {
++		return errStorageMismatch
++	}
++	raw, err := input.Preflights.read(path+".entry-preflights.jsonl", exact)
++	if err != nil {
++		return err
++	}
++	pairs, err := readEntryPreflights(bytes.NewReader(raw), maxEntryPreflightJournalBytes)
++	if err != nil {
++		return errStorageMismatch
++	}
++	byID := map[string]entryPreflightPair{}
++	for _, pair := range pairs {
++		if !pair.Concluded.At.Before(proof.IncidentAt) {
++			return errStorageMismatch
++		}
++		byID[pair.Prepared.Request.RequestID] = pair
++	}
++	raw, err = input.Fills.read(path+".fills.jsonl", exact)
++	if err != nil {
++		return err
++	}
++	journal, err := filljournal.Parse(context.Background(), raw)
++	if err != nil || journal.LegacyRecords != 0 || len(journal.Orders) == 0 {
++		return errStorageMismatch
++	}
++	local := summarizeOrderFillJournal(journal)
++	seen := map[string]bool{}
++	positions := map[string]int{}
++	cash := float64(storagePilotInitialCash)
++	observedIndex, unsentIndex := 0, 0
++	for _, row := range history {
++		intent, done := row.Intent, row.Completion
++		if !done.At.Before(proof.IncidentAt) {
++			return errStorageMismatch
++		}
++		if done.BrokerOrderID == "" {
++			if unsentIndex >= len(proof.Unsent) || proof.Unsent[unsentIndex] != intent.ID ||
++				unsentInspectionEvidence(row, byID[intent.ID], intent.AccountSHA256) == "" {
++				return errStorageMismatch
++			}
++			unsentIndex++
++			continue
++		}
++		if observedIndex >= len(proof.Observed) {
++			return errStorageMismatch
++		}
++		observed := proof.Observed[observedIndex]
++		observedIndex++
++		order := observed.Order
++		if observed.Validate(*intent.Request, observed.RetrievedAt) != nil || observed.AccountID != input.Account ||
++			order.ID != done.BrokerOrderID || seen[order.ID] || order.Commission == nil {
++			return errStorageMismatch
++		}
++		seen[order.ID] = true
++		fill, exists := local.Orders[order.ID]
++		if !exists {
++			if order.Status != statusCanceled && order.Status != broker.StatusRejected || order.FilledShares != 0 || *order.Commission != 0 {
++				return errStorageMismatch
++			}
++			continue
++		}
++		if order.Status != broker.StatusFilled || !fill.LastRecordedAt.Before(proof.IncidentAt) ||
++			compareOrderFills(fill, order) != "quantities_prices_fees_match_snapshot" {
++			return errStorageMismatch
++		}
++		delete(local.Orders, order.ID)
++		sign := 1
++		if !order.IsBuy {
++			sign = -1
++		}
++		positions[order.Ticker] += sign * order.FilledShares
++		cash -= float64(sign)*fill.CumulativeNotional + fill.CumulativeCommission
++	}
++	for _, quantity := range positions {
++		if quantity != 0 {
++			return errStorageMismatch
++		}
++	}
++	if len(local.Orders) != 0 || !fillNumber(cash) || math.Abs(cash-proof.After.Cash) > .00001 {
++		return errStorageMismatch
++	}
++	return nil
++}
++
++func (engine *Engine) verifyRestoredStorageLocked() {
++	journal := engine.accountingOriginal
++	if journal == nil || journal.storageResolution == nil {
++		return
++	}
++	proof := journal.storageResolution
++	if !engine.adaptiveRepairAccountMatches(proof.Request.Account) || proof.verifySources(engine.statePath, false) != nil {
++		journal.failed = true
++		engine.latchAccountingSourceUnknownLocked()
++	}
++}
++
++func (engine *Engine) observeStorage(ctx context.Context, input storageRequest, incident accountingHold, prior string) (*storageResolution, error) {
++	reader, ok := engine.br.(broker.SubmissionReader)
++	history, err := input.history(engine.statePath, true)
++	if err != nil || !ok {
++		return nil, errStorageMismatch
++	}
++	proof := &storageResolution{Request: input, Prior: prior, IncidentAt: incident.At, StartedAt: time.Now().UTC()}
++	readOrders := func() (quantityOrderSet, error) {
++		orders, err := broker.ReadWorkingOrders(ctx, engine.br)
++		if err != nil || len(orders) > 0 {
++			return quantityOrderSet{}, errStorageMismatch
++		}
++		return quantityOrderSet{At: time.Now().UTC(), Orders: []broker.Order{}}, nil
++	}
++	proof.Before, err = broker.ReadAccountSnapshotContext(ctx, engine.br)
++	if err != nil || proof.Before.AccountID != input.Account || len(proof.Before.Positions) > 0 {
++		return nil, errStorageMismatch
++	}
++	proof.OrdersBefore, err = readOrders()
++	if err != nil {
++		return nil, err
++	}
++	for index, row := range history {
++		observation, lookupErr := reader.LookupSubmission(ctx, *row.Intent.Request)
++		if errors.Is(lookupErr, broker.ErrSubmissionNotLocated) && row.Completion.BrokerOrderID == "" {
++			proof.Unsent = append(proof.Unsent, row.Intent.ID)
++		} else if lookupErr != nil || observation.Validate(*row.Intent.Request, time.Now()) != nil || observation.AccountID != input.Account {
++			return nil, fmt.Errorf("не подтверждено поручение %d", index+1)
++		} else {
++			proof.Observed = append(proof.Observed, observation)
++		}
++	}
++	proof.OrdersAfter, err = readOrders()
++	if err != nil {
++		return nil, err
++	}
++	proof.After, err = broker.ReadAccountSnapshotContext(ctx, engine.br)
++	proof.CompletedAt = time.Now().UTC()
++	if err != nil || !proof.validAt(proof.CompletedAt) || proof.verifySources(engine.statePath, true) != nil {
++		return nil, errStorageMismatch
++	}
++	return proof, nil
++}
++
++func (engine *Engine) storageReadyLocked(input storageRequest, checkpoint *engineStateJSON) bool {
++	journal := engine.accountingOriginal
++	if journal == nil || journal.failed || !journal.exists || journal.storageResolution != nil || journal.formulaCloseResolution == nil ||
++		!engine.formulaCloseReady || engine.workingSyncPending || engine.checkPendingStateLocked() != nil || engine.ensureFillCheckpointLocked() != nil ||
++		len(engine.uncertainTickers) != 0 || len(engine.accountingIssues) != 1 || len(engine.closedOutbox)+len(engine.submissionRecovery) != 0 ||
++		!quantityCheckpointSource(journal, checkpoint) || checkpoint.AccountingOrigin.Source.Records != journal.records ||
++		checkpoint.AccountingVersion != 3 || checkpoint.FillJournal == nil || checkpoint.FillJournal.SHA256 != input.Fills.SHA256 ||
++		checkpoint.FillJournal.Bytes != int64(input.Fills.Bytes) || engine.fillCheckpoint.cursor.SHA256 != input.Fills.SHA256 ||
++		len(checkpoint.Pending)+len(checkpoint.SubmissionReceipts)+len(checkpoint.ClosedOutbox)+len(checkpoint.ExitContinuations) != 0 {
++		return false
++	}
++	incident, ok := storageIncident(journal.raw, input.Account)
++	if !ok || incident.Digest != input.Incident || incident.Sequence != journal.state.FormulaCloseResolution+1 ||
++		filepath.Dir(engine.statePath) != filepath.Dir(strings.TrimSuffix(strings.TrimPrefix(incident.Reason, "cannot checkpoint executions: open "), ": no space left on device")) ||
++		!incident.At.Before(checkpoint.SavedAt) || engine.accountingIssues["*"] != incident.Reason ||
++		journal.state.Issues["*"] != incident.Reason || len(journal.state.Uncertain) != 0 || len(journal.state.Issues) != 1 {
++		return false
++	}
++	for _, pos := range checkpoint.Ledger {
++		if pos.Qty != 0 {
++			return false
++		}
++	}
++	for _, pos := range engine.ledger {
++		if pos != nil && pos.qty != 0 {
++			return false
++		}
++	}
++	for _, order := range engine.pending {
++		if order != nil && (order.Status == statusWorking || order.Status == statusPartial || order.Status == statusProposed) {
++			return false
++		}
++	}
++	return true
++}
++
++func (engine *Engine) reconcileStorage(parent context.Context, input storageRequest, preview bool) error {
++	if parent == nil || !engine.sandboxFormulaMode() || !engine.adaptiveRepairAccountMatches(input.Account) || !decisionValidHash(input.Incident) {
++		return errStorageMismatch
++	}
++	if !engine.cycleMu.TryLock() {
++		return errSubmissionInspectionBusy
++	}
++	defer engine.cycleMu.Unlock()
++	if !engine.orderMu.TryLock() {
++		return errSubmissionInspectionBusy
++	}
++	defer engine.orderMu.Unlock()
++	if !engine.fillMu.TryLock() {
++		return errSubmissionInspectionBusy
++	}
++	defer engine.fillMu.Unlock()
++	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
++	defer cancel()
++	checkpoint, err := LoadEngineState(engine.statePath)
++	if err != nil {
++		return errStorageMismatch
++	}
++	engine.mu.Lock()
++	if !engine.storageReadyLocked(input, checkpoint) {
++		engine.mu.Unlock()
++		return fmt.Errorf("нет изолированного сбоя сохранения на пустом счёте Sandbox")
++	}
++	journal := engine.accountingOriginal
++	incident, _ := storageIncident(journal.raw, input.Account)
++	prior := journal.formulaCloseResolution.performanceHold()
++	engine.mu.Unlock()
++	proof, err := engine.observeStorage(ctx, input, incident, prior)
++	if err != nil {
++		return err
++	}
++	engine.mu.Lock()
++	defer engine.mu.Unlock()
++	current, err := LoadEngineState(engine.statePath)
++	if err != nil || accountingJSONHash(current) != accountingJSONHash(checkpoint) ||
++		!engine.adaptiveRepairAccountMatches(input.Account) || journal != engine.accountingOriginal ||
++		!engine.storageReadyLocked(input, current) || proof.verifySources(engine.statePath, true) != nil {
++		return errStorageMismatch
++	}
++	row := accountingHold{Ticker: "*", Reason: incident.Reason, At: time.Now().UTC(), StorageResolution: proof}
++	if ctx.Err() != nil || !proof.validAt(row.At) || !journalStorageMatch(journal, journal.raw, row) {
++		return errStorageMismatch
++	}
++	// Verify the exact serialized event and current durable prefix even for
++	// preview. The appender independently checks both before committing.
++	currentJournal, err := readAccountingOriginal(journal.path)
++	if err != nil || !currentJournal.exists || !bytes.Equal(currentJournal.raw, journal.raw) {
++		return errStorageMismatch
++	}
++	row.Version, row.Sequence, row.Previous = 6, journal.records+1, adaptiveSourceHash(journal.raw)
++	row.Digest = accountingHoldDigest(row)
++	encoded, err := json.Marshal(row)
++	if err != nil || len(encoded) > maxAccountingOriginalRow || row.Sequence > maxAccountingOriginalRecords ||
++		len(journal.raw)+len(encoded)+1 > maxAccountingOriginalBytes {
++		return errStorageMismatch
++	}
++	if preview {
++		return nil
++	}
++	if err := engine.appendOriginalAccountingLocked(row); err != nil {
++		engine.latchAccountingSourceUnknownLocked()
++		return fmt.Errorf("не удалось сохранить доказательство сверки")
++	}
++	engine.accountingIssues["*"] = prior
++	if err := engine.saveStateLocked(false, nil); err != nil {
++		engine.latchAccountingSourceUnknownLocked()
++		return fmt.Errorf("сверка записана, требуется проверка сохранения состояния")
++	}
++	return nil
++}
++
++func (dash *dashboard) handleReconcileStorage(ctx context.Context, body []byte) error {
++	var request struct {
++		storageRequest
++		Operation string
++	}
++	if dash.eng == nil || decodePositionBody(body, &request) != nil ||
++		request.Operation != "verify" && request.Operation != "reconcile-sandbox-storage" {
++		return errStorageMismatch
++	}
++	return dash.eng.reconcileStorage(ctx, request.storageRequest, request.Operation == "verify")
++}
+--- /dev/null
++++ b/engine_storage_reconciliation_test.go
+@@ -0,0 +1,178 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"tradertip/internal/broker"
++)
++
++func storageFixture(test *testing.T) (*Engine, *attributionRepairBroker, storageRequest) {
++	test.Helper()
++	engine, adapter, trade := formulaCloseFixture(test)
++	if err := engine.ReconcileFormulaClose(context.Background(), "selected", trade.ID); err != nil {
++		test.Fatal(err)
++	}
++	_, evidence, _ := preflightReceiptFixture(test)
++	if err := os.WriteFile(engine.statePath+".entry-preflights.jsonl", evidence, 0600); err != nil {
++		test.Fatal(err)
++	}
++	engine.mu.Lock()
++	engine.accountingHaltLocked("*", "cannot checkpoint executions: open "+filepath.Join(filepath.Dir(engine.statePath), ".checkpoint-123")+": no space left on device")
++	engine.mu.Unlock()
++	if err := engine.saveStateSerial(); err != nil {
++		test.Fatal(err)
++	}
++	incident, ok := storageIncident(engine.accountingOriginal.raw, "selected")
++	if !ok {
++		test.Fatal("incident missing")
++	}
++	boundary := func(name string) storageBoundary {
++		raw, err := os.ReadFile(engine.statePath + "." + name + ".jsonl")
++		if err != nil {
++			test.Fatal(err)
++		}
++		return storageBoundary{len(raw), adaptiveSourceHash(raw)}
++	}
++	adapter.changeSnapshot = func(snapshot *broker.AccountSnapshot) {
++		snapshot.Cash = 999978
++		snapshot.Equity = snapshot.Cash
++		snapshot.AvailableCash = snapshot.Cash
++		snapshot.Positions = []broker.Position{}
++	}
++	adapter.snapshots = 0
++	return engine, adapter, storageRequest{"selected", incident.Digest, boundary("submissions"), boundary("fills"), boundary("entry-preflights")}
++}
++
++func TestStorageReconciliationRetainsPolicyAndSource(test *testing.T) {
++	engine, adapter, input := storageFixture(test)
++	ctx := context.Background()
++	path := engine.statePath
++	original, err := os.ReadFile(path)
++	if err != nil {
++		test.Fatal(err)
++	}
++	prefix := bytes.Clone(engine.accountingOriginal.raw)
++	if err := engine.reconcileStorage(ctx, input, true); err != nil {
++		test.Fatal("preview", err)
++	}
++	if !bytes.Equal(prefix, engine.accountingOriginal.raw) || !engine.requiresReconciliation() {
++		test.Fatal("preview changed state")
++	}
++	if err := engine.reconcileStorage(ctx, input, false); err != nil {
++		test.Fatal(err)
++	}
++	if engine.requiresReconciliation() || engine.accountingIssues["*"] != policySafetyHoldPrefix+formulaCloseFixturePerformance {
++		test.Fatal("prior performance restriction was not preserved")
++	}
++	after, err := os.ReadFile(path + ".holds.jsonl")
++	if err != nil || !bytes.HasPrefix(after, prefix) || bytes.Count(after[len(prefix):], []byte{'\n'}) != 1 {
++		test.Fatal("nonappend reconciliation")
++	}
++	if err := engine.reconcileStorage(ctx, input, false); err == nil {
++		test.Fatal("accepted replay")
++	}
++	if err := os.WriteFile(path, original, 0600); err != nil {
++		test.Fatal(err)
++	}
++	for attempt := 0; attempt < 2; attempt++ {
++		restarted := recoveryEngine(test, path, adapter, engine.trades)
++		restarted.labFormulaTrading = &labFormulaTrading{}
++		restarted.SetAdaptive(NewAdaptive(adaptiveConfig{Streak: 2, Scale: .02}))
++		restarted.RestoreState()
++		if restarted.requiresReconciliation() || restarted.accountingIssues["*"] != policySafetyHoldPrefix+formulaCloseFixturePerformance {
++			test.Fatal("replay did not recover", attempt)
++		}
++		if err := restarted.saveStateSerial(); err != nil {
++			test.Fatal(err)
++		}
++	}
++	if err := os.WriteFile(path+".entry-preflights.jsonl", []byte("damaged"), 0600); err != nil {
++		test.Fatal(err)
++	}
++	restarted := recoveryEngine(test, path, adapter, engine.trades)
++	restarted.labFormulaTrading = &labFormulaTrading{}
++	restarted.SetAdaptive(NewAdaptive(adaptiveConfig{Streak: 2, Scale: .02}))
++	restarted.RestoreState()
++	if !restarted.requiresReconciliation() || !restarted.uncertainTickers["*"] {
++		test.Fatal("lost inputs did not block")
++	}
++	if adapter.buys+adapter.sells+adapter.cancels != 0 {
++		test.Fatal("unexpected broker mutation")
++	}
++}
++
++func TestStorageReconciliationRejectsAdvisoryWithoutProof(test *testing.T) {
++	engine, _, _ := storageFixture(test)
++	previous := engine.accountingOriginal.state
++	next := copyAccountingSafety(previous)
++	next.Issues["*"] = engine.accountingOriginal.formulaCloseResolution.performanceHold()
++	if checkAccountingSafetyNotWeakened(previous, next) == nil {
++		test.Fatal("operational block replaced by advisory without proof")
++	}
++}
++
++func TestStorageReconciliationRejectsContradictions(test *testing.T) {
++	for _, scenario := range []string{"live", "account", "digest", "failed", "working", "fee", "balance", "position", "journal", "changed", "additional", "missing", "timeout", "stale"} {
++		test.Run(scenario, func(test *testing.T) {
++			engine, adapter, input := storageFixture(test)
++			ctx, cancel := context.WithCancel(context.Background())
++			defer cancel()
++			switch scenario {
++			case "live":
++				adapter.live = true
++			case "account":
++				input.Account = "other"
++			case "digest":
++				input.Incident = input.Fills.SHA256
++			case "failed":
++				adapter.readError = true
++			case "working":
++				adapter.working = true
++			case "fee":
++				for id, order := range adapter.orders {
++					if order.FilledShares > 0 {
++						fee := *order.Commission + 1
++						order.Commission = &fee
++						adapter.orders[id] = order
++						break
++					}
++				}
++			case "balance":
++				adapter.changeSnapshot = func(snapshot *broker.AccountSnapshot) { snapshot.Equity = snapshot.Cash; snapshot.Positions = nil }
++			case "position":
++				adapter.changeSnapshot = nil
++			case "journal":
++				input.Preflights.Bytes--
++			case "changed":
++				adapter.onLastSnapshot = func() {
++					if err := os.WriteFile(engine.statePath+".submissions.jsonl", nil, 0600); err != nil {
++						test.Fatal(err)
++					}
++				}
++			case "additional":
++				engine.accountingIssues["OTHER"] = "other"
++			case "missing":
++				for id := range adapter.orders {
++					delete(adapter.orders, id)
++					break
++				}
++			case "timeout":
++				cancel()
++			case "stale":
++				engine.accountingOriginal.path = filepath.Join(test.TempDir(), "missing.holds.jsonl")
++			}
++			prefix := bytes.Clone(engine.accountingOriginal.raw)
++			if err := engine.reconcileStorage(ctx, input, false); err == nil {
++				test.Fatal("accepted disputed evidence")
++			}
++			actual, err := os.ReadFile(engine.statePath + ".holds.jsonl")
++			if err != nil || !bytes.Equal(prefix, actual) || !engine.requiresReconciliation() || adapter.buys+adapter.sells+adapter.cancels != 0 {
++				test.Fatal("changed state")
++			}
++		})
++	}
++}
+--- a/main_dashboard_preview.go
++++ b/main_dashboard_preview.go
+@@ -22,7 +22,7 @@
+ func runDashboardPreview(ctx context.Context, args []string, stderr io.Writer) error {
+ 	f := flag.NewFlagSet("dashboard-preview", flag.ContinueOnError)
+ 	f.SetOutput(stderr)
+-	addr := f.String("addr", "127.0.0.1:18083", "локальный адрес предпросмотра")
++	addr := f.String("addr", defaultDashboardAddr, "локальный адрес предпросмотра")
+ 	stocksPath := f.String("config", "", "список бумаг для карты")
+ 	aiConfig := f.String("ai-config", "", "конфигурация ИИ с путём к копии архива")
+ 	ai2File := f.String("ai2-file", "", "сохранённая публикация ИИ2")
+@@ -36,7 +36,7 @@
+ 	}
+ 	host, _, err := net.SplitHostPort(*addr)
+ 	if err != nil || !net.ParseIP(host).IsLoopback() {
+-		return fmt.Errorf("адрес предпросмотра должен быть локальным, например 127.0.0.1:18083")
++		return fmt.Errorf("адрес предпросмотра должен быть локальным, например %s", defaultDashboardAddr)
+ 	}
+ 	if f.NArg() != 0 || (*aiConfig == "" && !*publicHistory && !*publicMarket) {
+ 		return fmt.Errorf("укажите --ai-config с копией архива или источник MOEX (--public-history, --public-market)")
+--- a/web.go
++++ b/web.go
+@@ -578,6 +578,7 @@
+ 	mux.HandleFunc("/api/accounting/reconcile-adaptive-attribution", d.apiPostHandler(d.handleReconcileAdaptiveAttribution))
+ 	mux.HandleFunc("/api/accounting/reconcile-formula-close", d.apiPostHandler(d.handleReconcileFormulaClose))
+ 	mux.HandleFunc("/api/accounting/reconcile-startup-read", d.apiPostHandler(d.handleReconcileStartupRead))
++	mux.HandleFunc("/api/accounting/reconcile-storage", d.apiPostHandler(d.handleReconcileStorage))
+ 	mux.HandleFunc("/api/accounting/verify-imported-quantity", d.apiPostHandler(d.handleVerifyImportedQuantity))
+ 	mux.HandleFunc("/api/broker", d.apiBrokerStatusHandler)
+ 	mux.HandleFunc("/api/risk", d.apiRiskHandler)
+--- a/web_execution_controls_test.go
++++ b/web_execution_controls_test.go
+@@ -131,7 +131,7 @@
+ func TestExecutionControlsMutationGuardCoversAllRuntimeAndTradingRoutes(t *testing.T) {
+ 	h := (&dashboard{}).handler()
+ 	for _, path := range []string{"/api/mode", "/api/short", "/api/deposit", "/api/buy", "/api/sell", "/api/positions/reduce", "/api/accounting/reconcile-quantity", "/api/accounting/verify-imported-quantity", "/api/accounting/reconcile-adaptive-attribution", "/api/accounting/reconcile-startup-read",
+-		"/api/orders/confirm", "/api/orders/cancel", "/api/orders/clear", "/api/model/learn", "/api/tune/mode", "/api/tune/grid/apply",
++		"/api/accounting/reconcile-storage", "/api/orders/confirm", "/api/orders/cancel", "/api/orders/clear", "/api/model/learn", "/api/tune/mode", "/api/tune/grid/apply",
+ 		"/api/agent/order", "/api/agent/protect", "/api/behavior/study", "/api/ai-strategy/retrain"} {
+ 		r := httptest.NewRequest(http.MethodPost, "http://example.com"+path, strings.NewReader(`{}`))
+ 		r.Header.Set("Origin", "https://foreign.example")

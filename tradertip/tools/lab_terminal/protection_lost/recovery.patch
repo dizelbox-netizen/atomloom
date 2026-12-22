@@ -1,0 +1,98 @@
+--- a/engine_submission_guard.go
++++ b/engine_submission_guard.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"errors"
++	"strings"
+ 	"time"
+ 
+ 	"tradertip/internal/broker"
+@@ -45,6 +46,14 @@
+ 		})
+ 		if contextErr != nil {
+ 			return nil, false, contextErr
++		}
++		// Limit the additional lookup to a tagged automatic full reduction.
++		if e.sandboxFormulaMode() && e.cfg.SandboxLabProfitLock && a.automaticExecution &&
++			a.preserveLimit && a.reductionBook != nil && a.positionRequired && a.positionAccepted &&
++			a.PositionLifeID != "" && !a.Short && !a.Cover && !a.IsBuy && a.Shares == heldBefore &&
++			a.decisionOrigin.ActionID != "" && validDecisionCorrelation(a.decisionOrigin) &&
++			(strings.HasPrefix(a.Reason, "Проактивная фиксация · №") || strings.HasPrefix(a.Reason, "Проактивное сопровождение · №")) {
++			submitCtx = broker.WithSandboxSaleLookup(submitCtx, request)
+ 		}
+ 		order, err = b.SubmitOrderContext(submitCtx, request)
+ 	case broker.RequestOrderBroker:
+--- a/internal/broker/sandbox_day_orders.go
++++ b/internal/broker/sandbox_day_orders.go
+@@ -42,6 +42,10 @@
+ // Query today's created orders. GetSandboxOrders has no cursor or coverage
+ // guarantee. The returned rows describe observed orders only.
+ func (t *Tinkoff) ReadSandboxDayOrders(ctx context.Context, through time.Time) (SandboxDayOrders, error) {
++	return t.readSandboxDayOrders(ctx, through, nil)
++}
++
++func (t *Tinkoff) readSandboxDayOrders(ctx context.Context, through time.Time, capture **pb.GetOrdersResponse) (SandboxDayOrders, error) {
+ 	var out SandboxDayOrders
+ 	now := time.Now()
+ 	from := moscowMidnight(now)
+@@ -99,6 +103,9 @@
+ 		}
+ 		rows = append(rows, row)
+ 	}
++	if capture != nil {
++		*capture = res
++	}
+ 	return SandboxDayOrders{From: from, Through: through.UTC(), ReceivedAt: received, AccountSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(t.accID))),
+ 		RequestSHA256: fmt.Sprintf("%x", sha256.Sum256(reqRaw)), ResponseSHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), Rows: rows}, nil
+ }
+--- a/internal/broker/submission_lookup.go
++++ b/internal/broker/submission_lookup.go
+@@ -108,6 +108,10 @@
+ 	if err := ctx.Err(); err != nil {
+ 		return SubmissionObservation{}, err
+ 	}
++	return t.observeSubmissionState(request, sent, state, at)
++}
++
++func (t *Tinkoff) observeSubmissionState(request OrderRequest, sent *orderInstrumentReference, state *pb.OrderState, at time.Time) (SubmissionObservation, error) {
+ 	if state == nil || state.OrderRequestId != request.RequestID {
+ 		return SubmissionObservation{}, ErrSubmissionMismatch
+ 	}
+--- a/internal/broker/tinkoff.go
++++ b/internal/broker/tinkoff.go
+@@ -410,6 +410,7 @@
+ 	if err := ctx.Err(); err != nil {
+ 		return nil, &UnsentSubmissionError{Cause: err}
+ 	}
++	postedAt := time.Now().UTC()
+ 	resp, err := t.submission.post(ctx, req)
+ 	if err != nil {
+ 		if uncertainSubmission(err) {
+@@ -417,6 +418,9 @@
+ 			// transaction by reading the exact request, without another post.
+ 			if t.sandbox && t.lookupOrderState != nil && ctx.Err() == nil {
+ 				observed, lookupErr := t.lookupSandboxSubmissionAfterPost(ctx, input, &orderInstrumentReference{ticker: ticker, info: info})
++				if errors.Is(lookupErr, ErrSubmissionNotLocated) && sandboxSaleLookupAllowed(ctx, input) {
++					observed, lookupErr = t.observeLostSandboxSale(ctx, input, orderInstrumentReference{ticker: ticker, info: info}, postedAt)
++				}
+ 				if lookupErr == nil {
+ 					order := observed.Order
+ 					if order.Status != StatusRejected {
+--- a/web_reconciliation.go
++++ b/web_reconciliation.go
+@@ -34,6 +34,14 @@
+ 		return
+ 	}
+ 	defer d.submissionInspectionMu.Unlock()
++	if query := r.URL.Query(); query.Has("reviewSale") {
++		if len(query) != 1 || len(query["reviewSale"]) != 1 || query.Get("reviewSale") != "1" {
++			writeInspectionUnavailable(w, http.StatusBadRequest)
++			return
++		}
++		_ = json.NewEncoder(w).Encode(d.eng.reviewPendingSandboxSale(r.Context()))
++		return
++	}
+ 	report, err := d.eng.InspectSubmissionHistory(r.Context(), offset, r.URL.Query().Get("scope"))
+ 	if err != nil {
+ 		code := http.StatusServiceUnavailable

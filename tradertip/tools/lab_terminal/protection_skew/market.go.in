@@ -1,0 +1,102 @@
+type skewSample struct {
+	Remote     [][2]int
+	Detail     [2]int
+	Blocked    bool
+	Reconciled bool
+	Trace      string
+}
+
+type handoffMarket struct {
+	advanceWindowBroker
+	event  *skewSample
+	plan   [][2]int
+	absent [2]int
+}
+
+func (b *handoffMarket) OrderStateContext(ctx context.Context, id string) (*broker.OrderState, error) {
+	if b.event != nil {
+		i := map[string]int{"bx-A": 0, "bx-B": 1}[id]
+		b.event.Detail[i]++
+		b.event.Trace += string('A' + rune(i))
+		if b.absent[i] > 0 {
+			b.absent[i]--
+			return nil, context.DeadlineExceeded
+		}
+	}
+	return b.advanceWindowBroker.OrderStateContext(ctx, id)
+}
+
+func (b *handoffMarket) Positions() ([]broker.Position, error) {
+	if b.event == nil {
+		return b.advanceWindowBroker.Positions()
+	}
+	b.event.Trace += "P"
+	if len(b.event.Remote) >= len(b.plan) {
+		panic("unexpected third snapshot")
+	}
+	pair := b.plan[len(b.event.Remote)]
+	b.event.Remote = append(b.event.Remote, pair)
+	var positions []broker.Position
+	for i, s := range []string{"A", "B"} {
+		if pair[i] != 0 {
+			positions = append(positions, broker.Position{Ticker: s, Qty: pair[i], AvgPrice: 100})
+		}
+	}
+	return positions, nil
+}
+
+// All clocks, quantities and order IDs in this test belong to the synthetic account.
+func (b *handoffMarket) schedule(t *testing.T, kind string, phase, step int, reply func(int, int)) {
+	if len(kind) < 3 {
+		t.Fatal("unknown path")
+	}
+	when := map[string]int{"d": 4, "s": 5, "f": 7, "e": 8}[kind[:1]]
+	now := 3*(phase-1) + step
+	old, new := [2]int{4, 4}, [2]int{3, 2}
+	b.absent = [2]int{}
+	b.event = &skewSample{}
+	b.plan = [][2]int{old, old}
+	if now < when {
+		return
+	}
+	reply(0, 3)
+	reply(1, 4)
+	b.plan = [][2]int{new, new}
+	if now > when {
+		return
+	}
+	switch kind[2:] {
+	case "sync":
+	case "lag":
+		b.plan[0] = old
+	case "lagTwice":
+		b.plan = [][2]int{old, old}
+	case "lead":
+		b.absent = [2]int{1, 1}
+	case "wait":
+		b.absent = [2]int{2, 2}
+	case "mixed":
+		b.absent[0] = 1
+		b.plan[0] = [2]int{3, 4}
+	case "one":
+		b.absent[0] = 2
+		b.plan[0] = [2]int{3, 4}
+	case "partial":
+		b.absent = [2]int{2, 1}
+	case "flat":
+		b.absent[0] = 2
+		b.plan = [][2]int{{0, 2}, {0, 2}}
+	case "conflict":
+		b.plan = [][2]int{{1, 2}, {1, 2}}
+	case "mixedConflict":
+		b.absent[0] = 2
+		b.plan = [][2]int{{3, 1}, {3, 1}}
+	case "lateConflict":
+		b.absent[0] = 1
+		b.plan[0] = [2]int{3, 4}
+		b.plan[1] = [2]int{3, 1}
+	default:
+		t.Fatal("unknown trial")
+	}
+}
+

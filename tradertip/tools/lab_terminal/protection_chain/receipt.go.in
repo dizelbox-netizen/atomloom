@@ -1,0 +1,32 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+	"tradertip/internal/broker"
+)
+
+// Capture from the synthetic venue, before status delivery to the engine.
+func retainReceipt(t *testing.T, name string, req broker.OrderRequest, order broker.Order, price, cash float64, qty int) {
+	t.Helper()
+	raw, err := json.Marshal(struct {
+		Request     broker.OrderRequest
+		Order       broker.Order
+		Price, Cash float64
+		Qty         int
+		At          time.Time
+	}{req, order, price, cash, qty, time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(name, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := f.Write(raw)
+	if f.Close() != nil || n != len(raw) || err != nil {
+		t.Fatal("incomplete receipt")
+	}
+}

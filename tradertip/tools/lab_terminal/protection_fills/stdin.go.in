@@ -1,0 +1,28 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+)
+
+func main() {
+	var input [][]labCashPair
+	dec := json.NewDecoder(os.Stdin)
+	if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || len(input) == 0 {
+		os.Exit(2)
+	}
+	output := make([][]string, len(input))
+	for i, group := range input {
+		used := map[string]bool{}
+		if len(group) == 0 {
+			os.Exit(2)
+		}
+		for _, p := range group {
+			output[i] = append(output[i], verifyLabCashPair(p, used))
+		}
+	}
+	if json.NewEncoder(os.Stdout).Encode(output) != nil {
+		os.Exit(2)
+	}
+}

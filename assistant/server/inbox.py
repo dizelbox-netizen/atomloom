@@ -414,9 +414,18 @@ def apply_rules_now(item_id: str, *, actor: str = "owner") -> dict:
         matched_skill = [r for r in rules
                          if r.get("action") == "skill" and "groups" in r
                          and inbox_triggers.evaluate(r, entry)["candidates"]]
-        # скил-очередь — пока элемент ещё new (capture требует этого статуса)
-        inbox_automation.capture(entry, ignore_since=True)
-        if matched_legacy:
+    # capture берёт repo.LOCK, а воркер доставки (_resolve) держит repo.LOCK
+    # и берёт inbox._LOCK — вызов под нашей блокировкой инвертировал бы
+    # порядок и дал дедлок (ревью 21.12). Статус проверен выше; если элемент
+    # обработают в этом окне, capture сам выйдет по своему статус-чеку.
+    inbox_automation.capture(entry, ignore_since=True)
+    read_sync = any(r["action"] in ("seen", "seen_archive")
+                    for r in matched_legacy)
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if matched_legacy and entry.get("processing_status") == "new":
             _store_incoming(entry, matched_legacy)
         applied = [r["id"] for r in matched_legacy]
         queued = [r["id"] for r in matched_skill]
@@ -425,7 +434,11 @@ def apply_rules_now(item_id: str, *, actor: str = "owner") -> dict:
         _dump(entry)
         skipped = [dict(id=r["id"], reason="условия не совпали")
                    for r in rules if r["id"] not in applied + queued]
-        return dict(applied=applied, queued=queued, skipped=skipped)
+    # Exchange — вне блокировки: медленный сервер не должен держать инбокс
+    # (тот же порядок, что в ingest)
+    if read_sync:
+        _sync_read_if_needed(entry, actor)
+    return dict(applied=applied, queued=queued, skipped=skipped)
 
 
 # --- скоуп-изоляция ---------------------------------------------------------------

@@ -1,0 +1,19 @@
+const mainSessionEnd = 18*60 + 40
+
+// Plan the entry interval and warmup first. A price or age exit can fire after
+// the panel cutoff even when there is no unconditional exit by clock. Extend
+// observation only, never the last allowed entry. Existing plans are replayed
+// before this function is reached. H4 and late-entry windows already covering
+// the session retain their original certificate requirements.
+func labPlannedWindow(policy formulamarket.MinutePolicy, strategy *strategyformula.Strategy) (formulamarket.MinutePolicy, bool) {
+    p, certify := labEntryWindow(policy, strategy)
+    if p.TermsMode == formulamarket.MonthlyTQBRTerms && p.SessionFrom == 10*60 &&
+        p.SessionUntil < mainSessionEnd && p.CarryPositions &&
+        strategy.Minutes() != formulamarket.DailyFormulaMinutes && p.HasFormulaEntryWindow(strategy) {
+        p.SessionUntil = mainSessionEnd
+        certify = true
+    }
+    return p, certify
+}
+
+func labEntryWindow(policy formulamarket.MinutePolicy, strategy *strategyformula.Strategy) (formulamarket.MinutePolicy, bool) {

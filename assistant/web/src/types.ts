@@ -20,6 +20,10 @@ export interface TaskPendingClarify {
 }
 
 export interface Task {
+  loom_run?: string;
+  formula_pin?: {formula?:string; version?:number; hash?:string};
+  formula_result_pending?: boolean;
+  inbox_event?: {id:string; type:string; source:string; data:{item_id:string; repository?:string; iid?:string}};
   id: string;
   status: TaskStatus;
   urgency?: string;

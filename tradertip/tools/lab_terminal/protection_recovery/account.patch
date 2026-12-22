@@ -1,0 +1,151 @@
+--- a/engine_lab_guard.go
++++ b/engine_lab_guard.go
+@@ -9,6 +9,7 @@
+ 	"strings"
+ 	"time"
+ 
++	"google.golang.org/genproto/googleapis/rpc/errdetails"
+ 	"google.golang.org/grpc/codes"
+ 	"google.golang.org/grpc/status"
+ 	"tradertip/internal/broker"
+@@ -179,10 +180,10 @@
+ // The token is local to a single synchronous read under orderMu. Recheck
+ // identity, quantities, session and all holds before and after that read.
+ type labReadPosition struct {
+-	entry          time.Time
+-	decision, life string
+-	qty            int
+-	average        float64
++	entry               time.Time
++	decision, life      string
++	qty                 int
++	average, commission float64
+ }
+ 
+ func (e *Engine) guardReadBasis() map[string]labReadPosition {
+@@ -215,9 +216,70 @@
+ 		if life == "" {
+ 			return nil
+ 		}
+-		basis[k] = labReadPosition{p.entryTime, p.entryDecision.ID, life, p.qty, p.avg}
++		basis[k] = labReadPosition{p.entryTime, p.entryDecision.ID, life, p.qty, p.avg, p.commission}
+ 	}
+ 	return basis
++}
++
++// A joined error can hide a denial behind the first gRPC status. Only
++// one original failure can justify another account read. A server delay
++// is a minimum, not permission to extend the original read deadline.
++func labAccountRetryDelay(err error) (time.Duration, bool) {
++	cause := err
++	for depth := 0; ; depth++ {
++		if depth >= 32 || cause == nil {
++			return 0, false
++		}
++		if joined, ok := cause.(interface{ Unwrap() []error }); ok {
++			// The broker may pair a no-quote marker with one transport
++			// failure. The marker alone never permits another read.
++			var only error
++			for _, part := range joined.Unwrap() {
++				if part == broker.ErrNoLiveQuote {
++					continue
++				}
++				if part == nil || only != nil {
++					return 0, false
++				}
++				only = part
++			}
++			cause = only
++			continue
++		}
++		inner := errors.Unwrap(cause)
++		if inner == nil {
++			break
++		}
++		if _, ok := cause.(interface{ GRPCStatus() *status.Status }); ok {
++			return 0, false
++		}
++		cause = inner
++	}
++	if cause == broker.ErrAccountSnapshotStale || cause == context.DeadlineExceeded {
++		return 0, true
++	}
++	st, ok := status.FromError(cause)
++	if !ok || st.Code() != codes.Unavailable && st.Code() != codes.DeadlineExceeded {
++		return 0, false
++	}
++	var wait time.Duration
++	seen := false
++	for _, detail := range st.Details() {
++		switch d := detail.(type) {
++		case *errdetails.RetryInfo:
++			if seen || d == nil || d.RetryDelay == nil || d.RetryDelay.CheckValid() != nil {
++				return 0, false
++			}
++			wait = d.RetryDelay.AsDuration()
++			if wait < 0 || wait >= mandatoryExitPriceReadBudget {
++				return 0, false
++			}
++			seen = true
++		case error:
++			return 0, false
++		}
++	}
++	return wait, true
+ }
+ 
+ func (g *labGuardCycle) prepareRetry(e *Engine, started time.Time) func(context.Context, error) (broker.AccountSnapshot, error) {
+@@ -234,6 +296,7 @@
+ 		return nil
+ 	}
+ 	account := b.SelectedAccountID()
++	cfg := e.labProtection()
+ 	basis := e.guardReadBasis()
+ 	if strings.TrimSpace(account) == "" || len(basis) == 0 {
+ 		return nil
+@@ -241,7 +304,7 @@
+ 	until := started.Truncate(time.Minute).Add(time.Minute)
+ 	ready := func(at time.Time) bool {
+ 		if at.Before(started) || !at.Before(until) || account != b.SelectedAccountID() || !e.sandboxFormulaMode() ||
+-			!e.labProtection().enabled() || g.audit.journal.needsRotation() || g.audit.journal.recordingStatus().State != "recording" ||
++			cfg != e.labProtection() || !cfg.enabled() || g.audit.journal.needsRotation() || g.audit.journal.recordingStatus().State != "recording" ||
+ 			!maps.Equal(basis, e.guardReadBasis()) || !e.sandboxPositionProtectionOnly(at, g.timing) {
+ 			return false
+ 		}
+@@ -260,6 +323,10 @@
+ 		switch accountFailureLabel(err) {
+ 		case "stale", "unavailable", "deadline":
+ 		default:
++			return zero, err
++		}
++		wait, allowed := labAccountRetryDelay(err)
++		if !allowed {
+ 			return zero, err
+ 		}
+ 		// Never extend the parent operation or cross into another minute.
+@@ -270,7 +337,24 @@
+ 		}
+ 		sub, done := context.WithDeadline(ctx, limit)
+ 		defer done()
+-		if sub.Err() != nil {
++		end, _ := sub.Deadline()
++		if sub.Err() != nil || wait >= time.Until(end) {
++			return zero, err
++		}
++		if wait > 0 {
++			timer := time.NewTimer(wait)
++			defer timer.Stop()
++			select {
++			case <-sub.Done():
++				return zero, sub.Err()
++			case <-timer.C:
++			}
++			if !ready(time.Now()) {
++				return zero, err
++			}
++		}
++		attempt = time.Now()
++		if sub.Err() != nil || !attempt.Before(end) {
+ 			return zero, err
+ 		}
+ 		g.retried = true

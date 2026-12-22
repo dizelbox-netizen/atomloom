@@ -1,0 +1,119 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"tradertip/internal/broker"
+)
+
+// An empty response is evidence of a read, never evidence of an evaluated bar.
+type labEmptyReceipt struct {
+	End, Known time.Time
+	Receipt    string
+}
+
+// Kept only in the last in-memory observation. Never stored in an account,
+// restored on startup or used to submit a previously planned order.
+type labEmptyPoll struct {
+	ticker, account, reset string
+	position               labReadPosition
+	settings               labProtectionSettings
+	timing                 sandboxCycleTiming
+	first                  labEmptyReceipt
+	book                   time.Time
+}
+
+type labEmptyKey struct{}
+
+func (p *labEmptyPoll) target() time.Time { return p.first.End.Add(orbRetryDelay) }
+func (p *labEmptyPoll) end() time.Time    { return p.first.End.Add(time.Minute) }
+
+func (p *labEmptyPoll) samePosition(e *Engine, at time.Time) bool {
+	audit := e.decisionAudit.activeSegment()
+	if p == nil || !e.sandboxFormulaMode() || !e.cfg.SandboxLabProfitLock || e.cfg.Proactive == nil ||
+		e.sessionSchedule == nil || p.settings != e.labProtection() || p.reset != e.labProtectionReset() ||
+		!p.settings.enabled() || !e.sandboxPositionProtectionOnly(at, p.timing) || e.mandatoryCycleExitsDue(at) ||
+		!e.sessionSchedule.closedObservation(p.ticker, p.first.End, at, time.Minute).InContinuousPhase(at) ||
+		audit == nil || audit.journal == nil || audit.journal.needsRotation() ||
+		audit.journal.recordingStatus().State != "recording" {
+		return false
+	}
+	b, ok := e.br.(interface{ SelectedAccountID() string })
+	if !ok || b.SelectedAccountID() != p.account || strings.TrimSpace(p.account) == "" {
+		return false
+	}
+	basis := e.guardReadBasis()
+	if len(basis) != 1 || basis[p.ticker] != p.position {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	held := e.ledger[p.ticker]
+	return held != nil && held.qty == p.position.qty && held.profitPeaks.LastMinute.Before(p.first.End) &&
+		held.profitPeaks.LastBook.Equal(p.book) && !p.first.End.Add(-time.Minute).Before(held.entryTime)
+}
+
+func (p *labEmptyPoll) matched(s broker.AccountSnapshot, now time.Time) bool {
+	if len(s.Positions) != 1 || s.AccountID != p.account || s.Valuation != "broker_market" ||
+		s.RetrievedAt.After(now) || s.Validate(now) != nil || !s.ReconcileMarkedEquity() {
+		return false
+	}
+	pos := s.Positions[0]
+	return pos.Ticker == p.ticker && (positionObservationBasis{quantity: p.position.qty, average: p.position.average}).matches(pos)
+}
+
+func (g *labGuardCycle) emptyPoll(e *Engine, checks map[string]*labProtectionCheck, s broker.AccountSnapshot) *labEmptyPoll {
+	if g == nil || g.retried || g.trace == nil || g.trace.Quotes == nil || !g.trace.Quotes.Skipped ||
+		len(checks) != 1 || len(s.Positions) != 1 || g.timing.step != sandboxConfirmationInterval {
+		return nil
+	}
+	ticker := s.Positions[0].Ticker
+	c := checks[ticker]
+	if c == nil || c.Empty == nil || c.CandleIssue != "empty" || c.Minute != "unavailable" ||
+		c.Candidate || c.Book == nil || c.Bid <= 0 || c.QuoteRead == nil || c.QuoteRead.State != "observed" ||
+		c.QuoteRead.RetryFrom != "" || c.Book.Exchange.Before(c.Empty.End) ||
+		!labTimeOrder(c.Empty.End, c.Book.Received, c.Empty.Known, c.At) || !validResearchHash(c.Empty.Receipt) {
+		return nil
+	}
+	p := &labEmptyPoll{ticker: ticker, account: s.AccountID, reset: e.labProtectionReset(), settings: e.labProtection(),
+		position: e.guardReadBasis()[ticker], first: *c.Empty, book: c.Book.Exchange, timing: g.timing}
+	if !c.At.Before(p.target()) || !p.matched(s, c.At) || !p.samePosition(e, c.At) {
+		return nil
+	}
+	return p
+}
+
+// This optional poll has no ownership of the normal deadline. Never move an
+// existing poll, working order check, entry preparation or session boundary.
+func (e *Engine) planEmptyPoll(src CandleSource, started, now, next time.Time) *labEmptyPoll {
+	o := e.CycleObservation()
+	p, g := o.emptyPoll, o.LabGuard
+	if p == nil || g == nil || !g.Recorded || !g.TraceStored || !g.DecisionCaptured || g.Retried ||
+		g.Observed != 1 || g.Priced != 1 || g.CandleIssues != 1 || g.Minutes+g.BookRetries+g.BookIssues+g.Candidates != 0 ||
+		o.State != "completed" || o.Stage != "position_protection" || o.Decisions+o.PlacementAttempts+o.PlacementUnknown+
+		o.PlacementErrors+o.Proposed+o.ProposalErrors != 0 || !o.ClosedSandboxCandles || candleCycleTiming(src) != p.timing ||
+		!labTimeOrder(p.first.End, started, o.StartedAt, o.FinishedAt, now) || !now.Before(p.target()) ||
+		next.Before(p.end()) || !p.samePosition(e, now) || !p.samePosition(e, p.target()) {
+		return nil
+	}
+	return p
+}
+
+func (p *labEmptyPoll) room(now time.Time) bool {
+	return !now.Before(p.target()) && now.Add(broker.AccountSnapshotTTL).Before(p.end())
+}
+
+// A fresh broker read is mandatory, even if the initial book is still young.
+func (p *labEmptyPoll) fresh(e *Engine, s broker.AccountSnapshot, marks map[string]positionPriceObservation, at time.Time) bool {
+	b := marks[p.ticker].book
+	return p.room(at) && p.samePosition(e, at) && p.matched(s, at) && !s.RetrievedAt.Before(p.target()) &&
+		b != nil && b.Book != nil && b.Book.MatchReceipt(p.ticker, p.target(), at) && b.At.After(p.book) &&
+		!b.At.Before(p.target()) && b.TopOfBookIssue(p.ticker, at) == "" &&
+		b.Book.InstrumentUID != "" && b.Book.BidLots*int64(b.Book.LotSize) >= int64(p.position.qty)
+}
+
+func (p *labEmptyPoll) context(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(context.WithValue(parent, labEmptyKey{}, p), p.end())
+}

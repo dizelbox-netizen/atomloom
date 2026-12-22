@@ -1,3 +1,4 @@
+import { taskPause } from "../taskPause";
 import { memo } from "react";
 import type { Task } from "../types";
 import { STATUS_LABEL } from "../types";
@@ -65,6 +66,7 @@ function TaskListRowBase({
     task.status !== "done" &&
     task.status !== "dropped" &&
     task.status !== "archived";
+  const pause = taskPause(task);
   const status = task.status === "blocked" ? "приостановлена"
     : task.status === "waits_owner" ? "ждёт ответа"
     : task.status === "beta" ? "Бета"
@@ -75,7 +77,9 @@ function TaskListRowBase({
       <button type="button" className="task-open" onClick={() => onSelect(task.id)}
         aria-current={selected ? "true" : undefined}>
         <span className="task-number" title={task.id}>{shortTaskNo(task.id)}</span>
-        <span className="task-subject" title={original}>{title}</span>
+        <span className="task-subject" title={original}>{title}
+          {pause && <span className="block truncate text-xs text-warn" title={pause}>{pause}</span>}
+        </span>
         <span className="task-counts">
           {subTotal > 0 && <span title={`Подзадачи · готово ${subDone} из ${subTotal}`}>{subDone}/{subTotal}</span>}
           {notesCount > 0 && !compact && (

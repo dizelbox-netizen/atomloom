@@ -1,0 +1,93 @@
+package minutetrial
+
+import (
+    "bytes"
+    "context"
+    "encoding/hex"
+    "encoding/json"
+    "fmt"
+    "os"
+    "path/filepath"
+    "strings"
+    "testing"
+    "tradertip/internal/formulamarket"
+)
+
+type studyChart struct {
+    ID int64
+    Trial, Ticker, Chart, Receipt string
+}
+
+// Only run on snapshots in the private directory created by the driver.
+func TestStudyChartStorage(t *testing.T) {
+    var request struct {
+        Mode string
+        Items []studyChart
+    }
+    root, err := os.Getwd()
+    if err != nil || filepath.Dir(root)!="/private/tmp" || !strings.HasPrefix(filepath.Base(root),"tt-schema.") ||
+       json.NewDecoder(os.Stdin).Decode(&request)!=nil || len(request.Items)!=970 {
+        t.Fatal("wrong private scope")
+    }
+    plain, study := ledger{path:filepath.Join(root,"plain.sqlite")},ledger{path:filepath.Join(root,"restored.sqlite")}
+    ctx:=context.Background()
+    read := func(l ledger, c studyChart) []byte {
+        query := fmt.Sprintf("SELECT hex(chart) FROM factory_minute_chart WHERE trial=%s AND rowid=%d AND result_sha256=%s AND sha256=%s AND length(chart) BETWEEN 1 AND %d;",
+            quote(c.Trial),c.ID,quote(c.Receipt),quote(c.Chart),receiptLimit)
+        raw,err:=l.sql(ctx,true,query)
+        if err!=nil || len(raw)==0 {t.Fatalf("missing record %d",c.ID)}
+        data,err:=hex.DecodeString(strings.TrimSpace(string(raw)))
+        if err!=nil {t.Fatal("bad stored blob")}
+        return data
+    }
+    query := func(sql string)([]byte,error){return study.sql(ctx,true,sql)}
+    q:=Request{ShareChartPrices:true}
+    shared,legacy,noncanonical,oldReject:=0,0,0,0
+    for i,item:=range request.Items {
+        if item.ID<=0 || i>0 && request.Items[i-1].ID>=item.ID || !isDigest(item.Receipt) || !isDigest(item.Chart) {
+            t.Fatal("invalid order or digest")
+        }
+        if request.Mode=="write" {
+            packed:=read(plain,item)
+            raw,err:=DecodeChart(packed,item.Chart)
+            if err!=nil {t.Fatalf("bad original %d",i)}
+            var chart formulamarket.MinuteChart
+            if err:=json.Unmarshal(raw,&chart);err!=nil || chart.Ticker!=item.Ticker || len(chart.Days)==0 {
+                t.Fatalf("chart scope %d",i)
+            }
+            encoded,err:=canonicalJSON(chart)
+            if err!=nil {t.Fatal(err)}
+            var sql string
+            if !bytes.Equal(encoded,raw) || i%8==0 {
+                if !bytes.Equal(encoded,raw) {noncanonical++}
+                sql=fmt.Sprintf("INSERT INTO factory_minute_chart VALUES(%s,%s,%s,%s);\n",
+                    quote(item.Trial),quote(item.Receipt),quote(item.Chart),blob(packed))
+            } else {
+                sql,err=q.storeChart(ctx,item.Trial,item.Receipt,&chart)
+                if err!=nil {t.Fatalf("encode %d: %v",i,err)}
+            }
+            sql+=fmt.Sprintf("UPDATE factory_minute_chart SET rowid=%d WHERE trial=%s AND sha256=%s AND result_sha256=%s; INSERT INTO check_minute SELECT changes()=1;\n",item.ID,quote(item.Trial),quote(item.Chart),quote(item.Receipt))
+            days:=make([]string,len(chart.Days))
+            for j,d:=range chart.Days {days[j]=d.Day}
+            if err=study.transaction(ctx,days,sql);err!=nil {t.Fatalf("trial %d: %v",i,err)}
+        } else if request.Mode!="restored" {
+            t.Fatal("unknown mode")
+        }
+        stored:=read(study,item)
+        decoded,err:=DecodeStoredChart(stored,item.Chart,query)
+        if err!=nil {t.Fatalf("decode %d: %v",i,err)}
+        original,err:=DecodeChart(read(plain,item),item.Chart)
+        if err!=nil || !bytes.Equal(original,decoded){t.Fatalf("different at %d",i)}
+        checked,oldErr:=DecodeChart(stored,item.Chart)
+        if bytes.HasPrefix(stored,[]byte(sharedTag)){
+            if oldErr==nil || request.Mode!="write" || i%8==0 {t.Fatalf("unexpected format %d",i)}
+            oldReject++
+            shared++
+        } else {
+            if oldErr!=nil || !bytes.Equal(checked,original) {t.Fatalf("legacy mismatch %d",i)}
+            legacy++
+        }
+    }
+    if shared+legacy!=970 || (request.Mode=="write" && shared==0) {t.Fatal("no mixed records")}
+    fmt.Printf("study %s %d %d %d %d\n",request.Mode,shared,legacy,noncanonical,oldReject)
+}

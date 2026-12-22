@@ -1,0 +1,538 @@
+//go:build go1.25
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"tradertip/internal/broker"
+	"tradertip/internal/candlevolume"
+	"tradertip/internal/proactive/rescue"
+	"tradertip/internal/strategy"
+)
+
+type emptyFixture struct {
+	e      *Engine
+	b      *guardedBookFixture
+	src    *sandboxTradingCandles
+	batch  *protectionBatchFixture
+	at     time.Time
+	path   string
+	count  int
+	onRead func(int, *candlevolume.Batch) error
+}
+
+func emptyLab(t *testing.T, offset time.Duration) *emptyFixture {
+	t.Helper()
+	at := scheduleTestDay(12, 3).Add(offset)
+	e, b, src, path := guardFixture(t, at)
+	f := &emptyFixture{e: e, b: &guardedBookFixture{labGuardBroker: b}, src: src, path: path, at: at}
+	e.br = f.b
+	e.cfg.PanicStopPct = .02
+	f.batch = &protectionBatchFixture{sandboxQuoteWindowFixture: src.intraday.(*sandboxQuoteWindowFixture)}
+	src.intraday = f.batch
+	f.batch.apply = func(v *candlevolume.Batch) error {
+		f.count++
+		v.ObservedAt = time.Now()
+		v.ReceiptID = strings.Repeat(fmt.Sprint(f.count), 64)
+		if f.count == 1 {
+			v.Candles = nil
+		}
+		if f.onRead != nil {
+			return f.onRead(f.count, v)
+		}
+		return nil
+	}
+	return f
+}
+
+func (f *emptyFixture) cycle(ctx context.Context) {
+	f.e.Cycle(ctx, f.src, mandatoryChoiceIndicator{strategy.Buy}, nil, 5, 2, 0, 0)
+}
+
+func (f *emptyFixture) start(t *testing.T) *labEmptyPoll {
+	t.Helper()
+	f.cycle(context.Background())
+	o := f.e.CycleObservation()
+	g := o.LabGuard
+	next := f.e.nextTradeCycleAt(f.src, time.Minute, f.at, time.Now())
+	p := f.e.planEmptyPoll(f.src, f.at, time.Now(), next)
+	if p == nil || g == nil || !g.Recorded || g.Minutes != 0 || f.count != 1 || f.b.quotes != 1 || f.b.buys+f.b.sells+f.b.cancels != 0 {
+		t.Fatalf("plan=%t marker=%t calls=%d state=%s/%s detail=%s checks=%d sales=%d", p != nil, o.emptyPoll != nil, f.count, o.State, o.Stage, g.Detail, g.Minutes, f.b.sells)
+	}
+	if !p.target().Equal(f.at.Truncate(time.Minute).Add(38*time.Second)) || next.Before(p.end()) {
+		t.Fatal("wrong minute")
+	}
+	return p
+}
+
+func (f *emptyFixture) repeat(p *labEmptyPoll) {
+	time.Sleep(time.Until(p.target()))
+	f.b.quote.At = time.Now()
+	ctx, done := p.context(context.Background())
+	defer done()
+	f.cycle(ctx)
+}
+
+func TestLabEmptyPoll(t *testing.T) {
+	for _, name := range []string{"normal", "still_empty", "profit", "rebound", "unknown", "stop", "timeout", "no_volume", "old_receipt", "future", "stale_book", "thin", "switched_during", "account_changed", "book_failed"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := emptyLab(t, orbFirstReadDelay)
+				b, e := f.b, f.e
+				if name == "rebound" {
+					p := e.ledger["VKCO"]
+					p.entryTime = f.at.Add(-12 * time.Minute)
+					h := rescue.History{Negative: 10, Count: 3, Prev: 100, Close: 99.95, Low: 99, Top: 100, Worst: -.01, Last: f.at.Truncate(time.Minute).Add(-time.Minute)}
+					p.profitPeaks = labProfitPeaks{Decision: p.entryDecision.ID, Entry: p.entryTime, Shares: p.qty, Average: p.avg, Recovery: h, RecoveryPolicy: rescue.Default(), LastMinute: h.Last}
+				}
+				p := f.start(t)
+				sales, minutes, calls := 0, 1, 2
+				f.onRead = func(n int, v *candlevolume.Batch) error {
+					if n != 2 {
+						t.Fatal("more than one extra read")
+					}
+					switch name {
+					case "still_empty":
+						v.Candles = nil
+					case "no_volume":
+						v.Candles[0].Volume = 0
+					case "timeout":
+						time.Sleep(time.Second)
+					case "future":
+						v.ObservedAt = time.Now().Add(time.Second)
+					case "old_receipt":
+						v.ReceiptID = p.first.Receipt
+					case "switched_during":
+						e.SetManual(true)
+					case "profit", "unknown":
+						v.Candles[0].High = 101.5
+						v.Candles[0].Close = 100.7
+					case "rebound":
+						v.Candles[0].High = 99.75
+						v.Candles[0].Low = 99.65
+						v.Candles[0].Open = 99.7
+						v.Candles[0].Close = 99.7
+					}
+					return nil
+				}
+				switch name {
+				case "still_empty", "no_volume", "old_receipt", "future", "timeout", "switched_during":
+					minutes = 0
+				case "profit", "unknown":
+					sales = 1
+					b.quote.Bid, b.quote.Ask = 100.7, 100.75
+					if name == "unknown" {
+						b.sellErr = &broker.UncertainExecutionError{RequestID: "mock", Cause: fmt.Errorf("PRIVATE_TRANSPORT_MARKER")}
+					}
+				case "rebound":
+					sales = 1
+					b.quote.Bid, b.quote.Ask = 99.7, 99.75
+				case "stop":
+					calls, minutes, sales = 1, 0, 1
+					b.quote.Bid, b.quote.Ask = 97.9, 97.95
+				case "stale_book":
+					calls, minutes = 1, 0
+					b.hook = func(n int, ctx context.Context, q *broker.Quote) { q.At = f.at }
+				case "thin":
+					calls, minutes = 1, 0
+					b.quote.Book.BidLots = 1
+				case "account_changed":
+					calls, minutes = 1, 0
+					b.selected = "changed"
+				case "book_failed":
+					calls, minutes = 1, 0
+					b.plan = []error{nil, context.DeadlineExceeded}
+				}
+				f.repeat(p)
+				o := e.CycleObservation()
+				if f.count != calls || b.sells != sales || b.buys+b.cancels != 0 {
+					t.Fatalf("reads=%d sells=%d state=%s/%s", f.count, b.sells, o.State, o.Stage)
+				}
+				if calls == 2 {
+					g := o.LabGuard
+					if g == nil || !g.Recorded || !g.M1Recheck || g.Minutes != minutes || g.Candidates != sales || b.quotes != 2 || len(b.deadlines) < 2 {
+						t.Fatalf("missing fresh check, state=%s/%s read=%d", o.State, o.Stage, f.count)
+					}
+					if !strings.Contains(cycleObservationText(o), "Повторная проверка") {
+						t.Fatal("retry not visible")
+					}
+					raw, err := json.Marshal(o)
+					if err != nil || strings.Contains(string(raw), p.first.Receipt) || strings.Contains(string(raw), "PRIVATE_TRANSPORT_MARKER") {
+						t.Fatal("unsafe output")
+					}
+				}
+				if name == "unknown" && !e.requiresReconciliation() {
+					t.Fatal("unresolved sale")
+				}
+				if e.planEmptyPoll(f.src, p.target(), time.Now(), p.end().Add(time.Minute)) != nil {
+					t.Fatal("third poll")
+				}
+				if calls == 2 {
+					old := b.quotes
+					f.repeat(p)
+					if b.quotes != old || f.count != calls || b.sells != sales {
+						t.Fatal("stale wakeup re-used")
+					}
+				}
+				rows := guardRecords(t, e, f.path)
+				linked := 0
+				for _, r := range rows {
+					c := r.LabProtection["VKCO"]
+					if c == nil || c.RecheckOf == "" {
+						continue
+					}
+					linked++
+					if c.RecheckOf != p.first.Receipt || (c.Bar != nil) != (minutes == 1) || (c.Candidate != (sales == 1)) {
+						t.Fatal("wrong link")
+					}
+				}
+				if (linked == 1) != (calls == 2) {
+					t.Fatal("missing trace")
+				}
+			})
+		})
+	}
+}
+
+func TestLabEmptyEvidence(t *testing.T) {
+	for _, name := range []string{"no_link", "bad_digest", "no_prior", "wrong_clock", "unknown_receipt", "wrong_receipt", "candidate", "no_quote", "account_retried", "no_time", "old_bar", "stale_quote", "same_cycle", "wrong_session", "before_target", "missing_guard"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := emptyLab(t, orbFirstReadDelay)
+				p := f.start(t)
+				f.repeat(p)
+				api := traceOrders(t, f.e, f.b.labGuardBroker)
+				if api.Cycle.LabGuard == nil || !api.Cycle.LabGuard.M1Recheck || !api.Cycle.LabGuard.Recorded ||
+					!strings.Contains(api.CycleMessage, "Повторная проверка") {
+					t.Fatal("missing API evidence")
+				}
+				rows := guardRecords(t, f.e, f.path)
+				var observed []*decisionAuditRecord
+				for i := range rows {
+					if rows[i].Stage == "execution_candidates" {
+						observed = append(observed, &rows[i])
+					}
+				}
+				if len(observed) != 2 || validateLabTrace(rows) != nil {
+					t.Fatal("invalid baseline")
+				}
+				first, second := observed[0], observed[1]
+				a, b := first.LabProtection["VKCO"], second.LabProtection["VKCO"]
+				switch name {
+				case "no_link":
+					a.Empty = nil
+				case "bad_digest":
+					a.Empty.Receipt = "invalid"
+				case "no_prior":
+					first.LabProtection = nil
+				case "wrong_clock":
+					a.Empty.Known = a.At.Add(time.Second)
+				case "unknown_receipt":
+					b.RecheckOf = strings.Repeat("d", 64)
+				case "wrong_receipt":
+					b.Receipt = b.RecheckOf
+				case "candidate":
+					a.Candidate = true
+				case "no_quote":
+					a.QuoteRead = nil
+				case "account_retried":
+					a.AccountRetried = true
+				case "no_time":
+					first.LabTiming = nil
+				case "old_bar":
+					b.Bar.End = b.Bar.End.Add(-time.Minute)
+				case "stale_quote":
+					b.Book.Exchange = a.Book.Exchange
+				case "same_cycle":
+					second.Cycle = first.Cycle
+				case "wrong_session":
+					second.Session = "different"
+				case "before_target":
+					second.LabTiming.Requested = p.target().Add(-time.Nanosecond)
+				case "missing_guard":
+					first.LabTiming.Quotes.Skipped = false
+				}
+				if validateLabProtection(*first) == nil && validateLabProtection(*second) == nil && validateLabTrace(rows) == nil {
+					t.Fatal("accepted damaged recheck")
+				}
+			})
+		})
+	}
+}
+
+func TestLabEmptyStop(t *testing.T) {
+	for _, name := range []string{"deadline", "order_budget", "cancel_wait", "after_close", "first_write_failure", "repeat_write_failure", "empty_gap", "account_error", "quote_error", "journal_rotated", "same_account_unconfirmed", "first_empty_late", "first_empty_untrusted", "change_lot", "fresh_sale"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := emptyLab(t, orbFirstReadDelay)
+				e := f.e
+				j := e.decisionAudit.journal
+				if name == "first_write_failure" || name == "first_empty_late" || name == "first_empty_untrusted" {
+					f.onRead = func(n int, v *candlevolume.Batch) error {
+						switch name {
+						case "first_write_failure":
+							j.limit = j.used
+						case "first_empty_late":
+							v.ObservedAt = time.Now().Add(time.Second)
+						case "first_empty_untrusted":
+							v.ReceiptID = ""
+						}
+						return nil
+					}
+					f.cycle(context.Background())
+					if e.CycleObservation().emptyPoll != nil || f.b.sells != 0 || f.count != 1 {
+						t.Fatal("bad first response eligible")
+					}
+					if name == "first_write_failure" {
+						if e.CycleObservation().LabGuard.Recorded || e.closeDecisionAudit() == nil {
+							t.Fatal("unsafe evidence")
+						}
+					} else {
+						guardRecords(t, e, f.path)
+					}
+					return
+				}
+				p := f.start(t)
+				switch name {
+				case "deadline":
+					time.Sleep(time.Until(p.end()))
+				case "order_budget":
+					time.Sleep(time.Until(p.end().Add(-broker.AccountSnapshotTTL)))
+				case "after_close":
+					time.Sleep(time.Until(p.end().Add(time.Minute)))
+				case "cancel_wait":
+					ctx, done := context.WithCancel(context.Background())
+					time.AfterFunc(time.Second, done)
+					if waitTradeUntil(ctx, p.target()) {
+						t.Fatal("wait ignored cancellation")
+					}
+					return
+				case "journal_rotated":
+					// Reach the rotation threshold but leave room for the session seal.
+					j.limit = j.used + j.used/4
+					if !j.needsRotation() {
+						t.Fatal("rotation threshold not reached")
+					}
+				case "repeat_write_failure", "fresh_sale":
+					f.b.quote.Bid, f.b.quote.Ask = 100.7, 100.75
+					f.onRead = func(n int, v *candlevolume.Batch) error {
+						v.Candles[0].High, v.Candles[0].Close = 101.5, 100.7
+						if name == "repeat_write_failure" {
+							j.limit = j.used
+						}
+						return nil
+					}
+				case "empty_gap":
+					f.b.hook = func(n int, ctx context.Context, q *broker.Quote) { q.At = f.at }
+				case "account_error":
+					f.b.responses = []error{nil, context.DeadlineExceeded}
+				case "quote_error":
+					f.b.plan = []error{nil, context.DeadlineExceeded}
+				case "same_account_unconfirmed":
+					f.b.snapshot.AccountID = "different"
+				case "change_lot":
+					f.b.quote.Book.LotSize = 4
+				}
+				f.repeat(p)
+				o := e.CycleObservation()
+				if name == "journal_rotated" && (f.count != 1 || f.b.quotes != 1 || len(f.b.deadlines) != 1 || o.emptyPoll != p) {
+					t.Fatal("recheck started while rotation pending")
+				}
+				if name == "fresh_sale" {
+					if f.b.sells != 1 || o.PlacementAttempts != 1 {
+						t.Fatal("missing legitimate sale")
+					}
+				} else if f.b.sells+f.b.buys+f.b.cancels != 0 {
+					t.Fatal("unsafe order")
+				}
+				if name == "repeat_write_failure" {
+					if f.count != 2 || o.LabGuard == nil || o.LabGuard.Recorded || e.closeDecisionAudit() == nil {
+						t.Fatal("failed write accepted")
+					}
+					return
+				}
+				if name == "empty_gap" || name == "quote_error" {
+					r := traceOrders(t, e, f.b.labGuardBroker)
+					g := r.Cycle.LabGuard
+					if g == nil || g.Gap == nil || !g.Recorded || g.Gap.Stage != "empty_recheck" || g.Minutes > 0 || f.count != 1 {
+						t.Fatal("missing gap")
+					}
+				}
+				if name == "account_error" && (len(f.b.deadlines) != 2 || f.count != 1) {
+					t.Fatal("account retried")
+				}
+				if name == "change_lot" && (o.LabGuard == nil || o.LabGuard.Minutes != 0) {
+					t.Fatal("lot mismatch accepted")
+				}
+				if (name == "deadline" || name == "order_budget" || name == "after_close") && (f.count != 1 || f.b.quotes != 1) {
+					t.Fatal("invalid wakeup")
+				}
+				guardRecords(t, e, f.path)
+			})
+		})
+	}
+}
+
+func TestLabEmptyTradeLoop(t *testing.T) {
+	for _, name := range []string{"filled_in", "empty_twice", "stop", "skip_manual", "cancel", "no_extra", "regular_first", "profit_first"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := emptyLab(t, orbFirstReadDelay)
+				start := time.Now()
+				duration := 61 * time.Second
+				refresh := time.Minute
+				expected := []time.Duration{0, 26 * time.Second, 60 * time.Second}
+				switch name {
+				case "skip_manual", "no_extra":
+					expected = []time.Duration{0, 60 * time.Second}
+				case "regular_first":
+					refresh = 15 * time.Second
+					duration = 20 * time.Second
+					expected = []time.Duration{0, 15 * time.Second}
+				case "cancel", "profit_first":
+					if name == "cancel" {
+						duration = 15 * time.Second
+					} else {
+						duration = 40 * time.Second
+					}
+					expected = []time.Duration{0}
+				case "stop":
+					duration = 40 * time.Second
+					expected = []time.Duration{0, 26 * time.Second}
+				}
+				f.onRead = func(n int, v *candlevolume.Batch) error {
+					if name == "empty_twice" {
+						v.Candles = nil
+					}
+					if name == "no_extra" {
+						return context.DeadlineExceeded
+					}
+					if n >= 2 && time.Now().Sub(start) >= time.Minute && len(v.Candles) == 1 {
+						v.Candles[0].Begin = time.Now().Truncate(time.Minute).Add(-time.Minute)
+					}
+					return nil
+				}
+				if name == "profit_first" {
+					p := f.e.ledger["VKCO"]
+					p.profitPeaks = labProfitPeaks{Decision: p.entryDecision.ID, Entry: p.entryTime, Shares: p.qty, Average: p.avg, Bid: 101.5, BidAt: start.Add(-time.Minute), LastBook: start.Add(-time.Minute)}
+				}
+				var times []time.Duration
+				f.b.hook = func(n int, _ context.Context, q *broker.Quote) {
+					times = append(times, time.Since(start))
+					q.At = time.Now()
+					if name == "stop" && n == 2 {
+						q.Bid, q.Ask = 97.9, 97.95
+					}
+					if name == "profit_first" {
+						q.Bid, q.Ask = 100.7, 100.75
+					}
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), duration)
+				defer cancel()
+				if name == "skip_manual" {
+					time.AfterFunc(18*time.Second, func() { f.e.SetManual(true) })
+				}
+				runTrade(ctx, f.src, mandatoryChoiceIndicator{strategy.Buy}, nil, f.e, refresh, 5, 2, 0, 0)
+				if len(times) != len(expected) {
+					t.Fatalf("wrong polling count, got %v", times)
+				}
+				for i, s := range times {
+					if s != expected[i] {
+						t.Fatalf("wrong polling times %v", times)
+					}
+				}
+				if f.b.buys+f.b.cancels != 0 || ((name == "stop" || name == "profit_first") != (f.b.sells == 1)) || f.b.sells > 1 {
+					t.Fatalf("unexpected orders, sold %d", f.b.sells)
+				}
+				rows := guardRecords(t, f.e, f.path)
+				total := 0
+				for _, r := range rows {
+					if c := r.LabProtection["VKCO"]; c != nil && c.RecheckOf != "" {
+						total++
+					}
+				}
+				if (total == 1) != (name == "filled_in" || name == "empty_twice") || total > 1 {
+					t.Fatalf("wrong recheck count %d", total)
+				}
+			})
+		})
+	}
+}
+
+func TestLabEmptyGate(t *testing.T) {
+	for _, name := range []string{"disabled", "manual", "changed", "live", "quantity", "decision", "last_minute", "active_order", "uncertain", "different_entry", "unrecorded", "next_earlier", "same_slot", "clock_reversed", "not_me", "stale_poll", "expired_poll", "not_yet", "wrong_source", "cancelled"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := emptyLab(t, orbFirstReadDelay)
+				p := f.start(t)
+				e := f.e
+				next := p.end().Add(12 * time.Second)
+				at, now := f.at, f.at
+				feed := f.src
+				switch name {
+				case "disabled":
+					e.cfg.SandboxLabProfitLock = false
+				case "manual":
+					e.SetManual(true)
+				case "changed":
+					f.b.selected = "new"
+				case "live":
+					f.b.live = true
+				case "quantity":
+					e.ledger["VKCO"].qty--
+				case "decision":
+					e.ledger["VKCO"].entryDecision.ID = strings.Repeat("e", 64)
+				case "last_minute":
+					e.ledger["VKCO"].profitPeaks.LastMinute = f.at.Truncate(time.Minute)
+				case "active_order":
+					e.pending = append(e.pending, &PendingOrder{Ticker: "VKCO", Shares: 10, Status: statusWorking})
+				case "uncertain":
+					e.workingSyncPending = true
+				case "different_entry":
+					e.ledger["VKCO"].entryTime = e.ledger["VKCO"].entryTime.Add(-time.Minute)
+				case "unrecorded":
+					e.cycleObservation.LabGuard.Recorded = false
+				case "next_earlier":
+					next = p.target().Add(-1)
+				case "same_slot":
+					next = p.target()
+				case "clock_reversed":
+					now = now.Add(-1)
+				case "not_me":
+					at = at.Add(time.Second)
+				case "stale_poll":
+					now = p.target()
+				case "expired_poll":
+					now = p.end()
+				case "wrong_source":
+					feed = &sandboxTradingCandles{interval: 1}
+				case "not_yet", "cancelled":
+					ctx, done := p.context(context.Background())
+					if name == "cancelled" {
+						time.Sleep(time.Until(p.target()))
+						done()
+					}
+					f.cycle(ctx)
+					done()
+					if f.count != 1 || f.b.quotes != 1 || f.b.sells+f.b.buys > 0 {
+						t.Fatal("early or cancelled read")
+					}
+					return
+				}
+				if e.planEmptyPoll(feed, at, now, next) != nil {
+					t.Fatal("unexpected extra check")
+				}
+				if f.count != 1 || f.b.quotes != 1 || f.b.sells+f.b.buys > 0 {
+					t.Fatal("gate changed account")
+				}
+			})
+		})
+	}
+}

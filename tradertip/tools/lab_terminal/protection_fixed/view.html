@@ -1,0 +1,68 @@
+<h1>Сколько потерь удалось сократить ранней продажей</h1>
+<p>Во всех 16 сравнениях стало больше убыточных позиций. В семи из них итог на исходных покупках улучшился. При свободном выборе следующих покупок улучшение осталось лишь в одном сравнении. Оба правила выключены.</p></header>
+@@form@@
+<div class="pair" aria-live="polite">
+<section class="total"><h2>Изменение итога на тех же покупках</h2>
+<strong id="change"></strong><p id="total"></p><div id="chart" class="chart"></div>
+<p class="small">Слева от нуля результат хуже, справа лучше. Масштаб один для трёх полос выбранного сценария.</p></section>
+<section><h2>Как меняется риск</h2><div id="risk"></div><p class="small">В результат входят обе комиссии и оценка открытой позиции на конец периода. Суммы округлены до копеек.</p></section>
+</div>
+<section><h2>Какие заявки прошли</h2><p id="orders"></p><div id="miss"></div>
+<p class="small">Одна позиция допускает несколько попыток. В модели штатная заявка до подтверждения ранней продажи мгновенно отменяет её. При реальном исполнении отмена может запоздать.</p></section>
+<section><h2>Насколько устойчив результат</h2><div id="variants"></div>
+<p id="other"></p><p class="small">Для общего счёта использован отдельный расчёт. Могут измениться последующие позиции, их размер и ход сигналов. Суммы между сценариями складывать нельзя.</p></section>
+<footer>Февраль–ноябрь 2026 года · 93 пары стратегий и бумаг · 3 216 покупок в восьми сценариях. Декабрь в расчёт не входит. Результаты моделирования не гарантируют исполнение заявок.<br>
+<a href="REPORT.md">Методика и выводы</a> · <a href="cash.csv">Прибыль и потери</a> · <a href="effects.csv">Все сценарии</a> · <a href="../protection-match-2026-12-21/index.html">Изменение набора покупок</a></footer>
+</main>
+<script>
+'use strict'
+const data=@@data@@
+const el=id=>document.getElementById(id)
+const format=new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'})
+const money=value=>format.format(+value)
+const delta=value=>(+value>0?'+':'')+money(value)
+function box(id,label,value){
+ const item=document.createElement('div'),number=document.createElement('b')
+ item.className='bar'
+ number.textContent=value
+ item.append(label,number)
+ el(id).append(item)
+ return item
+}
+function draw(){
+ const key=['mode','period','delay','cost'].map(id=>el(id).value).join('/')
+ const x=data[key]
+ for(const id of ['chart','risk','miss','variants'])el(id).replaceChildren()
+ el('change').textContent=delta(x.fixedChangeRub)
+ el('total').textContent='Итог за период изменился с '+money(x.originalRub)+' до '+money(x.fixedRub)+'.'
+ const bars=[['За счёт убыточных позиций',+x.reducedLossRub],['За счёт прибыльных позиций',-x.foregoneProfitRub],['Общее изменение',+x.fixedChangeRub]]
+ const max=Math.max(1,...bars.map(v=>Math.abs(v[1])))
+ for(const [label,v] of bars){
+  const track=document.createElement('div'),bar=document.createElement('i')
+  track.className='track'
+  bar.style.width=(49*Math.abs(v)/max)+'%'
+  bar.style.left=(50+49*Math.min(v,0)/max)+'%'
+  bar.style.backgroundColor=v<0?'#ff9a80':'#62ddbf'
+  track.append(bar)
+  box('chart',label,delta(v)).append(track)
+ }
+ box('risk','Убыточных из '+x.buys,x.originalNegative+' → '+x.afterNegative)
+ box('risk','Прибыль сменилась убытком',x.profitToLoss)
+ box('risk','Убыток сменился прибылью',x.lossToProfit)
+ box('risk','Худший итог до изменения',money(x.originalWorst))
+ box('risk','Худший итог с ранней продажей',money(x.afterWorst))
+ el('orders').textContent='Сигнал появился в '+x.candidates+' из '+x.buys+' позиций. Из '+x.attempts+' попыток прошли '+x.filled+'. Результат улучшился у '+x.earlierBetter+', ухудшился у '+x.earlierWorse+', не изменился у '+x.equal+'.'
+ for(const [label,field] of [['Мало объёма','volume'],['Цена ниже лимита','price'],['Обе причины','both'],['В минуте нет сделок','no_print'],['Приоритет штатной заявки','conflict']]){
+  const span=document.createElement('span')
+  span.className='chip'
+  span.textContent=label+' · '+x[field]
+  el('miss').append(span)
+ }
+ for(const [label,field] of [['Только первая попытка','firstOnlyRub'],['Без позиций с конфликтами','conflictFreeRub'],['Без пяти лучших изменений','withoutBestFiveRub'],['Без пяти худших изменений','withoutWorstFiveRub'],['На общем счёте со следующими покупками','sharedChangeRub']]){
+  box('variants',label,delta(x[field])).lastChild.className=+x[field]<0?'neg':'pos'
+ }
+ el('other').textContent='Разница между изменением на общем счёте и на тех же покупках составила '+delta(x.restRub)+'.'
+}
+el('filters').addEventListener('change',draw)
+draw()
+</script></body></html>

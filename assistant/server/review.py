@@ -69,7 +69,14 @@ def is_eligible(task: dict) -> bool:
     if str(task.get("importance") or "").strip().lower() in ("high", "critical"):
         return True
     result = str(task.get("result") or "")
-    return bool(_TABLE_RE.search(result) or _DIGITS_RE.search(result))
+    if _TABLE_RE.search(result):
+        return True
+    if not _DIGITS_RE.search(result):
+        return False
+    # В стандартной квитанции автоапрува номер MR и SHA — идентификаторы.
+    # Любые добавленные данные по-прежнему требуют независимого ревью.
+    from server.approval_skill import is_approval_receipt
+    return not is_approval_receipt(task, result)
 
 
 def requires_review(task: dict) -> bool:
@@ -306,6 +313,7 @@ def _maybe_auto_review(task: dict, author: str) -> dict | None:
             _finalize_final_answer(store.read_task(tid) or task,
                                    "ревью не применимо (вне критерия охвата)")
             return None
+        author = _agent_base(meta.get("saved_by") or author)
         reviewer = pick_reviewer(author)
         if not reviewer:
             store.append_log(tid, "Ревью пропущено: нет другого включённого "
@@ -340,11 +348,11 @@ def _maybe_auto_review(task: dict, author: str) -> dict | None:
         if "goal-program" in tags:
             from server import goal_program
             extra["goal_report_hash"] = goal_program.review_fingerprint(task)
-        store.update_task(rt["id"], review_of=tid, **extra,
+        store.update_task(rt["id"], review_of=tid, review_author=author, **extra,
                           review_attempt_id=meta.get("attempt_id") or "",
                           review_result_version=meta.get("version") or 0)
         count = int(task.get("auto_review_count") or 0) + 1
-        store.update_task(tid, auto_review_count=count)
+        store.update_task(tid, auto_review_count=count, review_task_id=rt["id"])
         store.append_log(tid, "🔍 Авто-ревью: создана задача " + rt["id"] + " "
                          "(ревьюер: " + reviewer + ", итерация " + str(count) + "/"
                          + str(MAX_REVIEWS_PER_TASK) + ")")
@@ -410,17 +418,17 @@ def sweep_stalled() -> list[str]:
         age = _review_open_age(rt)
         if age < config.REVIEW_STALL_UNPIN_S:
             continue
-        # 1) Снять пин runner — ревью может взять любой включённый агент.
+        # 1) Снятие runner не снимает запрет на самопроверку в leases.
         if str(rt.get("runner") or "").strip():
             store.update_task(rid, runner="")
             store.append_log(rid, "Сторож ревью: пин runner снят (задача "
                              + str(int(age // 60)) + " мин не берётся в "
                              "работу, проверяемая " + tid + " ждёт в review) "
-                             "— теперь ревью доступно любому агенту очереди")
+                             "— проверку может взять другой агент, кроме автора")
             store.append_note(
                 rid, "[агент] [review] Сторож: пин runner снят (ревью не "
                 "брали " + str(int(age // 60)) + " мин) — задача доступна "
-                "любому включённому агенту.")
+                "другим включённым агентам, кроме автора.")
             touched.append(rid)
         # 2) Совсем никому недоступно — финализировать проверяемую задачу,
         #    чтобы цепочка (родитель ждёт вердикт) не висела вечно.

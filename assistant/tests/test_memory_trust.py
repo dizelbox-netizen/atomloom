@@ -50,6 +50,25 @@ def test_provenance_review_and_constraints_survive_disk_roundtrip():
     assert "history" not in got
 
 
+def test_agent_search_uses_current_owner_decision_and_ignores_old_reports():
+    legacy("Логистика", body="Маршрутизация перемещений")
+    legacy("Рассылка", body="Рассылка дайджестов")
+    task = {"id": "task", "text": "Разобраться\n\n## Уточнения\n- [агент] Рассылка дайджестов",
+            "notes": ["[статус] Рассылка", "[агент] Рассылка дайджестов",
+                      "[обсуждение] Рассылка", "[решение] Маршрутизация перемещений"]}
+    query = context.task_query(task)
+    assert "Маршрутизация" in query and "Рассылка" not in query
+    assert [row["title"] for row in context.relevant_for_task(task)] == ["Логистика"]
+
+
+def test_agent_query_bounds_long_notes_and_keeps_the_last_condition():
+    task = {"text": "Задача", "tags": ["отчёт"], "intent": {"goal": "Проверить отправку"},
+            "notes": ["[объём] Подготовить " + "пример " * 2000 + "только черновик"]}
+    query = context.task_query(task)
+    assert query.startswith("Задача Проверить отправку отчёт Подготовить")
+    assert query.endswith("только черновик") and len(query) < 700
+
+
 def test_validated_without_primary_source_stays_visible_but_unverified():
     e = entry(source="memory:agent")
     collected = next(x for x in knowledge.collect(["project:oms"]) if x["id"] == e["id"])

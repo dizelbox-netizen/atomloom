@@ -12,7 +12,7 @@ SVCLOCK=state/runtime/service.lock
 # запускать ещё один набор сборщиков или убивать прогревающийся сервер.
 SERVICE_TARGET="gui/$(id -u)/o3.assistant.server"
 if command -v launchctl >/dev/null && launchctl print "$SERVICE_TARGET" >/dev/null 2>&1; then
-  if curl -sf -m 3 http://127.0.0.1:8700/api/health >/dev/null 2>&1; then
+  if curl -sf -m 3 "http://127.0.0.1:8700/api/health?live=1" >/dev/null 2>&1; then
     echo "сервис уже отвечает на http://127.0.0.1:8700"
     exit 0
   fi
@@ -51,7 +51,7 @@ trap release_svc_lock EXIT
 # Проверка и удаление протухшего pidfile должны происходить под одним
 # замком. На холодном старте uvicorn ещё не принимает соединения.
 P="$(cat "$PIDFILE" 2>/dev/null || true)"
-if assistant_process "$P" || curl -sf -m 3 http://127.0.0.1:8700/api/health >/dev/null 2>&1; then
+if assistant_process "$P" || curl -sf -m 3 "http://127.0.0.1:8700/api/health?live=1" >/dev/null 2>&1; then
   echo "Сервис уже запущен или готовится к работе на http://127.0.0.1:8700"
   exit 0
 fi

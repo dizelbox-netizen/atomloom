@@ -1,0 +1,79 @@
+package main
+
+import (
+    "bytes"
+    "context"
+    "fmt"
+    "time"
+
+    "tradertip/internal/trades"
+)
+
+// A settlement report covers a single order passed across two adjacent
+// sealed segments. Never promote a count of successful requests to fills.
+type saleReport struct {
+    coverageTotals
+    Initial, Remaining, FollowUp int
+}
+
+func carriedProtection(slots []coverageSlot, parent, code string, sent, after runtimeChainInputs, closed []trades.Trade) (*saleReport,error) {
+    link,err:=verifyCarriedSale(parent,code,sent,after,closed)
+    if err!=nil { return nil,fmt.Errorf("settlement chain: %w", err) }
+    trade:=closed[0]
+    a,err:=coverageWithFills(context.Background(),after.Fills,trade,slots)
+    if err!=nil {return nil,err}
+    a.strictSales=true
+    fail:=func() (*saleReport,error){return nil,fmt.Errorf("sale outside recorded checks")}
+    var follow int
+    var last time.Time
+    for i,seg:=range []runtimeChainInputs{sent,after} {
+        if err=a.read(bytes.NewReader(seg.Events),runtimeChainMaxBytes);err!=nil {return nil,fmt.Errorf("checks: %w",err)}
+        records,err:=readDecisionAudit(bytes.NewReader(seg.Events),runtimeChainMaxBytes)
+        if err!=nil {return nil,err}
+        accounts,err:=carriedObservations(seg)
+        if err!=nil {return nil,err}
+        // The financial reader already verified the profiles. Check that the
+        // trace brackets the same account read, including its lock wait.
+        k:=0
+        for _,r:=range records {
+            if !last.IsZero() && r.At.Before(last) {return fail()}
+            last=r.At
+            if r.Stage!="execution_candidates" {continue}
+            if k>=len(accounts) {return fail()}
+            account:=accounts[k]
+            k++
+            x:=r.LabProtection[trade.Ticker]
+            quantity:=account.Ledger[trade.Ticker].Quantity
+            if quantity==0 && x==nil {continue}
+            if x==nil || x.Shares!=quantity || len(r.LabProtection)!=1 ||
+                r.LabTiming==nil || r.LabTiming.Account==nil {return fail()}
+            timer:=r.LabTiming.Account
+            if !labTimeOrder(timer.Started,account.StartedAt,account.CompletedAt,timer.Finished,x.At) {return nil,fmt.Errorf("unbound account timing")}
+            qty,ok:=a.history.stable(timer.Started,x.At)
+            if !ok || qty!=quantity {return nil,fmt.Errorf("ambiguous position size")}
+            if _,m:=a.find(trade.Ticker,x.At);m==nil {return fail()}
+            if i==0 {
+                if !x.Candidate || x.Book==nil || qty!=trade.Qty {return fail()}
+            } else {
+                if x.Candidate || qty!=link.Added {return fail()}
+                follow++
+            }
+        }
+        if k!=len(accounts) {return fail()}
+    }
+    totals,err:=a.totals()
+    if err!=nil || len(a.sales)!=1 || follow==0 || totals.Fills!=nil || totals.Attempts!=1 || totals.Signals!=1 ||
+        totals.Success!=1 || totals.Errors!=0 || totals.Held!=0 {return fail()}
+    v:=a.sales[0]
+    history,err:=parseSubmissionHistory(sent.Submissions)
+    if err!=nil || len(history)==0 { return fail() }
+    intent:=history[len(history)-1].Intent
+    if v.session!=link.From || v.code!=code || v.ticker!=trade.Ticker || v.qty!=trade.Qty ||
+        v.reason!=trade.Reason || !v.entered.Equal(a.history.points[0].at) || v.attempted.Before(v.at) ||
+        v.action!=intent.DecisionActionID || v.cycle!=intent.CycleID || intent.Request==nil ||
+        v.limit!=intent.Request.Limit || intent.Request.RequestID!=link.Request ||
+        intent.At.Before(v.attempted) || link.Before+link.Added!=v.qty {return fail()}
+    n:=1
+    totals.Fills=&n
+    return &saleReport{totals,link.Before,link.Added,follow},nil
+}

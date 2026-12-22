@@ -1,0 +1,85 @@
+--- a/guard_binding.go
++++ b/guard_binding.go
+@@ -28,6 +28,9 @@
+ 	if err != nil {
+ 		return coverageTotals{}, err
+ 	}
++	// A display may select individual minutes. A settlement must
++	// account for every protective sale in the supplied session.
++	a.strictSales = true
+ 	if err = a.read(bytes.NewReader(in.Events), runtimeChainMaxBytes); err != nil {
+ 		return coverageTotals{}, err
+ 	}
+--- a/guard_coverage.go
++++ b/guard_coverage.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"fmt"
+ 	"io"
++	"strings"
+ 	"time"
+ )
+ 
+@@ -25,12 +26,13 @@
+ 	Reasons                                          map[string]int
+ }
+ type protectionCoverage struct {
+-	sales    []labCashAttempt
+-	Slots    map[coverageKey]*minuteResult
+-	expected map[coverageKey]coverageSlot
+-	used     map[string]bool
+-	receipts map[string]bool
+-	invalid  bool
++	strictSales bool
++	sales       []labCashAttempt
++	Slots       map[coverageKey]*minuteResult
++	expected    map[coverageKey]coverageSlot
++	used        map[string]bool
++	receipts    map[string]bool
++	invalid     bool
+ }
+ 
+ func coverageIndex(ticker string, at time.Time) coverageKey {
+@@ -132,6 +134,22 @@
+ 			event = r
+ 		}
+ 	}
++	if a.strictSales {
++		for _, v := range c.candidates {
++			lock := strings.HasPrefix(v.Reason, "Проактивная фиксация · №")
++			recovery := strings.HasPrefix(v.Reason, "Проактивное сопровождение · №")
++			if !lock && !recovery {
++				continue
++			}
++			x := event.LabProtection[v.Ticker]
++			if x == nil || !x.Candidate || v.IsBuy || v.Cover || v.Short || v.Protect ||
++				lock != (x.State == "triggered") || recovery && (x.Minute != "evaluated" ||
++				x.Recovery != "profit_exit" && x.Recovery != "rebound_exit" ||
++				(x.Recovery == "rebound_exit") != strings.Contains(v.Reason, " · сокращение убытка · ")) {
++				return fmt.Errorf("unbound protective action")
++			}
++		}
++	}
+ 	for ticker, qty := range positions {
+ 		if qty <= 0 || event.LabProtection[ticker] != nil {
+ 			continue
+@@ -149,6 +167,9 @@
+ 		}
+ 		s, m := a.find(ticker, x.At)
+ 		if m == nil {
++			if a.strictSales && x.Candidate {
++				return fmt.Errorf("sale outside exposure calendar")
++			}
+ 			continue
+ 		}
+ 		if s.Qty != x.Shares || c.decision.At.Before(s.Entered) {
+@@ -189,6 +210,9 @@
+ 		}
+ 		if x.State == "manual" || x.State == "unavailable" {
+ 			return fmt.Errorf("invalid candidate state")
++		}
++		if a.strictSales && (x.QuoteRead == nil || x.QuoteRead.State != "observed") {
++			return fmt.Errorf("missing sale quote")
+ 		}
+ 		m.Signals++
+ 		index := -1

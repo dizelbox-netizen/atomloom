@@ -1,0 +1,233 @@
+{
+  "document": {
+    "schema": 1,
+    "name": "chatzone-list-reactions",
+    "inputs": {
+      "origin": "string",
+      "post_id": "string"
+    },
+    "steps": [
+      {
+        "id": "host",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "pattern": {
+            "value": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
+          },
+          "text": {
+            "ref": "inputs.origin"
+          }
+        }
+      },
+      {
+        "id": "api",
+        "use": "text.concat@1.0.0",
+        "control": {
+          "op": "assert"
+        },
+        "with": {
+          "when": {
+            "ref": "steps.host"
+          },
+          "left": {
+            "ref": "inputs.origin"
+          },
+          "right": {
+            "value": "/api/v4/posts/"
+          }
+        }
+      },
+      {
+        "id": "valid",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "text": {
+            "ref": "inputs.post_id"
+          },
+          "pattern": {
+            "value": "^[a-z0-9]{26}$"
+          }
+        }
+      },
+      {
+        "id": "segment",
+        "use": "url.encode_path_segment@1.0.0",
+        "control": {
+          "op": "assert"
+        },
+        "with": {
+          "when": {
+            "ref": "steps.valid"
+          },
+          "segment": {
+            "ref": "inputs.post_id"
+          }
+        }
+      },
+      {
+        "id": "post",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.api"
+          },
+          "right": {
+            "ref": "steps.segment"
+          }
+        }
+      },
+      {
+        "id": "url",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.post"
+          },
+          "right": {
+            "value": "/reactions"
+          }
+        }
+      },
+      {
+        "id": "get",
+        "use": "http.get@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.url"
+          }
+        }
+      },
+      {
+        "id": "trim",
+        "use": "text.trim@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.get"
+          }
+        }
+      },
+      {
+        "id": "empty",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.trim"
+          },
+          "b": {
+            "value": "null"
+          }
+        }
+      },
+      {
+        "id": "list",
+        "use": "logic.choose_string@1.0.0",
+        "with": {
+          "condition": {
+            "ref": "steps.empty"
+          },
+          "yes": {
+            "value": "[]"
+          },
+          "no": {
+            "ref": "steps.trim"
+          }
+        }
+      },
+      {
+        "id": "reactions",
+        "use": "json.decode_records@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.list"
+          }
+        }
+      },
+      {
+        "id": "count",
+        "use": "records.count@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.reactions"
+          }
+        }
+      }
+    ],
+    "outputs": {
+      "reactions": {
+        "ref": "steps.reactions"
+      },
+      "count": {
+        "ref": "steps.count"
+      }
+    }
+  },
+  "presentation": {
+    "steps": {
+      "host": {
+        "title": "Проверить HTTPS-адрес сервера"
+      },
+      "api": {
+        "title": "Добавить путь к API"
+      },
+      "valid": {
+        "title": "Проверить формат ID сообщения"
+      },
+      "segment": {
+        "title": "Закодировать ID для адреса"
+      },
+      "post": {
+        "title": "Собрать адрес сообщения"
+      },
+      "url": {
+        "title": "Собрать полный адрес API"
+      },
+      "get": {
+        "title": "Выполнить HTTPS GET и получить текст ответа"
+      },
+      "trim": {
+        "title": "Убрать внешние пробелы"
+      },
+      "empty": {
+        "title": "Ответ равен null?"
+      },
+      "list": {
+        "title": "Заменить null пустым списком"
+      },
+      "reactions": {
+        "title": "Разобрать массив реакций"
+      },
+      "count": {
+        "title": "Посчитать реакции"
+      }
+    },
+    "inputs": {
+      "origin": "Сервер HTTPS без пути",
+      "post_id": "ID сообщения"
+    },
+    "outputs": {
+      "reactions": "Все реакции",
+      "count": "Количество"
+    }
+  },
+  "sample": {
+    "origin": "https://chatzone.o3t.ru",
+    "post_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "expected": {
+    "reactions": [
+      {
+        "post_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "user_id": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "emoji_name": "eyes"
+      }
+    ],
+    "count": 1
+  },
+  "reads": [
+    {
+      "step": "get",
+      "url": "https://chatzone.o3t.ru/api/v4/posts/aaaaaaaaaaaaaaaaaaaaaaaaaa/reactions",
+      "body": "[\n  {\n    \"post_id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"user_id\": \"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\n    \"emoji_name\": \"eyes\"\n  }\n]"
+    }
+  ]
+}

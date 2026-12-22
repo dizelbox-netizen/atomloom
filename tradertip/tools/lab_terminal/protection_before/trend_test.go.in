@@ -1,0 +1,67 @@
+package formulamarket
+
+import (
+	"testing"
+	"time"
+	"tradertip/internal/moex"
+)
+
+func TestReplayRetryBeforeTrend(t *testing.T) {
+	start := time.Date(2026, 2, 10, 10, 0, 0, 0, moscow)
+	for _, name := range []string{"up", "down", "equal", "short", "empty", "earlier_trade", "open_bar", "fallback", "gap", "future", "wrong_origin"} {
+		t.Run(name, func(t *testing.T) {
+			bars := make([]moex.Candle, 105)
+			for i := range bars {
+				bars[i] = moex.Candle{Begin: start.Add(time.Duration(i) * time.Minute), Volume: 1, Close: 100}
+			}
+			last, count, ok, fail := 100, 20, true, false
+			bars[99].Close = 101
+			switch name {
+			case "down":
+				bars[99].Close = 99
+				ok = false
+			case "equal":
+				bars[99].Close = 100
+				ok = false
+			case "short":
+				last, count = 99, 19
+			case "empty":
+				for i := 45; i < 50; i++ {
+					bars[i].Volume = 0
+				}
+				count = 19
+			case "earlier_trade":
+				bars[99].Volume = 0
+				bars[98].Close = 99
+				ok = false
+			case "open_bar":
+				last = 104
+				bars[103].Close = 1
+			case "fallback":
+				last = 105
+				for i := 5; i < 10; i++ {
+					bars[i].Volume = 0
+				}
+				bars[104].Close = 102
+			case "gap":
+				bars[95].Begin = start
+				fail = true
+			case "future":
+				bars[99].Begin = bars[100].Begin
+				fail = true
+			case "wrong_origin":
+				bars[0].Begin = start.Add(time.Minute)
+				fail = true
+			}
+			defer func() {
+				if (recover() != nil) != fail {
+					t.Fatal("unexpected boundary result")
+				}
+			}()
+			n, pass := beforeTrend(start.Add(time.Duration(last)*time.Minute), bars[:last:last])
+			if n != count || pass != ok {
+				t.Fatalf("found %d bars, admitted %v", n, pass)
+			}
+		})
+	}
+}

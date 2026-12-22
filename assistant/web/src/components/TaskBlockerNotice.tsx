@@ -1,3 +1,4 @@
+import { taskPause } from "../taskPause";
 import type { Task } from "../types";
 import Markdown from "./Markdown";
 
@@ -16,7 +17,7 @@ export default function TaskBlockerNotice({ task, hasQuestions, busy, onAnswer, 
       className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs space-y-2">
       <p className="font-medium text-amber-300">
         {hasQuestions ? "Нужен ваш ответ" : task.status === "waits_owner"
-          ? "Ожидается ваше действие" : "Выполнение приостановлено"}
+          ? "Ожидается ваше действие" : taskPause(task) || "Выполнение приостановлено"}
       </p>
       {hasQuestions ? (
         <>

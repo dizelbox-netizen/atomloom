@@ -1,3 +1,4 @@
+import { legacyPlan, previewTitle } from "../approval";
 import { memo } from "react";
 import type { Task } from "../types";
 import { STATUS_LABEL } from "../types";
@@ -161,7 +162,7 @@ function TaskCardBase({
                 task.status === "in_progress" ? "animate-pulse" : ""
               }`}
             />
-            {STATUS_LABEL[task.status]}
+            {legacyPlan(task)?"Только проверка":STATUS_LABEL[task.status]}
             {/* исполнителя здесь не дублируем — ниже есть бейдж «⚡ решает X» (T1038) */}
           </span>
           {unread && (
@@ -219,7 +220,7 @@ function TaskCardBase({
             до 120 символов; у старых задач без title — прежний текст (клип 200).
             Полное описание — вкладкой «Описание» в панели задачи (14.11). */}
         <div className="mt-1.5 text-[0.9375rem] leading-snug line-clamp-3 text-text">
-          {clip(task.title ?? task.text)}
+          {legacyPlan(task) ? previewTitle : clip(task.title ?? task.text)}
         </div>
 
         {/* Мета-строка: уточнения, вложения, подзадачи */}

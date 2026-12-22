@@ -20,8 +20,16 @@ PY
     *) echo "unknown build mode" >&2; exit 1 ;;
 esac
 mkdir -p "$out"
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/tt-formula.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+# This script also runs in standalone source copies without tools/clean_build.py.
+unset GOCACHEPROG
+if [[ -z "${TT_BUILD_DIR:-}" || "${GOCACHE:-}" != "$TT_BUILD_DIR/cache" ]]; then
+    root=$(cd "$work" && pwd -P)
+    export GOCACHE="$root/cache" GOTMPDIR="$root/go-tmp" TMPDIR="$root/tmp"
+    mkdir "$GOCACHE" "$GOTMPDIR" "$TMPDIR"
+    export TEMP="$TMPDIR" TMP="$TMPDIR"
+fi
 python3 -B research/2026-12-14-r758-entry-budget/overlay.py "$work"
 python3 -B - "$work/replay.go" "$mode" <<'PY'
 from pathlib import Path

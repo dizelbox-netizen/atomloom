@@ -1,0 +1,115 @@
+  // Compare the recorded decision to information available before that decision.
+  // Do not infer a signal candle, execution time or profitability from the window.
+  const openingReview=new WeakMap();
+  function validEntryOrigin(t){
+    const d=t.entryDecision, l=t.strategyLink, o=d?.strategyOrigin;
+    return !t.isShort && !t.entryDecisionIssue && !l?.migrated && d?.buy===true && d.ticker===t.ticker &&
+      /^[a-f0-9]{64}$/.test(d.id) && d.id===l?.entryDecisionId && /^IDEA-[a-f0-9]{64}$/.test(l.revision) &&
+      Number.isSafeInteger(l.strategyID) && l.strategyID>0 &&
+      o?.strategyRevisionID===l.revision && o.strategyNumber===l.strategyID;
+  }
+  function entryButton(g){
+    if(!g.link||!g.trades.some(validEntryOrigin))return "";
+    return '<div class="scope-review"><button type="button" class="pulse-link" data-scope="'+esc(g.id)+'" aria-expanded="false">Сверить время входа</button><div role="status" hidden></div></div>';
+  }
+  const mskStamp=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  const minuteText=n=>String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0");
+  function timedInstant(s){
+    if(typeof s!=="string"||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(s))return NaN;
+    if(Number(s.slice(11,13))>23)return NaN;
+    const date=s.slice(0,10), day=Date.parse(date+"T00:00:00Z");
+    return Number.isFinite(day)&&new Date(day).toISOString().slice(0,10)===date?Date.parse(s):NaN;
+  }
+  const shortDate=date=>date.slice(8,10)+"."+date.slice(5,7)+"."+date.slice(0,4);
+  function entryScope(t,study){
+    if(!validEntryOrigin(t) || t.strategyLink.revision!==study.strategyRevisionID ||
+      t.strategyLink.strategyID!==study.strategyID)return null;
+    const at=timedInstant(t.entryDecision.at), buy=timedInstant(t.entryTime);
+    if(!(at<=buy) || !Number.isFinite(at) || !Number.isFinite(buy))return null;
+    const stamp=mskStamp.format(at), date=stamp.slice(0,10), time=stamp.slice(-5);
+    if(!/^\d{4}-\d\d-\d\d$/.test(date)||!/^\d\d:\d\d$/.test(time))return null;
+    const minute=60*Number(time.slice(0,2))+Number(time.slice(3));
+    const candidates=study.minuteAttempts.filter(r=>r?.ticker===t.ticker&&r.direction==="long");
+    if(candidates.some(r=>!Number.isFinite(timedInstant(r.recordedAt))))return null;
+    const past=candidates.filter(r=>timedInstant(r.recordedAt)<at)
+      .sort((a,b)=>timedInstant(b.recordedAt)-timedInstant(a.recordedAt));
+    const row=past[0], w=row?.window;
+    if(!w || (past[1] && timedInstant(past[1].recordedAt)===timedInstant(row.recordedAt)) ||
+        !/^[a-f0-9]{64}$/.test(row.receiptSHA256) || !/^\d{4}-\d\d-\d\d$/.test(row.throughDay) ||
+        !Number.isFinite(timedInstant(row.throughDay+"T00:00:00Z")) || row.throughDay>=date ||
+        ![w.sessionFrom,w.entryFrom,w.entryUntil,w.sessionUntil].every(Number.isInteger) ||
+        !(w.sessionFrom>=0 && w.sessionFrom<w.entryFrom && w.entryFrom<=w.entryUntil && w.entryUntil<w.sessionUntil && w.sessionUntil<1440) ||
+        !Number.isSafeInteger(row.sessions)||row.sessions<=0 ||
+        ![row.completeSessions,row.markedSessions??0].every(n=>Number.isSafeInteger(n)&&n>=0)||
+        row.completeSessions+(row.markedSessions??0)!==row.sessions ||
+        ![row.baseNetRub,row.baseWithMarksNetRub].some(Number.isFinite))return null;
+    const side=minute<w.entryFrom?"раньше":minute>w.entryUntil?"позже":"в окне";
+    return {side,stamp:date.slice(8)+"."+date.slice(5,7)+" "+time,range:minuteText(w.entryFrom)+"–"+minuteText(w.entryUntil),
+      day:row.throughDay,proof:row.receiptSHA256,recorded:mskStamp.format(timedInstant(row.recordedAt))};
+  }
+  function showScope(target,g,study){
+    const all=g.trades.map(t=>({t,check:entryScope(t,study)}));
+    const tested=all.filter(x=>x.check),outside=tested.filter(x=>x.check.side!=="в окне");
+    const add=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;target.append(n);return n};
+    target.replaceChildren();
+    if(!tested.length){
+      add("small","К моменту решения нет подходящего полного испытания в лонге либо не подтверждены версия и время.");
+      return;
+    }
+    add("strong","Вне окна · "+outside.length+" из "+tested.length);
+    if(outside.length){
+      const ok=onPurchases(outside.map(x=>x.t))!==null;
+      add("small",ok?"Их итог после комиссий "+rub(outside.reduce((sum,x)=>sum+x.t.pnl,0)):"Итог скрыт до подтверждения комиссий");
+    }
+    if(all.length>tested.length)add("small","Без сверки · "+(all.length-tested.length));
+    const same=tested.every(x=>x.check.proof===tested[0].check.proof);
+    const trialLabel=c=>"Расчёт от "+shortDate(c.recorded)+" в "+c.recorded.slice(-5)+" МСК · данные по "+shortDate(c.day);
+    add("small","Сравниваем время решения с часами входа в последнем доступном испытании в лонге. Время исполнения может отличаться.");
+    if(same)add("small","Окно "+tested[0].check.range+" МСК · "+trialLabel(tested[0].check));
+    else add("small","Время решения и часы входа указаны по Москве.");
+    tested.sort((a,b)=>timedInstant(b.t.entryDecision.at)-timedInstant(a.t.entryDecision.at));
+    const list=add("ul","");
+    for(const {check:c} of tested){
+      const item=document.createElement("li");
+      item.textContent=c.stamp+" · "+c.side+(same?"":" · "+c.range);
+      if(!same){
+        const note=document.createElement("small");
+        note.textContent=trialLabel(c);
+        item.append(note);
+      }
+      list.append(item);
+    }
+  }
+  el("groupsBox").addEventListener("click",async ev=>{
+    const button=ev.target.closest("button[data-scope]");
+    if(!button||button.getAttribute("aria-busy")==="true"||group.value!=="pair")return;
+    const g=groups.find(row=>row.id===button.dataset.scope);
+    if(!g)return;
+    const target=button.nextElementSibling;
+    if(button.getAttribute("aria-expanded")==="true"){
+      target.hidden=true;button.setAttribute("aria-expanded","false");button.textContent="Сверить время входа";return;
+    }
+    const link=g.trades.find(validEntryOrigin)?.strategyLink;
+    if(!link)return;
+    target.hidden=false;button.setAttribute("aria-busy","true");button.setAttribute("aria-disabled","true");
+    target.textContent="Проверяем испытания…";
+    try{
+      let study=openingReview.get(g);
+      if(!study){
+        const url="/api/research/strategy-ideas?"+new URLSearchParams({action:"instruments",idea:link.revision});
+        const r=await fetch(url,{cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
+        if(!r.ok)throw Error("unavailable");
+        study=await r.json();
+        if(study?.strategyRevisionID!==link.revision||study?.strategyID!==link.strategyID||
+            !/^[a-f0-9]{64}$/.test(study.strategyVersionSHA256)||!Array.isArray(study.minuteAttempts))throw Error("version");
+        openingReview.set(g,study);
+      }
+      if(!target.isConnected||!groups.includes(g))return;
+      showScope(target,g,study);
+      button.textContent="Скрыть сверку";button.setAttribute("aria-expanded","true");
+    }catch{
+      if(!target.isConnected)return;
+      target.textContent="Не удалось подтвердить испытание этой версии. Повторите сверку.";
+      button.textContent="Повторить сверку";
+    }finally{button.removeAttribute("aria-busy");button.removeAttribute("aria-disabled")}
+  });

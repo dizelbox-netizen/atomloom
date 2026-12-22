@@ -1,0 +1,464 @@
+diff --git a/decision_audit.go b/decision_audit.go
+--- a/decision_audit.go
++++ b/decision_audit.go
+@@ -26,6 +26,7 @@
+ const decisionAuditMaxRecord = decisionEnvelopeMaxBytes
+ 
+ type decisionAuditRecord struct {
++	LabProtection          map[string]*labProtectionCheck  `json:",omitempty"`
+ 	SegmentParent          *decisionAuditParent            `json:",omitempty"`
+ 	RecordingGap           *decisionAuditGap               `json:",omitempty"`
+ 	SessionClocks          map[string]sessionClockDecision `json:",omitempty"`
+@@ -287,6 +288,9 @@
+ 		if r.SegmentParent != nil && (r.Stage != "session_start" || !r.SegmentParent.valid(r.Session)) {
+ 			return nil, fmt.Errorf("invalid prior audit segment")
+ 		}
++		if err := validateLabProtection(r); err != nil {
++			return nil, err
++		}
+ 		if err := validateSessionClockRecord(r); err != nil {
+ 			return nil, err
+ 		}
+diff --git a/engine_cycle_decisions.go b/engine_cycle_decisions.go
+--- a/engine_cycle_decisions.go
++++ b/engine_cycle_decisions.go
+@@ -103,6 +103,7 @@
+ }
+ 
+ type cycleDecisionBuilder struct {
++	protection            map[string]*labProtectionCheck
+ 	at                    time.Time
+ 	configuredEntryCutoff time.Time
+ 	symbols               map[string]*cycleSymbolDecision
+diff --git a/decision_session_schedule.go b/decision_session_schedule.go
+--- a/decision_session_schedule.go
++++ b/decision_session_schedule.go
+@@ -11,6 +11,9 @@
+ 	}
+ 	r := decisionAuditRecord{Cycle: c.id, Stage: "execution_candidates", ActionIndex: -1, Actions: actions,
+ 		Confirmations: decisions.auditConfirmations()}
++	if decisions != nil {
++		r.LabProtection = decisions.protection
++	}
+ 	if e.sessionSchedule != nil && len(actions) > 0 {
+ 		r.SessionClocks = make(map[string]sessionClockDecision)
+ 		for _, a := range actions {
+diff --git a/engine_cycle.go b/engine_cycle.go
+--- a/engine_cycle.go
++++ b/engine_cycle.go
+@@ -877,7 +877,7 @@
+ 		acts = e.labAgeExits(clock(), labCycle, quotes, pos, positionMarks, acts)
+ 	}
+ 	if closedSandboxCandles {
+-		acts = e.labProfitExits(ctx, src, clock, quotes, pos, positionMarks, acts)
++		acts = e.checkedLabProfitExits(ctx, src, clock, quotes, pos, positionMarks, acts, decisions)
+ 	}
+ 
+ 	// «Слой наблюдения» (trade execution layer): дискреционные рекомендации (новые
+diff --git a/engine_cycle_schedule.go b/engine_cycle_schedule.go
+--- a/engine_cycle_schedule.go
++++ b/engine_cycle_schedule.go
+@@ -438,6 +438,11 @@
+ 		}
+ 	}
+ 	advance(venue.nextReviewedPhaseCheck(now))
++	// A minute after the *end* of a slow polling pass can skip an entire M1.
++	// Use an earlier deadline only inside a protection-only interval.
++	if busy && venue.marketOpen(now) {
++		advance(e.labMinuteDeadline(candleCycleTiming(src), started, now, next))
++	}
+ 	if venue.marketOpen(now) {
+ 		if _, window := e.sandboxDepth.windowAtOrAfter(now); !window.DecisionAt.IsZero() {
+ 			advance(window.DecisionAt)
+diff --git a/engine_lab_check.go b/engine_lab_check.go
+new file mode 100644
+--- /dev/null
++++ b/engine_lab_check.go
+@@ -0,0 +1,73 @@
++package main
++
++import (
++	"fmt"
++	"time"
++)
++
++// One cycle, one observation per positive Sandbox holding. This is evidence
++// before submission. A candidate need not survive confirmation or fill.
++type labProtectionCheck struct {
++	State     string
++	Minute    string
++	Recovery  string `json:",omitempty"`
++	Shares    int
++	At        time.Time
++	Bid       float64 `json:",omitempty"`
++	Limit     float64 `json:",omitempty"`
++	Net       float64 `json:",omitempty"`
++	High      float64 `json:",omitempty"`
++	Close     float64 `json:",omitempty"`
++	Receipt   string  `json:",omitempty"`
++	Candidate bool    `json:",omitempty"`
++}
++
++func validateLabProtection(r decisionAuditRecord) error {
++	if len(r.LabProtection) == 0 {
++		return nil
++	}
++	if r.Stage != "execution_candidates" {
++		return fmt.Errorf("lab check outside candidate phase")
++	}
++	for ticker, c := range r.LabProtection {
++		if ticker == "" || c == nil || c.State == "" || c.Minute == "" || c.At.IsZero() || c.Shares <= 0 ||
++			(c.Candidate && (c.Limit <= 0 || c.Bid < c.Limit || c.State != "triggered" && c.Recovery != "profit_exit" && c.Recovery != "rebound_exit")) ||
++			(c.Minute == "evaluated" && (!validResearchHash(c.Receipt) || c.Close <= 0 || c.High < c.Close || c.Recovery == "" || c.Bid <= 0)) ||
++			(c.Minute != "evaluated" && (c.Receipt != "" || c.Recovery != "" || c.High != 0 || c.Close != 0)) {
++			return fmt.Errorf("invalid lab protection evidence")
++		}
++	}
++	return nil
++}
++
++// Keep the existing M5 read, scheduled exits, and faster polls. No catch-up
++// loop, synthetic candles, or entry scans requested from a missed deadline.
++func (e *Engine) labMinuteDeadline(timing sandboxCycleTiming, started, now, next time.Time) time.Time {
++	if timing.step != sandboxConfirmationInterval || !e.sandboxFormulaMode() || e.cfg.Proactive == nil ||
++		!e.cfg.SandboxLabProfitLock || !e.labProtection().enabled() || now.Before(started) {
++		return time.Time{}
++	}
++	target := started.Truncate(time.Minute).Add(time.Minute + orbFirstReadDelay)
++	if target.Before(now) {
++		target = now
++	}
++	if !target.Before(next) || target.Sub(target.Truncate(timing.step)) <= timing.usable ||
++		!e.sandboxPositionProtectionOnly(target, timing) {
++		return time.Time{}
++	}
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	for ticker, p := range e.ledger {
++		if !p.labOwned() || p.qty <= 0 || p.entryTime.IsZero() {
++			continue
++		}
++		if _, closing := e.exitContinuations[ticker]; closing {
++			continue
++		}
++		minute := target.Truncate(time.Minute)
++		if !minute.Add(-time.Minute).Before(p.entryTime) && minute.After(p.profitPeaks.LastMinute) {
++			return target
++		}
++	}
++	return time.Time{}
++}
+diff --git a/engine_lab_profit_lock.go b/engine_lab_profit_lock.go
+--- a/engine_lab_profit_lock.go
++++ b/engine_lab_profit_lock.go
+@@ -71,7 +71,32 @@
+ }
+ 
+ func (e *Engine) labProfitExits(ctx context.Context, src CandleSource, clock func() time.Time, quotes []Quote, positions map[string]int, marks map[string]positionPriceObservation, actions []Action) []Action {
+-	if !e.sandboxFormulaMode() || e.cfg.Proactive == nil || e.sessionSchedule == nil || len(positions) == 0 {
++	return e.checkedLabProfitExits(ctx, src, clock, quotes, positions, marks, actions, nil)
++}
++
++func (e *Engine) checkedLabProfitExits(ctx context.Context, src CandleSource, clock func() time.Time, quotes []Quote, positions map[string]int, marks map[string]positionPriceObservation, actions []Action, cycle *cycleDecisionBuilder) []Action {
++	if cycle != nil {
++		cycle.protection = nil
++	}
++	if !e.sandboxFormulaMode() || len(positions) == 0 {
++		return actions
++	}
++	checks := map[string]*labProtectionCheck{}
++	if cycle != nil {
++		cycle.protection = checks
++	}
++	for ticker, held := range positions {
++		if held > 0 {
++			checks[ticker] = &labProtectionCheck{Shares: held, At: clock(), State: "disabled", Minute: "not_checked"}
++		}
++	}
++	if e.cfg.Proactive == nil || e.sessionSchedule == nil {
++		for _, check := range checks {
++			check.State = "controller_unavailable"
++			if e.sessionSchedule == nil {
++				check.State = "schedule_unavailable"
++			}
++		}
+ 		return actions
+ 	}
+ 	cfg := e.labProtection()
+@@ -82,12 +107,20 @@
+ 		CachedInstrumentMetadata(string) (broker.InstrumentMetadata, bool)
+ 	})
+ 	if !ok {
++		for _, check := range checks {
++			check.State = "metadata_unavailable"
++		}
+ 		return actions
+ 	}
+ 	limited, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
+ 	defer cancel()
+ 	for ticker, held := range positions {
+-		if held <= 0 || ctx.Err() != nil {
++		check := checks[ticker]
++		if check == nil {
++			continue
++		}
++		check.State = "cancelled"
++		if ctx.Err() != nil {
+ 			continue
+ 		}
+ 		at := clock()
+@@ -100,6 +133,7 @@
+ 		e.mu.Lock()
+ 		p := e.ledger[ticker]
+ 		if !p.labOwned() || p.qty != held {
++			check.State = "unmatched_position"
+ 			e.mu.Unlock()
+ 			continue
+ 		}
+@@ -107,11 +141,31 @@
+ 		// A buy or signal on another ticker must not starve this position.
+ 		// Never delay an already pending reduction to fetch another M1.
+ 		urgent := slices.ContainsFunc(actions, func(a Action) bool { return !a.IsBuy || a.Cover || a.Protect })
+-		read := !priority && !urgent && !cut.Add(-time.Minute).Before(p.entryTime) && cut.After(p.profitPeaks.LastMinute)
++		early := cut.Add(-time.Minute).Before(p.entryTime)
++		read := !priority && !urgent && !early && cut.After(p.profitPeaks.LastMinute)
+ 		e.mu.Unlock()
+ 		var minute labProfitMinute
+-		if read && marks[ticker].book != nil && limited.Err() == nil {
++		switch {
++		case priority || urgent:
++			check.Minute = "priority"
++		case early:
++			check.Minute = "partial_minute"
++		case !read:
++			check.Minute = "already_checked"
++		case marks[ticker].book == nil:
++			check.Minute = "missing_book"
++		case limited.Err() != nil:
++			check.Minute = "timeout"
++		default:
+ 			minute = readProfitMinute(limited, src, ticker, cut)
++			switch {
++			case !minute.end.IsZero():
++				check.Minute = "not_eligible"
++			case limited.Err() != nil:
++				check.Minute = "timeout"
++			default:
++				check.Minute = "unavailable"
++			}
+ 		}
+ 		meta, known := source.CachedInstrumentMetadata(ticker)
+ 		if !known {
+@@ -124,14 +178,19 @@
+ 		if q != nil && q.labScan != nil {
+ 			q.labScan.ProfitLock = v
+ 		}
+-		if a, ok := e.labProfitAction(ticker, decision, held, meta, marks[ticker], minute, v, q, priority); ok {
++		a, ok := e.labProfitAction(ticker, decision, held, meta, marks[ticker], minute, v, q, priority, check)
++		check.At, check.State, check.Candidate = v.At, v.State, ok
++		if !known && check.State == "unavailable" {
++			check.State = "metadata_unavailable"
++		}
++		if ok {
+ 			actions = append(actions, a)
+ 		}
+ 	}
+ 	return actions
+ }
+ 
+-func (e *Engine) labProfitAction(ticker, decision string, held int, meta broker.InstrumentMetadata, mark positionPriceObservation, minute labProfitMinute, v *labProfitScan, q *Quote, priority bool) (Action, bool) {
++func (e *Engine) labProfitAction(ticker, decision string, held int, meta broker.InstrumentMetadata, mark positionPriceObservation, minute labProfitMinute, v *labProfitScan, q *Quote, priority bool, check *labProtectionCheck) (Action, bool) {
+ 	no := Action{}
+ 	e.mu.Lock()
+ 	defer e.mu.Unlock()
+@@ -197,6 +256,7 @@
+ 		(peak.High != 0 && (peak.HighAt.Add(-time.Minute).Before(p.entryTime) || !fillNumber(peak.High) || peak.High <= 0)) {
+ 		return no, false
+ 	}
++	check.Bid, check.Limit, check.Net = book.Bid, limit, net
+ 	peak.LastBook = book.At
+ 	if book.Bid > peak.Bid {
+ 		peak.Bid, peak.BidAt = book.Bid, book.At
+@@ -213,6 +273,7 @@
+ 		peak.LastMinute = minute.end
+ 		rescueNow = peak.Recovery.Adaptive(v.RecoveryPolicy, p.entryTime, minute.end, rescue.Quote{Entry: p.avg, Close: minute.close, Tick: meta.Tick, Bid: book.Bid, Limit: limit, Net: net / capital, Arm: v.Arm, Floor: v.MinimumNet, Steps: v.RetreatTicks})
+ 		peak.LastRecovery = rescueNow
++		check.Minute, check.Recovery, check.High, check.Close, check.Receipt = "evaluated", rescueNow.State, minute.high, minute.close, minute.receipt
+ 		if minute.high > peak.High {
+ 			peak.High, peak.HighAt = minute.high, minute.end
+ 		}
+diff --git a/engine_lab_profit_lock_test.go b/engine_lab_profit_lock_test.go
+--- a/engine_lab_profit_lock_test.go
++++ b/engine_lab_profit_lock_test.go
+@@ -251,7 +251,32 @@
+ 			}
+ 			mark, _ := brokerPositionPrice(bq, "VKCO", 213, at)
+ 			marks := map[string]positionPriceObservation{"VKCO": mark}
+-			got := e.labProfitExits(context.Background(), src, clock, quotes, pos, marks, acts)
++			builder := newCycleDecisionBuilder(quotes, at)
++			got := e.checkedLabProfitExits(context.Background(), src, clock, quotes, pos, marks, acts, builder)
++			if scenario != "live" && scenario != "rebound_live" && scenario != "short" {
++				check := builder.protection["VKCO"]
++				if len(builder.protection) != 1 || check == nil || check.Shares != 213 || check.Candidate != (len(got) > len(acts)) ||
++					validateLabProtection(decisionAuditRecord{Stage: "execution_candidates", LabProtection: builder.protection}) != nil {
++					t.Fatalf("missing or inconsistent observation %+v", check)
++				}
++				if (scenario == "rebound_auto" || scenario == "submit" || scenario == "protection_only") && (check.Minute != "evaluated" || check.Receipt != id || !check.Candidate) {
++					t.Fatalf("lost observation %+v", check)
++				}
++				if scenario == "rebound_thin" && (check.State != "book" || check.Minute == "evaluated") {
++					t.Fatal(check)
++				}
++				if scenario == "rebound_stale" && check.Recovery != "" {
++					t.Fatal("reusing old signal")
++				}
++				if scenario == "invalid_minute" && check.Minute != "unavailable" {
++					t.Fatal(check)
++				}
++				if scenario == "original_exit" && check.State != "priority" {
++					t.Fatal(check)
++				}
++			} else if len(builder.protection) > 0 {
++				t.Fatal("out of scope")
++			}
+ 			v := p.profitScan
+ 			if strings.HasPrefix(scenario, "rebound_") {
+ 				if scenario != "rebound_auto" && scenario != "rebound_structured" && scenario != "rebound_profit" {
+diff --git a/engine_lab_check_test.go b/engine_lab_check_test.go
+new file mode 100644
+--- /dev/null
++++ b/engine_lab_check_test.go
+@@ -0,0 +1,133 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestLabMinuteDeadline(t *testing.T) {
++	dir := t.TempDir()
++	e, _, a := rebuyFixture(t, dir)
++	known, end := scheduleTestDay(9, 0), scheduleTestDay(18, 55)
++	path := filepath.Join(dir, "calendar.json")
++	scheduleTestPublish(t, path, known, end, scheduleTestRecord("", end), scheduleTestRecord("VKCO", end))
++	e.sessionSchedule = newRuntimeSessionSchedule(path)
++	e.sessionSchedule.refreshAt(known)
++	p := &ledgerPos{qty: 208, entryTime: scheduleTestDay(15, 51), entryDecision: a.EntryDecision}
++	e.ledger["VKCO"] = p
++	feed := &sandboxTradingCandles{interval: 5}
++	start := scheduleTestDay(16, 1).Add(40 * time.Second)
++	now := start.Add(25 * time.Second)
++	want := scheduleTestDay(16, 2).Add(orbFirstReadDelay)
++	target := func(begin, at, deadline time.Time) time.Time {
++		return e.labMinuteDeadline(candleCycleTiming(feed), begin, at, deadline)
++	}
++	if got := target(start, now, now.Add(time.Minute)); !got.Equal(want) {
++		t.Fatalf("missed protection minute: %s", got)
++	}
++	if got := e.nextTradeCycleAt(feed, time.Minute, start, now); !got.Equal(want) {
++		t.Fatalf("schedule: %s", got)
++	}
++	if got := target(start, want.Add(3*time.Second), want.Add(time.Minute)); !got.Equal(want.Add(3 * time.Second)) {
++		t.Fatalf("crossed slot: %s", got)
++	}
++	if !target(start, now, now.Add(time.Second)).IsZero() {
++		t.Fatal("earlier deadline lost")
++	}
++	for _, s := range []time.Time{scheduleTestDay(16, 4), scheduleTestDay(16, 5)} {
++		if !target(s, s.Add(time.Second), s.Add(90*time.Second)).IsZero() {
++			t.Fatal("new watchlist pass")
++		}
++	}
++	// Exercise every second of a minute with four different cycle latencies.
++	for second := 0; second < 60; second++ {
++		for _, latency := range []time.Duration{0, 3 * time.Second, 17 * time.Second, 35 * time.Second} {
++			started := scheduleTestDay(16, 1).Add(time.Duration(second) * time.Second)
++			finished := started.Add(latency)
++			next := e.nextTradeCycleAt(feed, time.Minute, started, finished)
++			if next.After(finished.Add(time.Minute)) || next.Before(finished) || next.Truncate(time.Minute) != want.Truncate(time.Minute) {
++				t.Fatalf("missed slot %s -> %s -> %s", started, finished, next)
++			}
++		}
++	}
++	p.profitPeaks.LastMinute = want.Truncate(time.Minute)
++	if !target(start, now, now.Add(time.Minute)).IsZero() {
++		t.Fatal("duplicate")
++	}
++	p.profitPeaks.LastMinute = time.Time{}
++	p.entryTime = scheduleTestDay(16, 1).Add(time.Second)
++	if !target(start, now, now.Add(time.Minute)).IsZero() {
++		t.Fatal("partial minute")
++	}
++	p.entryTime = scheduleTestDay(15, 51)
++	e.cfg.SandboxLabProfitLock = false
++	if !target(start, now, now.Add(time.Minute)).IsZero() {
++		t.Fatal("off")
++	}
++	e.cfg.SandboxLabProfitLock = true
++	p.entryDecision.StrategyOrigin = nil
++	if !target(start, now, now.Add(time.Minute)).IsZero() {
++		t.Fatal("other position")
++	}
++}
++
++func TestLabEvidenceRoundTrip(t *testing.T) {
++	e, _, a := rebuyFixture(t, t.TempDir())
++	e.br = &labLockBroker{}
++	e.sessionSchedule = newRuntimeSessionSchedule("")
++	e.ledger["VKCO"] = &ledgerPos{qty: 208, entryDecision: a.EntryDecision}
++	now := time.Now()
++	b := newCycleDecisionBuilder(nil, now)
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++	e.checkedLabProfitExits(ctx, nil, func() time.Time { return now }, nil, map[string]int{"VKCO": 208, "OZON": 3}, nil, nil, b)
++	if len(b.protection) != 2 || b.protection["VKCO"].State != "cancelled" {
++		t.Fatal("unexplained interruption")
++	}
++	journal, path := testDecisionJournal(t)
++	c := &decisionCycleAudit{journal: journal, id: journal.cycleID()}
++	env := decisionTestCapture(t, decisionTestArguments(), decisionDependencies{}, nil)
++	if err := journal.write(decisionAuditRecord{Cycle: c.id, Stage: "decision", ActionIndex: -1, Envelope: env}); err != nil {
++		t.Fatal(err)
++	}
++	c.stage("after_rebalance", nil)
++	c.executionCandidates(e, now, nil, b)
++	c.end()
++	if err := journal.Close(); err != nil {
++		t.Fatal(err)
++	}
++	raw, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	rows, err := readDecisionAudit(bytes.NewReader(raw), 2<<20)
++	if err != nil {
++		t.Fatal(err)
++	}
++	found := 0
++	for _, r := range rows {
++		if r.Stage != "execution_candidates" {
++			continue
++		}
++		found++
++		if len(r.LabProtection) != 2 || r.LabProtection["VKCO"].State != "cancelled" {
++			t.Fatal("lost check")
++		}
++		r.LabProtection["VKCO"].Candidate = true
++		if validateLabProtection(r) == nil {
++			t.Fatal("forged candidate")
++		}
++		r.LabProtection["VKCO"].Candidate = false
++		r.Stage = "decision"
++		if validateLabProtection(r) == nil {
++			t.Fatal("misplaced")
++		}
++	}
++	if found != 1 {
++		t.Fatal(found)
++	}
++}

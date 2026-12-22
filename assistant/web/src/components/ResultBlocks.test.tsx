@@ -43,6 +43,20 @@ const APPROVAL_BLOCK = {
   ],
 };
 
+const DECK_BLOCK = {
+  block_id: "deck",
+  type: "deck",
+  version: 1,
+  rev: 1,
+  data: {
+    title: "Презентация",
+    slides: [
+      { title: "Слайд 1", bullets: ["a", "b"] },
+      { title: "Слайд 2", body: "текст" },
+    ],
+  },
+};
+
 const payload = (blocks: unknown[]) =>
   JSON.stringify({ schema_version: 1, task_id: TASK_ID, blocks });
 
@@ -197,6 +211,28 @@ describe("ResultBlocks (интеграция с сервером)", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Отклонить" }).className).toContain("border-bad"),
     );
+  });
+});
+
+describe("ResultDeck", () => {
+  it("рендерит слайд и листает по кнопкам", async () => {
+    const user = userEvent.setup();
+    render(<ResultBlocks json={payload([DECK_BLOCK])} />);
+    expect(await screen.findByTestId("result-deck")).toBeTruthy();
+    expect(screen.getByText("Слайд 1")).toBeTruthy();
+    await user.click(screen.getByTitle("Следующий слайд"));
+    expect(screen.getByText("Слайд 2")).toBeTruthy();
+    expect(screen.queryByText("Слайд 1")).toBeNull();
+  });
+
+  it("слайд рендерится канвой фиксированной пропорции 16:9", async () => {
+    render(<ResultBlocks json={payload([DECK_BLOCK])} />);
+    const canvas = await screen.findByTestId("slide-canvas");
+    const inner = canvas.firstElementChild as HTMLElement;
+    // Канва 960×540 (дизайн-пиксели), масштабируется целиком — не адаптивный блок.
+    expect(inner.style.width).toBe("960px");
+    expect(inner.style.height).toBe("540px");
+    expect(inner.style.transform).toContain("scale(");
   });
 });
 

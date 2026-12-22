@@ -1,0 +1,178 @@
+--- a/engine_runtime_settings.go
++++ b/engine_runtime_settings.go
+@@ -10,11 +10,15 @@
+ 	"math"
+ 	"time"
+ 
++	"github.com/google/uuid"
++
+ 	"tradertip/internal/durablefile"
+ 	"tradertip/internal/researchstore"
+ )
+ 
+ type runtimeTradingSettings struct {
++	// Private metadata for the atomic settings snapshot, never a client field.
++	protectionReset         string
+ 	Protection              labProtectionSettings `json:"protection"`
+ 	Short                   bool                  `json:"short"`
+ 	PerTradeRisk            float64               `json:"perTradeRisk"`
+@@ -77,11 +81,23 @@
+ 	return defaults, nil
+ }
+ 
++// Keep the v5 file until protection has actually been toggled. In v6 the
++// reset identifier and settings commit together. A crash before the next
++// engine checkpoint cannot bring back prices from a previous activation.
+ const runtimeSettingsVersion = 5
++const runtimeResetVersion = 6
++
++func (e *Engine) labProtectionReset() string {
++	if cfg := e.runtimeSettings.Load(); cfg != nil {
++		return cfg.protectionReset
++	}
++	return ""
++}
+ 
+ type runtimeSettingsFile struct {
+-	Version  int             `json:"version"`
+-	Settings json.RawMessage `json:"settings"`
++	ProtectionReset json.RawMessage `json:"protectionReset,omitempty"`
++	Version         int             `json:"version"`
++	Settings        json.RawMessage `json:"settings"`
+ }
+ 
+ func (s runtimeTradingSettings) validate() error {
+@@ -238,10 +254,23 @@
+ 		return nil
+ 	}
+ 	var document runtimeSettingsFile
+-	if err != nil || decodePositionBody(raw, &document) != nil || document.Version < 1 || document.Version > runtimeSettingsVersion {
++	if err != nil || decodePositionBody(raw, &document) != nil || document.Version < 1 || document.Version > runtimeResetVersion {
+ 		return errors.New("не удалось подтвердить сохранённые настройки торговли")
+ 	}
+ 	defaults := e.currentRuntimeSettings()
++	if document.Version == runtimeResetVersion {
++		var reset string
++		if json.Unmarshal(document.ProtectionReset, &reset) != nil {
++			return errors.New("не удалось прочитать отметку сброса защиты")
++		}
++		id, err := uuid.Parse(reset)
++		if err != nil || id.String() != reset || id.Version() != 4 || id.Variant() != uuid.RFC4122 {
++			return errors.New("не удалось подтвердить отметку сброса защиты")
++		}
++		defaults.protectionReset = reset
++	} else if document.ProtectionReset != nil {
++		return errors.New("неверная версия настроек защиты")
++	}
+ 	// Decode older schemas using their own missing-field defaults.
+ 	if document.Version < 5 {
+ 		defaults.Protection.SessionPriceBand = 0
+@@ -259,7 +288,7 @@
+ 		var fields struct {
+ 			Protection map[string]json.RawMessage `json:"protection"`
+ 		}
+-		if json.Unmarshal(document.Settings, &fields) != nil || len(fields.Protection) != map[int]int{3: 7, 4: 11, 5: 12}[document.Version] {
++		if json.Unmarshal(document.Settings, &fields) != nil || len(fields.Protection) != map[int]int{3: 7, 4: 11, 5: 12, runtimeResetVersion: 12}[document.Version] {
+ 			return errors.New("проверьте версию настроек сопровождения")
+ 		}
+ 	}
+@@ -336,19 +365,35 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	raw, err := json.Marshal(runtimeSettingsFile{Version: runtimeSettingsVersion, Settings: settings})
++	changed := previous.Protection.enabled() != next.Protection.enabled()
++	next.protectionReset = e.labProtectionReset()
++	if changed {
++		id, err := uuid.NewRandom()
++		if err != nil {
++			return errors.New("не удалось подготовить сброс защиты")
++		}
++		next.protectionReset = id.String()
++	}
++	file := runtimeSettingsFile{Version: runtimeSettingsVersion, Settings: settings}
++	if next.protectionReset != "" {
++		file.Version = runtimeResetVersion
++		file.ProtectionReset, err = json.Marshal(next.protectionReset)
++		if err != nil {
++			return err
++		}
++	}
++	raw, err := json.Marshal(file)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	if err := durablefile.Write(e.runtimeSettingsPath(), raw, 0600); err != nil {
+ 		return fmt.Errorf("не удалось сохранить настройки")
+ 	}
+-	if previous.Protection.enabled() != next.Protection.enabled() {
++	if changed {
+ 		e.mu.Lock()
+ 		for _, pos := range e.ledger {
+ 			if pos != nil {
+-				pos.profitScan = nil
+-				pos.profitPeaks = labProfitPeaks{}
++				pos.resetLabObservations(next.protectionReset)
+ 			}
+ 		}
+ 		e.mu.Unlock()
+--- a/engine_lab_profit_lock.go
++++ b/engine_lab_profit_lock.go
+@@ -15,6 +15,7 @@
+ // Bind peaks to this fill, not merely to the ticker. A quote and a trade
+ // have different spreads. Never infer a pullback by comparing the two.
+ type labProfitPeaks struct {
++	ProtectionReset                     string `json:"protectionReset,omitempty"`
+ 	Recovery                            rescue.History
+ 	LastRecovery                        rescue.Decision
+ 	RecoveryPolicy                      rescue.Policy
+@@ -24,6 +25,23 @@
+ 	Average, Bid, High                  float64
+ 	BidAt, HighAt, LastBook, LastMinute time.Time
+ }
++
++// A control switch discards prices and confirmation counts. It is not a
++// second close of the same minute. Keep only the last consumed M1 of this
++// exact position; a new book observation is still eligible immediately.
++func (p *ledgerPos) resetLabObservations(reset string) {
++	old := p.profitPeaks
++	p.profitScan = nil
++	p.profitPeaks = labProfitPeaks{}
++	if !p.labOwned() || p.qty <= 0 || p.entryTime.IsZero() || old.Decision == "" || old.Decision != p.entryDecision.ID ||
++		!old.Entry.Equal(p.entryTime) || old.Shares != p.qty || old.Average != p.avg ||
++		old.LastMinute.IsZero() || !old.LastMinute.Equal(old.LastMinute.Truncate(time.Minute)) || old.LastMinute.Add(-time.Minute).Before(p.entryTime) {
++		return
++	}
++	p.profitPeaks = labProfitPeaks{Decision: old.Decision, Entry: old.Entry, Shares: old.Shares, Average: old.Average,
++		LastMinute: old.LastMinute, ProtectionReset: reset}
++}
++
+ type labProfitScan struct {
+ 	Recovery          *rescue.Decision `json:"recovery,omitempty"`
+ 	RecoveryMode      string           `json:"recoveryMode"`
+@@ -259,8 +277,9 @@
+ 		return no, false
+ 	}
+ 	peak := &p.profitPeaks
+-	if peak.Decision != decision || !peak.Entry.Equal(p.entryTime) || peak.Shares != held || peak.Average != p.avg {
+-		*peak = labProfitPeaks{Decision: decision, Entry: p.entryTime, Shares: held, Average: p.avg}
++	reset := e.labProtectionReset()
++	if peak.ProtectionReset != reset || peak.Decision != decision || !peak.Entry.Equal(p.entryTime) || peak.Shares != held || peak.Average != p.avg {
++		*peak = labProfitPeaks{ProtectionReset: reset, Decision: decision, Entry: p.entryTime, Shares: held, Average: p.avg}
+ 	}
+ 	if !peak.LastBook.IsZero() && !book.At.After(peak.LastBook) {
+ 		v.State = "book"
+--- a/engine_state.go
++++ b/engine_state.go
+@@ -149,6 +149,11 @@
+ 				e.entryStops[t] = v
+ 			}
+ 		}
++		// Discard only the old price observations. The entry, risk stops,
++		// current orders and financial checkpoint have independent lifetimes.
++		if lp.profitPeaks != (labProfitPeaks{}) && (!e.labProtection().enabled() || lp.profitPeaks.ProtectionReset != e.labProtectionReset()) {
++			lp.resetLabObservations(e.labProtectionReset())
++		}
+ 		e.validateRestoredEntryDecisionLocked(t, lp)
+ 		if p := lp.proactExit; p != nil && !p.Matches(t, lp.proactBranch, lp.qty > 0, lp.entryTime) {
+ 			e.accountingHaltLocked("*", "invalid original proactive exit checkpoint")

@@ -1,0 +1,134 @@
+// Test oracle only. Never turn a partial observation into a usable profile.
+type segmentExpectation struct {
+    index,start,end int
+    prior runtimeChainInputs
+    session,mode string
+    parent *decisionAuditParent
+    cash float64
+    missing,early,manual,restrict bool
+}
+
+func checkSegment(in runtimeChainInputs,w segmentExpectation) error {
+    previous:=w.prior
+    events,err:=readDecisionAudit(bytes.NewReader(in.Events),8<<20)
+    if err!=nil || len(events)<3 || events[0].Session!=w.session || events[0].CodeID!=in.CodeID ||
+       !reflect.DeepEqual(events[0].SegmentParent,w.parent) {return errors.New("unexpected parent or session")}
+    ids,cycles,err:=runtimeCycles(events)
+    if err!=nil {return err}
+    count:=1
+    if w.index==1 {count=3; if w.early {count=2}}
+    lines:=bytes.Split(bytes.TrimSuffix(in.Profiles,[]byte{10}),[]byte{10})
+    if len(ids)!=count || len(lines)!=count || bytes.Contains(in.Profiles,[]byte("PRIVATE_PROFILE_MARKER")) {return errors.New("coverage")}
+    prev:=""
+    proof:=runtimeChainResult{}
+    for i,id:=range ids {
+        c:=cycles[id]
+        var p decisionParameterAuditRecord
+        if decisionStrictJSON(lines[i],&p)!=nil || p.Sequence!=uint64(i+1) || p.Previous!=prev || p.Session!=w.session || p.CodeID!=in.CodeID ||
+           p.Cycle!=id || c.decision.Envelope==nil || p.DecisionDigest!=c.decision.Envelope.Digest || !p.At.Equal(c.decision.At) {return errors.New("profile origin")}
+        digest,err:=parameterAuditDigest(p)
+        if err!=nil || p.Digest!=digest {return errors.New("profile digest")}
+        prev=p.Digest
+        manual:=w.index==2 && w.manual || w.index==1 && (i==0 && w.restrict || i>0 && w.manual)
+        if w.missing && i==1 {
+            failure:=decisionProfileFailure{Version:1,Stage:"parameters",ModeAtInput:executionControlMode(manual)}
+            if !reflect.DeepEqual(p.CaptureFailure,&failure) || p.Issue!="parameter_capture_unavailable" || p.Profile!="" || p.ProfileID!="" || validParameterEvidenceSchema(p) {return errors.New("unexpected failure")}
+            // Diagnostic check only. The strict reader below must still reject this segment.
+            c.ownerManual=p.CaptureFailure.ModeAtInput=="manual"
+        } else {
+            if !validParameterEvidenceSchema(p) || p.Issue!="" || p.ProfileID!=researchstore.Hash([]byte(p.Profile)) {return errors.New("bad profile")}
+            cfg,_,_,_,_,err:=runtimeConfiguration(p.Profile)
+            var x struct{OwnerControls map[string]*bool}
+            if err!=nil || json.Unmarshal(cfg,&x)!=nil || x.OwnerControls["manual"]==nil || *x.OwnerControls["manual"]!=manual {return errors.New("manual profile")}
+            c.ownerManual=manual
+            if bound,err:=verifyCycleInputs([]byte(p.Profile),c.decision.Envelope,p.CycleObservation);err!=nil || bound==nil {return errors.New("cycle binding")}
+        }
+        var obs cycleInputsObservation
+        if decisionStrictJSON([]byte(p.CycleObservation),&obs)!=nil || obs.Account==nil || c.decision.Envelope.Input.CycleInputsID!=researchstore.Hash([]byte(p.CycleObservation)) {return errors.New("account hash")}
+        c.account=*obs.Account
+        qty,cash:=5,9499.75
+        if w.start==2 || i==2 && w.end==2 {qty,cash=0,w.cash}
+        if c.account.Snapshot.AccountID!="fixture" || c.account.Ledger["SBER"].Quantity!=qty ||
+           math.Abs(c.account.Snapshot.Cash-cash)>1e-8 || c.account.CompletedAt.After(p.At) || c.account.CompletedAt.IsZero() {return errors.New("observed broker balance")}
+    }
+    opening,err:=prepareRuntimeOpening(in,w.session,cycles[ids[0]])
+    if err!=nil {return err}
+    if opening==nil || opening.binding.PrefixOrders!=w.start || opening.binding.ArchivedRequests!=w.start ||
+       int(opening.binding.PrefixBytes)!=len(previous.Fills) || !bytes.HasPrefix(in.Fills,previous.Fills) ||
+       opening.binding.ArchivedSubmissionsID!=researchstore.Hash(previous.Submissions) || !bytes.HasPrefix(in.Submissions,previous.Submissions) ||
+       opening.binding.ArchivedPreflightsID!=researchstore.Hash(previous.Preflights) || !bytes.Equal(in.Preflights,previous.Preflights) {return errors.New("previous journals")}
+    a,err:=decodeEngineCheckpoint(previous.Checkpoint)
+    b:=opening.state
+    if err!=nil || a.AccountingOrigin==nil || b.AccountingOrigin==nil || b.SavedAt.Before(a.SavedAt) ||
+       (a.AccountingOrigin.RunID!=b.AccountingOrigin.RunID)!=(w.index==0) || checkAccountingOriginNotWeakened(a.AccountingOrigin,b.AccountingOrigin)!=nil {return errors.New("accounting origin")}
+    if w.index==0 {a.AccountingOrigin=b.AccountingOrigin}
+    a.SavedAt=b.SavedAt
+    if !reflect.DeepEqual(a,b) {return errors.New("checkpoint continuity")}
+    proof.Controls,err=bindRuntimeControls(events,cycles,opening)
+    if err!=nil {return err}
+    applied,cancel:=0,0
+    if w.index==0 && w.restrict || w.index==1 && w.mode=="release" {applied=1}
+    if w.index==1 && w.mode=="cancel" {cancel=1}
+    ctrl:=proof.Controls
+    if (ctrl!=nil)!=(applied+cancel>0) || ctrl!=nil && (ctrl.Applied!=applied || ctrl.Cancelled!=cancel || ctrl.Rejected!=0 ||
+       ctrl.ManualAtClose!=(w.index==0 && w.restrict || w.index!=0 && w.manual)) {return errors.New("control sequence")}
+    history,err:=parseSubmissionHistory(opening.submissions)
+    if err!=nil || len(history)!=w.end-w.start {return errors.New("submission count")}
+    linked:=map[string]string{}
+    for i,id:=range ids {
+        c:=cycles[id]
+        row:=runtimeCycleBinding{CycleID:id}
+        for j:=range c.candidates {
+            out,err:=runtimeActionOutcome(c.outcomes[j])
+            if err!=nil {return err}
+            action:=out.Actions[0]
+            aid:=id+"/execution/"+strconv.Itoa(j)
+            bind:=runtimeActionBinding{ActionID:aid,Ticker:action.Ticker,Outcome:out.Outcome}
+            if out.Outcome=="placement_returned_success" {
+                if i!=1 || len(history)!=1 || len(linked)>0 || history[0].Completion==nil {return errors.New("unexpected placement")}
+                h:=history[0].Intent
+                req:=h.Request
+                order:=history[0].Completion.BrokerOrderID
+                if h.Version!=1 || !h.BrokerBound || h.CycleID!=id || h.DecisionActionID!=aid || req==nil || req.IsBuy || action.IsBuy || req.Ticker!="SBER" ||
+                   action.Ticker!=req.Ticker || req.Shares!=5 || action.Shares!=5 || req.Limit!=action.Price || order=="" || h.At.Before(c.outcomes[j][0].At) || h.At.After(out.At) ||
+                   h.AccountSHA256!="" && h.AccountSHA256!=researchstore.Hash([]byte(c.account.Snapshot.AccountID)) {return errors.New("sale intent")}
+                bind.RequestID,bind.BrokerOrderID=h.ID,order
+                linked[order]=aid
+            }
+            row.Actions=append(row.Actions,bind)
+        }
+        proof.Cycles=append(proof.Cycles,row)
+    }
+    if len(linked)!=len(history) {return errors.New("unlinked order")}
+    gaps:=map[string]bool{}
+    if err:=reconcileRuntimeFills(in,ids,cycles,history,linked,nil,&proof,gaps,opening);err!=nil {return err}
+    if proof.OrderFills!=len(history) || !proof.CheckpointFillCursorMatched || gaps["fill_commission_unconfirmed"] ||
+       proof.ClosingAccountMatched==w.early || gaps["closing_account_precedes_last_fill"]!=w.early {return errors.New("incomplete financial check")}
+    result,err:=verifyRuntimeChain(in)
+    if w.missing {
+        if err==nil || err.Error()!="parameter audit cycle, decision or profile mismatch" || result.RecordedExecutionLinked || result.ClosingAccountMatched {return errors.New("unexpected strict result")}
+    } else {
+        if err!=nil {return err}
+        if !result.ReadOnly || !result.CheckpointFillCursorMatched || !result.RecordedExecutionLinked || result.ClosingAccountMatched==w.early ||
+           result.OrderFills!=len(history) || result.Requests!=len(history) || !reflect.DeepEqual(result.Controls,ctrl) {return errors.New("strict chain incomplete")}
+    }
+    if result.ExecutionAuthorized || result.ValidatedOOS || result.LiveApproved || result.FullProfileReady {return errors.New("unauthorized status")}
+    return nil
+}
+
+func rejectBroken(t *testing.T,in runtimeChainInputs,w segmentExpectation) {
+    t.Helper()
+    for _,name:=range []string{"parent","start","profile","event","duplicate","tail","checkpoint"} {
+        broken,other:=in,w
+        switch name {
+        case "parent": other.parent=&decisionAuditParent{Segment:".",Session:w.session}
+        case "start": other.prior.Fills=bytes.Clone(w.prior.Fills);other.prior.Fills[0]^=1
+        case "profile": broken.Profiles=bytes.Clone(in.Profiles);broken.Profiles[0]^=1
+        case "event": broken.Events=in.Events[:len(in.Events)/2]
+        case "duplicate": broken.Submissions=append(bytes.Clone(in.Submissions),in.Submissions...)
+        case "tail": broken.Fills=in.Fills[:len(in.Fills)-2]
+        case "checkpoint": broken.Checkpoint=in.Checkpoint[:len(in.Checkpoint)/2]
+        }
+        if checkSegment(broken,other)==nil {t.Fatal("accepted corrupt boundary",name)}
+    }
+}

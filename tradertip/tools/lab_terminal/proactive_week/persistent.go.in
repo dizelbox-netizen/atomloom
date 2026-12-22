@@ -1,0 +1,30 @@
+package rescue
+
+import "time"
+
+// Persistent is for the isolated portfolio study only. Keep it separate from
+// the live policy. Bind a fresh instance to each long fill.
+type Persistent struct {
+	Last  time.Time
+	Below int
+}
+
+func (s *Persistent) Observe(p Policy, at time.Time, q Quote, prior History, d Decision) bool {
+	if d.State == "unavailable" || !p.Valid() || !at.Equal(d.Minute) || !at.After(s.Last) {
+		*s = Persistent{}
+		return false
+	}
+	eps := q.Tick * 1e-8
+	if at.Sub(s.Last) != time.Minute {
+		s.Below = 0
+	}
+	s.Last = at
+	if q.Entry-q.Close+eps < q.Entry*p.Loss || q.Net > -p.Loss {
+		s.Below = 0
+		return false
+	}
+	s.Below = min(s.Below+1, p.Wait)
+	return s.Below >= p.Wait && d.State == "recovering" && prior.Count >= 2 &&
+		prior.Last.Add(time.Minute).Equal(at) && prior.Prev-prior.Close+eps >= q.Tick &&
+		prior.Close-q.Close+eps >= q.Tick && q.Bid < prior.Close
+}

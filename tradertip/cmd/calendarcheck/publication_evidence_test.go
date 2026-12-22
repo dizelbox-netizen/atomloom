@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"tradertip/internal/researchstore"
+	"tradertip/internal/evidencefile"
 	"tradertip/internal/sessioncalendar"
 	"tradertip/internal/sessionfeed"
 )
@@ -22,7 +22,7 @@ func TestPublishedWindowsChecksSourceValidityAndBothPhaseScopes(t *testing.T) {
 	observed := opening.Add(20 * time.Minute)
 	validUntil := opening.Add(8 * time.Hour)
 	source := []byte("fixture of the exchange notice")
-	sourceHash := researchstore.Hash(source)
+	sourceHash := evidencefile.Hash(source)
 	put := func(name string, raw []byte) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
@@ -69,8 +69,8 @@ func TestPublishedWindowsChecksSourceValidityAndBothPhaseScopes(t *testing.T) {
 		Schema  string
 		Windows []publishedWindow
 	}{publishedWindowsSchema, windows})
-	args := []string{"--publication", path, "--publication-sha256", researchstore.Hash(pubRaw),
-		"--windows", put("windows.json", windowsRaw), "--windows-sha256", researchstore.Hash(windowsRaw)}
+	args := []string{"--publication", path, "--publication-sha256", evidencefile.Hash(pubRaw),
+		"--windows", put("windows.json", windowsRaw), "--windows-sha256", evidencefile.Hash(windowsRaw)}
 	var output, diagnostic bytes.Buffer
 	if run(args, &output, &diagnostic) != 0 {
 		t.Fatal(diagnostic.String())

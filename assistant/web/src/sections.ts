@@ -26,6 +26,7 @@ export const sections = {
   contacts: section("Контакты", "Найдите человека и посмотрите связанные с ним дела.", 1, "люди адрес почта"),
   knowledge: section("Знания", "Проверьте, какие сведения и решения ассистент использует в работе.", 4, "память факты"),
   skills: section("Скилы", "Сохраните повторяющееся поручение как шаблон и настройте запуск по расписанию.", 5, "навыки workflow"),
+  connectors: section("Коннекторы", "Выберите систему, настройте подключение и соберите формулу для скила.", 5, "atomloom атомы формулы gitlab chatzone почта"),
   learning: section("Правила ассистента", "Проверьте предложения из ваших исправлений. Правила действуют после подтверждения.", 6, "чему я научился обучение"),
   radar: section("Радар событий", "Проверьте, какие изменения в подключённых источниках касаются ваших дел.", 1, "наблюдение"),
   docs: section("Документация", "Посмотрите инструкции по работе с задачами, агентами и скилами.", 4, "справка помощь api"),
@@ -43,7 +44,7 @@ export const pageFor = (id: SectionId) => id === "tasks" ? null : id;
 export const titles = Object.fromEntries([
   ...ids.map(id => [id, sections[id].label]), ["sections", "Все разделы"],
 ]) as Record<PageId, string>;
-export const defaultPins: SectionId[] = ["home", "inbox", "tasks", "duty", "search", "agents", "settings"];
+export const defaultPins: SectionId[] = ["home", "inbox", "tasks", "duty", "search", "agents", "skills", "connectors", "settings"];
 export const pinsKey = "assistant.pinnedSections.v1";
 export function loadPins(): SectionId[] {
   try {

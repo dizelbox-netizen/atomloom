@@ -392,12 +392,12 @@ export function composeAnswerText(
 export const AnswerNotesContext = createContext<string[] | null>(null);
 export const ClarifyRoundContext = createContext<{ json: string; id: string } | null>(null);
 
-function noteInfo(note: string) {
+export function noteInfo(note: string) {
   let text = note.replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}:\s*/, "")
     .replace(/\s+\(изменено \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\)$/, "")
     .replace(/\s*⏎\s*/g, "\n").replace(/\r\n/g, "\n").trim();
   const agent = text.startsWith("[агент]");
-  const owner = !agent && !text.startsWith("[registry:") && !text.startsWith("[rework]");
+  const owner = !agent && !text.includes("[registry:") && !text.startsWith("[rework]");
   const marker = /^\[(статус|обсуждение|отмена|объём|решение)\](?:\s|$)/.exec(text);
   if (owner && marker) text = text.slice(marker[0].length).trim();
   return { text, agent, owner, kind: marker?.[1] };

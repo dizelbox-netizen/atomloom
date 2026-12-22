@@ -1,0 +1,251 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"tradertip/internal/formulamarket"
+	"tradertip/internal/labqueue"
+	"tradertip/internal/strategyformula"
+)
+
+// The queue keeps a single asynchronous estimate for the current run. Nothing
+// here changes replay eligibility, statuses, policy, reservations or the ledger.
+type labSpaceMonitor struct {
+	mu       sync.Mutex
+	busy     bool
+	batch    string
+	updated  time.Time
+	estimate *labSpaceEstimate
+}
+
+type labSpaceEstimate struct {
+	AsOf        time.Time `json:"asOf"`
+	Jobs        int       `json:"jobs"`
+	Excluded    int       `json:"excluded"`
+	Instruments int64     `json:"instruments"`
+	Portfolios  int64     `json:"portfolios"`
+	Sample      int       `json:"sample"`
+	Estimated   int64     `json:"estimatedBytes"`
+	Reusable    int64     `json:"reusableBytes"`
+	Logical     int64     `json:"logicalBytes"`
+}
+
+type labQueueSpace struct {
+	Free     int64             `json:"freeBytes"`
+	File     int64             `json:"fileBytes"`
+	Limit    int64             `json:"limitBytes"`
+	State    string            `json:"state"`
+	Estimate *labSpaceEstimate `json:"estimate,omitempty"`
+}
+
+type labSpaceItem struct {
+	Idea        string
+	Done, Total int
+}
+
+var validSpaceIdea = regexp.MustCompile("^IDEA-[0-9a-f]{64}$")
+
+// 400 recent rows, not 400 recent strategies. One completion in each direction
+// persists one receipt even when the worker must independently verify it again.
+const labSpaceSample = `
+WITH recent AS MATERIALIZED (
+    SELECT trial,sha256,length(receipt) AS receipt,ticker='' AS book
+    FROM factory_minute_screen ORDER BY rowid DESC LIMIT 400
+), sizes AS (
+    SELECT r.book, r.receipt+coalesce(length(c.chart),0)+length(s.document) AS bytes
+    FROM recent r JOIN trial t ON t.id=r.trial AND t.result_sha256=r.sha256
+    JOIN specification s ON t.specification=s.id
+    LEFT JOIN factory_minute_chart c ON c.trial=r.trial AND c.result_sha256=r.sha256
+)
+SELECT json_object('logical',(SELECT page_size FROM pragma_page_size)*(SELECT page_count FROM pragma_page_count),
+    'reusable',(SELECT page_size FROM pragma_page_size)*(SELECT freelist_count FROM pragma_freelist_count),
+    'rows',(SELECT count(*) FROM recent),
+    'instruments',count(*) FILTER(WHERE NOT book),'instrumentBytes',coalesce(sum(bytes) FILTER(WHERE NOT book),0),
+    'portfolios',count(*) FILTER(WHERE book),'portfolioBytes',coalesce(sum(bytes) FILTER(WHERE book),0)) FROM sizes;
+`
+
+type labSpaceSampleRow struct {
+	Logical, Reusable, InstrumentBytes, PortfolioBytes int64
+	Rows, Instruments, Portfolios                      int
+}
+
+func labSpaceRead(ctx context.Context, path, sql string, output any) error {
+	path, err := researchLocalPath(path, math.MaxInt64)
+	if err != nil {
+		return err
+	}
+	addr := (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}).String()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", "-batch", "-bail", "-safe", "-init", "/dev/null", addr)
+	cmd.Stdin = strings.NewReader(".timeout 1500\nPRAGMA query_only=ON;\n" + sql + "\n")
+	data, err := cmd.Output()
+	if err != nil {
+		return err
+	}
+	if len(data) > 2<<20 {
+		return errors.New("large capacity response")
+	}
+	return json.Unmarshal(data, output)
+}
+
+func (e *labSpaceEstimate) add(item labSpaceItem, symbols int) error {
+	if symbols < 1 || symbols > 10000 {
+		return errors.New("unknown symbol count")
+	}
+	scopes := symbols
+	if symbols > 1 {
+		scopes++
+	}
+	if item.Total != 0 && item.Total != 2*scopes || item.Done < 0 || item.Done > item.Total {
+		return errors.New("unexpected scope count")
+	}
+	var books int64
+	for _, end := range []int{scopes, 2 * scopes} {
+		if symbols > 1 && item.Done < end {
+			books++
+		}
+	}
+	e.Jobs++
+	e.Instruments += int64(2*scopes-item.Done) - books
+	e.Portfolios += books
+	return nil
+}
+
+func (e *labSpaceEstimate) size(sample labSpaceSampleRow) error {
+	if sample.Rows < 1 || sample.Rows > 400 || sample.Instruments+sample.Portfolios != sample.Rows ||
+		sample.Logical <= 0 || sample.Reusable < 0 || sample.Reusable > sample.Logical || e.Jobs == 0 {
+		return errors.New("incomplete size sample")
+	}
+	var n float64
+	for _, group := range []struct {
+		steps, bytes int64
+		rows         int
+	}{
+		{e.Instruments, sample.InstrumentBytes, sample.Instruments},
+		{e.Portfolios, sample.PortfolioBytes, sample.Portfolios},
+	} {
+		if group.steps == 0 {
+			continue
+		}
+		if group.rows < 1 || group.bytes <= 0 {
+			return errors.New("scope without sample")
+		}
+		n += float64(group.steps) * float64(group.bytes) / float64(group.rows)
+	}
+	if n <= 0 || n > 1<<53 {
+		return errors.New("invalid projected storage")
+	}
+	e.Estimated = int64(math.Round(n))
+	e.Reusable = sample.Reusable
+	e.Logical = sample.Logical
+	e.Sample = sample.Rows
+	return nil
+}
+
+func estimateLabSpace(ctx context.Context, root, batch string) (*labSpaceEstimate, error) {
+	var work []labSpaceItem
+	sql := fmt.Sprintf(`SELECT json_group_array(json_object('idea',idea,'done',done,'total',total))
+      FROM (SELECT idea,done,total FROM item WHERE batch_id='%s' AND state IN ('running','queued')
+      ORDER BY ordinal LIMIT %d);`, strings.ReplaceAll(batch, "'", "''"), labqueue.MaxItems+1)
+	err := labSpaceRead(ctx, filepath.Join(root, "research", "lab-work", "backtests.sqlite3"), sql, &work)
+	if err != nil {
+		return nil, err
+	}
+	if len(work) == 0 || len(work) > labqueue.MaxItems {
+		return nil, errors.New("queue changed")
+	}
+	e := &labSpaceEstimate{AsOf: time.Now().UTC()}
+	dir := filepath.Join(root, strategyIdeaDir)
+	for i, item := range work {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Deliberately pace the single background reader and never load market history.
+		if i%25 == 0 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !validSpaceIdea.MatchString(item.Idea) {
+			return nil, errors.New("bad idea key")
+		}
+		card, err := readStrategyIdea(dir, item.Idea)
+		if err != nil {
+			return nil, err
+		}
+		rules := strategyformula.Rules(card.strategyFormulas)
+		s, err := formulamarket.VerifyMinuteFormula(rules)
+		if err != nil || structureProtocol(rules) {
+			e.Excluded++
+			continue
+		}
+		if err := e.add(item, len(s.Symbols())); err != nil {
+			return nil, err
+		}
+	}
+	var sample labSpaceSampleRow
+	if err := labSpaceRead(ctx, filepath.Join(root, strategyTrialDatabase), labSpaceSample, &sample); err != nil {
+		return nil, err
+	}
+	if err := e.size(sample); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (m *labSpaceMonitor) measure(root string, status labqueue.Status) *labQueueSpace {
+	if status.ID == "" || status.ID != status.ActiveID || status.State != "running" && status.State != "paused" {
+		return nil
+	}
+	result := &labQueueSpace{State: "unavailable", Limit: strategyLedgerMaxBytes, Free: -1, File: -1}
+	path, err := researchLocalPath(filepath.Join(root, strategyTrialDatabase), math.MaxInt64)
+	if err != nil {
+		return result
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return result
+	}
+	result.File = info.Size()
+	result.Free = labFreeBytes(path)
+	if result.Free < 0 {
+		return result
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.batch == status.ID && time.Since(m.updated) < 15*time.Minute && m.estimate != nil {
+		result.State = "ready"
+		result.Estimate = m.estimate
+		return result
+	}
+	if !m.busy && m.batch == status.ID && m.estimate == nil && time.Since(m.updated) < time.Minute {
+		return result
+	}
+	result.State = "measuring"
+	if !m.busy {
+		m.busy = true
+		go func(id string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			v, err := estimateLabSpace(ctx, root, id)
+			if err != nil {
+				v = nil
+			}
+			m.mu.Lock()
+			m.estimate, m.batch, m.updated, m.busy = v, id, time.Now(), false
+			m.mu.Unlock()
+		}(status.ID)
+	}
+	return result
+}

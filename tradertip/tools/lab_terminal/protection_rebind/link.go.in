@@ -1,0 +1,338 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"path/filepath"
+	"time"
+
+	"tradertip/internal/broker"
+	"tradertip/internal/filljournal"
+	"tradertip/internal/researchstore"
+	"tradertip/internal/risk"
+	"tradertip/internal/trades"
+)
+
+// Native checkpoint formats remain unchanged. This digest binds the original
+// buy to an automatic lab sale even if there is no sell fill yet. The engine
+// never reconstructs a missing receipt, or uses it to clear an execution hold.
+type protectionOrigin struct {
+	Account, BrokerOrder, Life, Reason, Cycle, Action, Entry string
+	Request                                                  broker.OrderRequest
+	Strategy                                                 trades.StrategyOrigin
+	Opened                                                   time.Time
+	Average                                                  float64
+}
+
+func (o protectionOrigin) digest() string {
+	raw, err := json.Marshal(o)
+	if err != nil {
+		return ""
+	}
+	return researchstore.Hash(raw)
+}
+
+func (e *Engine) protectionLinkPath(id string) string {
+	return filepath.Join(e.statePath+".protection-links", researchstore.Hash([]byte(id)))
+}
+
+// Called under orderMu only after the original checkpoint and intent. The
+// private labProtectionEntry marker is set by labProfitAction alone.
+func (e *Engine) recordProtectionLink(a Action, r broker.OrderRequest, receipt checkpointedSubmission) {
+	if e.statePath == "" || !e.sandboxFormulaMode() || !a.automaticExecution || !a.preserveLimit ||
+		!a.positionAccepted || !a.positionRequired || a.PositionLifeID == "" || a.labProtectionEntry == "" ||
+		a.decisionOrigin.ActionID == "" || !validDecisionCorrelation(a.decisionOrigin) ||
+		r.Validate() != nil || r.IsBuy || r.Limit <= 0 || r.Limit != a.Price || r.Shares != a.Shares ||
+		receipt.AccountSHA256 == "" || receipt.AccountSHA256 != submissionAccountSHA256(e.br) || receipt.BrokerOrderID == "" {
+		return
+	}
+	e.mu.Lock()
+	p := e.ledger[a.Ticker]
+	if !p.labOwned() || p.qty <= 0 || !p.entryCaptured || p.entryDecisionIssue != "" || p.opened != r.Shares ||
+		p.entryDecision.ID != a.labProtectionEntry || a.PositionLifeID != e.positionLifeLocked(a.Ticker) {
+		e.mu.Unlock()
+		return
+	}
+	link := protectionOrigin{receipt.AccountSHA256, receipt.BrokerOrderID, a.PositionLifeID, a.Reason, a.decisionOrigin.CycleID,
+		a.decisionOrigin.ActionID, a.labProtectionEntry, r, *p.entryDecision.StrategyOrigin, p.entryTime.UTC(), p.avg}
+	e.mu.Unlock()
+	if err := researchstore.WriteNew(e.protectionLinkPath(link.BrokerOrder), []byte(link.digest())); err != nil {
+		log.Print("[engine] Не сохранена связь с защитной продажей. После перезапуска замена по формуле недоступна.")
+	}
+}
+
+// An ineligible restored sell must not fall through to stale-price cancellation.
+func (e *Engine) restoredFormulaConflict(a Action) bool {
+	if a.IsBuy || a.Short || a.Cover || a.Protect || a.Price <= 0 || a.Reason != "выход по формуле Лаборатории" || !e.sandboxFormulaMode() {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, w := range e.pending {
+		if w != nil && w.Ticker == a.Ticker && !w.IsBuy && (w.Status == statusWorking || w.Status == statusPartial) &&
+			(w.PositionLifeID == "" || w.PositionLifeID != e.positionLifeLocked(a.Ticker)) {
+			return true
+		}
+	}
+	return false
+}
+
+type protectionPair struct {
+	account   string
+	pending   pendingOrderJSON
+	buy, sale submissionHistoryRecord
+	fills     orderFillJournal
+	average   float64
+	qty       int
+}
+
+func allocatedToEntry(f filljournal.OrderTotals, d *trades.EntryDecision, exit bool) bool {
+	if !f.CoverageComplete || f.Overfilled || !f.FeesConfirmed || f.HasFeeAdjustments || f.CumulativeShares <= 0 {
+		return false
+	}
+	left := f.CumulativeShares
+	for _, a := range f.StrategyAllocations {
+		if a.StrategyOrigin != *d.StrategyOrigin || a.EntryDecisionID != d.ID || a.Exit != exit || a.Shares <= 0 || a.Shares > left {
+			return false
+		}
+		left -= a.Shares
+	}
+	return left == 0
+}
+
+func (e *Engine) protectionPairFor(ctx context.Context, a Action) (protectionPair, bool) {
+	var none protectionPair
+	plan := a.formulaReprice
+	account := submissionAccountSHA256(e.br)
+	if account == "" || e.statePath == "" || plan == nil || plan.orderID == "" || !plan.restored || !e.sandboxFormulaMode() {
+		return none, false
+	}
+	stamp, err := researchstore.ReadFile(e.protectionLinkPath(plan.orderID), 64)
+	if err != nil || len(stamp) != 64 {
+		return none, false
+	}
+	st, err := LoadEngineState(e.statePath)
+	if err != nil || st == nil || st.FillJournal == nil {
+		return none, false
+	}
+	e.mu.Lock()
+	p := e.ledger[a.Ticker]
+	valid := e.fillCheckpoint.initialized && !e.fillCheckpoint.blocked && e.fillCheckpoint.cursor == *st.FillJournal &&
+		e.checkPositionActionLocked(a) == nil && p.labOwned() && p.entryCaptured && p.entryDecisionIssue == "" &&
+		p.entryDecision.ID == plan.entryID && p.qty == a.Shares && e.labProfitAccountingReadyLocked(a.Ticker, p)
+	w := pendingCheckpointRow(plan.order)
+	e.mu.Unlock()
+	if !valid || !validOpeningPending(w) || w.OrderID != plan.orderID || w.PositionLifeID == a.PositionLifeID ||
+		w.Ticker != a.Ticker || w.Shares-w.Filled != a.Shares || w.IsBuy || w.CycleID == "" || w.DecisionActionID == "" {
+		return none, false
+	}
+	matches := 0
+	for _, row := range st.Pending {
+		if row.OrderID == w.OrderID {
+			if !samePendingCheckpointRow(w, row) {
+				return none, false
+			}
+			matches++
+		}
+	}
+	pos := st.Ledger[a.Ticker]
+	d := pos.EntryDecision
+	if matches != 1 || pos.Qty != a.Shares || pos.Opened != w.Shares || !pos.EntryCaptured || pos.EntryDecisionIssue != "" ||
+		pos.CommissionEstimated || d == nil || d.ID != plan.entryID || d.Validate() != nil || labDecisionOrigin(d) == nil ||
+		!d.Buy || d.Ticker != a.Ticker {
+		return none, false
+	}
+	j, err := filljournal.Read(ctx, e.statePath+".fills.jsonl")
+	if err != nil || !j.Available || j.LegacyRecords != 0 || j.SourceBytes != st.FillJournal.Bytes ||
+		j.SourceSHA256 != st.FillJournal.SHA256 {
+		return none, false
+	}
+	buyID := ""
+	for id, f := range j.Orders {
+		if f.Ticker != a.Ticker {
+			continue
+		}
+		if f.Buy && f.EntryDecision != nil && f.EntryDecision.ID == d.ID {
+			if buyID != "" || id == w.OrderID || f.CumulativeShares != pos.Opened || f.RequestedShares != pos.Opened ||
+				!sameFillAmount(f.CumulativeNotional, pos.Avg*float64(pos.Opened)) || labDecisionOrigin(f.EntryDecision) == nil ||
+				*f.EntryDecision.StrategyOrigin != *d.StrategyOrigin || !allocatedToEntry(f, d, false) {
+				return none, false
+			}
+			buyID = id
+		} else if id != w.OrderID && !f.LastRecordedAt.Before(pos.EntryTime) {
+			return none, false
+		}
+	}
+	if buyID == "" {
+		return none, false
+	}
+	sell, filled := j.Orders[w.OrderID]
+	if filled != (w.Filled > 0) || filled && (sell.Buy || sell.Ticker != w.Ticker || sell.RequestedShares != w.Shares ||
+		sell.CumulativeShares != w.Filled || !sameOpeningPendingSource(w, sell) || !sameFillAmount(sell.CumulativeNotional, w.FilledNotional) ||
+		!sameFillAmount(sell.CumulativeCommission, w.FilledCommission) || sell.LastFillReason != w.Reason ||
+		!allocatedToEntry(sell, d, true)) {
+		return none, false
+	}
+	pair := protectionPair{account: account, pending: w, fills: summarizeOrderFillJournal(j), average: pos.Avg, qty: pos.Qty}
+	rows, err := readSubmissionHistory(e.statePath + ".submissions.jsonl")
+	if err != nil || ctx.Err() != nil {
+		return none, false
+	}
+	for _, r := range rows {
+		v, c := r.Intent, r.Completion
+		if c == nil || c.BrokerOrderID != buyID && c.BrokerOrderID != w.OrderID {
+			if v.Ticker == a.Ticker && !v.At.Before(d.At) {
+				return none, false
+			}
+			continue
+		}
+		if !v.BrokerBound || v.Request == nil || submissionAccountFinding(v, account) != "" || v.CycleID == "" || v.DecisionActionID == "" ||
+			v.At.Before(d.At) || c.At.IsZero() {
+			return none, false
+		}
+		if c.BrokerOrderID == buyID {
+			if pair.buy.Completion != nil || !sameOpeningFillRequest(j.Orders[buyID], r) {
+				return none, false
+			}
+			pair.buy = r
+		} else {
+			if pair.sale.Completion != nil || !sameOpeningRequest(w, r) {
+				return none, false
+			}
+			pair.sale = r
+		}
+	}
+	if pair.buy.Completion == nil || pair.sale.Completion == nil || !pair.buy.Completion.At.Before(pair.sale.Intent.At) {
+		return none, false
+	}
+	link := protectionOrigin{account, w.OrderID, w.PositionLifeID, w.Reason, w.CycleID, w.DecisionActionID, d.ID,
+		*pair.sale.Intent.Request, *d.StrategyOrigin, pos.EntryTime.UTC(), pos.Avg}
+	return pair, link.digest() == string(stamp)
+}
+
+type protectionReader interface {
+	broker.SubmissionReader
+	ReadSandboxDayOrders(context.Context, time.Time) (broker.SandboxDayOrders, error)
+}
+
+func (pair protectionPair) observed(r submissionHistoryRecord, o broker.Order) bool {
+	req := *r.Intent.Request
+	if o.ID != r.Completion.BrokerOrderID || o.Ticker != req.Ticker || o.IsBuy != req.IsBuy || o.Shares != req.Shares ||
+		o.ExecutionType != broker.OrderTypeLimit || !req.AllowsPrice(o.Price) {
+		return false
+	}
+	if req.IsBuy {
+		if o.Status != broker.StatusFilled || o.FilledShares != o.Shares {
+			return false
+		}
+	} else if o.FilledShares != pair.pending.Filled || o.Status != pair.pending.Status || !sameFillAmount(o.Price, req.Limit) {
+		return false
+	}
+	if o.FilledShares == 0 {
+		return o.FilledPrice == 0 && (o.Commission == nil || *o.Commission == 0)
+	}
+	return compareOrderFills(pair.fills.Orders[o.ID], o) == "quantities_prices_fees_match_snapshot"
+}
+
+// The day endpoint does not certify completeness. Treat extra orders, gaps
+// and ambiguous timestamps as vetoes. Also require both addressed lookups.
+func (pair protectionPair) dayMatches(day broker.SandboxDayOrders, through time.Time) bool {
+	t := through.In(risk.MSK)
+	start := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, risk.MSK)
+	if !day.From.Equal(start) || !through.Equal(day.Through) || day.ReceivedAt.Before(through) || day.ReceivedAt.After(time.Now()) ||
+		pair.buy.Intent.At.Before(start) || day.AccountSHA256 != pair.account || !decisionValidHash(day.RequestSHA256) ||
+		!decisionValidHash(day.ResponseSHA256) {
+		return false
+	}
+	var bought, placed time.Time
+	for _, row := range day.Rows {
+		if row.Order == nil || row.ID == "" || row.ID != row.Order.ID || row.CreatedAt.Before(start) || row.CreatedAt.After(through) {
+			return false
+		}
+		switch row.ID {
+		case pair.buy.Completion.BrokerOrderID:
+			if !bought.IsZero() || row.RequestID != pair.buy.Intent.ID || !pair.observed(pair.buy, *row.Order) {
+				return false
+			}
+			bought = row.CreatedAt
+		case pair.sale.Completion.BrokerOrderID:
+			if !placed.IsZero() || row.RequestID != pair.sale.Intent.ID || !pair.observed(pair.sale, *row.Order) {
+				return false
+			}
+			placed = row.CreatedAt
+		default:
+			if row.RequestID == pair.buy.Intent.ID || row.RequestID == pair.sale.Intent.ID {
+				return false
+			}
+		}
+	}
+	if bought.IsZero() || !placed.After(bought) {
+		return false
+	}
+	for _, row := range day.Rows {
+		if row.Order.Ticker == pair.pending.Ticker && !row.CreatedAt.Before(bought) &&
+			row.ID != pair.buy.Completion.BrokerOrderID && row.ID != pair.sale.Completion.BrokerOrderID {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) verifyProtectionLink(ctx context.Context, a Action) bool {
+	br, ok := e.br.(protectionReader)
+	if !ok {
+		return false
+	}
+	pair, ok := e.protectionPairFor(ctx, a)
+	if !ok || ctx.Err() != nil {
+		return false
+	}
+	through := time.Now().UTC()
+	day, err := br.ReadSandboxDayOrders(ctx, through)
+	if err != nil || !pair.dayMatches(day, through) {
+		return false
+	}
+	for _, r := range []submissionHistoryRecord{pair.buy, pair.sale} {
+		request := *r.Intent.Request
+		x, err := br.LookupSubmission(ctx, request)
+		if err != nil || x.Validate(request, time.Now()) != nil || x.RetrievedAt.Before(through) || x.RetrievedAt.After(time.Now()) ||
+			adaptiveSourceHash([]byte(x.AccountID)) != pair.account || !pair.observed(r, x.Order) {
+			return false
+		}
+	}
+	snapshot, err := broker.ReadAccountSnapshotContext(ctx, e.br)
+	if err != nil || snapshot.Validate(time.Now()) != nil || snapshot.RetrievedAt.Before(through) ||
+		adaptiveSourceHash([]byte(snapshot.AccountID)) != pair.account {
+		return false
+	}
+	found := false
+	for _, p := range snapshot.Positions {
+		if p.Ticker == a.Ticker {
+			found = p.Qty == pair.qty && sameFillAmount(p.AvgPrice, pair.average)
+		}
+	}
+	if !found {
+		return false
+	}
+	active, err := e.verifyExitOrderSetContext(ctx, a, true)
+	if err != nil {
+		return false
+	}
+	count := 0
+	for _, o := range active {
+		if o.Ticker == a.Ticker {
+			if !pair.observed(pair.sale, o) {
+				return false
+			}
+			count++
+		}
+	}
+	if count != 1 || time.Since(through) > broker.AccountSnapshotTTL || ctx.Err() != nil {
+		return false
+	}
+	// Re-read both durable streams after the independent remote observations.
+	latest, ok := e.protectionPairFor(ctx, a)
+	return ok && latest.account == pair.account && latest.buy.Intent.ID == pair.buy.Intent.ID &&
+		samePendingCheckpointRow(latest.pending, pair.pending) && time.Since(through) <= broker.AccountSnapshotTTL && ctx.Err() == nil
+}

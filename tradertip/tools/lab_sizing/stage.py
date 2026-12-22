@@ -2,10 +2,13 @@
 import argparse
 import hashlib
 import json
-import os
+import sys
 import subprocess
 import tarfile
 from pathlib import Path, PurePosixPath
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.clean_build import workspace
 
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / 'docs/ui-audit/evidence/lab-sizing-2026-12-16'
@@ -68,18 +71,23 @@ def stage(base, work):
     return source
 
 
+def check_source(source):
+    with workspace() as env:
+        env.update(GOWORK='off', GOENV='off', GOPROXY='off', GOMAXPROCS='2')
+        subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
+                        '^Test(LabRecentSale|LabRebuy|LabProtection|RuntimeTrading|RuntimeSettings|DashboardSettings|RefillNever|SharedLabEntries|LabProfitLock|MinuteBooksConcurrent|MinuteEntryReuse|ResearchSizing|ResearchReceiptPage|ResearchInstrumentStudy|LabMinute|ResearchStrategyTrials|MayOpenShort|DailyFormula|MinuteSignedSignal|MinutePriorityRanks)',
+                        '.', './internal/strategyformula', './internal/formulamarket', './internal/labqueue'], cwd=source, env=env, check=True)
+        for fn in ('settings.js', 'profit_watch.js', 'research_overview.js', 'research_strategy_trials.js'):
+            subprocess.run(['node', '--check', str(source / 'webui/assets' / fn)], env=env, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('work', type=Path, help='private build directory without a source subdirectory')
     parser.add_argument('--base', type=Path, default=BASE)
     args = parser.parse_args()
     source = stage(args.base, args.work.resolve())
-    env = dict(os.environ, GOPROXY='off', GOENV='off', GOWORK='off', GOMAXPROCS='2')
-    subprocess.run(['go', 'test', '-mod=readonly', '-count=1', '-run',
-                    '^Test(LabRecentSale|LabRebuy|LabProtection|RuntimeTrading|RuntimeSettings|DashboardSettings|RefillNever|SharedLabEntries|LabProfitLock|MinuteBooksConcurrent|MinuteEntryReuse|ResearchSizing|ResearchReceiptPage|ResearchInstrumentStudy|LabMinute|ResearchStrategyTrials|MayOpenShort|DailyFormula|MinuteSignedSignal|MinutePriorityRanks)',
-                    '.', './internal/strategyformula', './internal/formulamarket', './internal/labqueue'], cwd=source, env=env, check=True)
-    for fn in ('settings.js', 'profit_watch.js', 'research_overview.js', 'research_strategy_trials.js'):
-        subprocess.run(['node', '--check', str(source / 'webui/assets' / fn)], check=True)
+    check_source(source)
 
 
 if __name__ == '__main__':

@@ -128,6 +128,40 @@ def test_reap_spares_plain_python_script(tmp_path, monkeypatch):
         proc.kill()
 
 
+def test_reap_kills_bash_hb_script_without_lease(tmp_path, monkeypatch):
+    # T4442 (22.12): bash-вариант зомби (state/runtime/t4333-hb.sh) —
+    # cmdline 'bash .../t4333-hb.sh' без 'while true', не .py: старый
+    # reap не видел, 462×409 за день. Признаки — в самом файле скрипта.
+    rt = tmp_path / "state" / "runtime"
+    rt.mkdir(parents=True)
+    port = _free_port()
+    script = rt / "t4333-hb.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        "while true; do\n"
+        f"  curl -s -X POST http://127.0.0.1:{port}/api/tasks/"
+        "2026-12-22-T4333/heartbeat -d '{}' >/dev/null\n"
+        "  sleep 55\n"
+        "done\n"
+    )
+    proc = subprocess.Popen(
+        ["bash", str(script)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            out = subprocess.run(["ps", "-axo", "pid=,command="],
+                                 capture_output=True, text=True).stdout
+            if str(script) in out:
+                break
+            time.sleep(0.02)
+        monkeypatch.setattr(leases, "info", lambda tid: None)
+        killed = main._reap_orphan_heartbeats()
+        assert proc.pid in killed
+        assert proc.wait(timeout=3) == -signal.SIGKILL
+    finally:
+        proc.kill()
+
+
 def test_health_exposes_zombie_heartbeats(client, monkeypatch):
     monkeypatch.setattr(main, "_zombie_409", {})
     tid = client.post("/api/tasks", json={"text": "зомби health"}).json()["id"]

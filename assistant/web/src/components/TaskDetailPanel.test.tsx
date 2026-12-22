@@ -220,15 +220,34 @@ describe("Открытие карточки", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("404 не показывает данные списка и не запускает автоматический повтор", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(getTask).mockClear().mockRejectedValueOnce(Object.assign(new Error(), { status: 404 }));
+      render(<TaskDetailPanel taskId={mk().id} tasks={[mk({title:"Устаревшее название"})]} onSelect={() => {}} onClose={() => {}} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(11000); });
+      expect(screen.getByRole("alert")).toHaveTextContent("Задача не найдена");
+      expect(screen.queryByText("Устаревшее название")).toBeNull();
+      expect(getTask).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("прерывает зависший запрос карточки и показывает кнопку повтора", async () => {
     vi.useFakeTimers();
     try {
       vi.mocked(getTask).mockImplementationOnce((_id, options) => new Promise((_resolve, reject) => {
         options?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
       }));
-      render(<TaskDetailPanel taskId="2026-10-30-T1" tasks={[]} onSelect={() => {}} onClose={() => {}} />);
-      await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+      const brief = mk({status:"blocked", result:"Lease истекал 5 раз"});
+      render(<TaskDetailPanel taskId={brief.id} tasks={[brief]} onSelect={() => {}} onClose={() => {}} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(screen.getByText(/Исполнитель несколько раз не подтвердил/)).toBeVisible();
+      await act(async () => { await vi.advanceTimersByTimeAsync(6500); });
+      expect(screen.getByRole("alert")).toHaveTextContent("Сервер не ответил");
       expect(screen.getByRole("button", { name: "Повторить загрузку" })).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("tablist")).toBeVisible();
     } finally {
       vi.useRealTimers();
     }
@@ -265,13 +284,16 @@ describe("TaskDetailPanel — очистка чата исполнения по�
     // агент пишет промежуточную мысль — она видна
     act(() => ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: "💭 промежуточная мысль" })));
     await flushSteps();
-    expect(screen.getByText("💭 промежуточная мысль")).toBeInTheDocument();
+    // T4041: сырые строки в чат не льются — панель активности показывает
+    // текущий шаг свёрнутой строкой (без эмодзи-префикса)
+    expect(screen.getByTestId("agent-activity")).toBeInTheDocument();
+    expect(screen.getByText("промежуточная мысль")).toBeInTheDocument();
 
     // задача завершена: сервер архивировал лог и прислал очистку
     act(() => ws.onmessage?.(msg({ type: "agent:steps-clear", task_id: "2026-10-30-T1" })));
     await flushSteps();
-    expect(screen.queryByText("💭 промежуточная мысль")).not.toBeInTheDocument();
-    expect(screen.getByText(/Задача создана — ход решения появится здесь/)).toBeInTheDocument();
+    expect(screen.queryByText("промежуточная мысль")).not.toBeInTheDocument();
+    expect(screen.getByText(/Ждём первый шаг агента/)).toBeInTheDocument();
   });
 
   it("чужая задача: agent:steps-clear другой задачи не трогает текущие шаги", async () => {
@@ -283,14 +305,14 @@ describe("TaskDetailPanel — очистка чата исполнения по�
     const ws = FakeWS.instances[0];
     act(() => ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: "🔧 bash: ls" })));
     await flushSteps();
-    // T423: 🔧-шаг рендерится чипом «имя инструмента · суть», а не сырым текстом
-    expect(screen.getByText("bash")).toBeInTheDocument();
-    expect(screen.getByText("ls")).toBeInTheDocument();
+    // T423/T4041: текущий шаг панели — свёрнутая строка «инструмент · суть»
+    expect(screen.getByText("bash · ls")).toBeInTheDocument();
+    // кубик инструментального шага присутствует в стене
+    expect(document.querySelector(".aa-cube--tool")).not.toBeNull();
 
     act(() => ws.onmessage?.(msg({ type: "agent:steps-clear", task_id: "другая-задача" })));
     await flushSteps();
-    expect(screen.getByText("bash")).toBeInTheDocument();
-    expect(screen.getByText("ls")).toBeInTheDocument();
+    expect(screen.getByText("bash · ls")).toBeInTheDocument();
   });
 });
 
@@ -323,32 +345,37 @@ describe("TaskDetailPanel — решённая задача без шагов л
     expect(screen.queryByText(/AgentLLM-big/)).not.toBeInTheDocument();
   });
 
-  it("у blocked-задачи лог остаётся виден (контекст для разблокировки)", async () => {
+  it("у blocked-задачи панель активности показывает последний шаг (контекст)", async () => {
     vi.mocked(getTaskLog).mockResolvedValue({ id: "t1", log: "🔧 Bash: ls" });
     vi.mocked(getTask).mockResolvedValue(mk({ status: "blocked" }));
     render(
       <TaskDetailPanel taskId="2026-10-30-T1" tasks={[mk()]}
         onSelect={() => {}} onClose={() => {}} />,
     );
-    expect(await screen.findByText("ls")).toBeInTheDocument();
+    expect(await screen.findByText("Bash · ls")).toBeInTheDocument();
   });
 });
 
-// T676 (11.11): при выводе при решении задачи лог в чате ограничен
-// последними 10 строками — и историческая загрузка, и живой стрим.
-describe("TaskDetailPanel — лог при решении ограничен 10 строками (T676)", () => {
-  it("исторический лог длиннее 10 строк: показаны только последние 10", async () => {
+// T4041: сырые строки лога в чате не показываются — панель активности
+// считает по буферу счётчики и показывает текущий шаг; детали свёрнуты.
+describe("TaskDetailPanel — лог в панели активности (T4041)", () => {
+  it("исторический лог: панель показывает счётчик шагов и последний шаг, в чате строк нет", async () => {
     const lines = Array.from({ length: 15 }, (_, i) => `шаг ${i}`).join("\n");
     vi.mocked(getTaskLog).mockResolvedValue({ id: "t1", log: lines });
     render(
       <TaskDetailPanel taskId="2026-10-30-T1" tasks={[mk()]}
         onSelect={() => {}} onClose={() => {}} />,
     );
-    expect(await screen.findByText("шаг 14")).toBeInTheDocument();
+    const widget = await screen.findByTestId("agent-activity");
+    expect(widget).toHaveTextContent("шагов 15");
+    expect(widget).toHaveTextContent("шаг 14");
+    // стена кубиков: по кубику на шаг
+    expect(widget.querySelectorAll(".aa-cube").length).toBe(15);
+    // строки лога в чате нет: детали панели свёрнуты по умолчанию
     expect(screen.queryByText("шаг 4")).not.toBeInTheDocument();
   });
 
-  it("живой стрим длиннее 10 строк: виден только хвост из 10", async () => {
+  it("живой стрим: буфер хранит хвост, панель показывает последний шаг, детали раскрываются", async () => {
     render(
       <TaskDetailPanel taskId="2026-10-30-T1" tasks={[mk()]}
         onSelect={() => {}} onClose={() => {}} />,
@@ -359,13 +386,25 @@ describe("TaskDetailPanel — лог при решении ограничен 10
       act(() => ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: `живой шаг ${i}` })));
     }
     await flushSteps();
-    expect(screen.getByText("живой шаг 14")).toBeInTheDocument();
+    const widget = screen.getByTestId("agent-activity");
+    expect(widget).toHaveTextContent("живой шаг 14");
+    // стена кубиков растёт вместе с буфером; на живом прогоне стена «дышит»
+    expect(widget.querySelectorAll(".aa-cube").length).toBe(15);
+    expect(widget.querySelector(".aa-cubes--live")).not.toBeNull();
+    // темп работы: гистограмма из 24 столбиков (живой прогон с метками времени)
+    expect(widget.querySelectorAll(".aa-pace-bar").length).toBe(24);
+    // детали свёрнуты: сырых строк в чате нет
     expect(screen.queryByText("живой шаг 4")).not.toBeInTheDocument();
+    // раскрытие — последние 12 шагов буфера
+    fireEvent.click(screen.getByRole("button", { name: /последние шаги/ }));
+    expect(screen.getByText("живой шаг 3")).toBeInTheDocument();
+    expect(screen.queryByText("живой шаг 2")).not.toBeInTheDocument();
   });
 });
 
+
 describe("TaskDetailPanel — пачка WS-шагов рендерится одним кадром (T442)", () => {
-  it("несколько agent:step залпом: все видны после одного rAF-флаша, дубли отброшены", async () => {
+  it("несколько agent:step залпом: панель активности видит все, дубли отброшены", async () => {
     render(
       <TaskDetailPanel taskId="2026-10-30-T1" tasks={[mk()]}
         onSelect={() => {}} onClose={() => {}} />,
@@ -380,13 +419,17 @@ describe("TaskDetailPanel — пачка WS-шагов рендерится од
       ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: "💭 шаг 3" }));
     });
     await flushSteps();
+    // T4041: шаги видны в деталях панели активности
+    fireEvent.click(screen.getByRole("button", { name: /последние шаги/ }));
     expect(screen.getByText("💭 шаг 1")).toBeInTheDocument();
     expect(screen.getByText("💭 шаг 2")).toBeInTheDocument();
     // шаг 3 встречается один раз — дубль отброшен буфером
     expect(screen.getAllByText("💭 шаг 3")).toHaveLength(1);
+    // кубики мысли — по одному на шаг, дубль в стену не попал
+    const wall = screen.getByTestId("agent-activity");
+    expect(wall.querySelectorAll(".aa-cube--thought").length).toBe(3);
   });
 });
-
 describe("TaskDetailPanel — липкая автопрокрутка живого стрима (T354)", () => {
   // jsdom не считает геометрию: подменяем её вручную (высота 1000, окно 200).
   // scrollTop управляется моком — присвоение НЕ рассылает scroll-событие,
@@ -414,7 +457,7 @@ describe("TaskDetailPanel — липкая автопрокрутка живог
     const ws = FakeWS.instances[0];
     act(() => ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: "💭 первый шаг" })));
     await flushSteps();
-    expect(screen.getByText("💭 первый шаг")).toBeInTheDocument();
+    expect(screen.getByText("первый шаг")).toBeInTheDocument();
     expect(setScrollTop).toHaveBeenCalledWith(1000);
   });
 
@@ -436,7 +479,7 @@ describe("TaskDetailPanel — липкая автопрокрутка живог
     act(() => el.dispatchEvent(new Event("scroll")));
     act(() => ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: "💭 мысль при чтении сверху" })));
     await flushSteps();
-    expect(screen.getByText("💭 мысль при чтении сверху")).toBeInTheDocument();
+    expect(screen.getByText("мысль при чтении сверху")).toBeInTheDocument();
     expect(setScrollTop).not.toHaveBeenCalled();
 
     // вернулся к низу (дистанция 50px < 80) — прилипание восстанавливается,
@@ -545,6 +588,8 @@ describe("TaskDetailPanel — чип вызова инструмента (T423)"
     const ws = FakeWS.instances[0];
     act(() => ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: toolLine })));
     await flushSteps();
+    // T4041: чип инструмента — в деталях панели активности
+    fireEvent.click(screen.getByRole("button", { name: /последние шаги/ }));
     expect(screen.getByText("Bash")).toBeInTheDocument();
     expect(screen.getByText("rmdir state/runtime/service.lock")).toBeInTheDocument();
     // description — подсказкой, сырого JSON в строке нет
@@ -561,6 +606,7 @@ describe("TaskDetailPanel — чип вызова инструмента (T423)"
     const ws = FakeWS.instances[0];
     act(() => ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: toolLine })));
     await flushSteps();
+    fireEvent.click(screen.getByRole("button", { name: /последние шаги/ }));
     expect(screen.queryByText(/"description"/)).not.toBeInTheDocument();
     const chip = screen.getByText("Bash").closest("span") as HTMLElement;
     act(() => chip.click());
@@ -579,8 +625,10 @@ describe("TaskDetailPanel — чип вызова инструмента (T423)"
     const truncated = "🔧 Bash: " + String.fromCharCode(123) + '"command": "curl -s http://127.0.0.1:8700/api/health …';
     act(() => ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: truncated })));
     await flushSteps();
+    // T4041: чип инструмента — в деталях панели активности
+    fireEvent.click(screen.getByRole("button", { name: /последние шаги/ }));
     expect(screen.getByText("Bash")).toBeInTheDocument();
-    expect(screen.getByText(/curl -s http:\/\/127\.0\.0\.1:8700/)).toBeInTheDocument();
+    expect(screen.getAllByText(/curl -s http:\/\/127\.0\.0\.1:8700/).length).toBeGreaterThan(0);
     // шелуха ключа в чипе не показывается (уточнение владельца 04.11)
     expect(screen.queryByText(/"command"/)).not.toBeInTheDocument();
   });
@@ -595,6 +643,8 @@ describe("TaskDetailPanel — чип вызова инструмента (T423)"
     const raw = "🔧 Bash: " + String.fromCharCode(123) + '"command": "pwd; ls -d state/runtime", "description": "Проверить лок"}';
     act(() => ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: raw })));
     await flushSteps();
+    // T4041: чип инструмента — в деталях панели активности
+    fireEvent.click(screen.getByRole("button", { name: /последние шаги/ }));
     expect(screen.getByText("Bash")).toBeInTheDocument();
     expect(screen.getByText("pwd; ls -d state/runtime")).toBeInTheDocument();
     expect(screen.queryByText(/"command"/)).not.toBeInTheDocument();
@@ -1256,7 +1306,7 @@ describe("TaskDetailPanel — редактирование уточнения в
         onSelect={() => {}} onClose={() => {}} />,
     );
     if (notes.length)
-      await screen.findByText(new RegExp(notes[notes.length - 1].replace(/^\S+:\s*/, "").replace(/[[\]]/g, "\\$&")));
+      await screen.findByText(new RegExp(notes[notes.length - 1].replace(/^\S+:\s*/, "").replace(/^\[агент\]\s*/, "").replace(/[[\]]/g, "\\$&")));
   };
 
   it("у уточнения владельца есть кнопка «✎», правка сохраняется через editNote", async () => {
@@ -1416,7 +1466,27 @@ describe("TaskDetailPanel — вкладки панели (Фаза A, T967)", (
 });
 
 describe("TaskDetailPanel — фильтр чата: сообщения vs ход работы (A5, T967)", () => {
-  it("«Сообщения» скрывают шаги агента, «Ход работы» показывает только их", async () => {
+  it("отделяет мои решения и уточнения от статуса, реестра и реплик агента", async () => {
+    vi.mocked(getTask).mockResolvedValue(mk({notes:[
+      "Сохранить исходные файлы", "[решение] Вариант 2", "[объём] Только отчёт",
+      "[агент] Проверяю", "[статус] Когда?", "[обсуждение] Обсудим",
+      "Сводка [registry:test]", "[rework] Пересмотреть", "[отмена] Стоп"
+    ]}));
+    render(<TaskDetailPanel taskId={mk().id} tasks={[mk()]} onSelect={() => {}} onClose={() => {}}/>);
+    const agent = await screen.findByText("Проверяю");
+    expect(agent.closest(".speech-message")).toHaveTextContent("Ассистент");
+    fireEvent.click(screen.getByRole("button", {name:"Мои уточнения"}));
+    const chat = document.querySelector(".execution-chat")!;
+    for (const text of ["Сохранить исходные", "Вариант 2", "Только отчёт"]) expect(chat).toHaveTextContent(text);
+    for (const text of ["Проверяю","Когда?", "Обсудим", "Сводка", "Пересмотреть", "Стоп"]) expect(chat).not.toHaveTextContent(text);
+    expect(chat.querySelectorAll(".speech-message")).toHaveLength(3);
+    expect(screen.queryByTestId("agent-activity")).toBeNull();
+  });
+
+  it("«Сообщения» скрывают системные шаги, «Ход работы» показывает только их; шаги стрима в ленту не идут (T4041)", async () => {
+    vi.mocked(getTask).mockResolvedValue(mk({
+      notes: ["2026-10-30T09:05:00: ✔ системный шаг из заметки"],
+    }));
     render(
       <TaskDetailPanel taskId="2026-10-30-T1" tasks={[mk()]}
         onSelect={() => {}} onClose={() => {}} />,
@@ -1425,14 +1495,15 @@ describe("TaskDetailPanel — фильтр чата: сообщения vs хо�
     const ws = FakeWS.instances[0];
     act(() => ws.onmessage?.(msg({ type: "agent:step", task_id: "2026-10-30-T1", line: "💭 технический шаг" })));
     await flushSteps();
-    expect(screen.getByText("💭 технический шаг")).toBeInTheDocument();
+    // T4041: стрим-шаг в ленте чата не появляется — он в панели активности
+    expect(screen.getByTestId("agent-activity")).toBeInTheDocument();
+    expect(screen.getByText(/системный шаг из заметки/)).toBeInTheDocument();
     await act(async () => screen.getByRole("button", { name: "Сообщения" }).click());
-    expect(screen.queryByText("💭 технический шаг")).not.toBeInTheDocument();
+    expect(screen.queryByText(/системный шаг из заметки/)).not.toBeInTheDocument();
     await act(async () => screen.getByRole("button", { name: "Ход работы" }).click());
-    expect(screen.getByText("💭 технический шаг")).toBeInTheDocument();
+    expect(screen.getByText(/системный шаг из заметки/)).toBeInTheDocument();
   });
 });
-
 describe("TaskDetailPanel — действия результата (A4, T967)", () => {
   it("«Копировать» кладёт результат в буфер обмена", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);

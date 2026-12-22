@@ -18,7 +18,7 @@ def metrics(monkeypatch):
 
     monkeypatch.setattr(quality_dash, "datetime", Clock)
     tasks, contracts = [], {}
-    monkeypatch.setattr(quality_dash.store, "list_tasks", lambda: tasks)
+    monkeypatch.setattr(quality_dash.store, "list_tasks", lambda **kwargs: tasks)
     monkeypatch.setattr(results, "read_result", lambda tid: contracts.get(tid))
     monkeypatch.setattr(results, "read_result_full", lambda tid:
                         {"result": contracts[tid]} if tid in contracts else None)

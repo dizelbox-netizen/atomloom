@@ -1,3 +1,7 @@
+import { taskPause } from "../taskPause";
+import { approvalRun, legacyPlan, previewTitle, previewText } from "../approval";
+import LoomRun from "./LoomRun";
+import FormulaView from "./FormulaView";
 import ResultReview from "./ResultReview";
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { addNote, confirmBeta, createTask, editNote, getTask, getTaskArtifacts, getTaskCost, getTaskLog, getTaskNotes, getTaskResult, inboxUrl, patchTask, runTask, sendTaskFeedback, stopTask, togglePlan, uploadFiles } from "../api";
@@ -8,9 +12,12 @@ import RoutingExplain from "./RoutingExplain";
 import type { PlanItem, Task, WsEvent } from "../types";
 import { STATUS_LABEL } from "../types";
 import Markdown, { InlineLog } from "./Markdown";
+import AgentActivity from "./AgentActivity";
+import { openMarkdownFullscreen } from "./MdFullscreen";
 import { openLightbox } from "./Lightbox";
 import ClarifyCard, {
   AnswerNotesContext,
+  noteInfo,
   ClarifyRoundContext,
   findPendingClarifyState,
   parseClarifyPayload,
@@ -25,6 +32,8 @@ import ExecutionSummary from "./ExecutionSummary";
 import TaskBlockerNotice from "./TaskBlockerNotice";
 import TaskRelations from "./TaskRelations";
 import TaskArtifacts from "./TaskArtifacts";
+import PresentationLink, { isPresentationFile } from "./PresentationLink";
+import { openTextViewer } from "./textViewerEvent";
 import ResultEvidence from "./ResultEvidence";
 import EvidenceMap from "./EvidenceMap";
 import GraphLinks from "./GraphLinks";
@@ -35,7 +44,7 @@ import ThreadRegistry from "./ThreadRegistry";
 import ExecutionTimeline from "./ExecutionTimeline";
 import { shortTaskNo } from "./TaskCard";
 import { useFavorites } from "../favorites";
-import { capFirst, fmtMskHM, fmtMskHMS, fmtMskShort, nowMskHMS, parseTs, prettyResult, taskDescription } from "../utils";
+import { capFirst, fmtMskHMS, fmtMskShort, nowMskHMS, parseTs, prettyResult, taskDescription } from "../utils";
 import { getTaskOpenRecorder } from "../taskOpenMetrics";
 import { useTaskOpenPaint } from "../hooks/useTaskOpenPaint";
 
@@ -62,6 +71,8 @@ function fmtDur(sec: number): string {
 /** Фото-вложение? (миниатюра вместо текстовой ссылки, T1246).
  *  Набор расширений — как в Markdown.tsx (IMG_EXT_RE). */
 const IMG_ATT_RE = /\.(?:png|jpe?g|webp|gif|avif|svg)(?:[?#]|$)/i;
+/** Текстовые вложения — просмотр в TextViewer (уточнение владельца 22.12). */
+const TEXT_ATT_RE = /\.(?:txt|log|json|md|csv|tsv|ya?ml|py|ts|tsx|js|jsx|go|sh|toml|ini|cfg|html|css|sql)(?:[?#]|$)/i;
 
 /** Уточнение владельца (T967, 14.11 17:10): «для меня результат — это ответ
  *  по задаче с темой Резюме». Извлечь из чата задачи финальный ответ агента:
@@ -305,21 +316,6 @@ function humanizeIso(text: string): string {
   return text.replace(ISO_IN_TEXT, (iso) => fmtMskShort(iso));
 }
 
-/** Метка времени в начале строки лога («2026-10-17T18:02:04 …»): наивную
- *  строку считаем UTC (как на сервере), но агенты пишут и локальное московское
- *  время — если по UTC метка выходит «в будущем», а со сдвигом −3ч (МСК) нет —
- *  считаем её московской. Возвращает epoch-ms или 0. */
-function logTsMs(iso: string): number {
-  const d = parseTs(iso);
-  if (!d) return 0;
-  let ms = d.getTime();
-  const now = Date.now();
-  if (ms > now + 60_000) {
-    const msk = ms - 3 * 3600_000;
-    if (msk <= now + 60_000) ms = msk;
-  }
-  return ms;
-}
 
 // Серверная пагинация чата (T657): NOTES_WINDOW — сколько последних заметок
 // грузим сразу при открытии задачи, NOTES_PAGE — порция кнопки «Загрузить
@@ -329,6 +325,9 @@ const NOTES_WINDOW = 40;
 const NOTES_PAGE = 40;
 const TASK_LOAD_TIMEOUT_MS = 8000;
 const FOLLOW_BOTTOM_PX = 24;
+// T4041: буфер живого лога на клиенте. Сырые строки в чат не выводятся —
+// панель AgentActivity считает по ним счётчики, текущий шаг и матрицу.
+const LOG_BUFFER = 200;
 
 function mergeNotes(head: string[], tail: string[]): string[] {
   const tags = new Set(tail.map((n) => /\[registry:([^\]]+)\]/.exec(n)?.[1]).filter(Boolean));
@@ -353,7 +352,9 @@ export default function TaskDetailPanel({
   renderComposer?: (status: Task["status"]) => ReactNode;
 }) {
   const [task, setTask] = useState<Task | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<"timeout" | "missing" | "denied" | "error" | null>(null);
+  const [slow, setSlow] = useState(false);
+  const stopPolling = useRef(false);
   const taskReads = useRef(new Set<AbortController>());
   const [log, setLog] = useState<LogLine[]>([]);
 
@@ -405,7 +406,7 @@ export default function TaskDetailPanel({
     getTaskArtifacts(taskId)
       .then((a) => { if (!closed) setArts(a.artifacts ?? []); })
       .catch(() => { if (!closed) setArtsError("Не удалось загрузить артефакты."); });
-    if (["done", "blocked", "waits_owner", "dropped", "archived"].includes(task.status))
+    if ((task.loom_run ? ["done"] : ["done", "blocked", "waits_owner", "dropped", "archived"]).includes(task.status))
       getTaskResult(taskId).then((r) => { if (!closed) setContract(r ?? null); });
     return () => { closed = true; };
   }, [taskId, task?.status, task?.updated, artsRetry]);
@@ -481,7 +482,7 @@ export default function TaskDetailPanel({
   const tabRef = useRef<DetailTab>("dialog");
   // A5 (T967, Фаза A): фильтр чата — значимые события (уточнения/решения)
   // и технический ход работы разделяются, а не смешиваются в одной ленте.
-  const [chatFilter, setChatFilter] = useState<"all" | "notes" | "steps">("all");
+  const [chatFilter, setChatFilter] = useState<"all" | "notes" | "owner" | "steps">("all");
 
   /** Пересчитать видимость плавающих кнопок по текущей геометрии скролла:
    *  «⬇ К ответу» — когда блок итога вне видимой зоны (запас 40px),
@@ -661,8 +662,8 @@ export default function TaskDetailPanel({
     const existing = (t.log ?? "").trim();
     if (existing) {
       // историческая часть лога — без известного времени, показываем «…»
-      // T676: показываем последние 10 строк лога
-      const list = existing.split("\n").map((l) => ({ t: "", ms: 0, line: l })).slice(-10);
+      // T4041: буфер лога — для панели активности, не для чата
+      const list = existing.split("\n").map((l) => ({ t: "", ms: 0, line: l })).slice(-LOG_BUFFER);
       logRef.current = list;
       setLog(list);
     } else if (logRef.current.length === 0) {
@@ -671,21 +672,37 @@ export default function TaskDetailPanel({
   }, [taskId]);
 
   const refreshTask = useCallback(async () => {
+    // Never queue several identical reads while opening a slow card.
+    if (!taskRef.current && taskReads.current.size) return;
     const opening = getTaskOpenRecorder().token(taskId);
     const controller = new AbortController();
     const reads = taskReads.current;
     reads.add(controller);
+    const hint = window.setTimeout(() => {
+      if (!taskRef.current && reads.has(controller)) setSlow(true);
+    }, 1500);
     const timer = window.setTimeout(() => controller.abort(), TASK_LOAD_TIMEOUT_MS);
     try {
       const loaded = await getTask(taskId, { notesLimit: NOTES_WINDOW, signal: controller.signal });
       if (!reads.has(controller)) return;
       if (!loaded || loaded.id !== taskId) throw new Error("Карточка недоступна");
+      stopPolling.current = false;
       applyTask(loaded);
-    } catch {
-      if (reads.has(controller)) getTaskOpenRecorder().failure(opening);
-      // Пока открыта карточка, сохраняем её при сбое фонового запроса.
-      if (reads.has(controller) && !taskRef.current) setLoadFailed(true);
+    } catch (error) {
+      if (!reads.has(controller)) return;
+      getTaskOpenRecorder().failure(opening);
+      const code = (error as { status?: number } | null)?.status;
+      const denied = code === 401 || code === 403;
+      if (code === 404 || denied) {
+        stopPolling.current = true;
+        taskRef.current = null;
+        setTask(null);
+        setLoadFailed(denied ? "denied" : "missing");
+      } else if (!taskRef.current) {
+        setLoadFailed(controller.signal.aborted ? "timeout" : "error");
+      }
     } finally {
+      window.clearTimeout(hint);
       window.clearTimeout(timer);
       reads.delete(controller);
     }
@@ -892,7 +909,7 @@ export default function TaskDetailPanel({
 
   /** A4 (T967, Фаза A): скопировать результат в буфер обмена. */
   const copyResult = async () => {
-    const text = finalAnswer ?? (task?.result ? prettyResult(task.result) : contract?.result.summary ?? "");
+    const text = legacyPlan(task) ? previewText : finalAnswer ?? (task?.result ? prettyResult(task.result) : contract?.result.summary ?? "");
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -948,7 +965,10 @@ export default function TaskDetailPanel({
     jumpWindowRef.current = 0; // T630: окно докрутки на новой задаче закрыто
     userScrolledRef.current = false;
     setTask(null);
-    setLoadFailed(false);
+    setLoadFailed(null);
+    setSlow(false);
+    stopPolling.current = false;
+    setChatFilter("all");
     setLog([]);
     setPendingNotes([]);
     void refreshTask();
@@ -959,8 +979,8 @@ export default function TaskDetailPanel({
         if (closed) return;
         const text = (log ?? "").trim();
         if (!text || logRef.current.length > 0) return; // живые шаги уже пришли
-        // T676: показываем последние 10 строк лога
-        const list = text.split("\n").map((l) => ({ t: "", ms: 0, line: l })).slice(-10);
+        // T4041: буфер лога — для панели активности, не для чата
+        const list = text.split("\n").map((l) => ({ t: "", ms: 0, line: l })).slice(-LOG_BUFFER);
         logRef.current = list;
         setLog(list);
       })
@@ -986,8 +1006,8 @@ export default function TaskDetailPanel({
             if (!pending.length) return;
             stepBufRef.current = [];
             // T676 (11.11): при выводе при решении задачи лог в чате
-            // ограничен последними 10 строками (раньше — 1000).
-            const list = [...logRef.current, ...pending].slice(-10);
+            // буфер лога — для панели активности (T4041), не для чата.
+            const list = [...logRef.current, ...pending].slice(-LOG_BUFFER);
             logRef.current = list;
             setLog(list);
           });
@@ -1018,7 +1038,7 @@ export default function TaskDetailPanel({
       void refreshTask();
     });
     const pollTimer = window.setInterval(() => {
-      if (document.visibilityState !== "hidden") {
+      if (!stopPolling.current && !reads.size && document.visibilityState !== "hidden") {
         void refreshTask();
       }
     }, 10000);
@@ -1107,6 +1127,8 @@ export default function TaskDetailPanel({
       sort: number;
       order: number;
       kind: "note" | "step";
+      owner: boolean;
+      instruction: boolean;
       text: string;
       /** оптимистичное уточнение: ещё не подтверждено сервером (T442) */
       pending?: boolean;
@@ -1117,20 +1139,9 @@ export default function TaskDetailPanel({
       s.startsWith("▶ Возобновлено пользователем") ||
       s.includes("счётчик попыток сброшен") ||
       /^Уточнение\s*[0-9A-Za-zа-яА-Я]?\s*:/.test(s.trim());
-    /** Нормализация текста для дедупа: без метки времени, ведущих эмодзи
-     *  и лишних пробелов (строка лога и уточнение об одном и том же). */
-    const norm = (s: string) =>
-      s
-        .trim()
-        .replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}:\s*/, "")
-        .replace(/^[^\wа-яА-ЯёЁ()«"'\d]+/u, "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .toLowerCase();
     /** Одиночная строка-время («18:34:01») — артефакт вставки, не сообщение. */
     const bareTime = /^\d{1,2}:\d{2}(:\d{2})?$/;
     const notes = task.notes ?? [];
-    const seen = new Set<string>();
     const seenNotes = new Set<string>();
     const noteEvents: Ev[] = [];
     let lastNoteSort = 0;
@@ -1141,10 +1152,8 @@ export default function TaskDetailPanel({
       const text = humanizeIso((m ? m[2] : n).trim()).replace(/\s*⏎\s*/g, "\n");
       if (!text || bareTime.test(text)) return;
       if (!m && noiseStep(text)) return; // служебные строки без метки — мусор
-      const k = norm(text);
       if (seenNotes.has(n)) return; // повтор той же записи из транспорта
       seenNotes.add(n); // одинаковый текст в другом раунде — отдельная реплика
-      seen.add(k);
       let sort = 0;
       if (m) {
         const d = parseTs(m[1]);
@@ -1153,7 +1162,10 @@ export default function TaskDetailPanel({
       if (!sort) sort = lastNoteSort; // без метки — после предыдущего уточнения
       else lastNoteSort = sort;
       const registryTag = /\[registry:([^\]]+)\]/.exec(text)?.[1];
+      const {owner, kind} = noteInfo(text);
       noteEvents.push({
+        owner,
+        instruction: owner && (!kind || kind === "объём" || kind === "решение"),
         key: registryTag ? `registry:${registryTag}` : `n:${n}`,
         ts: m ? fmtMskHMS(m[1]) : "",
         sort,
@@ -1164,72 +1176,10 @@ export default function TaskDetailPanel({
         text,
       });
     });
-    // T664 (семантика T331): в решённой (done/dropped) задаче чат показывает
-    // только переписку — лог шагов архивируется при release, а остаточные
-    // записи живого лога (служебные строки, дописанные после завершения)
-    // в чате не показываем.
-    const showLogSteps = task.status !== "done" && task.status !== "dropped";
-    const timed: Ev[] = [];
-    const untimed: Ev[] = [];
-    if (showLogSteps) log.forEach((l, i) => {
-      let line = l.line;
-      let ts = l.t;
-      let ms = l.ms;
-      // Ведущая машинная метка «2026-10-17T18:02:04 …» в строке лога:
-      // выносим её в колонку времени (МСК) и в ключ сортировки, текст чистим —
-      // раньше метка оставалась в тексте, сливалась с ним и выглядела как мусор.
-      const lead = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?)(?:\s+|$)/.exec(line);
-      if (lead && lead.index === 0) {
-        const parsed = logTsMs(lead[1]);
-        if (parsed) {
-          ms = parsed;
-          // показываем скорректированное время (МСК), а не исходную строку
-          ts = fmtMskHM(new Date(ms).toISOString());
-          line = line.slice(lead[0].length).trimStart();
-        }
-      }
-      if (!line) return;
-      if (noiseStep(line)) return; // служебные строки не показываем
-      line = humanizeIso(line); // оставшиеся ISO внутри текста — по-человечески
-      const k = norm(line);
-      if (k && seen.has(k)) return; // дубль уточнения/ранее показанной строки
-      seen.add(k);
-      const ev: Ev = {
-        key: `l:${l.ms}:${l.line}`,
-        ts,
-        sort: ms || 0,
-        order: i,
-        kind: "step",
-        text: line,
-      };
-      (ms ? timed : untimed).push(ev);
-    });
-    // единая хронология: уточнения и шаги с известным временем — по нему
-    const base: Ev[] = [...noteEvents, ...timed];
-    base.sort((a, b) => a.sort - b.sort || a.order - b.order);
-    // Исторические строки лога без времени (прошлые запуски, «ответы ИИ») —
-    // НЕ сваливаем единым префиксом (жалоба: «все ответы вверху скопом») и не
-    // вставляем хвостом ПОСЛЕ последнего уточнения (жалоба: «новое сообщение
-    // не последним»). Вместо этого распределяем их равными порциями ПЕРЕД
-    // каждым уточнением, сохраняя порядок файла: переписка и ход агента
-    // чередуются по всей ленте, а новое уточнение всегда остаётся последним.
-    let timelineOut: Ev[];
-    if (untimed.length && noteEvents.length) {
-      const seg = Math.max(1, Math.ceil(untimed.length / noteEvents.length));
-      timelineOut = [];
-      let u = 0;
-      const spill = (n: number) => {
-        const end = Math.min(untimed.length, u + n);
-        while (u < end) timelineOut.push(untimed[u++]);
-      };
-      for (const ev of base) {
-        if (ev.kind === "note") spill(seg);
-        timelineOut.push(ev);
-      }
-      spill(untimed.length); // остаток (если уточнений больше порций)
-    } else {
-      timelineOut = [...untimed, ...base];
-    }
+    // T4041: сырые строки живого лога больше не льются в чат — их показывает
+    // компактная панель активности (AgentActivity) под лентой; полный лог —
+    // на вкладках «Хроника»/«Журнал». Чат — переписка и системные заметки.
+    let timelineOut: Ev[] = noteEvents;
     // оптимистичные уточнения — всегда в конце ленты (самые свежие)
     if (pendingNotes.length) {
       timelineOut = [
@@ -1240,21 +1190,14 @@ export default function TaskDetailPanel({
           sort: Date.now() + i,
           order: notes.length + i,
           kind: "note" as const,
+          owner: true, instruction: true,
           text: p.text,
           pending: true,
         })),
       ];
     }
     return timelineOut;
-  }, [task, log, pendingNotes]);
-
-  const executionSpeechText = useMemo(
-    () => (tab === "dialog" ? timeline
-      .map((event) => `${event.kind === "step" ? "Ход выполнения" : "Уточнение владельца"}. ${event.text}`)
-      .join("\n")
-      : ""),
-    [timeline, tab],
-  );
+  }, [task, pendingNotes]);
 
   // Серверная истина для clarify-карточек (T961, уточнение владельца 14.11):
   // тексты заметок чата — карточка в любом браузере видит, что ответ
@@ -1316,9 +1259,16 @@ export default function TaskDetailPanel({
     () =>
       chatFilter === "all"
         ? timeline
-        : timeline.filter((e) =>
-            e.kind === (chatFilter === "notes" ? "note" : "step")),
+        : timeline.filter((e) => chatFilter === "owner" ? e.kind === "note" && e.instruction
+          : e.kind === (chatFilter === "notes" ? "note" : "step")),
     [timeline, chatFilter],
+  );
+  const executionSpeechText = useMemo(
+    () => tab === "dialog" ? timelineFiltered.map((event) => {
+      const speaker = event.kind === "step" ? "Ход выполнения" : event.owner ? "Вы" : "Ассистент";
+      return speaker + ". " + event.text.replace(/^\[агент\]\s*/, "");
+    }).join("\n") : "",
+    [timelineFiltered, tab],
   );
   const timelineHidden = Math.max(0, timelineFiltered.length - chatLimit - timelineGrowth);
   const timelineShown = timelineHidden > 0 ? timelineFiltered.slice(timelineHidden) : timelineFiltered;
@@ -1456,11 +1406,12 @@ export default function TaskDetailPanel({
     updateNav();
   }, [task, log, chatLimit, tab, updateNav]);
 
-  const summary = task ?? tasks.find((t) => t.id === taskId);
+  const unavailable = loadFailed === "missing" || loadFailed === "denied";
+  const summary = task?.id === taskId ? task : unavailable ? undefined : tasks.find((t) => t.id === taskId);
   const status = summary?.status;
   const composer = useMemo(() => status && renderComposer?.(status), [status, renderComposer]);
 
-  if (!task) {
+  if (!task || task.id !== taskId) {
     return (<>
       <aside className="flex-1 min-w-0 border-l border-edge bg-panel text-muted text-sm">
         <div className="p-3 pb-2 border-b border-edge">
@@ -1480,15 +1431,26 @@ export default function TaskDetailPanel({
           </div>
         </div>
         <div className="p-3">
+          {summary && (slow || loadFailed) && (
+            <div className="mb-4 rounded-lg border border-edge bg-panel-2 p-3 text-xs">
+              <p>По данным списка · {STATUS_LABEL[summary.status]}</p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-text">
+                {taskPause(summary) || summary.result?.slice(0, 360) || taskDescription(summary.text || "").slice(0, 360)}
+              </p>
+            </div>
+          )}
           {loadFailed ? (
             <div className="space-y-2">
-              <p role="alert">Не удалось загрузить задачу.</p>
+              <p role="alert">{loadFailed === "timeout" ? "Сервер не ответил за 8 секунд. Повторим загрузку автоматически."
+                : loadFailed === "missing" ? "Задача не найдена. Проверьте ссылку."
+                : loadFailed === "denied" ? "Нет доступа к этой задаче. Проверьте авторизацию."
+                : "Не удалось загрузить задачу. Повторим загрузку автоматически."}</p>
               <button type="button" className="rounded-md border border-edge px-2.5 py-1.5 hover:bg-panel-2"
-                onClick={() => { getTaskOpenRecorder().retry(taskId); setLoadFailed(false); void refreshTask(); }}>
+                onClick={() => { getTaskOpenRecorder().retry(taskId); setLoadFailed(null); setSlow(false); stopPolling.current = false; void refreshTask(); }}>
                 Повторить загрузку
               </button>
             </div>
-          ) : <p role="status">Загружаем задачу…</p>}
+          ) : <p role="status">{slow ? "Сервер отвечает медленно. Загружаем историю…" : "Загружаем задачу…"}</p>}
         </div>
       </aside>
       {composer}
@@ -1502,7 +1464,7 @@ export default function TaskDetailPanel({
   // Уточнение владельца 14.11 17:55: во вкладке «Описание» — только описание
   // задачи, без служебных секций («## Уточнения», «## Журнал», …).
   const descText = capFirst(taskDescription(task.text || ""));
-  const shortTitle = task.title
+  const shortTitle = legacyPlan(task) ? previewTitle : task.title
     ? task.title
     : descText.slice(0, TITLE_LIMIT) + (descText.length > TITLE_LIMIT ? "…" : "");
 
@@ -1524,7 +1486,7 @@ export default function TaskDetailPanel({
   // (in_progress зелёным вместо янтарного, «Заблокировано» вместо
   // «Ждёт владельца»).
   const statusDot = statusDotCls(task.status);
-  const statusLabel = pendingClarifyJson ? statusText("waits_owner") : isParent && task.status === "open"
+  const statusLabel = legacyPlan(task) ? "Только проверка" : pendingClarifyJson ? statusText("waits_owner") : isParent && task.status === "open"
     ? `Собирается ${doneChildren}/${children.length}`
     : statusText(task.status);
   const caps = taskCapabilities(task);
@@ -1599,6 +1561,7 @@ export default function TaskDetailPanel({
     ...(logTabAvail ? (["log"] as DetailTab[]) : []),
   ];
   const activeTab: DetailTab = tabs.includes(tab) ? tab : "dialog";
+  const showApproval = activeTab === "result" && approvalRun(task);
   // синхронизация для колбэков/эффектов (jumpToResult читает без замыкания)
   tabRef.current = activeTab;
 
@@ -1850,6 +1813,15 @@ export default function TaskDetailPanel({
         )}
       </div>
 
+      {!showApproval && (task.inbox_event || task.loom_run || task.formula_pin?.formula) &&
+        <div className="shrink-0 max-h-[42dvh] overflow-auto p-2 space-y-2 text-xs">
+          {task.inbox_event && <details>
+            <summary className="cursor-pointer">Контекст входящего · {task.inbox_event.data.item_id}</summary>
+            <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(task.inbox_event,null,2)}</pre>
+          </details>}
+          {task.loom_run ? <LoomRun key={task.loom_run} id={task.loom_run} compact pin={task.formula_pin}/> :
+            task.formula_pin?.formula && <FormulaView key={task.id} pin={task.formula_pin} required/>}
+        </div>}
       {/* A1 (T967, Фаза A): вкладки панели задачи — состав зависит от задачи
           (пустые не показываются); активная вкладка подсвечивается рамкой. */}
       <div
@@ -1891,10 +1863,17 @@ export default function TaskDetailPanel({
             "Журнал" и не отодвигают итог (мастер-промпт §11.3). */}
         {activeTab === "result" && (
           <>
+            {showApproval && <div ref={resultRef}>
+              <LoomRun key={task.loom_run} id={task.loom_run!} compact pin={task.formula_pin}/>
+              {task.inbox_event && <details className="mt-2 text-xs">
+                <summary>Контекст входящего · {task.inbox_event.data.item_id}</summary>
+                <pre className="whitespace-pre-wrap break-all">{JSON.stringify(task.inbox_event,null,2)}</pre>
+              </details>}
+            </div>}
             {/* A2: итог — ПЕРВЫЙ блок завершённой задачи, виден сразу после
                 заголовка. Действия результата (A4) — рядом с заголовком:
                 копировать, создать связанную задачу, озвучить. */}
-            {(finalAnswer || task.result || contract?.result.summary || children.length > 0) && (
+            {!showApproval && (finalAnswer || task.result || contract?.result.summary || children.length > 0) && (
               <div ref={resultRef} className="rounded-lg border border-accent/40 bg-accent/5 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <div className="text-xs text-muted">
@@ -1902,6 +1881,7 @@ export default function TaskDetailPanel({
                   </div>
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     {(finalAnswer || task.result || contract?.result.summary) && (
+                      <>
                       <button
                         onClick={copyResult}
                         title="Скопировать результат в буфер обмена"
@@ -1909,6 +1889,20 @@ export default function TaskDetailPanel({
                       >
                         Копировать
                       </button>
+                      <button
+                        onClick={() =>
+                          openMarkdownFullscreen({
+                            text: finalAnswer
+                              ?? (task.result ? prettyResult(task.result) : contract?.result.summary ?? ""),
+                            title: finalAnswer ? "Ответ по задаче" : "Итог / результат",
+                          })
+                        }
+                        title="На весь экран"
+                        className="px-2 py-0.5 rounded-md text-xs font-medium border border-edge bg-panel-2 text-muted hover:text-accent hover:border-accent/60 whitespace-nowrap"
+                      >
+                        ⛶
+                      </button>
+                      </>
                     )}
                     <button
                       onClick={createRelated}
@@ -1985,6 +1979,12 @@ export default function TaskDetailPanel({
                 )}
               </div>
             )}
+            {showApproval && <details className="text-xs text-muted">
+              <summary>Исходная запись задачи</summary>
+              {legacyPlan(task) && <p>{previewText}</p>}
+              <pre className="whitespace-pre-wrap break-all">{task.result}</pre>
+              <button onClick={copyResult} className="text-accent-2">Копировать итог</button>
+            </details>}
             {contract?.assessment && <ResultReview contract={contract} />}
             {/* Реестр контракта — рядом с итогом на той же вкладке (проверки,
                 ограничения и артефакты попытки видны рядом с текстом итога). */}
@@ -2108,7 +2108,7 @@ export default function TaskDetailPanel({
               <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-sm font-medium">Чат исполнения</h3>
-                  <span className="text-xs text-muted">Событий — {timeline.length}</span>
+                  <span className="text-xs text-muted">Событий — {timelineFiltered.length}</span>
                 </div>
                 <div className="flex w-full flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Фильтр чата">
@@ -2116,6 +2116,7 @@ export default function TaskDetailPanel({
                       [
                         ["all", "Все"],
                         ["notes", "Сообщения"],
+                        ["owner", "Мои уточнения"],
                         ["steps", "Ход работы"],
                       ] as const
                     ).map(([val, label]) => (
@@ -2201,15 +2202,24 @@ export default function TaskDetailPanel({
                       </button>
                     </div>
                   ) : (
-                    <div key={e.key} className="speech-message flex flex-col items-end gap-0.5 pl-10 min-w-0">
+                    <div key={e.key} className={"speech-message flex flex-col gap-0.5 min-w-0 " + (e.owner ? "items-end sm:pl-10" : "items-start sm:pr-10")}>
                       {/* Унифицированное размещение (T348): кнопка озвучивания у каждого
                           блока чата — справа вверху, рядом с временем. */}
                       <div className="speech-line speech-message-head">
                         <span className="text-[0.6875rem] text-muted/70 tabular-nums select-none">
-                          {e.ts || (e.pending ? "отправляется…" : "…")}
+                          <b className="font-medium text-muted">{e.owner ? "Вы" : "Ассистент"}</b> · {e.ts || (e.pending ? "отправляется…" : "…")}
                         </span>
                         <TaskResultSpeech text={e.text} label="Прослушать блок" compact />
-                        {canEditNote(e.text, e.pending) && (
+                        {e.text.includes("\n") && (
+                          <button
+                            className="text-[0.6875rem] text-muted/70 hover:text-text"
+                            title="Сообщение на весь экран"
+                            onClick={() => openMarkdownFullscreen({ text: e.text, title: "Сообщение" })}
+                          >
+                            ⛶
+                          </button>
+                        )}
+                        {e.owner && canEditNote(e.text, e.pending) && (
                           <button
                             className="text-[0.6875rem] text-muted/70 hover:text-text disabled:opacity-50"
                             title="Редактировать уточнение"
@@ -2222,11 +2232,9 @@ export default function TaskDetailPanel({
                       </div>
                       <div
                         className={
-                          (e.text.includes("```clarify")
-                            // T1232: форме уточнений нужна ширина — заметка с карточкой
-                            // разворачивается на всю чат-колонку, обычные — как раньше
-                            ? "w-full min-w-0 overflow-hidden rounded-xl rounded-br-sm bg-accent/15 border border-accent/30 px-3 py-1.5"
-                            : "max-w-[92%] min-w-0 overflow-hidden rounded-xl rounded-br-sm bg-accent/15 border border-accent/30 px-3 py-1.5") +
+                          "min-w-0 overflow-hidden rounded-xl border px-3 py-2 " +
+                          (e.text.includes("```clarify") ? "w-full " : "max-w-[96%] ") +
+                          (e.owner ? "rounded-br-sm bg-accent/15 border-accent/30" : "rounded-bl-sm bg-panel-2 border-edge") +
                           (e.pending ? " opacity-70 animate-pulse" : "")
                         }
                       >
@@ -2235,10 +2243,10 @@ export default function TaskDetailPanel({
                             <ClarifyRoundContext.Provider value={pendingClarify && pendingClarifyKey
                               && noteFullIndex(e.order) === pendingClarify.note_index
                               ? { json: pendingClarify.json, id: pendingClarifyKey } : null}>
-                              <Markdown text={e.text} />
+                              <Markdown text={e.text.replace(/^\[агент\]\s*/, "")} />
                             </ClarifyRoundContext.Provider>
                           ) : (
-                            <>💬 {e.text}</>
+                            <>{e.owner ? "💬 " : ""}{e.text.replace(/^\[агент\]\s*/, "")}</>
                           )}
                         </div>
                       </div>
@@ -2274,18 +2282,25 @@ export default function TaskDetailPanel({
                   ),
                 )}
                 </AnswerNotesContext.Provider>
-                {timeline.length === 0 && (
-                  <div className="text-muted">
-                    Задача создана — ход решения появится здесь.
+                {timelineFiltered.length === 0 && (
+                  <div className="text-muted text-xs">
+                    {chatFilter === "owner" ? "В загруженной части чата нет ваших уточнений."
+                      : chatFilter === "notes" ? "В загруженной части чата нет сообщений."
+                      : chatFilter === "steps" ? (!log.length && "Шагов пока нет.")
+                      : task.status === "in_progress" ? null : "В чате пока нет сообщений."}
                   </div>
                 )}
-                {/* Живой индикатор: задача решается — видно, что агент «в процессе»,
-                    даже если он ещё не написал ни одной строки (T331). */}
-                {task.status === "in_progress" && (
-                  <div className="flex items-center gap-1.5 text-[0.75rem] text-muted/80 italic">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    агент работает — мысли и шаги появляются здесь в реальном времени
-                  </div>
+                {/* Панель активности агента (T4041): вместо сырых строк лога —
+                    вычисляемый блок: счётчики прогона, текущий шаг, матрица шагов.
+                    T331: виден, даже если агент ещё не написал ни одной строки. */}
+                {(chatFilter === "all" || chatFilter === "steps") && task.status !== "done" && task.status !== "dropped" && (
+                  <AgentActivity
+                    lines={log}
+                    status={task.status}
+                    renderStep={(text) =>
+                      text.startsWith("🔧") ? <ToolStep text={text} /> : <InlineLog text={text} />
+                    }
+                  />
                 )}
               </div>
             </div>
@@ -2463,6 +2478,14 @@ export default function TaskDetailPanel({
               <ul className="flex flex-wrap items-start gap-2">
                 {task.attachments.map((a) => {
                   const img = IMG_ATT_RE.test(a);
+                  if (isPresentationFile(a))
+                    /* Презентация — карточка с кнопкой «Просмотр»: единый
+                       вьюер слайдов (уточнение владельца 22.12, блок файлы). */
+                    return (
+                      <li key={a} className="w-full">
+                        <PresentationLink href={inboxUrl(a)} label={a} />
+                      </li>
+                    );
                   if (!img)
                     return (
                       <li key={a} className="w-full">
@@ -2475,6 +2498,17 @@ export default function TaskDetailPanel({
                         >
                           📎 {a}
                         </a>
+                        {/* Текстовые вложения — просмотр в текстовом вьюере
+                           (Sublime-стиль), как у артефактов (уточнение 22.12). */}
+                        {TEXT_ATT_RE.test(a) && (
+                          <button
+                            onClick={() => openTextViewer({ url: inboxUrl(a), title: a })}
+                            title="Просмотр как текста"
+                            className="ml-2 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 hover:bg-accent/20"
+                          >
+                            Просмотр
+                          </button>
+                        )}
                       </li>
                     );
                   return (

@@ -22,6 +22,46 @@ def _key(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.casefold()))
 
 
+def research_option(text: str) -> bool:
+    """Keep obvious requests for permission and changes of criteria out of the worklist.
+
+    This is a relevance filter. Actual rights, limits and success criteria are
+    enforced separately and can never be obtained from a report.
+    """
+    return not re.search(
+        r"\b(?:согласова(?:ть|ние|ния|нию)|согласуй\w*|апрув\w*|решени\w* владельца|"
+        r"(?:сни[зж]\w*|ослаб\w*|поменя\w*|измен\w*|пересмотр\w*|отмени\w*) "
+        r"(?:\w+ ){0,3}(?:норм\w*|критери\w*|порог\w*|услови\w* допуска|лимит\w*)|"
+        r"owner approval|(?:lower|change|relax) (?:the )?(?:threshold|criteria|limit)\w*)\b",
+        _key(text))
+
+
+def requires_decision(question: str) -> bool:
+    """Legacy reports mixed requests for authority with questions about methods."""
+    return not research_option(question) or bool(re.search(
+        r"\b(?:разреш\w*|предостав\w*|подтвердите|согласны|оплат\w*|доступ\w* к|"
+        r"можно ли (?:изменить|публиковать|отправить|купить)|"
+        r"permission|authorize|grant access|do you approve)\b", _key(question)))
+
+
+def local_option(report: dict) -> str:
+    """Recover an independent experiment from a mixed, untyped legacy question."""
+    question = report.get("question", "")
+    if report.get("question_kind") or not requires_decision(question):
+        return ""
+    parts = re.split(r"\s+(?:либо|или)\s+", question, flags=re.I)
+    if len(parts) != 2 or not requires_decision(parts[1]):
+        return ""
+    idea = re.sub(r"^Следующая итерация цели [\w-]+:\s*", "", parts[0], flags=re.I).strip(" ,?.")
+    if requires_decision(idea):
+        return ""
+    # Keep only a self-contained research proposal. Do not turn arbitrary
+    # fragments of requests for access or external actions into instructions.
+    if re.match(r"^(?:инструмент (?:проверки|анализа)|(?:собрать|разработать) локальный инструмент)\b", idea, re.I):
+        return idea
+    return ""
+
+
 def report(data: dict | None) -> dict:
     if data is None:
         return {}
@@ -37,6 +77,10 @@ def report(data: dict | None) -> dict:
         return " ".join(value.split())
 
     result = {k: clean(data.get(k, "")) for k in ("hypothesis", "finding", "question")}
+    if "question_kind" in data:
+        if data["question_kind"] not in ("research", "owner") or not result["question"]:
+            raise goals.GoalError("Укажите вопрос и его тип — research или owner", "bad_report")
+        result["question_kind"] = data["question_kind"]
     result["alternatives"] = [value for s in options if (value := clean(s))]
     checks = data.get("checks", [])
     if not isinstance(checks, list) or not all(isinstance(s, str) for s in checks):
@@ -45,16 +89,24 @@ def report(data: dict | None) -> dict:
     return result
 
 
-def alternatives(doc: dict) -> list[str]:
+def alternatives(doc: dict, *, incoming: dict | None = None) -> list[str]:
     run = doc.get("run") or {}
     tried = {_key(a.get("focus", "")) for a in run.get("adapt_actions", [])}
+    # Structured opportunities have their own ranking and rejection history.
+    # A duplicate in free text must never revive a rejected or sales-only item.
+    tried.update((run.get("program") or {}).get("managed_options", []))
     reports = [e.get("report") or {} for e in doc.get("evaluations", [])]
+    if incoming:
+        reports.append(incoming)
     tried.update(_key(r.get("hypothesis", "")) for r in reports)
     pending = []
     for item in reversed(reports):
-        for option in item.get("alternatives", []):
+        options = list(item.get("alternatives", []))
+        if doc.get("program") and (local := local_option(item)):
+            options.append(local)
+        for option in options:
             key = _key(option)
-            if key and key not in tried:
+            if key and key not in tried and not requires_decision(option):
                 tried.add(key)
                 pending.append(option)
     return pending
@@ -92,14 +144,21 @@ def direction(doc: dict, action: str) -> dict | None:
 
 
 def question(doc: dict) -> str:
+    from server import goal_program
     last = doc["run"].get("last_evaluation") or {}
-    return ((last.get("report") or {}).get("question") or
-            "Какой ещё источник данных или ограничение стоит учесть перед новой проверкой?")
+    if goal_program.decision_required(doc):
+        return last["report"]["question"]
+    if doc.get("program"):
+        return "Что изменилось в условиях, из-за которых поиск остановился?"
+    return "Какой ещё источник данных или ограничение стоит учесть перед новой проверкой?"
 
 
 def brief(doc: dict, focus: str) -> str:
     spec = doc.get("spec") or {}
     lines = [f"Что проверить сейчас: {focus}.",
+             "В начале работы посмотри план задачи. Если его нет, до эксперимента опубликуй "
+             "конкретные шаги через PUT /api/tasks/<id>/plan. По мере выполнения отмечай их "
+             "через POST /api/tasks/<id>/plan/toggle. Укажи, с чем сравнишь результат.",
              f"Область: {doc.get('scope') or doc['title']}.",
              f"Ожидаемый результат: {spec.get('expected_result') or doc['title']}"]
     lines.extend(f"Обязательная проверка: {c['statement']}" for c in
@@ -110,7 +169,7 @@ def brief(doc: dict, focus: str) -> str:
     run = doc.get("run") or {}
     if run.get("owner_guidance"):
         lines.append("Уточнение владельца для оставшихся шагов: " + run["owner_guidance"])
-    if run.get("task_ids"):
+    if run.get("task_ids") and not (doc.get("program") and run.get("pending")):
         latest = store.read_task(run["task_ids"][-1]) or {}
         handoff = latest.get("handoff") or {}
         if isinstance(handoff, dict):
@@ -137,9 +196,13 @@ def brief(doc: dict, focus: str) -> str:
         "Передай task_id текущей задачи, observed_value, evidence_refs (ссылка на "
         "измерение, не только task:), note и report. В report укажи hypothesis "
         "(что проверил), finding (что выяснил с цифрами), alternatives (до 6 разных "
-        "непроверенных вариантов в порядке ожидаемой пользы, с методом проверки), "
-        "question (конкретный вопрос с вариантами и рекомендацией, только если "
-        "без ответа дальше нельзя). Каждый пункт до 500 символов. При достижении "
+        "непроверенных вариантов в порядке ожидаемой пользы, с методом проверки). "
+        "Выбор метода, поиск данных и устранение нехватки инструмента решай самостоятельно. "
+        "Если подход недоступен, испытай другой в пределах прежних условий. "
+        "Вопрос для исследования передай в question с question_kind=research. "
+        "Используй question_kind=owner только если без нового разрешения, решения о критериях "
+        "или недоступных данных владельца нет ни одного разрешённого пути. Тогда поясни "
+        "в question, что пробовал и какое решение необходимо. Каждый пункт до 500 символов. При достижении "
         "цели приложи report.checks — по одной ссылке из evidence_refs для каждой "
         "обязательной проверки в порядке перечисления. Не засчитывай непроверенные результаты.",
         "Если измерить нельзя, опиши препятствие и доступные обходные пути. "
@@ -149,6 +212,15 @@ def brief(doc: dict, focus: str) -> str:
 
 
 FIRST_STEP = "Сравнить подходы, проверить исходные данные и испытать самый перспективный вариант"
+
+
+def plan_steps(items):
+    """Show the concrete subtask before the heading that groups its steps."""
+    for item in items or []:
+        if isinstance(item, dict):
+            yield from plan_steps(item.get("children"))
+            if item.get("text"):
+                yield item
 
 
 def summary(doc: dict) -> dict:
@@ -163,13 +235,18 @@ def summary(doc: dict) -> dict:
     expired = not doc.get("program") and goals._window_elapsed_s(run) >= goals.GLOBAL_WALLCLOCK_S
     remaining = max(0, doc["max_iterations"] - (run.get("program") or {}).get("window_used", used))
     task = (store.read_task(run["task_ids"][-1]) or {}) if used and doc["status"] == goals.GOAL_ACTIVE else {}
+    plan = task.get("plan") or []
+    steps = list(plan_steps(plan))
     handoff = task.get("handoff") or {}
     if not isinstance(handoff, dict):
         handoff = {}
     latest = str(handoff.get("done") or task.get("result") or "")[:400]
     suggestion = str(handoff.get("next_step") or "")[:350]
     pilot = goal_tradertip.snapshot(doc)
-    if pilot and legacy:
+    if doc.get("program"):
+        # Handoff notes are context for the next researcher, never an approval form.
+        suggestion = ""
+    elif pilot and legacy:
         suggestion = pilot["suggestion"]
     ask = ""
     if decision:
@@ -197,13 +274,49 @@ def summary(doc: dict) -> dict:
     counters = goals._load_counters()
     available = max(0, min(goals.GLOBAL_ITERATION_LIMIT - counters.get("iterations_started", 0),
                            goals.GLOBAL_TASK_LIMIT - counters.get("tasks_created", 0)))
+    from server import goal_program, results
+    full = (results.read_result_full(task["id"]) or {}) if task.get("id") and task.get("status") == "done" else {}
+    outcome = (full.get("result") or {}).get("outcome", "")
+    review = None
+    review_id = task.get("review_task_id")
+    if task.get("status") == "review" and review_id:
+        linked = store.read_task(review_id) or {}
+        if linked.get("review_of") == task["id"]:
+            review = dict(id=review_id, status=linked.get("status"), assignee=linked.get("assignee") or "")
+    review_reason = ((full.get("meta") or {}).get("finalized_reason") or "") if outcome == "completed_unverified" else ""
+    if decision and run.get("pending") and review_reason:
+        reason = "Результат не засчитан. " + review_reason[:1].upper() + review_reason[1:]
+        ask = "Как продолжить поиск без зачёта этого отчёта?"
+    active = doc["status"] == goals.GOAL_ACTIVE
+    alongside = active and not decision and not run.get("waiting_until")
+    warning = run.get("warning", "") if alongside and task.get("status") in ("open", "in_progress", "review") else ""
+    if alongside and (gap := run.get("task_read_gap")):
+        warning = (f"Не удалось прочитать задачу {gap['task_id']}. Повторяю проверку автоматически. "
+                   "До восстановления связи новую задачу не запускаю.")
+    preview = ""
+    rationale = ""
+    if alongside and run.get("stage") == goals.RUN_EXECUTING:
+        action = (run.get("adapt_actions") or [{}])[-1]
+        if action.get("task_id") == task.get("id"):
+            rationale = action.get("rationale", "")
+    if (alongside and doc.get("program") and run.get("stage") == goals.RUN_PLANNED
+            and not run.get("pending") and not goal_program.decision_required(doc)
+            and (run.get("plan") or {}).get("mode") != "human_guided"):
+        preview = run.get("deferred_answer") or ""
+        if not preview:
+            choice = goal_program.choose(doc)
+            preview, rationale = choice["focus"], choice.get("rationale", "")
     return dict(pilot=pilot, criteria=criteria, latest=latest, suggestion=suggestion, task_status=task.get("status"),
+                recorded_count=len(history), verification=outcome, review_reason=review_reason,
+                assignee=str(task.get("assignee") or ""), review=review, task_updated=task.get("updated"),
+                unfinished=str(handoff.get("unfinished") or "")[:600], next_research=preview,
+                research_reason=rationale,
+                plan=plan,
                 global_remaining=available,
-                completed_steps=sum(bool(s.get("done")) for s in task.get("plan") or [] if isinstance(s, dict)),
-                current_step=next((str(s.get("text") or "")[:200] for s in task.get("plan") or []
-                                   if isinstance(s, dict) and not s.get("done")), ""),
+                completed_steps=sum(bool(s.get("done")) for s in steps),
+                current_step=next((str(s["text"])[:200] for s in steps if not s.get("done")), ""),
                 used=used, remaining=remaining, history=trail, options=alternatives(doc),
-                focus=run.get("focus", ""), warning=run.get("warning", ""),
+                focus=run.get("focus", ""), warning=warning,
                 reason=reason if decision else "", question=ask,
                 window_expired=expired, window_hours=goals.GLOBAL_WALLCLOCK_S / 3600,
                 max_iterations=goals.MAX_ITERATIONS_LIMIT)

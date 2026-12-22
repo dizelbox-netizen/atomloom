@@ -1,0 +1,96 @@
+--- a/runtime_chain.go
++++ b/runtime_chain.go
+@@ -173,12 +173,16 @@
+ }
+ 
+ func runtimeCycles(records []decisionAuditRecord) ([]string, map[string]*runtimeCycle, error) {
++	return runtimeCyclesForCash(records, nil)
++}
++
++func runtimeCyclesForCash(records []decisionAuditRecord, window *interruptedCashWindow) ([]string, map[string]*runtimeCycle, error) {
+ 	order := []string{}
+ 	cycles := map[string]*runtimeCycle{}
+ 	var active string
+ 	var previousAt time.Time
+ 	lastIndex := -1
+-	for _, r := range records {
++	for recordIndex, r := range records {
+ 		if r.At.Before(previousAt) {
+ 			return nil, nil, fmt.Errorf("runtime event clock moved backwards")
+ 		}
+@@ -195,7 +199,11 @@
+ 			cycles[r.Cycle] = &runtimeCycle{decision: r, outcomes: map[int][]decisionAuditRecord{}, sizing: map[int]decisionAuditRecord{}}
+ 			order = append(order, r.Cycle)
+ 		case "lab_protection_gap":
+-			// The pre-decision attempt has no verified financial inputs.
++			// Only the separate cash audit can bind a gap between adjacent
++			// observations. The complete runtime verifier still fails closed.
++			if window != nil && active == "" && window.capture(records, recordIndex) {
++				continue
++			}
+ 			return nil, nil, fmt.Errorf("incomplete position protection cycle")
+ 		case "capture_error":
+ 			return nil, nil, fmt.Errorf("runtime decision capture failed")
+@@ -311,6 +319,10 @@
+ }
+ 
+ func verifyRuntimeChain(in runtimeChainInputs) (runtimeChainResult, error) {
++	return verifyRuntimeChainForCash(in, nil)
++}
++
++func verifyRuntimeChainForCash(in runtimeChainInputs, window *interruptedCashWindow) (runtimeChainResult, error) {
+ 	var zero runtimeChainResult
+ 	if in.AccountingReplay != (in.AccountingSources != nil) {
+ 		return zero, fmt.Errorf("runtime accounting replay requires explicit catalogue and opt-in")
+@@ -371,7 +383,7 @@
+ 	if err != nil {
+ 		return zero, err
+ 	}
+-	order, cycles, err := runtimeCycles(records)
++	order, cycles, err := runtimeCyclesForCash(records, window)
+ 	if err != nil {
+ 		return zero, err
+ 	}
+@@ -785,6 +797,17 @@
+ 		}
+ 		result.Schema = "recorded-runtime-chain-v6-independent-holds"
+ 	}
++	if window != nil {
++		if err := window.reconcile(cycles, history); err != nil {
++			return zero, err
++		}
++		result.Schema = "interrupted-lab-cash-v1"
++		result.Status = interruptedCashStatus
++		result.Scope = "recorded_executions_only"
++		result.MarketReturn, result.CashReturn = nil, nil
++		result.MarketReturnIssue, result.CashReturnIssue = "account_gap", "account_gap"
++		gaps["unobserved_protection_account"] = true
++	}
+ 	for gap := range gaps {
+ 		result.MissingBindings = append(result.MissingBindings, gap)
+ 	}
+--- a/guard_binding.go
++++ b/guard_binding.go
+@@ -50,13 +50,21 @@
+ }
+ 
+ func (a *protectionCoverage) settled(chain runtimeChainResult, j filljournal.Journal, closed []trades.Trade) (coverageTotals, error) {
++	return a.joinCash(chain, j, closed, false)
++}
++
++func (a *protectionCoverage) joinCash(chain runtimeChainResult, j filljournal.Journal, closed []trades.Trade, interrupted bool) (coverageTotals, error) {
+ 	base, err := a.totals()
+ 	if err != nil {
+ 		return coverageTotals{}, err
+ 	}
+ 	unverified := func() (coverageTotals, error) { return base, fmt.Errorf("protective fills not established") }
++	required := "VERIFIED_RECORDED_RUNTIME_CHAIN"
++	if interrupted {
++		required = interruptedCashStatus
++	}
+ 	if base.Attempts == 0 || base.Errors > 0 || base.Attempts != len(a.sales) || !chain.ReadOnly ||
+-		chain.Status != "VERIFIED_RECORDED_RUNTIME_CHAIN" || !chain.RecordedExecutionLinked ||
++		chain.Status != required || !chain.RecordedExecutionLinked ||
+ 		!chain.CheckpointFillCursorMatched || !chain.ClosingAccountMatched || !j.Available ||
+ 		j.LegacyRecords != 0 || !validResearchHash(j.SourceSHA256) || chain.Inputs["fills"] != j.SourceSHA256 {
+ 		return unverified()

@@ -1,0 +1,108 @@
+package main
+
+import (
+	"context"
+	"reflect"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"tradertip/internal/broker"
+)
+
+type sandboxPartsReader interface {
+	ReadSandboxParts(context.Context, broker.OrderRequest, time.Time, broker.SubmissionObservation, float64) (broker.SandboxParts, error)
+}
+
+type partsReview struct {
+	sandboxSaleReview
+	Remaining  int
+	Executions int
+	settlement broker.SandboxParts
+	order      broker.Order
+	reason     string
+	source     pendingSaleSource
+}
+
+// The protected original remains unresolved even when all economic facts
+// agree. This reader never posts an order, commits a fill or releases a hold.
+func (e *Engine) inspectSandboxParts(parent context.Context, in runtimeChainInputs, prior *partsReview) partsReview {
+	stop := partsReview{sandboxSaleReview: sandboxSaleReview{Status: "unresolved", ReadOnly: true, RequiresReconciliation: true}}
+	reader, ok := e.br.(sandboxPartsReader)
+	if !ok || !e.sandboxFormulaMode() || !e.cfg.SandboxLabProfitLock || !e.requiresReconciliation() {
+		return stop
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	account := submissionAccountSHA256(e.br)
+	src, ok := e.pendingSaleSource(ctx, account)
+	if !ok || e.checkAccountingUncertainty(src.Intent.Ticker) == nil {
+		return stop
+	}
+	start, reason, ok := lateSaleOpening(in, src)
+	if !ok || prior != nil && (!reflect.DeepEqual(src, prior.source) || prior.reason != reason) {
+		return stop
+	}
+	report, err := e.InspectSubmissions(ctx, 0)
+	if err != nil || !report.ReadOnly || !report.RequiresReconciliation || report.TotalPending != 1 ||
+		len(report.Items) != 1 || report.Truncated || report.PreflightJournalStatus != "replayed_native_inputs" {
+		return stop
+	}
+	item := report.Items[0]
+	i := src.Intent
+	r := *i.Request
+	if item.Completed || item.IntentID != i.ID || item.CycleID != i.CycleID || item.DecisionActionID != i.DecisionActionID ||
+		item.Ticker != i.Ticker || !item.CreatedAt.Equal(i.At) || item.Status != "observed_requires_review" ||
+		item.Comparison != "no_attributed_fill_evidence" || item.Observation == nil || item.LocalFills != nil {
+		return stop
+	}
+	first := *item.Observation
+	if first.AccountID != start.AccountID || first.RetrievedAt.Before(report.LocalCapturedAt) {
+		return stop
+	}
+	x, err := reader.ReadSandboxParts(ctx, r, i.At, first, start.Cash)
+	if err != nil || x.Filled <= 0 || x.Filled != first.Order.FilledShares || x.Remaining != r.Shares-x.Filled ||
+		len(x.Parts) == 0 || x.Observed.Before(first.RetrievedAt) || x.Observed.After(time.Now()) ||
+		first.Order.Commission == nil || x.Fee != *first.Order.Commission {
+		return stop
+	}
+	change := ""
+	if prior != nil {
+		change = x.ChangeFrom(prior.settlement)
+		if change == "conflict" {
+			return stop
+		}
+	}
+	snap, err := broker.ReadAccountSnapshotContext(ctx, e.br)
+	if err != nil || snap.AccountID != start.AccountID || snap.RetrievedAt.Before(x.Observed) ||
+		snap.BlockedCash != 0 || snap.Cash != x.Cash || snap.AvailableCash != x.Cash {
+		return stop
+	}
+	if x.Remaining > 0 {
+		if first.Order.Status != broker.StatusPartial || len(snap.Positions) != 1 ||
+			snap.Positions[0].Ticker != r.Ticker || snap.Positions[0].Qty != x.Remaining || snap.Positions[0].AvgPrice != start.Positions[0].AvgPrice {
+			return stop
+		}
+	} else if first.Order.Status != broker.StatusFilled || len(snap.Positions) != 0 || snap.Equity != snap.Cash {
+		return stop
+	}
+	after, ok := e.pendingSaleSource(ctx, account)
+	now := time.Now()
+	if !ok || !reflect.DeepEqual(src, after) || submissionAccountSHA256(e.br) != account ||
+		first.Validate(r, now) != nil || snap.Validate(now) != nil || ctx.Err() != nil ||
+		!e.requiresReconciliation() || e.checkAccountingUncertainty(i.Ticker) == nil {
+		return stop
+	}
+	stop.Status = "partial_sale_pending"
+	if x.Remaining == 0 {
+		stop.Status = "sale_and_fees_observed"
+		if change == "fee_revised" || change == "unchanged" && prior != nil && prior.Status == "fee_revision_requires_review" {
+			stop.Status = "fee_revision_requires_review"
+		}
+		d := decimal.NewFromFloat
+		stop.EstimatedNetRub = d(x.Gross).Sub(d(src.Basis)).Sub(d(src.PaidFees)).Sub(d(x.Fee)).InexactFloat64()
+	}
+	stop.Shares, stop.Remaining, stop.Executions = x.Filled, x.Remaining, len(x.Parts)
+	stop.GrossRub, stop.SaleFeeRub = x.Gross, x.Fee
+	stop.order, stop.reason, stop.settlement, stop.source = first.Order, reason, x, src
+	return stop
+}

@@ -1,0 +1,674 @@
+{
+  "document": {
+    "schema": 1,
+    "name": "chatzone-inspect",
+    "inputs": {
+      "origin": "string",
+      "owner": "string",
+      "post_id": "string",
+      "sender": "string",
+      "channel": "string",
+      "digest": "string"
+    },
+    "steps": [
+      {
+        "id": "host",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "text": {
+            "ref": "inputs.origin"
+          },
+          "pattern": {
+            "value": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
+          }
+        }
+      },
+      {
+        "id": "identity",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "inputs.origin"
+          },
+          "right": {
+            "value": "/api/v4/users/me"
+          },
+          "when": {
+            "ref": "steps.host"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "me",
+        "use": "http.get@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.identity"
+          }
+        }
+      },
+      {
+        "id": "me_json",
+        "use": "json.decode@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.me"
+          }
+        }
+      },
+      {
+        "id": "viewer",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.me_json"
+          },
+          "field": {
+            "value": "id"
+          }
+        }
+      },
+      {
+        "id": "match",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.viewer"
+          },
+          "b": {
+            "ref": "inputs.owner"
+          }
+        }
+      },
+      {
+        "id": "valid",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "text": {
+            "ref": "inputs.post_id"
+          },
+          "pattern": {
+            "value": "^[a-z0-9]{26}$"
+          }
+        }
+      },
+      {
+        "id": "segment",
+        "use": "url.encode_path_segment@1.0.0",
+        "with": {
+          "segment": {
+            "ref": "inputs.post_id"
+          },
+          "when": {
+            "ref": "steps.valid"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "prefix",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "inputs.origin"
+          },
+          "right": {
+            "value": "/api/v4/posts/"
+          }
+        }
+      },
+      {
+        "id": "url",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.prefix"
+          },
+          "right": {
+            "ref": "steps.segment"
+          }
+        }
+      },
+      {
+        "id": "post",
+        "use": "http.get@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.url"
+          },
+          "when": {
+            "ref": "steps.match"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "post_json",
+        "use": "json.decode@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.post"
+          }
+        }
+      },
+      {
+        "id": "id",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.post_json"
+          },
+          "field": {
+            "value": "id"
+          }
+        }
+      },
+      {
+        "id": "same",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.id"
+          },
+          "b": {
+            "ref": "inputs.post_id"
+          }
+        }
+      },
+      {
+        "id": "room",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.post_json"
+          },
+          "field": {
+            "value": "channel_id"
+          },
+          "when": {
+            "ref": "steps.same"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "right_room",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.room"
+          },
+          "b": {
+            "ref": "inputs.channel"
+          }
+        }
+      },
+      {
+        "id": "author",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.post_json"
+          },
+          "field": {
+            "value": "user_id"
+          },
+          "when": {
+            "ref": "steps.right_room"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "right_author",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.author"
+          },
+          "b": {
+            "ref": "inputs.sender"
+          }
+        }
+      },
+      {
+        "id": "deleted",
+        "use": "object.get_int64@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.post_json"
+          },
+          "field": {
+            "value": "delete_at"
+          },
+          "when": {
+            "ref": "steps.right_author"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "present",
+        "use": "logic.equal_int64@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.deleted"
+          },
+          "b": {
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": "kind",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.post_json"
+          },
+          "field": {
+            "value": "type"
+          },
+          "when": {
+            "ref": "steps.present"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "plain",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.kind"
+          },
+          "b": {
+            "value": ""
+          }
+        }
+      },
+      {
+        "id": "text",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.post_json"
+          },
+          "field": {
+            "value": "message"
+          },
+          "when": {
+            "ref": "steps.plain"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "hash",
+        "use": "digest.sha256@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.text"
+          }
+        }
+      },
+      {
+        "id": "unchanged",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.hash"
+          },
+          "b": {
+            "ref": "inputs.digest"
+          }
+        }
+      },
+      {
+        "id": "reaction_url",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.url"
+          },
+          "right": {
+            "value": "/reactions"
+          }
+        }
+      },
+      {
+        "id": "reactions",
+        "use": "http.get@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.reaction_url"
+          },
+          "when": {
+            "ref": "steps.unchanged"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "trim",
+        "use": "text.trim@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.reactions"
+          }
+        }
+      },
+      {
+        "id": "empty",
+        "use": "logic.equal_string@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.trim"
+          },
+          "b": {
+            "value": "null"
+          }
+        }
+      },
+      {
+        "id": "list",
+        "use": "logic.choose_string@1.0.0",
+        "with": {
+          "condition": {
+            "ref": "steps.empty"
+          },
+          "yes": {
+            "value": "[]"
+          },
+          "no": {
+            "ref": "steps.trim"
+          }
+        }
+      },
+      {
+        "id": "rows",
+        "use": "json.decode_records@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.list"
+          }
+        }
+      },
+      {
+        "id": "here",
+        "use": "records.where_equal@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.rows"
+          },
+          "field": {
+            "value": "post_id"
+          },
+          "equals": {
+            "ref": "steps.id"
+          }
+        }
+      },
+      {
+        "id": "mine",
+        "use": "records.where_equal@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.here"
+          },
+          "field": {
+            "value": "user_id"
+          },
+          "equals": {
+            "ref": "steps.viewer"
+          }
+        }
+      },
+      {
+        "id": "fields",
+        "use": "records.project@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.mine"
+          },
+          "columns": {
+            "value": [
+              "post_id",
+              "user_id",
+              "emoji_name"
+            ]
+          }
+        }
+      }
+    ],
+    "outputs": {
+      "message": {
+        "ref": "steps.text"
+      },
+      "post_id": {
+        "ref": "steps.id"
+      },
+      "user_id": {
+        "ref": "steps.author"
+      },
+      "channel_id": {
+        "ref": "steps.room"
+      },
+      "reactions": {
+        "ref": "steps.fields"
+      }
+    }
+  },
+  "presentation": {
+    "inputs": {
+      "origin": "Адрес сервера",
+      "owner": "Ваш ID",
+      "post_id": "ID сообщения",
+      "sender": "Ожидаемый автор",
+      "channel": "Ожидаемый канал",
+      "digest": "Ожидаемый SHA-256 текста"
+    },
+    "steps": {
+      "host": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Проверить адрес HTTPS"
+      },
+      "identity": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Собрать адрес текущего пользователя"
+      },
+      "me": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "GET · Прочитать текущего пользователя"
+      },
+      "me_json": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Разобрать JSON ответа"
+      },
+      "viewer": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Получить ваш ID"
+      },
+      "match": {
+        "group": "Проверить сервер и аккаунт",
+        "title": "Вход выполнен под нужным пользователем?"
+      },
+      "valid": {
+        "group": "Получить и сверить сообщение",
+        "title": "Проверить ID сообщения"
+      },
+      "segment": {
+        "group": "Получить и сверить сообщение",
+        "title": "Закодировать ID для пути"
+      },
+      "prefix": {
+        "group": "Получить и сверить сообщение",
+        "title": "Добавить путь к сообщениям"
+      },
+      "url": {
+        "group": "Получить и сверить сообщение",
+        "title": "Подставить ID сообщения"
+      },
+      "post": {
+        "group": "Получить и сверить сообщение",
+        "title": "GET · Прочитать сообщение"
+      },
+      "post_json": {
+        "group": "Получить и сверить сообщение",
+        "title": "Разобрать JSON ответа"
+      },
+      "id": {
+        "group": "Получить и сверить сообщение",
+        "title": "Прочитать ID сообщения"
+      },
+      "same": {
+        "group": "Получить и сверить сообщение",
+        "title": "ID совпал?"
+      },
+      "room": {
+        "group": "Получить и сверить сообщение",
+        "title": "Прочитать канал"
+      },
+      "right_room": {
+        "group": "Получить и сверить сообщение",
+        "title": "Канал совпал?"
+      },
+      "author": {
+        "group": "Получить и сверить сообщение",
+        "title": "Прочитать автора"
+      },
+      "right_author": {
+        "group": "Получить и сверить сообщение",
+        "title": "Автор совпал?"
+      },
+      "deleted": {
+        "group": "Получить и сверить сообщение",
+        "title": "Проверить время удаления"
+      },
+      "present": {
+        "group": "Получить и сверить сообщение",
+        "title": "Сообщение доступно?"
+      },
+      "kind": {
+        "group": "Получить и сверить сообщение",
+        "title": "Прочитать тип сообщения"
+      },
+      "plain": {
+        "group": "Получить и сверить сообщение",
+        "title": "Это обычное сообщение?"
+      },
+      "text": {
+        "group": "Получить и сверить сообщение",
+        "title": "Прочитать текст сообщения"
+      },
+      "hash": {
+        "group": "Получить и сверить сообщение",
+        "title": "Рассчитать SHA-256 текста"
+      },
+      "unchanged": {
+        "group": "Получить и сверить сообщение",
+        "title": "Текст остался прежним?"
+      },
+      "reaction_url": {
+        "group": "Прочитать реакции на это сообщение",
+        "title": "Собрать адрес реакций"
+      },
+      "reactions": {
+        "group": "Прочитать реакции на это сообщение",
+        "title": "GET · Прочитать реакции"
+      },
+      "trim": {
+        "group": "Прочитать реакции на это сообщение",
+        "title": "Удалить пробелы вокруг ответа"
+      },
+      "empty": {
+        "group": "Прочитать реакции на это сообщение",
+        "title": "Сервер вернул null?"
+      },
+      "list": {
+        "group": "Прочитать реакции на это сообщение",
+        "title": "Принять null за пустой список"
+      },
+      "rows": {
+        "group": "Прочитать реакции на это сообщение",
+        "title": "Разобрать массив реакций"
+      },
+      "here": {
+        "group": "Прочитать реакции на это сообщение",
+        "title": "Оставить реакции к этому сообщению"
+      },
+      "mine": {
+        "group": "Прочитать реакции на это сообщение",
+        "title": "Оставить только ваши реакции"
+      },
+      "fields": {
+        "group": "Прочитать реакции на это сообщение",
+        "title": "Вернуть ID и название реакции"
+      }
+    },
+    "outputs": {
+      "message": "Текст сообщения",
+      "post_id": "ID сообщения",
+      "user_id": "Автор",
+      "channel_id": "Канал",
+      "reactions": "Ваши реакции"
+    }
+  },
+  "sample": {
+    "origin": "https://chatzone.o3t.ru",
+    "owner": "dddddddddddddddddddddddddd",
+    "post_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sender": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "channel": "cccccccccccccccccccccccccc",
+    "digest": "e5e1227ebdd8a3ab971fa3dd9a98ecfaef8e0c462de8be986b412fe8d0018f2e"
+  },
+  "reads": [
+    {
+      "step": "me",
+      "url": "https://chatzone.o3t.ru/api/v4/users/me",
+      "body": "{\n  \"id\": \"dddddddddddddddddddddddddd\"\n}"
+    },
+    {
+      "step": "post",
+      "url": "https://chatzone.o3t.ru/api/v4/posts/aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "body": "{\n  \"id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"channel_id\": \"cccccccccccccccccccccccccc\",\n  \"user_id\": \"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  \"delete_at\": 0,\n  \"type\": \"\",\n  \"message\": \"Когда начнётся встреча?\"\n}"
+    },
+    {
+      "step": "reactions",
+      "url": "https://chatzone.o3t.ru/api/v4/posts/aaaaaaaaaaaaaaaaaaaaaaaaaa/reactions",
+      "body": "[\n  {\n    \"post_id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"user_id\": \"dddddddddddddddddddddddddd\",\n    \"emoji_name\": \"approved\",\n    \"create_at\": 123\n  },\n  {\n    \"post_id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"user_id\": \"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\n    \"emoji_name\": \"approved\"\n  }\n]"
+    }
+  ],
+  "expected": {
+    "message": "Когда начнётся встреча?",
+    "post_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "user_id": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "channel_id": "cccccccccccccccccccccccccc",
+    "reactions": [
+      {
+        "post_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "user_id": "dddddddddddddddddddddddddd",
+        "emoji_name": "approved"
+      }
+    ]
+  }
+}

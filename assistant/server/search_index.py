@@ -101,6 +101,13 @@ def _row(t: dict) -> tuple:
     )
 
 
+# Журнал крупной задачи вырастает до >1 МБ; токенизировать его целиком на
+# каждое изменение — сотни миллисекунд чистого питона и SQLite под общим
+# локом записи (инцидент T4045 — фризы очереди на десятки секунд).
+# В поисковый текст берём только свежий хвост журнала.
+JOURNAL_INDEX_TAIL = 200_000
+
+
 def searchable_text(task: dict, *, include_journal: bool = True) -> str:
     """Owner search includes the saved result and journal, not only the brief."""
     from server import store
@@ -114,7 +121,8 @@ def searchable_text(task: dict, *, include_journal: bool = True) -> str:
                 raw = path.read_text(encoding="utf-8")
                 body = raw.split("\n---\n", 1)[1] if raw.startswith("---") and "\n---\n" in raw else raw
                 from server.task_sections import sections
-                journal = [body[section.content:section.end] for section in sections(body)
+                journal = [body[section.content:section.end][-JOURNAL_INDEX_TAIL:]
+                           for section in sections(body)
                            if section.heading == "## Журнал"]
         except (OSError, UnicodeError):
             pass

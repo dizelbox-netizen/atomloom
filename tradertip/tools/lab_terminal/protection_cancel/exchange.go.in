@@ -1,0 +1,67 @@
+
+// Only this simulated broker knows the true order state. A single external
+// cancellation may race with the startup list, or with an owner cancellation.
+func (b *stagedBroker) CancelOrderContext(ctx context.Context, id string) error {
+    if ctx.Err()!=nil || id!=b.sale.Order.ID || b.cancels!=0 || b.sale.Order.Status!=broker.StatusPartial {
+        b.t.Fatal("invalid or duplicate cancellation")
+    }
+    b.cancels++
+    n:=1
+    switch b.kind {
+    case "clean","reprice","refee": n=0
+    case "full": n=3
+    }
+    if n>0 {b.advance(n,b.sale.InitialPrice+.05)}
+    // Use a fee the engine cannot guess from its cost model.
+    if b.kind=="latefee" || b.kind=="nofee" || b.kind=="feeidentity" {
+        fee:=*b.sale.Order.Commission+.01
+        b.sale.Order.Commission=&fee
+        b.cash-=.01
+    }
+    if b.quantity>0 {b.sale.Order.Status=statusCanceled}
+    return nil
+}
+
+func (b *stagedBroker) OrderStateAfterCancelContext(ctx context.Context, id string) (*broker.Order,error) {
+    if ctx.Err()!=nil || b.cancels!=1 || id!=b.sale.Order.ID {b.t.Fatal("invalid cancellation lookup")}
+    b.afterCancel++
+    o:=b.sale.Order
+    switch b.kind {
+    case "offline": return nil,status.Error(codes.Unavailable,"fixture delay")
+    case "delayed": o=b.prior
+    case "foreign": o.ID="another-order"
+    case "reprice": o.FilledPrice+=.05
+    case "refee": fee:=*o.Commission+.01; o.Commission=&fee
+    case "nofee": o.Commission=nil
+    case "latefee": if b.afterCancel==1 {o.Commission=nil}
+    case "feeidentity": if b.afterCancel==1 {o.Commission=nil} else {o.ID="another-order"}
+    }
+    return &o,nil
+}
+
+func (b *stagedBroker) listProgress() ([]broker.Order,error) {
+    o:=b.sale.Order
+    if o.Status!=broker.StatusWorking && o.Status!=broker.StatusPartial {return []broker.Order{},nil}
+    if b.external {
+        if b.listed!=0 || o.FilledShares!=2 {b.t.Fatal("unexpected extra list")}
+        b.listed++
+        b.advance(1,b.sale.InitialPrice+.05)
+        o=b.sale.Order
+        if b.kind=="higher" {b.advance(1,b.sale.InitialPrice+.10)}
+        b.sale.Order.Status=statusCanceled
+    }
+    return []broker.Order{o},nil
+}
+
+func (b *stagedBroker) addressProgress() (broker.Order,error) {
+    o:=b.sale.Order
+    if b.external {
+        switch b.kind {
+        case "behind": o=b.prior; o.Status=statusCanceled
+        case "price": o.FilledPrice+=.05
+        case "fee": fee:=*o.Commission+.01; o.Commission=&fee
+        case "missing": return broker.Order{},status.Error(codes.Unavailable,"missing addressed observation")
+        }
+    }
+    return o,nil
+}

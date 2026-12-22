@@ -1,0 +1,196 @@
+package reconciliation
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"math"
+	"os"
+	"testing"
+	"time"
+	"tradertip/internal/broker"
+	"tradertip/internal/evidence"
+	"tradertip/internal/filljournal"
+	"tradertip/internal/researchstore"
+)
+
+func TestChainReview(t *testing.T) {
+	ctx := context.Background()
+	read := func(name string) []byte {
+		b, err := os.ReadFile(name)
+		if err != nil || len(b) == 0 {
+			t.Fatal("missing input", name)
+		}
+		return b
+	}
+	type receipt struct {
+		Request     broker.OrderRequest
+		Order       broker.Order
+		Price, Cash float64
+		Qty         int
+		At          time.Time
+	}
+	receiptOf := func(name string) receipt {
+		var r receipt
+		if json.Unmarshal(read(name+".json"), &r) != nil || r.Request.Validate() != nil || r.Order.Commission == nil {
+			t.Fatal("receipt", name)
+		}
+		return r
+	}
+	a, s, z := receiptOf("bought"), receiptOf("sold"), receiptOf("cancelled")
+	if s.Request != z.Request || s.Order.ID != z.Order.ID || a.Order.ID == z.Order.ID {
+		t.Fatal("request mismatch")
+	}
+	buy, start, end := a.At, s.At, z.At
+	charge := end.Add(5 * time.Second)
+	id, bid := z.Order.ID, a.Order.ID
+	nano := func(x float64) int64 { return int64(math.Round(x * 1e9)) }
+	moneyPB := func(n int64) *pb.MoneyValue {
+		return &pb.MoneyValue{Currency: "rub", Units: n / 1e9, Nano: int32(n % 1e9)}
+	}
+	dec := func(n int64) string {
+		value, err := sourceMoney(moneyPB(n))
+		if err != nil {
+			t.Fatal("amount")
+		}
+		return decimal(value)
+	}
+	first, last, unit := nano(s.Price), nano(z.Price), nano(a.Price)
+	notional, paid := 2*first+last, 5*unit
+	observed, entryFee := nano(*z.Order.Commission), nano(*a.Order.Commission)
+	x := fixture()
+	x.Opening.At = time.Date(2030, 11, 4, 21, 0, 0, 0, time.UTC)
+	x.Closing.At = end.Add(2 * time.Minute)
+	x.Closing.Positions = map[string]int64{"fixture": int64(z.Qty)}
+	x.Closing.Cash = dec(nano(z.Cash))
+	x.CoverageComplete, x.FeesFinal = false, false
+	x.Operations = []Operation{
+		{ID: "purchase", At: buy, Kind: "BUY", Instrument: "fixture", OrderID: bid, Quantity: 5, Price: dec(unit), CashDelta: dec(-paid)},
+		{ID: "buyCost", At: buy, Kind: "FEE", OrderID: bid, CashDelta: dec(-entryFee)},
+		{ID: "one", At: start, Kind: "SELL", Instrument: "fixture", OrderID: id, Quantity: 2, Price: dec(first), CashDelta: dec(first * 2)},
+		{ID: "two", At: end, Kind: "SELL", Instrument: "fixture", OrderID: id, Quantity: 1, Price: dec(last), CashDelta: dec(last)},
+		{ID: "sellCost", At: charge, Kind: "FEE", OrderID: id, CashDelta: dec(-observed)},
+	}
+	const fills = "engine.json.fills.jsonl"
+	rawJournal := read(fills)
+	j, err := filljournal.Parse(ctx, rawJournal)
+	if err != nil || !j.Available || len(j.Orders) != 2 || !j.Orders[bid].Buy || j.Orders[id].Buy {
+		t.Fatal("journal")
+	}
+	x.LocalOrders = nil
+	for _, oid := range []string{bid, id} {
+		o := j.Orders[oid]
+		side := "SELL"
+		if o.Buy {
+			side = "BUY"
+		}
+		x.LocalOrders = append(x.LocalOrders, LocalOrder{OrderID: o.OrderID, Instrument: "fixture", Side: side, Quantity: int64(o.CumulativeShares),
+			Notional: dec(nano(o.CumulativeNotional)), Fee: dec(nano(o.CumulativeCommission))})
+	}
+	trade := func(n string, q, price int64, at time.Time) *pb.OperationItemTrade {
+		return &pb.OperationItemTrade{Num: n, Quantity: q, Date: timestamppb.New(at), Price: moneyPB(price)}
+	}
+	fill := func(oid string, kind pb.OperationType, at time.Time, qty, price, value, fee int64, trades ...*pb.OperationItemTrade) *pb.OperationItem {
+		return &pb.OperationItem{Id: oid, BrokerAccountId: x.Account, Date: timestamppb.New(at), Type: kind, State: pb.OperationState_OPERATION_STATE_EXECUTED,
+			InstrumentUid: "fixture", Payment: moneyPB(value), Price: moneyPB(price), Commission: moneyPB(fee), Quantity: 5, QuantityDone: qty, QuantityRest: 5 - qty,
+			TradesInfo: &pb.OperationItemTrades{Trades: trades}}
+	}
+	fee := func(oid string, when time.Time, n int64) *pb.OperationItem {
+		return &pb.OperationItem{Id: "cost-" + oid, ParentOperationId: oid, BrokerAccountId: x.Account, Date: timestamppb.New(when),
+			Type: pb.OperationType_OPERATION_TYPE_BROKER_FEE, State: pb.OperationState_OPERATION_STATE_EXECUTED, Payment: moneyPB(-n)}
+	}
+	items := []*pb.OperationItem{
+		fill(bid, pb.OperationType_OPERATION_TYPE_BUY, buy, 5, unit, -paid, entryFee, trade("t0-"+bid, 5, unit, buy)),
+		fee(bid, buy, entryFee),
+		fill(id, pb.OperationType_OPERATION_TYPE_SELL, end, 3, (notional+1)/3, notional, observed, trade("t1-"+id, 2, first, start), trade("t2-"+id, 1, last, end)),
+		fee(id, charge, observed),
+	}
+	observedAt := x.Closing.At.Add(time.Second)
+	// ACCOUNT_DOCUMENTS
+	capture, err := evidence.Store("archive", c)
+	if err != nil {
+		t.Fatal("store", err)
+	}
+	loaded, err := evidence.Load(capture)
+	if err != nil {
+		t.Fatal("load", err)
+	}
+	page := loaded.Documents[2].Reference.SHA256
+	x.SourceSHA256 = []string{page}
+	bindings := SourceBindings{Version: 1, ManifestSHA256: loaded.Inspection.ManifestSHA256, Instruments: map[string]string{"SBER": "fixture"}, Links: []SourceLink{
+		{"purchase", page, bid, "t0-" + bid}, {"buyCost", page, "cost-" + bid, ""},
+		{"one", page, id, "t1-" + id}, {"two", page, id, "t2-" + id}, {"sellCost", page, "cost-" + id, ""},
+	}}
+	ref := broker.SandboxDayReference{Account: x.Account, Ticker: "SBER", Instrument: "FIXTURE-L1", Order: id, Client: s.Request.RequestID, Lot: 1, Shares: s.Request.Shares, Limit: s.Request.Limit}
+	raw := read("day.json")
+	verify := func(name string, x Export, links SourceBindings, r broker.SandboxDayReference, body []byte, pin, journal string) PartialFeeReview {
+		got, err := InspectRetainedSaleFee(ctx, x, capture, journal, links, body, pin, r)
+		if !got.ReadOnly || got.MayClearHolds || got.ExecutionAuthorized {
+			t.Fatal("unsafe result")
+		}
+		if name == "same" {
+			if err != nil || got.DifferenceRub != "0.010000000" || got.Status != "OBSERVED_FEE_DIFFERENCE" ||
+				got.RecordedRub != x.LocalOrders[1].Fee || got.ObservedRub != dec(observed) || got.OrderSHA256 != researchstore.Hash([]byte(id)) ||
+				got.CaptureSHA256 != bindings.ManifestSHA256 || got.FillsSHA256 != researchstore.Hash(rawJournal) {
+				t.Fatal("review", err)
+			}
+		} else if err == nil || got != (PartialFeeReview{Status: "REQUIRES_RECONCILIATION", ReadOnly: true}) {
+			t.Fatal("accepted", name)
+		}
+		return got
+	}
+	pin := researchstore.Hash(raw)
+	got := verify("same", x, bindings, ref, raw, pin, fills)
+	for _, name := range []string{"otherPair", "otherOrder", "otherClient", "otherFill", "timestamp", "quantity", "status", "link", "pin"} {
+		t.Run(name, func(t *testing.T) {
+			out, r, links, body, journal := x, ref, bindings, raw, fills
+			out.Operations = append([]Operation(nil), x.Operations...)
+			links.Links = append([]SourceLink(nil), bindings.Links...)
+			switch name {
+			case "otherPair":
+				body = read("other.json")
+			case "otherOrder":
+				r.Order = bid
+			case "otherClient":
+				r.Client = a.Request.RequestID
+			case "otherFill":
+				journal = "other.jsonl"
+			case "timestamp":
+				out.Operations[3].At = buy
+			case "quantity":
+				out.Operations[3].Quantity++
+			case "link":
+				links.Links[3].TradeNumber = "t1-" + id
+			case "status":
+				var pair broker.SandboxDayPair
+				var res pb.GetOrdersResponse
+				if json.Unmarshal(raw, &pair) != nil || proto.Unmarshal(pair.Response, &res) != nil {
+					t.Fatal("decode")
+				}
+				res.Orders[1].ExecutionReportStatus = pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_PARTIALLYFILL
+				pair.Response, err = proto.MarshalOptions{Deterministic: true}.Marshal(&res)
+				if err != nil {
+					t.Fatal("status")
+				}
+				body, err = json.Marshal(pair)
+				if err != nil {
+					t.Fatal("pair")
+				}
+			}
+			digest := researchstore.Hash(body)
+			if name == "pin" {
+				digest = researchstore.Hash(read("other.json"))
+			}
+			verify(name, out, links, r, body, digest, journal)
+		})
+	}
+	b, err := json.Marshal(got)
+	if err != nil || os.WriteFile("result.json", b, 0600) != nil {
+		t.Fatal("result")
+	}
+	fmt.Println("chain", got.RecordedRub, got.ObservedRub, got.DifferenceRub)
+}

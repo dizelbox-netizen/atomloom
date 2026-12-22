@@ -11,8 +11,8 @@ import (
 	"os"
 	"time"
 
+	"tradertip/internal/evidencefile"
 	"tradertip/internal/intraday"
-	"tradertip/internal/researchstore"
 	"tradertip/internal/sessioncalendar"
 	"tradertip/internal/sessionfeed"
 )
@@ -53,7 +53,7 @@ func run(args []string, out, diagnostics io.Writer) int {
 		}
 		at, e1 := time.Parse(time.RFC3339Nano, *known)
 		expiry, e2 := time.Parse(time.RFC3339Nano, *publicationUntil)
-		raw, e3 := researchstore.ReadFile(*name, 1<<20)
+		raw, e3 := evidencefile.ReadFile(*name, 1<<20)
 		if e1 != nil || e2 != nil || e3 != nil || !matchesDigest(raw, *calendarHash) {
 			fmt.Fprintln(diagnostics, "review clocks or calendar identity invalid")
 			return 1
@@ -89,8 +89,8 @@ func run(args []string, out, diagnostics io.Writer) int {
 			fmt.Fprintln(diagnostics, "coverage requires calendar/windows and both exact SHA256 values, without single-window flags")
 			return 1
 		}
-		calendarRaw, e1 := researchstore.ReadFile(*name, 1<<20)
-		windowsRaw, e2 := researchstore.ReadFile(*windows, sessioncalendar.MaxWindowsBytes)
+		calendarRaw, e1 := evidencefile.ReadFile(*name, 1<<20)
+		windowsRaw, e2 := evidencefile.ReadFile(*windows, sessioncalendar.MaxWindowsBytes)
 		if e1 != nil || e2 != nil || !matchesDigest(calendarRaw, *calendarHash) || !matchesDigest(windowsRaw, *windowsHash) {
 			fmt.Fprintln(diagnostics, "coverage input unavailable, restricted or identity differs")
 			return 1
@@ -117,7 +117,7 @@ func run(args []string, out, diagnostics io.Writer) int {
 		fmt.Fprintln(diagnostics, "explicit calendar and RFC3339 from/until/known-at required")
 		return 1
 	}
-	raw, e := researchstore.ReadFile(*name, 1<<20)
+	raw, e := evidencefile.ReadFile(*name, 1<<20)
 	if e != nil {
 		fmt.Fprintln(diagnostics, "calendar file unavailable or outside allowed bounds")
 		return 1

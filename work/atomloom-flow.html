@@ -1,0 +1,64 @@
+<section id="al-journey" lang="ru">
+<style>
+#al-journey {display:grid;gap:14px;container-type:inline-size;color:var(--foreground)}
+#al-journey .al-swim {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;position:relative}
+#al-journey .al-actor {text-align:center;padding:8px 2px;min-width:0;overflow-wrap:anywhere;background:color-mix(in srgb,var(--ink) 10%,transparent);border-top:3px solid var(--ink)}
+#al-journey .al-actor small {display:block;font-size:12px}
+#al-journey .al-lines {position:relative;grid-column:1/-1;display:grid;padding:5px 0 2px;gap:3px}
+#al-journey .al-line {position:absolute;inset-block:0;border-left:1px dashed color-mix(in srgb,var(--foreground) 28%,transparent)}
+#al-journey .al-edge {position:relative;display:grid;grid-template-columns:repeat(8,minmax(0,1fr));min-height:45px;align-items:end;padding-bottom:4px}
+#al-journey .al-stroke {position:relative;border-bottom:2px solid var(--ink);height:5px}
+#al-journey .al-stroke:after {content:"";position:absolute;width:7px;height:7px;border-right:2px solid var(--ink);border-bottom:2px solid var(--ink);bottom:-5px;right:2px;transform:rotate(-45deg)}
+#al-journey .al-back:after {left:2px;right:auto;transform:rotate(135deg)}
+#al-journey .al-name {grid-column:1/-1;text-align:center;justify-self:center;background:var(--background);font-size:13px;max-width:100%;overflow-wrap:anywhere;padding:2px 5px;position:relative}
+#al-journey .al-n {font-weight:500;font-variant-numeric:tabular-nums;padding-right:6px}
+#al-journey .al-result {display:grid;gap:4px;overflow-wrap:anywhere;border-left:3px solid var(--viz-series-1);padding:5px 12px}
+@container(max-width:460px){#al-journey .al-actor{font-size:12px}#al-journey .al-actor small{font-size:11px}#al-journey .al-name{font-size:12px}}
+</style>
+<div class="viz-controls"><label class="form-label">Маршрут задачи<select class="form-select" id="al-mode"><option value="hybrid">Формула с оценкой ИИ</option><option value="simple">Готовая формула без ИИ</option><option value="agent">Нет подходящей формулы</option><option value="owner">Требуется решение владельца</option></select></label></div>
+<div class="al-result"><span class="text-small text-muted" id="al-source"></span><strong id="al-input"></strong></div>
+<div class="al-swim">
+<div class="al-actor" style="--ink:var(--viz-series-1)">Браузер<small>React</small></div>
+<div class="al-actor" style="--ink:var(--viz-series-2)">Python<small>FastAPI, очередь</small></div>
+<div class="al-actor" style="--ink:var(--viz-series-3)">Go-сервис<small>AtomLoom</small></div>
+<div class="al-actor" style="--ink:var(--viz-series-4)">ИИ<small id="al-role">Модель</small></div>
+<div id="al-rows" class="al-lines"></div>
+</div>
+<div class="al-result" aria-live="polite"><span class="text-small text-muted">Карточка задачи · учебный результат</span><strong id="al-output"></strong><span class="text-small" id="al-note"></span></div>
+<script>
+(()=>{
+const root=document.getElementById("al-journey"), el=id=>root.querySelector("#al-"+id), mode=el("mode");
+const start=[0,1,"Текст и выбранная формула → проверка прав и создание задачи"];
+const compute=[1,2,"Версия формулы и входы · локальный Unix-сокет"];
+const finish=[1,0,"Проверка результата → сохранение → обновление по /ws/tasks"];
+const run=[2,1,"Новые обращения C, B → пауза и сохранение шага"];
+const source={hybrid:"Скилы · triage v1 · инструкция и два списка",simple:"Скилы · new-open-items v1 · два списка",agent:"Новая задача · обычный режим",owner:"Новая задача · выбрана owner-review v1"};
+const routes={
+hybrid:["Найди новые обращения и объясни, какие срочные.",[start,compute,run,[1,0,"Показать запрос и дождаться выбора владельца"],[0,1,"«Передать показанный запрос модели»"],[1,3,"Инструкция, ID и категории · без инструментов"],[3,1,"Оценка срочности и причины"],[1,2,"Проверка прав и ревизии → продолжение с ответом"],[2,1,"Проверка ID и сборка сводки · 7/7"],finish],"C — срочно, сбой оплаты. B — планово, документация.","Пример ответа. В демо оценку вводит владелец. При включённой модели нужен один разрешённый вызов."],
+simple:["Сравнить открытые обращения до и после обновления.",[[0,1,"Выбранная формула и два списка → создание задачи"],compute,[2,1,"Фильтр → разность по ID → подсчёт · 4/4"],finish],"Новые открытые обращения · 2 — C и B.","Проверенная формула выполняется без вызовов модели."],
+agent:["Разберись, почему выросло число обращений.",[[0,1,"Текст → проверка прав → штатная очередь"],[3,1,"Агент запрашивает подходящую задачу и получает аренду"],[1,3,"Текст, контекст и разрешённые инструменты"],[3,1,"Вывод, подтверждения и статус задачи"],finish],"Причина пока не установлена. Нужны данные за прошлую неделю.","Задачу ведёт обычный агент. Создание и публикация новой формулы требуют отдельной проверки."],
+owner:["Какой приоритет у обращения C?",[start,compute,[2,1,"Подготовка вопроса · 1/3 → сохранить шаг и освободить исполнителя"],[1,0,"Вопрос в карточке и центре внимания"],[0,1,"«Высокий» и ревизия запуска"],[1,2,"Проверка прав → продолжение формулы"],[2,1,"Обработка ответа · 3/3"],finish],"Высокий","Ответ сохранился в той же задаче. Устаревшая команда не меняет результат."]};
+function draw(k){
+if(!Object.hasOwn(routes,k)) k="hybrid";
+mode.value=k;
+el("source").textContent=source[k];
+const [question,steps,result,note]=routes[k], rows=el("rows");
+el("input").textContent=question;el("output").textContent=result;el("note").textContent=note;el("role").textContent=k==="agent"?"Агент":k==="hybrid"?"Модель":"Не вызван";
+rows.replaceChildren();
+for(let i=0;i<4;i++){const l=document.createElement("div");l.className="al-line";l.style.left=(12.5+25*i)+"%";rows.append(l)}
+const actors=["Браузер","Python","Go","ИИ"];
+steps.forEach(([a,b,t],i)=>{
+const row=document.createElement("div"), name=document.createElement("span"),num=document.createElement("span"),arrow=document.createElement("span");
+row.className="al-edge";row.style.setProperty("--ink","var(--viz-series-"+(a+1)+")");
+row.setAttribute("role","img");row.setAttribute("aria-label",actors[a]+" → "+actors[b]+". "+t);
+name.className="al-name";num.className="al-n";num.textContent=String(i+1).padStart(2,"0");name.append(num,t);
+arrow.className="al-stroke"+(b<a?" al-back":"");arrow.style.gridColumn=(2+2*Math.min(a,b))+" / "+(2+2*Math.max(a,b));row.append(name,arrow);rows.append(row);
+});
+}
+const restore=state=>draw(state?.modelContent?.route);
+restore(window.openai?.widgetState);
+window.addEventListener("openai:set_globals",e=>{if(e.detail?.globals?.widgetState)restore(e.detail.globals.widgetState)});
+mode.addEventListener("change",()=>{draw(mode.value);window.openai?.setWidgetState?.({modelContent:{route:mode.value},privateContent:null}).catch(()=>{})});
+})();
+</script>
+</section>

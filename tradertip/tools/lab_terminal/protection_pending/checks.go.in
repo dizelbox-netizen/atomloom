@@ -1,0 +1,156 @@
+func exactRub(x,y float64) bool {return math.Abs(x-y)<1e-8}
+
+func (b *stagedBroker) checkLedger(t *testing.T,e *Engine,store *trades.Store,a transitionAccount,path string) {
+	t.Helper()
+	o:=b.sale.Order
+	lost:=b.kind=="lost"
+	total:=o.FilledShares
+	notional:=float64(total)*o.FilledPrice
+	if b.quantity!=5-total || !exactRub(b.cash,9499.75+notional*.9995) ||
+		total>0 && (o.Commission==nil || !exactRub(*o.Commission,notional*.0005)) {t.Fatal("broker balance")}
+	state,err:=LoadEngineState(b.path)
+	if err!=nil || state==nil || state.FillJournal==nil {t.Fatal("checkpoint")}
+	rows:=readSubmissionEvents(t,b.path)
+	if len(rows)<3 || rows[2].Request==nil || *rows[2].Request!=b.sale.Request || rows[2].Done ||
+		!lost && (len(rows)!=4 || !rows[3].Done || rows[3].BrokerOrderID!=o.ID) || lost && len(rows)!=3 {t.Fatal("submission history")}
+	raw,err:=os.ReadFile(b.path+".fills.jsonl")
+	if err!=nil || int(state.FillJournal.Bytes)!=len(raw) || state.FillJournal.SHA256!=researchstore.Hash(raw) {t.Fatal("fill prefix")}
+	fills,err:=readOrderFillJournal(context.Background(),b.path+".fills.jsonl")
+	if err!=nil || fills.LegacyRecords!=0 {t.Fatal("fill lineage")}
+	buy:=fills.Orders[rows[1].BrokerOrderID]
+	if !buy.Buy || buy.Ticker!="SBER" || buy.CumulativeShares!=5 || buy.CumulativeNotional!=500 || buy.CumulativeCommission!=.25 ||
+		!buy.FeesConfirmed || !buy.CoverageComplete || buy.RecordedDeltas!=1 || buy.EntryDecision==nil || buy.EntryDecision.ID!=a.Decision {t.Fatal("purchase changed")}
+	local:=total
+	if lost {
+		local=0
+		if e.checkAccountingUncertainty("SBER")==nil || e.checkAccountingOrder(Action{Ticker:"SBER",Shares:5})==nil ||
+			e.checkAccountingOrder(Action{Ticker:"OTHER",IsBuy:true,Shares:1})==nil {t.Fatal("lost hold")}
+	}
+	pos:=state.Ledger["SBER"]
+	if pos.Qty!=5-local || pos.Qty!=0 && (pos.EntryDecision==nil || pos.EntryDecision.ID!=a.Decision || pos.Avg!=100) {
+		t.Fatalf("incorrect position local %d expected %d",pos.Qty,5-local)
+	}
+	count:=1
+	if local>0 {count++}
+	if len(fills.Orders)!=count {t.Fatal("unexpected fill count")}
+	if local>0 {
+		s:=fills.Orders[o.ID]
+		deltas:=1
+		if local==5 && b.kind!="wait" {deltas=2}
+		if s.Buy || s.Ticker!="SBER" || s.CumulativeShares!=local || s.RequestedShares!=5 || !s.FeesConfirmed ||
+			!s.CoverageComplete || int(s.RecordedDeltas)!=deltas || !exactRub(s.CumulativeNotional,notional) ||
+			!exactRub(s.CumulativeCommission,notional*.0005) {t.Fatal("sale total")}
+	}
+	working:=0
+	for _,p:=range state.Pending {
+		if p.Status==statusWorking || p.Status==statusPartial {
+			working++
+			if p.IsBuy || p.OrderID!=o.ID || p.Shares!=5 || p.Filled!=local || !exactRub(p.FilledNotional,notional) ||
+				!exactRub(p.FilledCommission,notional*.0005) || p.CycleID!=rows[2].CycleID || p.DecisionActionID!=rows[2].DecisionActionID {t.Fatal("pending watermark")}
+		}
+	}
+	if working>1 || (working==1)!=(!lost && local<5) {t.Fatal("working reservation")}
+	closed,err:=store.All()
+	if err!=nil || len(closed)>1 || (len(closed)==1)!=(local==5) {t.Fatal("close count")}
+	if local==5 {
+		x:=closed[0]
+		reason:="Проактивная фиксация"
+		if path=="rebound" {reason="Проактивное сопровождение"}
+		fee:=.25+notional*.0005
+		if !strings.Contains(x.Reason,reason) || x.Ticker!="SBER" || x.Qty!=5 || x.EntryDecision==nil || x.EntryDecision.ID!=a.Decision ||
+			x.EntryPrice!=100 || !exactRub(x.ExitPrice,o.FilledPrice) || !exactRub(x.Commission,fee) || x.CommissionSource!="broker" ||
+			!exactRub(x.PnL,notional-500-fee) || !exactRub(10000+x.PnL,b.cash) {t.Fatal("trade quantity, price or commission")}
+		cash:=x.CashFlow
+		if trades.VerifyLifecycleCash(x,time.Now())!=nil || cash.EntryShares!=5 || cash.ExitShares!=5 || cash.EntryNotionalRub!=500 ||
+			!exactRub(cash.ExitNotionalRub,notional) || !exactRub(cash.FeesRub,fee) || cash.UnconfirmedFees || cash.Issue!="" ||
+			int(cash.NativeEvents)!=1+int(fills.Orders[o.ID].RecordedDeltas) {t.Fatal("lifecycle")}
+	}
+}
+
+func (b *stagedBroker) inspectMissing(t *testing.T,e *Engine,files func()runtimeChainInputs) {
+	t.Helper()
+	start:=files()
+	for _,test:=range [][2]string{{"foreign","identity_mismatch"},{"old","lookup_failed"},{"missing","not_found_unresolved"},{"different","identity_mismatch"},{"","observed_requires_review"}} {
+		b.lookup=test[0]
+		r,err:=e.InspectSubmissions(context.Background(),0)
+		if err!=nil || !r.ReadOnly || !r.RequiresReconciliation || r.TotalPending!=1 || len(r.Items)!=1 {t.Fatal("unsafe lookup")}
+		item:=r.Items[0]
+		if item.Status!=test[1] || item.Completed || item.IntentID!=b.sale.Request.RequestID || (item.Observation!=nil)!=(test[0]=="") ||
+			item.Observation!=nil && (!reflect.DeepEqual(item.Observation.Order,b.sale.Order) || item.Comparison!="no_attributed_fill_evidence") {t.Fatal("lookup identity",test[0],item.Status)}
+		if !reflect.DeepEqual(start,files()) || !e.requiresReconciliation() {t.Fatal("lookup changed execution state")}
+	}
+}
+
+func (b *stagedBroker) verifyPart(t *testing.T,in,prior runtimeChainInputs,session,role string,manual bool,parent *decisionAuditParent) {
+	t.Helper()
+	if !bytes.HasPrefix(in.Fills,prior.Fills) || !bytes.HasPrefix(in.Submissions,prior.Submissions) || !bytes.Equal(in.Preflights,prior.Preflights) ||
+		role!="submitted" && !bytes.Equal(in.Submissions,prior.Submissions) {t.Fatal("modified archive")}
+	rows,err:=readDecisionAudit(bytes.NewReader(in.Events),8<<20)
+	if err!=nil || len(rows)<2 || rows[0].Session!=session || rows[0].CodeID!=in.CodeID || !reflect.DeepEqual(rows[0].SegmentParent,parent) {
+		t.Fatal("audit session",role,err)
+	}
+	if role=="unresolved" {
+		gaps:=0
+		for _,row:=range rows {
+			if row.LabGap!=nil && row.LabGap.Stage=="account" {gaps++}
+			if row.Stage=="execution_outcome" || row.Stage=="decision" {t.Fatal("unresolved account traded")}
+		}
+		if gaps!=2 || !bytes.Equal(in.Fills,prior.Fills) {t.Fatalf("unresolved account gaps %d stages %d",gaps,len(rows))}
+		if _,err:=verifyRuntimeChain(in);err==nil {t.Fatal("accepted account gap")}
+		return
+	}
+	result,err:=verifyRuntimeChain(in)
+	if err!=nil {t.Fatal("strict chain",role,err)}
+	if !result.ReadOnly || result.ExecutionAuthorized || result.LiveApproved || result.ValidatedOOS || result.FullProfileReady ||
+		!result.CheckpointFillCursorMatched || result.Session!=session || result.CodeID!=in.CodeID || result.ClosingAccountMatched!=(role!="submitted") {t.Fatal("runtime status",role)}
+	controls:=result.Controls
+	if (controls!=nil)!=(role=="submitted" && manual) || controls!=nil && (!controls.ManualAtClose || controls.Applied!=1) {t.Fatal("command chain")}
+	start:=result.Opening
+	if start==nil || !start.OriginalCaptureBound || !start.PrefixMatched || !start.AccountLedgerMatched ||
+		start.ArchivedSubmissionsID!=researchstore.Hash(prior.Submissions) || start.ArchivedPreflightsID!=researchstore.Hash(prior.Preflights) {t.Fatal("opening")}
+	prefix:=prior.Fills
+	if role=="early" {prefix=in.Fills}
+	if start.PrefixFillsID!=researchstore.Hash(prefix) || int(start.PrefixBytes)!=len(prefix) {t.Fatal("opening fills",role)}
+	requests,fills,pending,carried:=0,0,0,0
+	if role=="submitted" {
+		requests=1
+		if b.kind=="split" || b.kind=="status" {fills=1}
+		matched:=0
+		for _,cycle:=range result.Cycles {
+			for _,a:=range cycle.Actions {
+				if a.RequestID==b.sale.Request.RequestID {
+					matched++
+					if a.Side!="SELL" || a.Ticker!="SBER" || b.kind!="lost" && (a.BrokerOrderID!=b.sale.Order.ID || a.Outcome!="placement_returned_success") ||
+						b.kind=="lost" && (a.BrokerOrderID!="" || a.Outcome!="placement_returned_error") || a.FilledShares!=2*fills {t.Fatal("placement attribution")}
+				}
+			}
+		}
+		if matched!=1 {t.Fatal("placement count")}
+		unknown:=false
+		for _,gap:=range result.MissingBindings {if gap=="unresolved_submission" {unknown=true}}
+		if unknown!=(b.kind=="lost") {t.Fatal("unresolved submission flag")}
+	}
+	if role=="carried" {
+		pending,carried,fills=1,1,1
+		if len(start.CarriedFills)!=1 {t.Fatal("inherited fills")}
+		v:=start.CarriedFills[0]
+		opened:=2
+		if b.kind=="wait" {opened=0}
+		extra:=float64(5-opened)*(b.sale.InitialPrice+.05)
+		if v.OpeningShares!=opened || v.AddedShares!=5-opened || !v.OriginalPendingPlanMatched || v.BrokerOrderID!=b.sale.Order.ID ||
+			v.RequestID!=b.sale.Request.RequestID || !exactRub(v.AddedNotionalRub,extra) || !exactRub(v.AddedCommissionRub,extra*.0005) {t.Fatal("inherited delta")}
+	}
+	if result.Requests!=requests || result.OrderFills!=fills || start.OpeningPending!=pending || len(start.CarriedFills)!=carried {t.Fatal("financial split",role)}
+	// Mutate in-memory copies only. A valid segment must not verify with an
+	// unacknowledged fill tail or a different record of the original request.
+	for _,bad:=range []string{"fills","orders","opening","checkpoint"} {
+		copy:=in
+		switch bad {
+		case "fills":copy.Fills=in.Fills[:len(in.Fills)-2]
+		case "orders":copy.Submissions=append(bytes.Clone(in.Submissions),in.Submissions...)
+		case "opening":copy.Opening=in.Opening[:len(in.Opening)/2]
+		case "checkpoint":copy.Checkpoint=in.Checkpoint[:len(in.Checkpoint)/2]
+		}
+		if _,err:=verifyRuntimeChain(copy);err==nil {t.Fatal("corruption accepted",bad)}
+	}
+}

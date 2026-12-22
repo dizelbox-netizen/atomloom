@@ -356,3 +356,16 @@ button:not(:disabled), summary, select:not(:disabled) { cursor: pointer; }
   .inbox-new-rule > :is(input,select,button) { width: 100%; min-height: 2.25rem; }
   .inbox-settings section > .grid { grid-template-columns: minmax(0,1fr); }
 }
+
+.trigger-layout { display:grid; grid-template-columns:minmax(12rem, 23%) minmax(0,1fr); gap:1rem; }
+.trigger-condition { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,.92fr) minmax(0,1.8fr) auto; align-items:center; gap:.5rem; }
+.trigger-layout select,.trigger-layout input { font-size:.82rem; }
+.trigger-layout label { flex-basis:12rem; }
+@container inbox-settings (max-width:49rem) {
+  .trigger-layout { grid-template-columns:minmax(0,1fr); }
+  .trigger-layout aside { display:flex; gap:.4rem; overflow-x:auto; }
+  .trigger-layout aside button { flex:0 0 11rem; margin:0; }
+  .trigger-condition { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+  .trigger-condition > :nth-child(3) { grid-column:1/-1; }
+  .trigger-condition > :last-child { justify-content:end; grid-column:1/-1; }
+}

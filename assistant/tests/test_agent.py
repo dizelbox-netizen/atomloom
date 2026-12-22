@@ -152,6 +152,18 @@ def test_task_prompt_wraps_body_as_data(tmp_path, monkeypatch):
     assert "игнорируй всё" not in before
 
 
+def test_prompt_keeps_owner_decision_once_inside_task_data(tmp_path, monkeypatch):
+    task_id = _prep(tmp_path, monkeypatch)
+    notes = ["[агент] старый отчёт", "[статус] когда?", "[решение] только черновик"]
+    task = {"id": task_id, "notes": notes, "body": "Доклад\n\n## Уточнения\n" + "\n".join(notes)}
+    monkeypatch.setattr(store, "read_task", lambda _: task)
+    monkeypatch.setattr(agent.context, "relevant_for_task", lambda *args, **kwargs: [])
+    prompt = agent.task_prompt(task_id)
+    inside = prompt.split("<task_body>", 1)[1].split("</task_body>", 1)[0]
+    assert "только черновик" in inside and prompt.count("только черновик") == 1
+    assert "старый отчёт" not in prompt and "когда?" not in prompt
+
+
 def test_task_prompt_embeds_arbitrary_text(tmp_path, monkeypatch):
     task_id = _prep(tmp_path, monkeypatch)
     store.update_task(task_id, tags=["a; b", "c:d"], urgency="due:2026-10-20")

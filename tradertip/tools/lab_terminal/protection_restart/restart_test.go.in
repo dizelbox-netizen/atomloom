@@ -1,0 +1,328 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"tradertip/internal/execution"
+	"tradertip/internal/moex"
+	"tradertip/internal/proactive"
+	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
+)
+
+func TestRestartProtection(t *testing.T) {
+	for _, path := range []string{"rebound", "peak"} {
+		for _, mode := range []string{"control", "restart", "reset", "reset_restart", "off_restart", "earlier_reset", "unrelated", "repeat", "repeat_restart", "same_minute"} {
+			t.Run(path+"_"+mode, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) { restartProtection(t, path, mode) })
+			})
+		}
+	}
+}
+
+func restartProtection(t *testing.T, path, mode string) {
+	t.Helper()
+	at := scheduleTestDay(12, 0).Add(20 * time.Second)
+	time.Sleep(time.Until(at))
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(root, "engine.json")
+	b := &cashSandbox{executionOriginBroker: &executionOriginBroker{workflowTestBroker: &workflowTestBroker{cash: 10000}, path: state, t: t}, bid: 99.99}
+	lab := cashLabRule(t, root)
+	schedule := filepath.Join(root, "calendar.json")
+	known, end := scheduleTestDay(9, 0), scheduleTestDay(18, 55)
+	scheduleTestPublish(t, schedule, known, end, scheduleTestRecord("", end), scheduleTestRecord("SBER", end))
+	var store *trades.Store
+	var audit string
+	start := func(segment string) *Engine {
+		store, err = trades.NewStore(filepath.Join(root, "trades"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := recoveryEngine(t, state, b, store)
+		next.cfg.MaxShare = .1
+		next.cfg.PanicStopPct = .02
+		next.cfg.LivePrice = true
+		next.cost = execution.Default()
+		next.cfg.Proactive = proactive.NewIsolated(proactive.DefaultCfg())
+		next.cfg.SandboxLabProfitLock = true
+		next.sessionSchedule = newRuntimeSessionSchedule(schedule)
+		next.sessionSchedule.reviewedSessionHours = true
+		next.sessionSchedule.refreshAt(known)
+		if !next.restoreDashboardState(false) {
+			t.Fatal("wrong restore path")
+		}
+		next.labFormulaTrading = &labFormulaTrading{ideas: lab.ideas, preferences: lab.preferences, minutes: lab.minutes, archive: lab.archive}
+		audit = filepath.Join(root, segment)
+		if err := configureDecisionAudit(next, audit, decisionParametersCode(), 8<<20); err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	e := start("first")
+	update := func(enabled bool) {
+		prev := e.currentRuntimeSettings()
+		next := prev
+		next.Protection.setEnabled(enabled)
+		next.MaxPosShare = .05
+		next.PerTradeRisk = .008
+		if err := e.updateRuntimeSettings(context.Background(), prev, next); err != nil || e.labProtection().enabled() != enabled {
+			t.Fatalf("settings %v", err)
+		}
+	}
+	if mode == "earlier_reset" {
+		update(false)
+		update(true)
+	}
+	fixture := &sandboxQuoteWindowFixture{at: at.Add(-time.Second), candles: map[int][]moex.Candle{}}
+	src := &sandboxTradingCandles{interval: 5, intraday: cashFeed{fixture}}
+	for i := 22; i > 0; i-- {
+		fixture.candles[5] = append(fixture.candles[5], moex.Candle{Begin: at.Truncate(5 * time.Minute).Add(-time.Duration(i) * 5 * time.Minute), Open: 99.9, High: 100.1, Low: 99.8, Close: 100, Volume: 10000, VolumeUnit: moex.VolumeShares})
+	}
+	run := func() {
+		fixture.at = time.Now().Add(-time.Second)
+		e.Cycle(context.Background(), src, mandatoryChoiceIndicator{strategy.Hold}, []Stock{{Ticker: "SBER"}}, 5, 2, 0, 0)
+	}
+	read := func(name string) []byte {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal("missing synthetic evidence", filepath.Base(name))
+		}
+		return data
+	}
+	seal := func() runtimeChainInputs {
+		if err := e.closeDecisionAudit(); err != nil {
+			t.Fatal(err)
+		}
+		return runtimeChainInputs{Events: read(filepath.Join(audit, "events.jsonl")), Profiles: read(filepath.Join(audit, "parameter-profiles.jsonl")), Opening: read(filepath.Join(audit, "opening.json")), Submissions: read(state + ".submissions.jsonl"), Preflights: read(state + ".entry-preflights.jsonl"), Fills: read(state + ".fills.jsonl"), Checkpoint: read(state), CodeID: decisionParametersCode()}
+	}
+	run()
+	if b.quantity != 5 || len(b.requests) != 1 || !e.ledger["SBER"].labOwned() {
+		t.Fatal("missing buy")
+	}
+	p := e.ledger["SBER"]
+	entry, id := p.entryTime, p.entryDecision.ID
+	bids := []float64{99.20, 99.25, 99.37, 99.50, 99.62, 99.74, 99.87, 100.01, 99.97, 99.83}
+	if path == "peak" {
+		bids = []float64{101.50, 100.70}
+	}
+	restart := mode != "control" && mode != "reset" && mode != "repeat"
+	repeat := mode == "repeat" || mode == "repeat_restart" || mode == "same_minute"
+	clear := mode == "reset" || mode == "reset_restart" || mode == "off_restart" || mode == "repeat" || mode == "repeat_restart"
+	var before runtimeChainInputs
+	var slots []coverageSlot
+	last := 100.0
+	for i, price := range bids {
+		cut := at.Truncate(time.Minute).Add(time.Duration(i+2) * time.Minute)
+		if i != len(bids)-1 || !repeat {
+			time.Sleep(time.Until(cut.Add(20 * time.Second)))
+		}
+		if i == len(bids)-1 {
+			peak := e.ledger["SBER"].profitPeaks
+			if !peak.LastMinute.Equal(cut.Add(-time.Minute)) || path == "rebound" && peak.Recovery.Negative != 9 || path == "peak" && peak.Bid != 101.50 {
+				t.Fatal("missing setup")
+			}
+			if clear {
+				update(false)
+				if mode != "off_restart" {
+					update(true)
+				}
+			}
+			if mode == "unrelated" {
+				update(true)
+			}
+			if restart {
+				before = seal()
+				e = start("second")
+				pos := e.ledger["SBER"]
+				if !pos.labOwned() || !pos.entryTime.Equal(entry) || pos.entryDecision.ID != id || pos.qty != 5 || pos.avg != 100 || e.labProtection().enabled() != (mode != "off_restart") {
+					t.Fatal("wrong restored holding or settings")
+				}
+				if !clear && (pos.profitPeaks.Recovery.Negative != peak.Recovery.Negative || !pos.profitPeaks.LastMinute.Equal(peak.LastMinute) || pos.profitPeaks.Bid != peak.Bid) {
+					t.Fatal("lost active history")
+				}
+			}
+			if repeat {
+				time.Sleep(time.Second)
+				if clear && path == "peak" {
+					b.bid = 100.70
+				}
+				run()
+				s := e.CycleObservation()
+				if b.quantity != 5 || len(b.requests) != 1 || s.LabGuard == nil || !s.LabGuard.Recorded || s.LabGuard.Priced != 1 {
+					t.Fatal("missing current quote on repeat")
+				}
+				if s.LabGuard.Minutes != 0 {
+					t.Fatal("minute counted twice")
+				}
+				time.Sleep(time.Until(cut.Add(20 * time.Second)))
+			}
+		}
+		b.bid = price
+		if path == "peak" && i > 0 {
+			last = price
+		}
+		high := math.Max(last, price)
+		fixture.candles[1] = append(fixture.candles[1], moex.Candle{Begin: cut.Add(-time.Minute), Open: last, High: high, Low: math.Min(last, price), Close: price, Volume: 1000, VolumeUnit: moex.VolumeShares})
+		if cut.Minute()%5 == 0 {
+			bar := moex.Candle{Begin: cut.Add(-5 * time.Minute), Open: 100, High: 100, Low: 100, Close: price, Volume: 5000, VolumeUnit: moex.VolumeShares}
+			for _, m := range fixture.candles[1] {
+				if !m.Begin.Before(bar.Begin) {
+					bar.High = math.Max(bar.High, m.High)
+					bar.Low = math.Min(bar.Low, m.Low)
+					if m.Begin.Equal(bar.Begin) {
+						bar.Open = m.Open
+					}
+				}
+			}
+			fixture.candles[5] = append(fixture.candles[5], bar)
+		}
+		last = price
+		run()
+		slots = append(slots, coverageSlot{"SBER", 5, entry, cut, cut.Add(time.Minute), high, price})
+		if i < len(bids)-1 && (b.quantity != 5 || len(b.requests) != 1) {
+			t.Fatal("unexpected early sale")
+		}
+	}
+	if clear && b.quantity != 5 {
+		closed, err := store.All()
+		if err != nil || len(closed) != 1 || len(b.requests) != 2 || b.quantity != 0 || closed[0].Qty != 5 || closed[0].ExitPrice != last {
+			t.Fatal("unconfirmed order")
+		}
+		t.Fatal("stale history caused a sale")
+	}
+	if !clear && b.quantity != 0 {
+		t.Fatalf("missed sale %s %s", e.cycleObservation.Stage, e.cycleObservation.State)
+	}
+	if clear {
+		peak := e.ledger["SBER"].profitPeaks
+		if mode == "off_restart" && (peak.Bid != 0 || peak.High != 0 || !peak.Recovery.Last.IsZero() || !peak.LastRecovery.Minute.IsZero()) {
+			t.Fatal("stale prices while off")
+		}
+		if mode != "off_restart" && (peak.Recovery.Negative > 1 || peak.High > 101 || !peak.LastMinute.Equal(slots[len(slots)-1].End)) {
+			t.Fatal("reset did not start clean")
+		}
+	}
+	time.Sleep(time.Second)
+	run()
+	after := seal()
+	closed, err := store.All()
+	if err != nil || len(b.requests) != len(closed)+1 || clear && len(closed) != 0 || !clear && len(closed) != 1 {
+		t.Fatal("close count")
+	}
+	if restart && (!bytes.HasPrefix(after.Fills, before.Fills) || !bytes.HasPrefix(after.Submissions, before.Submissions)) {
+		t.Fatal("changed history")
+	}
+	net := 0.0
+	if !clear {
+		x := closed[0]
+		net = x.PnL
+		expected := 5*(last-100) - 5*(last+100)*.0005
+		if x.Qty != 5 || x.ExitPrice != last || math.Abs(expected-net) > 1e-8 || math.Abs(b.cash-10000-net) > 1e-8 {
+			t.Fatal("invalid cash")
+		}
+		until, err := time.Parse(time.RFC3339Nano, x.ExitTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slots[len(slots)-1].Until = until
+	}
+	if restart {
+		first, err := verifyRuntimeChain(before)
+		if err != nil {
+			t.Fatalf("before audit: %v", err)
+		}
+		second, err := verifyRuntimeChain(after)
+		if err != nil {
+			t.Fatalf("after audit: %v", err)
+		}
+		var opening runtimeOpeningEvidence
+		if decisionStrictJSON(after.Opening, &opening) != nil {
+			t.Fatal("opening")
+		}
+		if first.Session == second.Session || first.CodeID != second.CodeID || first.OrderFills != 1 || first.Requests != 1 ||
+			second.OrderFills != len(closed) || second.Requests != len(closed) || second.Opening == nil || !second.Opening.OriginalCaptureBound ||
+			!second.Opening.AccountLedgerMatched || !second.Opening.PrefixMatched || second.Opening.PrefixOrders != 1 ||
+			int(second.Opening.PrefixBytes) != len(before.Fills) || opening.Submissions != string(before.Submissions) || opening.Preflights != string(before.Preflights) {
+			t.Fatal("session boundaries or fill prefixes")
+		}
+		for _, segment := range []runtimeChainResult{first, second} {
+			if !segment.ReadOnly || !segment.ClosingAccountMatched || !segment.CheckpointFillCursorMatched || !segment.RecordedExecutionLinked ||
+				segment.ExecutionAuthorized || segment.ValidatedOOS || segment.FullProfileReady || segment.LiveApproved {
+				t.Fatal("unverified session")
+			}
+		}
+		a, errA := decodeEngineCheckpoint(before.Checkpoint)
+		z, errZ := decodeEngineCheckpoint([]byte(opening.Checkpoint))
+		if errA != nil || errZ != nil || a.AccountingOrigin == nil || z.AccountingOrigin == nil || a.AccountingOrigin.RunID == z.AccountingOrigin.RunID ||
+			checkAccountingOriginNotWeakened(a.AccountingOrigin, z.AccountingOrigin) != nil || z.SavedAt.Before(a.SavedAt) || len(z.Ledger) != 1 {
+			t.Fatal("checkpoint origin")
+		}
+		// Compare decoded copies only after checking the original independent
+		// sessions. The startup checkpoint has its own run ID and save time.
+		a.SavedAt = z.SavedAt
+		a.AccountingOrigin = z.AccountingOrigin
+		if clear {
+			left := a.Ledger["SBER"]
+			right := z.Ledger["SBER"].ProfitPeaks
+			var tag struct {
+				ProtectionReset string `json:"protectionReset"`
+			}
+			saved, err := json.Marshal(right)
+			if err != nil || json.Unmarshal(saved, &tag) != nil || tag.ProtectionReset == "" {
+				t.Fatal("reset not retained")
+			}
+			prior := left.ProfitPeaks
+			left.ProfitPeaks = labProfitPeaks{Decision: prior.Decision, Entry: prior.Entry, Shares: prior.Shares, Average: prior.Average, LastMinute: prior.LastMinute}
+			meta, err := json.Marshal(tag)
+			if err != nil || json.Unmarshal(meta, &left.ProfitPeaks) != nil {
+				t.Fatal("invalid marker")
+			}
+			a.Ledger["SBER"] = left
+		}
+		if !reflect.DeepEqual(a, z) {
+			t.Fatal("unexplained change in restored checkpoint")
+		}
+	}
+	coverage, err := newProtectionCoverage(slots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coverage.strictSales = true
+	if restart {
+		if err := coverage.read(bytes.NewReader(before.Events), runtimeChainMaxBytes); err != nil {
+			t.Fatal("unverified prior checks", err)
+		}
+	}
+	if err := coverage.read(bytes.NewReader(after.Events), runtimeChainMaxBytes); err != nil {
+		t.Fatal("unverified final checks", err)
+	}
+	totals, err := coverage.totals()
+	expected := len(slots)
+	if mode == "off_restart" {
+		expected--
+	}
+	if err != nil || totals.Gaps != 0 || totals.Absent != 0 || totals.Unproven != 0 || totals.Expected != len(slots) || totals.Checked != len(slots) ||
+		totals.Priced != expected || totals.Evaluated != expected || totals.Attempts != len(closed) || totals.Signals != len(closed) || totals.Success != len(closed) || totals.Fills != nil {
+		t.Fatalf("wrong minute counts %+v", totals)
+	}
+	summary, issue := protectionSettlement(slots, after, closed)
+	if issue != nil || clear && summary.Fills != nil || !clear && (summary.Fills == nil || *summary.Fills != 1) {
+		t.Fatal("unverified financial outcome")
+	}
+	fmt.Printf("restart case %s %s %d %.8f %d %d %t\n", path, mode, len(closed), net, totals.Expected, totals.Evaluated, restart)
+}

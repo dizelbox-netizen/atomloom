@@ -1,0 +1,84 @@
+{
+  "document": {
+    "schema": 1,
+    "name": "oms-mr-approve",
+    "inputs": {"event": "object", "policy": "object"},
+    "steps": [
+      {"id": "channel", "use": "assistant.match_channel@1.0.0", "with": {
+        "event": {"ref": "inputs.event"}, "policy": {"ref": "inputs.policy"}}},
+      {"id": "sender", "use": "assistant.match_sender@1.0.0", "with": {
+        "event": {"ref": "inputs.event"}, "policy": {"ref": "inputs.policy"}}},
+      {"id": "repository", "use": "assistant.match_repository@1.0.0", "with": {
+        "event": {"ref": "inputs.event"}, "policy": {"ref": "inputs.policy"}}},
+      {"id": "data", "use": "object.get_object@1.0.0", "with": {
+        "object": {"ref": "inputs.event"}, "field": {"value": "data"}}},
+      {"id": "url", "use": "object.get_string@1.0.0", "with": {
+        "object": {"ref": "steps.data"}, "field": {"value": "url"}}},
+      {"id": "inspect_post", "use": "assistant.inspect_post@1.0.0", "with": {
+        "channel": {"ref": "steps.channel"}, "sender": {"ref": "steps.sender"},
+        "repository": {"ref": "steps.repository"}, "event": {"ref": "inputs.event"}}},
+      {"id": "open_mr", "use": "assistant.open_mr@1.0.0", "with": {
+        "inspected": {"ref": "steps.inspect_post"}, "url": {"ref": "steps.url"}}},
+      {"id": "find_approve", "use": "assistant.find_approve@1.0.0", "with": {
+        "opened": {"ref": "steps.open_mr"}}},
+      {"id": "click_approve", "use": "assistant.click_approve@1.0.0", "with": {
+        "button": {"ref": "steps.find_approve"}}},
+      {"id": "confirm_approval", "use": "assistant.confirm_approval@1.0.0", "with": {
+        "clicked": {"ref": "steps.click_approve"}}},
+      {"id": "react_approved", "use": "assistant.react_approved@1.0.0", "with": {
+        "confirmed": {"ref": "steps.confirm_approval"}, "event": {"ref": "inputs.event"}}},
+      {"id": "resolve_inbox", "use": "assistant.resolve_inbox@1.0.0", "with": {
+        "reacted": {"ref": "steps.react_approved"}, "event": {"ref": "inputs.event"}}}
+    ],
+    "outputs": {
+      "channel": {"ref": "steps.channel"}, "sender": {"ref": "steps.sender"},
+      "repository": {"ref": "steps.repository"}, "inspected": {"ref": "steps.inspect_post"},
+      "opened": {"ref": "steps.open_mr"}, "button": {"ref": "steps.find_approve"},
+      "clicked": {"ref": "steps.click_approve"}, "confirmed": {"ref": "steps.confirm_approval"},
+      "reacted": {"ref": "steps.react_approved"}, "actions": {"ref": "steps.resolve_inbox"}
+    }
+  },
+  "sample": {
+    "event": {
+      "specversion": "1.0", "source": "urn:assistant:chatzone", "type": "inbox.message.v1",
+      "id": "example", "time": "2026-01-01T00:00:00Z",
+      "data": {
+        "scope": "work", "channel_type": "private", "channel": "example", "sender": "user1",
+        "request": true, "repository": "sample/project", "iid": "42",
+        "url": "https://gitlab.ozon.ru/sample/project/-/merge_requests/42"
+      }
+    },
+    "policy": {
+      "channels": ["example"], "direct": true, "team": "oms-local", "owner_id": "owner",
+      "member_ids": ["user1"], "repositories": ["sample/project"]
+    }
+  },
+  "expected": {
+    "channel": true, "sender": true, "repository": true, "inspected": true,
+    "opened": true, "button": "ready", "clicked": "approved", "confirmed": true,
+    "reacted": true, "actions": ["safari.approve", "chatzone.approved", "inbox.resolve"]
+  },
+  "presentation": {
+    "inputs": {"event": "Новое сообщение ChatZone со ссылкой на MR", "policy": "Разрешённые каналы, участники и проекты"},
+    "steps": {
+      "channel": {"title": "Проверить канал", "description": "Сравнить источник сообщения с каналами и личными чатами, разрешёнными в правиле."},
+      "sender": {"title": "Проверить отправителя", "description": "Убедиться, что автор состоит в команде OMS и не является владельцем ассистента."},
+      "repository": {"title": "Проверить проект и ссылку", "description": "Принять одну точную ссылку на MR в разрешённом проекте GitLab."},
+      "data": {"title": "Взять данные входящего", "description": "Прочитать поле data события от сборщика ChatZone."},
+      "url": {"title": "Взять ссылку на MR", "description": "Прочитать поле url из данных входящего. Этот адрес используется в Safari."},
+      "inspect_post": {"title": "Сверить сообщение в ChatZone", "description": "В Safari проверить аккаунт владельца, исходный пост, автора, канал и текст. При изменениях остановиться."},
+      "open_mr": {"title": "Открыть MR в Safari", "description": "В отдельном окне Safari открыть проверенную ссылку на MR из сообщения. Использовать текущий сеанс владельца."},
+      "find_approve": {"title": "Найти кнопку Approve", "description": "Проверить аккаунт, проект, номер MR и коммит. Нужен открытый MR без статуса Draft и одна доступная кнопка Approve или «Одобрить». Если владелец уже одобрил MR, пропустить нажатие."},
+      "click_approve": {"title": "Нажать Approve один раз", "description": "Повторно проверить коммит и кнопку. Если одобрения ещё нет, нажать её один раз. При потере ответа не повторять клик."},
+      "confirm_approval": {"title": "Проверить одобрение в GitLab", "description": "Убедиться, что владелец одобрил тот же коммит и MR по-прежнему открыт."},
+      "react_approved": {"title": "Поставить реакцию approved", "description": "Проверить исходный пост, поставить недостающую реакцию в ChatZone и убедиться, что она появилась от имени владельца."},
+      "resolve_inbox": {"title": "Закрыть входящее", "description": "Только после подтверждения GitLab и ChatZone отметить исходное входящее решённым и проверить его состояние."}
+    },
+    "outputs": {
+      "channel": "Канал разрешён", "sender": "Автор разрешён", "repository": "Проект разрешён",
+      "inspected": "Сообщение проверено", "opened": "MR открыт в Safari", "button": "Состояние кнопки",
+      "clicked": "Результат нажатия", "confirmed": "GitLab подтвердил одобрение",
+      "reacted": "ChatZone подтвердил реакцию", "actions": "Действия после всех подтверждений"
+    }
+  }
+}

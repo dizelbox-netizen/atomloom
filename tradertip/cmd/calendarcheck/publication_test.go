@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"tradertip/internal/researchstore"
+	"tradertip/internal/evidencefile"
 	"tradertip/internal/sessioncalendar"
 	"tradertip/internal/sessionfeed"
 )
@@ -22,7 +22,7 @@ func TestReviewedSessionPublicationCLI(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Minute)
 	expiry := at.Add(time.Hour)
 	source := []byte("SYNTHETIC: market closed")
-	sourceID := researchstore.Hash(source)
+	sourceID := evidencefile.Hash(source)
 	rec := sessioncalendar.Record{Day: at.Format("2006-01-02"), KnownAt: at, PublishedAt: at,
 		SourceURL: "https://www.moex.com/synthetic-test-only", SourceSHA256: sourceID, Phases: []sessioncalendar.Phase{}}
 	data, _ := json.Marshal(sessioncalendar.Document{Schema: sessioncalendar.Schema, Board: "TQBR", Records: []sessioncalendar.Record{rec}})
@@ -34,7 +34,7 @@ func TestReviewedSessionPublicationCLI(t *testing.T) {
 	if err = os.WriteFile(sourcePath, source, 0600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"--calendar", path, "--calendar-sha256", researchstore.Hash(data), "--known-at", at.Format(time.RFC3339Nano), "--publication-until", expiry.Format(time.RFC3339Nano)}
+	args := []string{"--calendar", path, "--calendar-sha256", evidencefile.Hash(data), "--known-at", at.Format(time.RFC3339Nano), "--publication-until", expiry.Format(time.RFC3339Nano)}
 	var out, diag bytes.Buffer
 	if run(args, &out, &diag) != 0 {
 		t.Fatal(diag.String())

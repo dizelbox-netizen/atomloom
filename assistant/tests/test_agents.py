@@ -85,7 +85,10 @@ def test_api_toggle_and_next_claim_guard(client):
                        json=dict(enabled=False)).status_code == 400
 
 
-def test_orchestrator_status_respects_flag(client):
+def test_orchestrator_status_respects_flag(client, monkeypatch):
+    # This test verifies the slot selection and never starts local executors.
+    monkeypatch.setattr(orchestrator, "_start_slot", lambda *args: True)
+    monkeypatch.setattr(orchestrator, "_stop_slot", lambda *args: True)
     agents.set_enabled("opencode", False)
     st = orchestrator.status(5)
     assert st["agents"]["opencode"]["enabled"] is False

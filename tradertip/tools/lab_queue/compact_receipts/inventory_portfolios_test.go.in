@@ -1,0 +1,30 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os/exec"
+	"testing"
+)
+
+func inventoryPortfolios(t *testing.T) []byte {
+	const q = `SELECT json_group_array(json_object('trial',s.trial,'idea',s.idea,'version',s.version,
+ 'title',json_extract(card.document,'$.title'),'scope',p.id,'specSHA',p.sha256,'spec',CAST(p.document AS TEXT),
+ 'dataSHA',t.data_sha256,'codeSHA',t.implementation_sha256,'receiptSHA',s.sha256,'receipt',CAST(s.receipt AS TEXT))
+ ORDER BY s.trial) FROM factory_minute_screen s JOIN trial t ON t.id=s.trial AND t.result_sha256=s.sha256
+ JOIN %s p ON p.id=t.specification JOIN specification card ON card.id=s.idea
+ WHERE s.ticker='' AND length(p.document)<=4194304 AND length(s.receipt)<=8388608;`
+	get := func(path, view string) []byte {
+		out, err := exec.Command("/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-readonly", "-init", "/dev/null", path, fmt.Sprintf(q, view)).Output()
+		if err != nil || len(out) == 0 {
+			t.Fatal("portfolio query")
+		}
+		return out
+	}
+	a := get("plain.sqlite", "specification")
+	b := get("restored.sqlite", "minute_full_specification")
+	if !bytes.Equal(a, b) || bytes.Equal(a, get("restored.sqlite", "specification")) {
+		t.Fatal("portfolio document check")
+	}
+	return b
+}

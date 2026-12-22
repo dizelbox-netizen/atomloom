@@ -92,7 +92,7 @@ def dashboard(window_days: int = 14) -> dict:
     window_days = max(1, min(int(window_days), 60))
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=window_days)
-    tasks = store.list_tasks()
+    tasks = store.list_tasks(queue_order=False, use_snapshot=True)
     done = reopened = blocked = terminal_tasks = 0
     checked_done = falsely_completed = done_time_estimated = 0
     first_try_done = retried_done = owner_interventions = 0

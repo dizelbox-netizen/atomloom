@@ -15,6 +15,20 @@ def _prep(tmp_path, monkeypatch):
         d.mkdir(parents=True)
 
 
+@pytest.mark.parametrize("raw, tail, expected", [
+    ("первый\nвторой\nтретий", 2, "второй\nтретий"),
+    ("первый\r\nвторой\r\n", 1, "второй"),
+    ("первый\nвторой\n\n", 2, "второй"),
+    ("\nвторой\n", 2, "\nвторой"),
+    ("первый\n" + "ш" * 40000 + "\nконец\n", 2, "ш" * 40000 + "\nконец"),
+    ("", 10, ""),
+])
+def test_log_tail(tmp_path, monkeypatch, raw, tail, expected):
+    monkeypatch.setattr(config, "LOGS", tmp_path)
+    (tmp_path / "test.log").write_bytes(raw.encode())
+    assert store.read_log("test", tail=tail) == expected
+
+
 def test_create_and_read_task(tmp_path, monkeypatch):
     _prep(tmp_path, monkeypatch)
     t = store.create_task(text="Ответить Оле в чатзоне", source="voice",
@@ -537,3 +551,15 @@ def test_frontmatter_hex_id_stays_string(tmp_path, monkeypatch):
     # честные числа парсятся как раньше
     assert meta["rev"] == 2
     assert meta["tags"] == ["review"]
+
+
+def test_catalog_and_schedule_do_not_read_histories(tmp_path, monkeypatch):
+    _prep_skills(tmp_path, monkeypatch)
+    store.create_task(text="sample", kind="skill", skill="example")
+    monkeypatch.setattr(store, "read_skill", lambda *a: pytest.fail("read a full history"))
+    store._invalidate_due_skills_cache()
+    assert store.due_skills() == []
+    item, = store.skill_catalog()
+    assert item["name"] == "example"
+    assert set(item) == {"name", "title", "enabled", "run_mode", "settings"}
+    store._invalidate_due_skills_cache()

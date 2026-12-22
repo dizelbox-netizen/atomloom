@@ -1,0 +1,230 @@
+// All values below belong to the synthetic exchange. The native engine has
+// no access except through the public broker interfaces.
+type linkExchange struct {
+	Purchase, Replacement      broker.Order
+	BuyRequest, ProtectRequest broker.OrderRequest
+	BoughtAt, PlacedAt         time.Time
+	DayReads, Lookups          int
+}
+
+func (b *priorityBroker) ReadSandboxDayOrders(ctx context.Context, through time.Time) (broker.SandboxDayOrders, error) {
+	b.DayReads++
+	if ctx.Err() != nil || !b.active() {
+		b.t.Fatal("unexpected day lookup")
+	}
+	cut := through.In(risk.MSK)
+	prior := b.Old
+	bought := b.Purchase
+	d := broker.SandboxDayOrders{From: time.Date(cut.Year(), cut.Month(), cut.Day(), 0, 0, 0, 0, risk.MSK).UTC(), Through: through,
+		ReceivedAt: time.Now().UTC(), AccountSHA256: submissionAccountSHA256(b), RequestSHA256: researchstore.Hash([]byte("test request")),
+		ResponseSHA256: researchstore.Hash([]byte("test response")), Rows: []broker.DayOrder{
+			{ID: bought.ID, RequestID: b.BuyRequest.RequestID, Order: &bought, CreatedAt: b.BoughtAt},
+			{ID: prior.ID, RequestID: b.ProtectRequest.RequestID, Order: &prior, CreatedAt: b.PlacedAt},
+		}}
+	switch b.mode {
+	case "day-failed":
+		return broker.SandboxDayOrders{}, context.DeadlineExceeded
+	case "day-incomplete":
+		d.Rows = d.Rows[:1]
+	case "day-account":
+		d.AccountSHA256 = researchstore.Hash([]byte("foreign"))
+	case "day-changed":
+		d.Rows[1].RequestID = "other"
+	case "day-ahead":
+		prior.FilledShares++
+		prior.FilledPrice = 100.70
+		prior.Status = broker.StatusPartial
+	case "manual", "rebuy":
+		// Add a manual venue-side sale. For rebuy add an equal-cost purchase.
+		// The final position quantity, average and current quote alone cannot
+		// distinguish these two histories from an uninterrupted holding.
+		sell := bought
+		sell.ID = "manual-sell"
+		sell.IsBuy = false
+		if b.mode == "manual" {
+			sell.Status = broker.StatusWorking
+			sell.FilledShares = 0
+			sell.FilledPrice = 0
+			sell.Commission = nil
+		}
+		d.Rows = append(d.Rows, broker.DayOrder{ID: sell.ID, Order: &sell, CreatedAt: b.BoughtAt.Add(3 * time.Second)})
+		if b.mode == "rebuy" {
+			again := bought
+			again.ID = "manual-buy"
+			d.Rows = append(d.Rows, broker.DayOrder{ID: again.ID, Order: &again, CreatedAt: b.BoughtAt.Add(4 * time.Second)})
+		}
+	}
+	return d, nil
+}
+
+func (b *priorityBroker) LookupSubmission(ctx context.Context, r broker.OrderRequest) (broker.SubmissionObservation, error) {
+	b.Lookups++
+	x := broker.SubmissionObservation{AccountID: "fixture", RequestID: r.RequestID, RetrievedAt: time.Now().UTC()}
+	if ctx.Err() != nil {
+		return x, ctx.Err()
+	}
+	switch r {
+	case b.BuyRequest:
+		x.Order = b.Purchase
+		if b.mode == "other-buy" {
+			x.Order.ID = "different"
+		}
+		if b.mode == "buy-fee" {
+			fee := .45
+			x.Order.Commission = &fee
+		}
+	case b.ProtectRequest:
+		x.Order = b.Old
+		switch b.mode {
+		case "other-sale":
+			x.Order.ID = "different"
+		case "lookup-account":
+			x.AccountID = "other"
+		case "lookup-stale":
+			x.RetrievedAt = x.RetrievedAt.Add(-time.Minute)
+		case "lookup-missing":
+			return x, broker.ErrSubmissionNotLocated
+		case "lookup-late":
+			time.Sleep(16 * time.Second)
+		case "lookup-price":
+			x.Order.Price += .01
+		case "lookup-qty":
+			x.Order.Shares++
+		}
+	default:
+		b.t.Fatal("unexpected addressed lookup")
+	}
+	return x, nil
+}
+
+func (b *priorityBroker) AccountSnapshot() (broker.AccountSnapshot, error) {
+	x, err := b.workflowTestBroker.AccountSnapshot()
+	if b.Lookups == 2 && b.active() && b.phase == "signal" {
+		switch b.mode {
+		case "snapshot-account":
+			x.AccountID = "other"
+		case "snapshot-position":
+			if len(x.Positions) > 0 {
+				x.Positions[0].Qty++
+			}
+		}
+	}
+	return x, err
+}
+
+func (b *priorityBroker) replacementActive() bool {
+	o := b.Replacement
+	return o.Status == broker.StatusWorking || o.Status == broker.StatusPartial
+}
+
+func (b *priorityBroker) advanceNew(n int) {
+	o := &b.Replacement
+	if !b.replacementActive() || n <= 0 || n > b.quantity || o.FilledShares+n > o.Shares || o.Price > b.NewBid {
+		b.t.Fatal("bad replacement fill")
+	}
+	b.NewQty += n
+	b.quantity -= n
+	b.cash += float64(n) * b.NewBid * .9995
+	o.FilledShares += n
+	o.FilledPrice = b.NewBid
+	fee := float64(o.FilledShares) * o.FilledPrice * .0005
+	o.Commission = &fee
+	o.Status = broker.StatusPartial
+	if o.FilledShares == o.Shares {
+		o.Status = broker.StatusFilled
+	}
+}
+
+func (b *priorityBroker) stageReplacement(req broker.OrderRequest) (*broker.Order, error) {
+	if b.Orders != 3 || b.Replacement.ID != "" || b.active() || b.Verified == 0 || req.Shares != b.quantity || req.Limit <= 0 || req.Limit > b.bid {
+		b.t.Fatal("invalid replacement")
+	}
+	b.NewQty = 0
+	b.Replacement = broker.Order{ID: "exchange-" + req.RequestID, Ticker: req.Ticker, Shares: req.Shares, Price: req.Limit,
+		Status: broker.StatusWorking, ExecutionType: broker.OrderTypeLimit}
+	switch b.mode {
+	case "new-delay", "new-expire":
+	case "new-partial", "new-partial-expire":
+		b.advanceNew(2)
+	case "new-reject":
+		b.Replacement.Status = broker.StatusRejected
+	case "new-lost":
+		b.advanceNew(b.quantity)
+		return nil, &broker.UncertainExecutionError{RequestID: req.RequestID, Cause: context.DeadlineExceeded}
+	default:
+		b.t.Fatal("unknown replacement mode")
+	}
+	o := b.Replacement
+	return &o, nil
+}
+
+func (b *priorityBroker) delivery() {
+	if b.phase != "later" || !b.replacementActive() {
+		return
+	}
+	if strings.HasSuffix(b.mode, "expire") {
+		b.Replacement.Status = "отменена"
+		return
+	}
+	b.advanceNew(b.quantity)
+}
+
+// Fault injection only in the isolated account. No engine checkpoint editing.
+func (b *priorityBroker) beforeSignal(e *Engine) func() {
+	done := func() {}
+	if b.phase != "signal" || b.Old.ID == "" {
+		return done
+	}
+	name := e.protectionLinkPath(b.Old.ID)
+	switch b.mode {
+	case "missing-link":
+		if os.Remove(name) != nil {
+			b.t.Fatal("missing original link")
+		}
+	case "broken-link":
+		if os.WriteFile(name, []byte(strings.Repeat("0", 64)), 0600) != nil {
+			b.t.Fatal("link fault")
+		}
+	case "broken-history", "broken-fills":
+		file := b.path + ".submissions.jsonl"
+		if b.mode == "broken-fills" {
+			file = b.path + ".fills.jsonl"
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil || len(raw) < 8 || os.WriteFile(file, raw[:len(raw)-1], 0600) != nil {
+			b.t.Fatal("test truncation")
+		}
+		return func() {
+			if b.Cancels != 0 || b.Orders != 2 {
+				b.t.Fatal("mutation during incomplete history")
+			}
+			test, err := os.ReadFile(file)
+			if err != nil || !bytes.Equal(test, raw[:len(raw)-1]) || os.WriteFile(file, raw, 0600) != nil {
+				b.t.Fatal("fault restoration")
+			}
+		}
+	case "other-revision", "other-entry", "other-life":
+		// Preserve a well-formed receipt for a different strategy / entry /
+		// generation and check that it is unusable for this holding.
+		p := e.ledger["SBER"]
+		w := e.workingFor("SBER", false)
+		link := protectionOrigin{submissionAccountSHA256(b), w.OrderID, w.PositionLifeID, w.Reason, w.CycleID, w.DecisionActionID,
+			p.entryDecision.ID, b.ProtectRequest, *p.entryDecision.StrategyOrigin, p.entryTime.UTC(), p.avg}
+		raw, err := os.ReadFile(name)
+		if err != nil || string(raw) != link.digest() {
+			b.t.Fatal("restored link differs before negative test")
+		}
+		switch b.mode {
+		case "other-revision":
+			link.Strategy.RevisionID = "IDEA-" + researchstore.Hash([]byte("another"))
+		case "other-entry":
+			link.Entry = researchstore.Hash([]byte("entry"))
+		case "other-life":
+			link.Life += "-other"
+		}
+		if os.WriteFile(name, []byte(link.digest()), 0600) != nil {
+			b.t.Fatal("fault")
+		}
+	}
+	return done
+}

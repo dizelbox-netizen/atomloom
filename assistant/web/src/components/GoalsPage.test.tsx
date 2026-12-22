@@ -1,7 +1,7 @@
 /** Тесты раздела «Цели» (T3490): loading/empty/error состояния,
  *  карточка с прогрессом «не подтверждено», пауза через API-моки,
  *  живая валидация формы создания и редактирование черновика. */
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import GoalsPage from "./GoalsPage";
 import type { Goal } from "../api";
@@ -233,4 +233,110 @@ it("отделяет бэктест от фактической прибыли �
   expect(screen.getByText(/Бэктест · 2026-10 · чистый результат 150/)).toBeTruthy();
   expect(screen.getByText(/Фактическая прибыль за закрытый месяц не подтверждена/)).toBeTruthy();
   expect(screen.getByText(/Проверю снова/)).toBeTruthy();
+});
+
+it("разделяет принятый замер, неподтверждённый отчёт и причину остановки",async()=>{
+  const task="2026-12-01-T002";
+  const onOpenTask=vi.fn();
+  continueMock.mockReset();
+  listMock.mockResolvedValue({goals:[{...GOAL,run:{...GOAL.run,stage:"needs_owner",
+    task_ids:[GOAL.run!.task_ids[0],task],pending:{evaluation:{task_id:task,note:"Предварительно 280 мс"}}},
+    last_evaluation:{observed_value:350,passed:false},search:{task_status:"done",used:2,
+      warning:"Давно ничего не менялось",latest:"Новая версия",options:["Испытать второй метод"],
+      question:"Что выбрать?",reason:"Старая причина",review_reason:"ревью выполнено автором задачи",
+      suggestion:"Сменить порог?",plan:[{text:"Проверить выборку",done:true}],unfinished:"Нужен контроль",
+      history:[{finding:"Принято 350 мс",task_id:GOAL.run!.task_ids[0],observed:350}],
+    }}]});
+  render(<GoalsPage onOpenTask={onOpenTask}/>);
+  expect(await screen.findByText(/Автор проверил собственный отчёт/)).toBeVisible();
+  expect(screen.getByText("Предварительно 280 мс")).toBeVisible();
+  expect(screen.getByText("Принято 350 мс")).toBeVisible();
+  expect(screen.getByText(/По плану задачи 1 из 1/)).toBeVisible();
+  expect(screen.getByText("Нужен контроль")).toBeVisible();
+  expect(screen.queryByText(/Давно ничего|Сменить порог|Что выбрать|От вас ничего/)).toBeNull();
+  fireEvent.click(screen.getByText("План текущей задачи"));
+  expect(screen.getByText("Проверить выборку")).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:/Задача T002/}));
+  expect(onOpenTask).toHaveBeenCalledWith(task);
+  expect(continueMock).not.toHaveBeenCalled();
+});
+
+it("показывает запланированный поиск без запроса согласия и отличает его от вопроса в задаче",async()=>{
+  const g={...GOAL,run:{...GOAL.run,stage:"planned"},search:{task_status:"done",
+    research_reason:"Три проверки подряд не дали однозначного вывода. Ассистент меняет метод.",
+    used:1,recorded_count:1,next_research:"Проверить другой источник",history:[],plan:[],options:[]}};
+  listMock.mockResolvedValue({goals:[g,{...g,goal_id:"g-other",title:"Другая цель",
+    run:{...g.run,stage:"needs_owner"},search:{...g.search,task_status:"waits_owner",next_research:""}}]});
+  render(<GoalsPage/>);
+  expect(await screen.findByText("От вас ничего не требуется")).toBeVisible();
+  expect(screen.getAllByText("Проверить другой источник")[0]).toBeVisible();
+  expect(screen.getByText("Почему этот шаг")).toBeVisible();
+  expect(screen.getByText(/Три проверки подряд/)).toBeVisible();
+  expect(screen.getByText(/Исполнитель оставил вопрос/)).toBeVisible();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText(/ждут ответа 1/)).toBeVisible();
+});
+
+it("у программы в форме решения нет предложения из передачи предыдущей задачи",async()=>{
+  const suggestion="Инструмент проверки по стакану либо решение владельца по норме S1";
+  listMock.mockResolvedValue({goals:[{...GOAL,program:{months:6,daily_tasks:4},
+    run:{...GOAL.run,stage:"needs_owner"},search:{used:2,history:[],plan:[],options:[],
+      reason:"Нет прав на чтение закрытого источника",question:"Разрешить чтение?",
+      unfinished:suggestion,suggestion,task_status:"blocked"}}]});
+  render(<GoalsPage/>);
+  const form=within(await screen.findByTestId("goal-needs-owner"));
+  expect(form.getByLabelText("Разрешить чтение?")).toBeVisible();
+  expect(form.queryByText(/следующей проверки|Вставить предложение|по норме S1/)).toBeNull();
+  expect(screen.getByText(suggestion)).not.toBeVisible();
+});
+
+it("отделяет выполненные пункты плана от замера и показывает ближайшие действия",async()=>{
+  const plan=["Собрать данные","Сверить показатели","Проверить гипотезу","Сравнить с контролем","Составить отчёт"]
+    .map((text,i)=>({text,done:i<2}));
+  listMock.mockResolvedValue({goals:[{...GOAL,search:{task_status:"in_progress",assignee:"claude#1",
+    used:1,recorded_count:0,history:[],plan,options:[],task_updated:"2026-12-20T15:33:00"}}]});
+  render(<GoalsPage/>);
+  const box=within(await screen.findByRole("region",{name:"Ход достижения цели"}));
+  expect(box.getByText(/Исполнитель · claude#1.*2 из 5/)).toBeVisible();
+  expect(box.getByText(/Задача обновлена 20.12 18:33 МСК/)).toBeVisible();
+  expect(box.getByText("Первого измерения пока нет.")).toBeVisible();
+  for(const step of plan) expect(box.getAllByText(step.text).some(el=>!el.closest(".goal-plan"))).toBe(true);
+  expect(box.getByText(/От вас ничего/)).toBeVisible();
+  expect(screen.queryByRole("progressbar")).toBeNull();
+});
+
+it("показывает исполнителя проверки, отделяет заметки от активного вопроса",async()=>{
+  const onOpenTask=vi.fn();
+  listMock.mockResolvedValue({goals:[{...GOAL,run:{...GOAL.run,stage:"verifying"},
+    search:{task_status:"review",review:{id:"2026-12-01-T009",status:"in_progress",assignee:"opencode"},
+      used:1,history:[],plan:[],options:[],unfinished:"Предложено решение владельца по порогу"}}]});
+  render(<GoalsPage onOpenTask={onOpenTask}/>);
+  expect(await screen.findByText("Проверяет · opencode")).toBeVisible();
+  expect(screen.getByText("От вас ничего не требуется")).toBeVisible();
+  expect(screen.getByText("Предложено решение владельца по порогу")).not.toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:/Открыть проверку/}));
+  expect(onOpenTask).toHaveBeenCalledWith("2026-12-01-T009");
+});
+
+it("учитывает вложенные действия, даже если общий пункт ещё не закрыт", async()=>{
+  const plan=[{text:"Разбор выборки",done:false,children:[
+    {text:"Собрать данные",done:true},{text:"Проверить контроль",done:false}]}];
+  listMock.mockResolvedValue({goals:[{...GOAL,search:{task_status:"in_progress",used:1,
+    recorded_count:0,history:[],plan,options:[]}}]});
+  render(<GoalsPage/>);
+  expect(await screen.findByText(/По плану задачи 1 из 3/)).toBeVisible();
+  expect(screen.getAllByText("Проверить контроль").some(el=>el.matches(".goal-now > p"))).toBe(true);
+  expect(screen.getByText("Первого измерения пока нет.")).toBeVisible();
+});
+
+it("показывает выдержку из поручения, пока исполнитель не опубликовал план",async()=>{
+  const action="Сравни два периода на независимой выборке.";
+  const focus="Сохрани все исходные ограничения. ".repeat(8)+action;
+  listMock.mockResolvedValue({goals:[{...GOAL,search:{task_status:"in_progress",used:1,
+    history:[],plan:[],options:[],focus,completed_steps:0}}]});
+  render(<GoalsPage/>);
+  expect(await screen.findByText(action)).toBeVisible();
+  expect(screen.getByText(/Подробного плана пока нет/)).toBeVisible();
+  fireEvent.click(screen.getByText("Всё поручение"));
+  expect(screen.getByText(focus)).toBeVisible();
 });

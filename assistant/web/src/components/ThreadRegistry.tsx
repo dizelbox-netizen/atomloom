@@ -279,7 +279,9 @@ const REPLY_NEEDED = (t: DutyThread) =>
 const FILTERS: { key: string; label: string; match: (t: DutyThread) => boolean }[] = [
   { key: "all", label: "Все", match: () => true },
   { key: "active", label: "🔴 Активные", match: REPLY_NEEDED },
-  { key: "sent", label: "📤 Отправлено", match: (t) => t.status === "sent" && !pendingDraft(t) },
+  // Уточнение владельца 22.12 10:46 (T4272): закрытые треды за последние
+  // сутки не удаляются — «ждёт нового» (answered) видно рядом с отправленными.
+  { key: "sent", label: "📤 Отправлено", match: (t) => (t.status === "sent" || t.status === "answered") && !pendingDraft(t) },
   { key: "resolved", label: "✅ Решённые", match: (t) => t.status === "resolved" },
 ];
 
@@ -426,12 +428,20 @@ export const ThreadCard = memo(
     // после кнопки. Черновик без ревью = «ответ подготовлен», с ревью ok =
     // «готов к отправке»; иначе — служебный статус треда как раньше.
     const hasDraft = pendingDraft(t);
+    // Уточнение владельца 22.12 08:56 (T4272): тред в работе (preparing) —
+    // показываем «готовится ответ», даже если старый черновик ещё в карточке.
+    // Непринятое уточнение владельца = тред в работе (баг 22.12: resolved-тред
+    // с owner_refine показывал «✅ решён» рядом с «готовится новая версия»).
     const effStatus =
-      !hasDraft
-        ? t.status
-        : t.review_verdict === "ok"
-          ? "ready_send"
-          : "drafted";
+      t.status === "preparing" || t.owner_refine
+        ? "preparing"
+        : t.status === "review" && t.review_verdict == null
+          ? "review"
+          : !hasDraft
+            ? t.status
+            : t.review_verdict === "ok"
+              ? "ready_send"
+              : "drafted";
     const st =
       STATUS_STYLE[effStatus] ||
       STATUS_STYLE[t.status] ||
@@ -1013,7 +1023,10 @@ const ThreadRegistry = memo(function ThreadRegistry({ json, linkedThread, standa
         setRefineText("");
         await reload();
         setNotice("Уточнение передано: ИИ-агент переформулирует ответ (обычно до пары минут), готовый вариант появится в карточке.");
-        for (let i = 0; i < 40; i++) {
+        // Уточнение владельца 22.12 08:55 (T4272): раньше опрос висел до
+        // 10 минут с неактивной кнопкой — сокращено до ~2 минут, дальше
+        // карточка обновится обычным опросом реестра.
+        for (let i = 0; i < 8; i++) {
           await new Promise((r) => setTimeout(r, 15000));
           await reload();
           const r2 = await bridgeExec(`cat '${REG}'`, 30);
@@ -1025,6 +1038,7 @@ const ThreadRegistry = memo(function ThreadRegistry({ json, linkedThread, standa
             return true;
           }
         }
+        setNotice("Агент ещё переформулирует ответ (очередь занята) — готовая версия появится в карточке реестра.");
         return true;
       } catch (e) {
         setError(`Уточнение: ${String((e as Error).message || e)}`);
@@ -1128,7 +1142,7 @@ const ThreadRegistry = memo(function ThreadRegistry({ json, linkedThread, standa
     for (const t of threads) {
       if (REPLY_NEEDED(t)) c.active += 1;
       else if (t.status === "resolved") c.resolved += 1;
-      else if (t.status === "sent") c.sent += 1;
+      else if (t.status === "sent" || t.status === "answered") c.sent += 1;
     }
     return c;
   }, [threads]);

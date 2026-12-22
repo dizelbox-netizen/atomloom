@@ -1,0 +1,91 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"math"
+	"os"
+	"time"
+	"tradertip/internal/execution"
+	"tradertip/internal/marketmeta"
+	"tradertip/internal/proactive/profitlock"
+	"tradertip/internal/proactive/rescue"
+)
+
+type point struct {
+	New                     bool
+	Opened, At              time.Time
+	Qty                     int
+	Paid, Tick, High, Close float64
+	FromBid                 bool
+}
+
+type result struct {
+	Current, State       string
+	Weak, Persistent     bool
+	Low, Top, Limit, Bid float64
+}
+
+func main() {
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	in.DisallowUnknownFields()
+	cfg, p := execution.Default(), rescue.Default()
+	if p.Wait != 10 || p.Loss != .005 || profitlock.ArmMove != .01 || profitlock.MinExit != .001 || cfg.SpreadPct != .0005 || cfg.CommissionPct != .0005 || cfg.SlippagePct != .0005 {
+		panic("settings")
+	}
+	var h rescue.History
+	var series rescue.Persistent
+	var basis point
+	var peak float64
+	for {
+		var b point
+		err := in.Decode(&b)
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			panic("invalid input")
+		}
+		if b.New {
+			h, series, basis, peak = rescue.History{}, rescue.Persistent{}, b, 0
+		}
+		if b.Qty <= 0 || b.Paid <= 0 || !b.Opened.Equal(basis.Opened) || b.Qty != basis.Qty || b.Paid != basis.Paid || b.Tick != basis.Tick || b.FromBid != basis.FromBid ||
+			b.High < b.Close || b.Close <= 0 || b.At.Add(-time.Minute).Before(b.Opened) || !b.At.After(h.Last) {
+			panic("invalid minute")
+		}
+		bid, why := marketmeta.SyntheticAdversePriceOnTick(b.Tick, b.Close, 0, cfg.SpreadPct, 0, false)
+		price, spread := b.Close, cfg.SpreadPct
+		if b.FromBid {
+			price, spread = bid, 0
+		}
+		limit, x := marketmeta.SyntheticAdversePriceOnTick(b.Tick, price, 0, spread, cfg.SlippagePct, false)
+		if why != "" || x != "" || limit > bid {
+			panic("unavailable price")
+		}
+		net := (limit*float64(b.Qty)*(1-cfg.CommissionPct) - b.Paid*(1+cfg.CommissionPct)) / b.Paid
+		entry := b.Paid / float64(b.Qty)
+		peak = math.Max(peak, b.High)
+		lock := profitlock.WithThresholds(entry, peak, b.Close, b.Tick, net, profitlock.ArmMove, profitlock.MinExit, 1)
+		q := rescue.Quote{Entry: entry, Close: b.Close, Tick: b.Tick, Bid: bid, Limit: limit, Net: net, Arm: profitlock.ArmMove, Floor: profitlock.MinExit, Steps: 1}
+		prior := h
+		d := h.Adaptive(p, b.Opened, b.At, q)
+		if d.State == "unavailable" || lock == profitlock.Unavailable {
+			panic("invalid quote")
+		}
+		persistent := series.Observe(p, b.At, q, prior, d)
+		weak := false
+		if d.State == "watch" || d.State == "recovering" {
+			copyBefore := prior
+			weak = copyBefore.Observe(p, b.Opened, b.At, entry, b.Close, b.Tick, q.Net, q.Floor).State == "weak"
+		}
+		current := ""
+		if lock == profitlock.Triggered && bid < peak {
+			current = "profitLock"
+		} else if d.Exit() {
+			current = d.State
+		}
+		if out.Encode(result{current, d.State, weak, persistent, h.Low, h.Top, limit, bid}) != nil {
+			panic("output")
+		}
+	}
+}

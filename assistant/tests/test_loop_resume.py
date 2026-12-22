@@ -107,6 +107,17 @@ def test_resume_keeps_all_constraints_first_pending_and_truncation_counts():
     assert data == original
 
 
+def test_long_decision_keeps_its_identity_and_final_condition():
+    data = context()
+    text = "Собери отчёт. " + "Описание. " * 200 + "Не публикуй."
+    data["owner_updates"] = [{"index": 7, "kind": "decision", "text": text}]
+    row, = compact_resume(data, "T-QA", "run-QA")["owner_updates"]
+    assert row["index"] == 7 and row["kind"] == "decision"
+    assert row["text"].startswith("Собери отчёт.") and row["text"].endswith("Не публикуй.")
+    assert row["omitted_chars"] == len(text) - 1200
+    assert data["owner_updates"][0]["text"] == text
+
+
 @pytest.mark.parametrize("damage", [
     lambda data: data.update(task_id="other"),
     lambda data: data.update(run_id="stale"),

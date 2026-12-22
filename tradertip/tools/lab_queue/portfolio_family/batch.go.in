@@ -1,0 +1,10 @@
+package main
+
+import (
+	"context"
+	fm "tradertip/internal/formulamarket"
+)
+
+func run(ctx context.Context, qs []fm.MinutePortfolioRequest) ([]fm.MinutePortfolio, error) {
+	return fm.ReplayMinuteFamily(ctx, qs)
+}

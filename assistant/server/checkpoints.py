@@ -283,6 +283,9 @@ def assert_complete(task_id: str):
 
 def clean_handoff(handoff: dict, task: dict) -> dict:
     out = {}
+    if ("goal-program" in (task.get("tags") or [])
+            and handoff.get("research_blocker") in ("missing_data", "missing_tool")):
+        out["research_blocker"] = handoff["research_blocker"]
     for key in ("goal", "done", "evidence", "unfinished", "decisions", "next_step"):
         value = handoff.get(key)
         if isinstance(value, list):

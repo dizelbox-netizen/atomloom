@@ -1,0 +1,174 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"time"
+
+	"tradertip/internal/filljournal"
+	"tradertip/internal/researchstore"
+	"tradertip/internal/trades"
+)
+
+// This independent read-only check covers a single outstanding reduction
+// carried across a native rollover. Neither segment's own verdict is changed.
+type carriedSaleEvidence struct {
+	Request, Order, Entry, From, To string
+	Before, Added int
+	SaleRub, FeesRub, NetRub float64
+}
+
+func carriedObservations(in runtimeChainInputs) ([]cycleAccountObservation,error) {
+	var all []cycleAccountObservation
+	for _,raw:=range bytes.Split(bytes.TrimSuffix(in.Profiles,[]byte{10}),[]byte{10}){
+		var profile decisionParameterAuditRecord
+		var obs cycleInputsObservation
+		if decisionStrictJSON(raw,&profile)!=nil || decisionStrictJSON([]byte(profile.CycleObservation),&obs)!=nil ||
+			obs.Account==nil || obs.Account.Issue!="" || obs.Account.PositionRunID=="" || obs.Account.Snapshot.AccountID=="" {
+			return nil,fmt.Errorf("missing account observation")
+		}
+		all=append(all,*obs.Account)
+	}
+	return all,nil
+}
+
+func verifyCarriedSale(previousName,code string, first,next runtimeChainInputs, closed []trades.Trade) (*carriedSaleEvidence,error) {
+	if !validResearchHash(code) || first.CodeID!=code || next.CodeID!=code || len(closed)!=1 {
+		return nil,fmt.Errorf("one closed position and one pinned program required")
+	}
+	a,err:=verifyRuntimeChain(first)
+	if err!=nil {return nil,err}
+	b,err:=verifyRuntimeChain(next)
+	if err!=nil {return nil,err}
+	for _,s:=range []runtimeChainResult{a,b} {
+		if !s.ReadOnly || s.Status!="VERIFIED_RECORDED_RUNTIME_CHAIN" || s.CodeID!=code || s.Session=="" ||
+			s.Opening==nil || !s.Opening.OriginalCaptureBound || !s.Opening.AccountLedgerMatched ||
+			!s.Opening.PrefixMatched || !s.RecordedExecutionLinked || !s.CheckpointFillCursorMatched ||
+			s.ExecutionAuthorized || s.LiveApproved || s.ValidatedOOS || s.FullProfileReady {
+			return nil,fmt.Errorf("insufficient chain evidence")
+		}
+		for _,gap:=range s.MissingBindings {
+			switch gap {
+			case "unresolved_submission","unresolved_archived_submission","fill_commission_unconfirmed","archived_order_terminal_state_unavailable":
+				return nil,fmt.Errorf("unresolved execution")
+			}
+		}
+	}
+	if a.Session==b.Session || a.ClosingAccountMatched || !b.ClosingAccountMatched || len(a.Cycles)!=1 || len(b.Cycles)<2 ||
+		a.Requests!=1 || b.Requests!=0 || a.Opening.OpeningPending!=0 || b.Opening.OpeningPending!=1 ||
+		len(b.Opening.CarriedFills)!=1 || len(a.Opening.CarriedFills)!=0 || b.OrderFills!=1 ||
+		!bytes.Equal(first.Submissions,next.Submissions) || !bytes.Equal(first.Preflights,next.Preflights) ||
+		!bytes.HasPrefix(next.Fills,first.Fills) || b.Opening.PrefixBytes!=int64(len(first.Fills)) ||
+		b.Opening.PrefixFillsID!=researchstore.Hash(first.Fills) || b.Opening.CheckpointID!=researchstore.Hash(first.Checkpoint) {
+		return nil,fmt.Errorf("non-contiguous journal boundary")
+	}
+	rows,err:=readDecisionAudit(bytes.NewReader(next.Events),runtimeChainMaxBytes)
+	if err!=nil || len(rows)<2 || !reflect.DeepEqual(rows[0].SegmentParent,&decisionAuditParent{Segment:previousName,Session:a.Session}) {
+		return nil,fmt.Errorf("different parent")
+	}
+	prev,err:=carriedObservations(first)
+	if err!=nil || len(prev)!=1 {return nil,fmt.Errorf("dispatch observation")}
+	post,err:=carriedObservations(next)
+	if err!=nil || len(post)!=len(b.Cycles) {return nil,fmt.Errorf("settlement observations")}
+	start,mid,last:=prev[0],post[0],post[len(post)-1]
+	for _,obs:=range post {
+		if obs.Snapshot.AccountID!=start.Snapshot.AccountID || obs.PositionRunID!=start.PositionRunID || obs.StartedAt.Before(start.CompletedAt) {
+			return nil,fmt.Errorf("changed account or process")
+		}
+	}
+	link:=b.Opening.CarriedFills[0]
+	t:=closed[0]
+	if t.ID=="" || t.Qty<=0 || t.IsShort || t.Ticker!=link.Ticker || t.EntryDecision==nil || t.EntryDecision.Validate()!=nil ||
+		t.EntryDecision.StrategyOrigin==nil || !t.EntryDecision.Buy || t.EntryDecision.Ticker!=t.Ticker ||
+		t.AccountingIssue!="" || t.EntryDecisionIssue!="" || t.CommissionSource!="broker" ||
+		t.CashFlow==nil || t.CashFlow.UnconfirmedFees || trades.VerifyLifecycleCash(t,last.CompletedAt)!=nil {
+		return nil,fmt.Errorf("invalid ledger trade")
+	}
+	entry:=t.EntryDecision.ID
+	tag:=fmt.Sprintf(" · №%d · ",t.EntryDecision.StrategyOrigin.Number)
+	if !(strings.HasPrefix(t.Reason,"Проактивная фиксация"+tag)||strings.HasPrefix(t.Reason,"Проактивное сопровождение"+tag)) {
+		return nil,fmt.Errorf("not a protective reduction")
+	}
+	if link.RequestID=="" || link.BrokerOrderID=="" || !link.OriginalPendingPlanMatched || link.OpeningShares<0 ||
+		link.AddedShares<=0 || link.AddedShares>t.Qty || t.Qty-link.AddedShares!=link.OpeningShares ||
+		start.Ledger[t.Ticker].Quantity!=t.Qty || mid.Ledger[t.Ticker].Quantity!=link.AddedShares ||
+		last.Ledger[t.Ticker].Quantity!=0 {
+		return nil,fmt.Errorf("carried volume")
+	}
+	if (a.OrderFills==0)!=(link.OpeningShares==0) || a.OrderFills>1 {return nil,fmt.Errorf("first volume")}
+	var acts []runtimeActionBinding
+	for _,action:=range a.Cycles[0].Actions {if action.RequestID!="" {acts=append(acts,action)}}
+	if len(acts)!=1 {return nil,fmt.Errorf("dispatch count")}
+	dispatch:=acts[0]
+	if dispatch.Outcome!="placement_returned_success" || dispatch.Side!="SELL" || dispatch.Ticker!=t.Ticker ||
+		dispatch.RequestID!=link.RequestID || dispatch.BrokerOrderID!=link.BrokerOrderID || dispatch.FilledShares!=link.OpeningShares {
+		return nil,fmt.Errorf("wrong action")
+	}
+	history,err:=parseSubmissionHistory(first.Submissions)
+	if err!=nil || len(history)==0 {return nil,fmt.Errorf("missing original submission")}
+	sale:=history[len(history)-1]
+	req:=sale.Intent.Request
+	if req==nil || req.RequestID!=link.RequestID || req.Ticker!=t.Ticker || req.IsBuy || req.Shares!=t.Qty || req.Limit<=0 ||
+		sale.Intent.AccountSHA256!=researchstore.Hash([]byte(start.Snapshot.AccountID)) ||
+		sale.Intent.CycleID!=a.Cycles[0].CycleID || sale.Intent.DecisionActionID!=dispatch.ActionID ||
+		sale.Completion==nil || sale.Completion.BrokerOrderID!=link.BrokerOrderID || sale.Completion.At.After(mid.CompletedAt) {
+		return nil,fmt.Errorf("request or account mismatch")
+	}
+	j,err:=filljournal.Parse(context.Background(),next.Fills)
+	if err!=nil || j.LegacyRecords!=0 {return nil,fmt.Errorf("invalid fill sequence")}
+	exit:=j.Orders[link.BrokerOrderID]
+	equal:=filljournal.SameAmount
+	if exit.OrderID!=link.BrokerOrderID || exit.Buy || exit.Ticker!=t.Ticker || exit.LastFillReason!=t.Reason ||
+		exit.RequestedShares!=t.Qty || exit.CumulativeShares!=t.Qty || exit.LastRecordedAt.After(last.CompletedAt) ||
+		exit.EarliestRecordedAt.Before(sale.Intent.At) || !exit.FeesConfirmed || !exit.CoverageComplete || exit.Overfilled || exit.HasFeeAdjustments ||
+		!equal(exit.CumulativeCommission,dispatch.CommissionRub+link.AddedCommissionRub) ||
+		!equal(exit.CumulativeNotional,dispatch.FilledNotionalRub+link.AddedNotionalRub) {
+		return nil,fmt.Errorf("incomplete sale")
+	}
+	var purchase filljournal.OrderTotals
+	buys,sells:=0,0
+	for _,order:=range j.Orders {
+		for _,alloc:=range order.StrategyAllocations {
+			if alloc.EntryDecisionID!=entry {continue}
+			if !reflect.DeepEqual(alloc.StrategyOrigin,*t.EntryDecision.StrategyOrigin) || alloc.Exit==order.Buy ||
+				order.Ticker!=t.Ticker || alloc.Shares<=0 {return nil,fmt.Errorf("wrong allocation")}
+			if order.Buy {
+				if buys!=0 || order.EntryDecision==nil || order.EntryDecision.ID!=entry || alloc.Shares!=t.Qty ||
+					order.CumulativeShares!=t.Qty || order.RequestedShares!=t.Qty || !order.CoverageComplete ||
+					!order.FeesConfirmed || order.HasFeeAdjustments || order.Overfilled || order.LastRecordedAt.After(start.CompletedAt) {
+					return nil,fmt.Errorf("unknown purchase basis")
+				}
+				buys,purchase=alloc.Shares,order
+			} else {
+				if order.OrderID!=exit.OrderID || alloc.Shares>t.Qty-sells {return nil,fmt.Errorf("additional sale")}
+				sells+=alloc.Shares
+			}
+		}
+	}
+	if buys!=t.Qty || sells!=t.Qty {return nil,fmt.Errorf("missing entry allocation")}
+	for _,line:=range bytes.Split(bytes.TrimSuffix(next.Fills,[]byte{10}),[]byte{10}) {
+		var rec filljournal.Record
+		// Parse already checked this exact byte stream for unknown keys,
+		// duplicate fields and valid native deltas, including embedded origins.
+		if json.Unmarshal(line,&rec)!=nil || rec.Validate()!=nil || rec.Order==nil {return nil,fmt.Errorf("missing original fill")}
+		if rec.Order.OrderID==exit.OrderID && (rec.Reason!=t.Reason || rec.FeeSource!="broker" || !req.AllowsPrice(rec.Price)) {
+			return nil,fmt.Errorf("per-fill limit, reason or fee")
+		}
+	}
+	enterTime,e1:=time.Parse(time.RFC3339Nano,t.EntryTime)
+	exitTime,e2:=time.Parse(time.RFC3339Nano,t.ExitTime)
+	fee:=exit.CumulativeCommission+purchase.CumulativeCommission
+	net:=exit.CumulativeNotional-purchase.CumulativeNotional-fee
+	if e1!=nil || e2!=nil || !enterTime.Equal(purchase.EarliestRecordedAt) || !exitTime.Equal(exit.LastRecordedAt) ||
+		!equal(mid.Snapshot.Cash,start.Snapshot.Cash+dispatch.FilledNotionalRub-dispatch.CommissionRub) ||
+		!equal(last.Snapshot.Cash,mid.Snapshot.Cash+link.AddedNotionalRub-link.AddedCommissionRub) ||
+		!equal(t.EntryPrice*float64(t.Qty),purchase.CumulativeNotional) || !equal(t.ExitPrice*float64(t.Qty),exit.CumulativeNotional) ||
+		!equal(t.Commission,fee) || !equal(t.PnL,net) {
+		return nil,fmt.Errorf("cash, prices, clocks or fees")
+	}
+	return &carriedSaleEvidence{link.RequestID,link.BrokerOrderID,entry,a.Session,b.Session,link.OpeningShares,link.AddedShares,exit.CumulativeNotional,fee,net},nil
+}

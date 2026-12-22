@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>Как изменился результат после ранней продажи · TraderTip</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f4f7;color:#182a3a;font:16px/1.5 -apple-system,BlinkMacSystemFont,Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1060px;margin:auto;padding:36px 24px 72px}h1,h2,p{margin:0}h1{font-size:clamp(28px,4vw,45px);line-height:1.1;letter-spacing:-.03em;max-width:800px;margin:10px 0 15px}h2{font-size:21px;line-height:1.3;margin-bottom:10px}
+p{color:#485b6a;max-width:85ch}header b{color:#205d7a;letter-spacing:.12em;font-size:12px}header{margin-bottom:20px}
+form,.pair{display:grid;gap:12px;grid-template-columns:2fr 1.3fr 1fr 1.2fr}select{width:100%;background:white;border:1px solid #bac5d2;border-radius:7px;color:#132537;font:inherit;font-size:15px;margin-top:5px;padding:10px}label{min-width:0;font-size:13px;color:#475a70}section{background:white;margin-top:15px;border:1px solid #dce3eb;border-radius:14px;padding:24px;min-width:0}
+.pair{grid-template-columns:1.1fr 1fr}.total{background:#142e44;color:white}.total p{color:#d8e5f2}.total strong{display:block;font-size:clamp(25px,3.6vw,37px);letter-spacing:-.02em;margin-bottom:8px}.total h2{font-size:17px;font-weight:500}
+.chart{margin-top:16px}.bar{margin:14px 0;font-size:14px;display:grid;grid-template-columns:1fr auto;gap:4px}.track{height:10px;background:#eef2f5;position:relative;grid-column:1/-1;border-radius:3px}.track:after{content:"";position:absolute;left:50%;top:-2px;height:14px;width:1px;background:#88929c}.track i{position:absolute;top:0;bottom:0;background:currentColor;border-radius:2px}
+.neg{color:#ae372d}.pos{color:#00745b}.small,footer{font-size:13px;color:#516679;margin-top:12px}.scroll{overflow:auto;max-height:450px;margin-top:12px}table{border-collapse:separate;border-spacing:0;width:100%;font-size:14px;text-align:right;white-space:nowrap}td,th{padding:9px;border-bottom:1px solid #e1e6eb}td:first-child,th:first-child{text-align:left}th{position:sticky;top:0;background:#edf2f6;color:#344b61;font-size:13px}tr:hover td{background:#f8f9f9}.list{display:grid;grid-template-columns:1fr 190px;gap:8px;align-items:start}#over{margin-top:10px}.chip{display:inline-block;background:#e7edf2;border-radius:6px;padding:4px 8px;font-size:13px;margin:8px 5px 0 0}
+@media(max-width:760px){main{padding:22px 12px 50px}.pair,.list{grid-template-columns:1fr}.pair{gap:0}form{grid-template-columns:1fr 1fr}section{padding:16px}td,th{padding:7px}.bar{font-size:13px}}
+@media(max-width:420px){form{grid-template-columns:1fr;gap:6px}.bar{grid-template-columns:1fr;gap:2px}}
+</style></head><body><main>
+<header><b>TRADERTIP · МОДЕЛЬ · 2026</b>
+<h1>Что изменила ранняя продажа</h1>
+<p>На общем счёте для 93 пар стратегий и бумаг ранний выход меняет и следующую покупку. В 15 из 16 сравнений итог счёта стал хуже. Оба правила оставили выключенными.</p></header>
+<form id="filters">
+<label>Дополнительный выход<select id="mode"><option value="weak">Два снижения</option><option value="persistent">Длительное падение</option></select></label>
+<label>Период<select id="period"><option value="late">Июнь–ноябрь</option><option value="early">Февраль–май</option></select></label>
+<label>Задержка<select id="delay"><option value="2">2 минуты</option><option value="5">5 минут</option></select></label>
+<label>Расходы<select id="cost"><option value="base">Обычные</option><option value="double-cost-delay">Двойные</option></select></label>
+</form>
+<div class="pair" aria-live="polite"><section class="total"><h2>Изменение итога счёта</h2><strong id="change"></strong><p id="before"></p><div class="chart" id="chart"></div><p class="small">Слева от нуля видно ухудшение, справа — улучшение. В каждой группе масштаб свой.</p></section>
+<section><h2>Те же покупки</h2><p id="coverage"></p><div id="counts"></div><p id="switch" class="small"></p><div id="gains"></div><p id="note" class="small"></p></section></div>
+<section><h2>Куда пошли освободившиеся деньги</h2><p id="mix"></p><p class="small">В таблице учтены новые закрытые позиции, купленные с момента досрочной продажи до исходного срока закрытия. Совпадение по времени не доказывает, что запрет на такую покупку улучшил бы результат.</p>
+<div class="scroll"><table><thead><tr><th>Новая покупка</th><th>Всего</th><th>С убытком</th><th>Результат</th></tr></thead><tbody id="over"></tbody></table></div></section>
+<section><div class="list"><div><h2>Ранние продажи по общим входам</h2><p>Сравниваем одинаковое количество акций с учётом комиссий. Дата и время по Москве. Время продажи указано по последней исполненной части.</p></div>
+<label>Порядок строк<select id="sort"><option value="asc">Сначала хуже</option><option value="desc">Сначала лучше</option><option value="time">По дате покупки</option></select></label></div>
+<div class="scroll" id="frame" tabindex="0" aria-label="Сравнение исходов сделок"><table><thead><tr><th>Бумага · №</th><th>Покупка</th><th>Акций</th><th>Обычный выход</th><th>Ранний выход</th><th>Было</th><th>Стало</th><th>Разница</th></tr></thead><tbody id="deals"></tbody></table></div></section>
+<footer>Исторический расчёт на одном счёте с начальным капиталом 1 млн ₽. Суммы показаны в рублях и округлены отдельно. Общие покупки совпадают по стратегии, бумаге, цене и моменту исполнения. Последующая история счёта может различаться. Данные декабря не участвовали в расчёте. Модель не отправляет заявок.</footer>
+</main><script>
+const data=/*DATA*/;
+const el=id=>document.getElementById(id), fmt=new Intl.NumberFormat('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const money=x=>(x>0?'+':'')+fmt.format(x)+' ₽', tone=x=>x<0?'neg':x>0?'pos':'';
+function node(parent,tag,value,cls=''){const obj=document.createElement(tag);obj.textContent=value;obj.className=cls;parent.appendChild(obj);return obj}
+function bars(id,rows,dark=false){
+ const box=el(id);box.replaceChildren();const max=Math.max(1,...rows.map(x=>Math.abs(x[1])));
+ for(const [name,x] of rows){const row=node(box,'div','','bar');node(row,'span',name);node(row,'b',money(x),dark?'':tone(x));
+ const track=node(row,'div','','track'),i=node(track,'i','',tone(x));const pct=50*Math.abs(x)/max;
+ i.style.width=pct+'%';i.style.left=(x<0?50-pct:50)+'%';if(dark)i.style.color=x<0?'#f68372':'#44d7ae'}
+}
+function show(){
+ const k=['mode','period','delay','cost'].map(x=>el(x).value).join('/');
+ const {r,o,positions,base,variant}=data[k];
+ el('change').textContent=money(r.totalRub);
+ el('before').textContent='Без нового правила '+money(base)+', с ним '+money(variant)+'.';
+ bars('chart',[['Продажи на общем объёме',r.saleRub],['Размер покупок',r.sizeRub],['Изменение набора входов',r.mixRub],['Остаток на конец периода',r.unclosedRub]],true);
+ el('coverage').textContent='Совпало '+r.paired+' из '+r.old+' исходных закрытых входов. Дополнительное правило закрыло раньше '+r.earlier+' из них.';
+ const info=el('counts');info.replaceChildren();for(const [s,n] of [['Лучше',r.better],['Хуже',r.worse],['Без изменений',r.flat]])node(info,'span',s+' · '+n,'chip');
+ el('switch').textContent='Из убытка в прибыль перешло '+r.saved+', из прибыли в убыток — '+r.lost+'.';
+ bars('gains',[['Выигрыш от ранних выходов',r.helpRub],['Потери от ранних выходов',r.harmRub],['Итого по ранним выходам',r.earlierRub]]);
+ el('note').textContent='В сумме продаж на общем объёме учтены также остальные совпавшие покупки.';
+ el('mix').textContent='Только в новом наборе закрытий — '+r.added+' с итогом '+money(r.addedRub)+'. Только в исходном — '+r.removed+' с итогом '+money(-r.removedRub)+'.';
+ const over=el('over');over.replaceChildren();for(const [i,label] of ['Та же стратегия и бумага','Другая стратегия, та же бумага','Другая бумага'].entries()){
+ const tr=node(over,'tr','');for(const text of [label,...o[i].slice(0,2)])node(tr,'td',text);node(tr,'td',money(o[i][2]),tone(o[i][2]))}
+ const deals=el('deals');deals.replaceChildren();const sort=el('sort').value;
+ for(const a of [...positions].sort((x,y)=>sort==='time'?x[0].localeCompare(y[0]):(x[7]-y[7])*(sort==='asc'?1:-1))){
+ const tr=node(deals,'tr','');for(const v of a.slice(1,5))node(tr,'td',v);
+ node(tr,'td',a[8]);for(const v of a.slice(5,8))node(tr,'td',money(v),tone(v))}
+ el('frame').scrollTop=0
+}
+document.querySelectorAll('select').forEach(x=>x.addEventListener('change',show));show()
+</script></body></html>

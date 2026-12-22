@@ -1,0 +1,43 @@
+if phase=="send" && timing=="same" {
+    if len(pair)!=3 {t.Fatal("expected three journals")}
+    first,next:=pair[1],pair[2]
+    closedSales,err:=store.All()
+    if err!=nil || len(closedSales)!=1 {t.Fatal("trade set")}
+    previousName:=closed[1].segment
+    code:=decisionParametersCode()
+    result,err:=verifyCarriedSale(previousName,code,first,next,closedSales)
+    if err!=nil || result==nil {t.Fatal("joined evidence",err)}
+    expected:=2
+    if kind=="wait" {expected=0}
+    sale:=b.sale
+    if result.Before!=expected || result.Added!=5-expected || result.Order!=sale.Order.ID ||
+        result.Request!=sale.Request.RequestID || result.Entry!=account.Decision || result.From!=closed[1].session || result.To!=closed[2].session ||
+        !exactRub(result.SaleRub,sale.Order.FilledPrice*5) || !exactRub(result.FeesRub,.25+*sale.Order.Commission) ||
+        !exactRub(result.NetRub,b.cash-10000) {t.Fatal("joined evidence and independent exchange differ")}
+    // For each corruption use a fresh copy. Do not change the engine or sealed files.
+    for _,kind:=range []string{"parent","pin","previous","same","missing","duplicate","ticker","volume","reason","clock","commission","cash","fee_source","decision","checkpoint","tail","price","short"} {
+        left,right,from,version:=first,next,previousName,code
+        rows:=append([]trades.Trade(nil),closedSales...)
+        switch kind {
+        case "parent":from="."
+        case "pin":version=strings.Repeat("0",64)
+        case "previous":left=pair[0]
+        case "same":left=right
+        case "missing":rows=nil
+        case "duplicate":rows=append(rows,rows[0])
+        case "ticker":rows[0].Ticker="OTHER"
+        case "volume":rows[0].Qty++
+        case "price":rows[0].ExitPrice+=.01
+        case "short":rows[0].IsShort=true
+        case "reason":rows[0].Reason+=" other"
+        case "clock":rows[0].ExitTime=time.Now().Add(time.Hour).Format(time.RFC3339Nano)
+        case "commission":rows[0].Commission+=.01
+        case "cash":rows[0].PnL+=.01
+        case "fee_source":rows[0].CommissionSource="estimated"
+        case "decision":rows[0].EntryDecision=nil
+        case "checkpoint":left.Checkpoint=right.Checkpoint
+        case "tail":right.Fills=left.Fills
+        }
+        if r,err:=verifyCarriedSale(from,version,left,right,rows);err==nil || r!=nil {t.Fatal("accepted invalid pair",kind)}
+    }
+}

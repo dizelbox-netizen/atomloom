@@ -12,6 +12,9 @@ import { useTaskNotifications } from "./hooks/useTaskNotifications";
 import { useChiefAttention } from "./hooks/useChiefAttention";
 import { useRadarAttention } from "./hooks/useRadarAttention";
 import PhotoLightbox from "./components/Lightbox";
+import MarkdownFullscreen from "./components/MarkdownFullscreen";
+import DeckFullscreen from "./components/DeckFullscreen";
+import TextViewer from "./components/TextViewer";
 import StaleBundleBanner from "./components/StaleBundleBanner";
 import { Icon } from "./ui/Icon";
 import { useVisiblePoll } from "./hooks/useVisiblePoll";
@@ -33,6 +36,7 @@ const DocsPage = lazy(() => import("./components/DocsPage"));
 const AgentsPanel = lazy(() => import("./components/AgentsPanel"));
 const ComputePanel = lazy(() => import("./components/ComputePanel"));
 const SkillsPanel = lazy(() => import("./components/SkillsPanel"));
+const ConnectorsPage = lazy(() => import("./components/ConnectorsPage"));
 const DigestsPanel = lazy(() => import("./components/DigestsPanel"));
 const RadarPanel = lazy(() => import("./components/RadarPanel"));
 const AttentionCenter = lazy(() => import("./components/AttentionCenter"));
@@ -79,7 +83,9 @@ function loadBoardWidth(): number {
 
 function readRoute() {
   const params = new URLSearchParams(location.search);
-  const name = params.get("page") ?? params.get("window");
+  const requested = params.get("page") ?? params.get("window");
+  // Keep bookmarks to the message checker from earlier skill cards working.
+  const name = requested==="skills" && params.has("skill") && params.has("post") ? "inbox" : requested;
   const query = params.get("q") ?? "";
   const page: PageId | null = query ? "search" :
     name && name !== "tasks" && Object.hasOwn(PAGE_TITLES, name) ? name as PageId :
@@ -123,7 +129,11 @@ export default function App() {
   const inboxSnapshot = useRef<InboxSnapshot | null>(null);
   useVisiblePoll(getAttentionCount, c => setAttentionCount(c.pending), 60_000);
   useVisiblePoll(getCommitmentsCount, c => setOverdueCount(c.overdue), 60_000);
-  useVisiblePoll(getInboxCount, c => setInboxCount(c.new), 60_000);
+  useVisiblePoll(getInboxCount, c => {
+    // Открытая очередь считает строки по своему снимку, включая локальное
+    // отложение. Ответ более раннего фонового запроса не должен его затереть.
+    if (view.current.page !== "inbox" || !inboxSnapshot.current) setInboxCount(c.new);
+  }, 60_000);
 
   // Command Palette (Этап 10, T522): Cmd/Ctrl+K открывает палитру команд;
   // раньше это сочетание вело сразу на страницу поиска — поиск остался
@@ -217,7 +227,19 @@ export default function App() {
     if (page === current.page && task === current.task && query === current.query) return;
     const url = new URL(location.href);
     if (task !== current.task || page) url.searchParams.delete("thread");
-    if (page !== "inbox") url.searchParams.delete("item");
+    if (page !== "inbox") {
+      url.searchParams.delete("item");
+      if (current.page === "inbox") {
+        url.searchParams.delete("scope");
+        url.searchParams.delete("settings");
+      }
+    }
+    if (current.page === "connectors" && page !== "connectors") {
+      for (const name of ["block", "blockVersion", "view", "example", "workspace", "browserExample"]) url.searchParams.delete(name);
+    }
+    if (current.page === "skills" && page !== "skills") {
+      for (const name of ["block", "blockVersion"]) url.searchParams.delete(name);
+    }
     for (const name of ["page", "window", "q", "task", "bt"]) url.searchParams.delete(name);
     if (page) url.searchParams.set("page", page);
     else if (!task) url.searchParams.set("page", "tasks");
@@ -311,6 +333,9 @@ export default function App() {
   return (
     <>
       <PhotoLightbox />
+      <MarkdownFullscreen />
+      <DeckFullscreen />
+      <TextViewer />
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
@@ -362,7 +387,7 @@ export default function App() {
               </button>
             )}
             <button onClick={() => openPage("inbox")} className="app-counter text-accent-2"
-              title={`Входящие · новых сообщений ${inboxCount}`} aria-label={`Входящие · новых сообщений ${inboxCount}`}>
+              title={`Входящие · новых записей ${inboxCount}`} aria-label={`Входящие · новых записей ${inboxCount}`}>
               <Icon name="inbox" size={19} /> {inboxCount > 0 && inboxCount}
             </button>
             {(page !== "home" || !compose) && (
@@ -469,6 +494,7 @@ export default function App() {
                 <SkillsPanel onClose={closePage} tasks={tasks} />
               </Suspense>
             )}
+            {page === "connectors" && <ConnectorsPage onClose={closePage} />}
             {page === "docs" && <DocsPage onClose={closePage} />}
             {page === "learning" && (
               <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю правила…</div>}>

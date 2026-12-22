@@ -16,56 +16,116 @@ export type InboxFilters = {
   status: keyof typeof STATUS;
   scope: "all" | "personal" | "work";
   source: string;
+  chat?: "all" | "direct" | "mentions";
   category: "all" | InboxItem["classification"];
   purpose?: keyof typeof PURPOSE | "all";
   query: string;
 };
 export const DEFAULT_FILTERS: InboxFilters = {
-  status: "new", scope: "all", source: "all", category: "all", purpose: "all", query: "",
+  status: "new", scope: "all", source: "all", chat: "all", category: "all", purpose: "all", query: "",
 };
 
 export function senderLabel(item: InboxItem) {
-  if (item.source === "chatzone") return item.channel ? "~" + item.channel : "Чатзон";
+  if (item.source === "chatzone") {
+    const labels = item.is_mention ? ["Упоминание"] : [];
+    if (item.channel_type === "direct") {
+      labels.push("Директ", item.author_name || item.channel || "");
+    } else {
+      const channel = item.channel_type === "group" ? item.channel || "Групповой чат"
+        : item.channel ? "~" + item.channel : "Чатзон";
+      labels.push(channel, item.author_name || "");
+    }
+    return labels.filter(Boolean).join(" · ");
+  }
   return item.sender || SOURCE_LABEL[item.source] || item.source;
 }
 
 export const unescapeCz = (s: string) => s.replace(/\\([\\`*_{}[\]()#+\-.!<>])/g, "$1");
 
+function linkTitle(it: InboxItem) {
+  const link = (it.body || it.preview || it.title).match(/https?:\/\/[^\s<>]+/i)?.[0];
+  if (!link) return "";
+  try {
+    const url = new URL(link);
+    const mr = url.pathname.match(/^\/([\w./-]+)\/-\/merge_requests\/([1-9][0-9]*)(?:\/.*)?$/);
+    if (url.hostname === "gitlab.ozon.ru" && mr) return ("MR !" + mr[2] + " · " + mr[1]).slice(0, 120);
+    return ("Ссылка · " + url.hostname).slice(0, 120);
+  } catch { return ""; }
+}
+
 export function itemTitle(it: InboxItem) {
   if (it.source !== "chatzone") return it.title || "(без темы)";
   let t = it.title;
   if (it.channel && t.endsWith(" · ~" + it.channel)) t = t.slice(0, -(it.channel.length + 4));
-  return unescapeCz(t.replace(/<?https?:\/\/\S*>?/g, "").trim()) || "(без темы)";
+  const title = unescapeCz(t.replace(/<?https?:\/\/\S*>?/g, "").trim());
+  if (!title || title === "(без текста)") return linkTitle(it) || title || "(без темы)";
+  return title;
 }
 
 function normalize(text: string) {
   return text.toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
 }
 
+// Совпадает с server.inbox._direct_key. Отображаемое имя не идентифицирует автора.
+function directKey(item: InboxItem) {
+  return item.source === "chatzone" && item.channel_type === "direct" &&
+    typeof item.sender === "string" && item.sender.trim()
+    ? JSON.stringify([item.scope || "work", item.account || "", item.sender]) : null;
+}
+
 // Тексты писем могут быть длинными. Готовим их один раз на ответ сервера.
 export function indexInbox(items: InboxItem[]) {
   return items.map(item => ({
     item,
+    dialog: directKey(item),
     until: parseTs(item.snoozed_until)?.getTime() || 0,
-    text: normalize([itemTitle(item), item.sender, item.channel, item.account,
+    text: normalize([itemTitle(item), item.sender, item.channel, item.account, item.author_name,
       item.preview, item.body].join(" ")),
   }));
+}
+
+export function newInboxCount(index: ReturnType<typeof indexInbox>, now: number) {
+  const dialogs = new Set<string>();
+  let singles = 0;
+  for (const { item, until, dialog } of index) {
+    if (item.processing_status !== "new" || until > now) continue;
+    if (dialog) dialogs.add(dialog);
+    else singles++;
+  }
+  return singles + dialogs.size;
 }
 
 export function inboxView(index: ReturnType<typeof indexInbox>, filters: InboxFilters, now: number) {
   const counts = { all: 0, new: 0, snoozed: 0, triaged: 0, archived: 0 };
   const sourceCounts = new Map<string, number>();
   const groups = new Map<string, InboxItem[]>();
+  const bySender = new Map<string, InboxItem[]>();
+  const directGroups = new Map<string, InboxItem[]>();
   const terms = normalize(filters.query).split(" ").filter(Boolean);
-  for (const { item, text, until } of index) {
+  for (const { item, text, until, dialog } of index) {
     if (filters.scope !== "all" && (item.scope || "work") !== filters.scope) continue;
     if (!sourceCounts.has(item.source)) sourceCounts.set(item.source, 0);
+    if (filters.source === "chatzone" && item.source === "chatzone") {
+      if (filters.chat === "direct" && item.channel_type !== "direct") continue;
+      if (filters.chat === "mentions" && !item.is_mention) continue;
+    }
     if (filters.category !== "all" && item.classification !== filters.category) continue;
     if (filters.purpose && filters.purpose !== "all" && purpose(item) !== filters.purpose) continue;
     if (!terms.every(term => text.includes(term))) continue;
 
     // У каждого счётчика учитываем все остальные фильтры, кроме его собственного.
     const status = until > now ? "snoozed" : item.processing_status;
+    // Сервер отдаёт новые сверху. Объединяем только прошедшие фильтры посты,
+    // чтобы поиск находил ранние сообщения и не захватывал скрытые в архив.
+    if (dialog && status === "new") {
+      const messages = bySender.get(dialog);
+      if (messages) {
+        messages.push(item);
+        directGroups.set(messages[0].item_id, messages);
+        continue;
+      }
+      bySender.set(dialog, [item]);
+    }
     const matchesSource = filters.source === "all" || filters.source === item.source;
     if (matchesSource) {
       counts[status]++;
@@ -81,7 +141,7 @@ export function inboxView(index: ReturnType<typeof indexInbox>, filters: InboxFi
   const sources = Object.keys(SOURCE_LABEL).filter(s => sourceCounts.has(s) || filters.source === s);
   for (const source of sourceCounts.keys()) if (!sources.includes(source)) sources.push(source);
   if (filters.source !== "all" && !sources.includes(filters.source)) sources.push(filters.source);
-  return { counts, sourceCounts, sources, groups: sources.flatMap(source => {
+  return { counts, sourceCounts, sources, directGroups, groups: sources.flatMap(source => {
     const items = groups.get(source);
     return items ? [{ source, items }] : [];
   }) };
@@ -98,10 +158,12 @@ export function purpose(item: InboxItem): keyof typeof PURPOSE {
 }
 
 export function threadKey(item: InboxItem) {
+  // В «Все» у новой группы и архивных ответов может быть общий корень.
+  if (item.source === "chatzone" && item.channel_type === "direct") return item.item_id;
   const subject = item.title.trim().replace(/^(?:(?:re|fw|fwd|ответ|пересылка)\s*:\s*)+/i, "").toLowerCase();
   const ref = item.thread_ref || (item.source === "email" && subject.length >= 8 && item.sender
     ? [item.sender.toLowerCase(), subject] : item.item_id);
-  return JSON.stringify([item.source, item.scope, item.account, item.channel, ref]);
+  return JSON.stringify([item.source, item.scope, item.account, item.channel_type, item.channel_id || item.channel, ref]);
 }
 
 export function foldInbox(view: ReturnType<typeof inboxView>, expanded: Set<string>) {

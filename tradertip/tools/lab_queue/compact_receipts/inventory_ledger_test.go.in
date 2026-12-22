@@ -1,0 +1,76 @@
+package minutetrial
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestInventoryRead(t *testing.T) {
+	var q struct {
+		Mode       string
+		Records    []struct{ Spec, Trial, Idea, Version, Ticker, Document, Receipt string }
+		References []string
+	}
+	root, err := os.Getwd()
+	if err != nil || filepath.Dir(root) != "/private/tmp" || !strings.HasPrefix(filepath.Base(root), "tt-schema.") ||
+		json.NewDecoder(os.Stdin).Decode(&q) != nil || len(q.Records) != 1024 {
+		t.Fatal("invalid snapshot")
+	}
+	l := ledger{path: filepath.Join(root, "restored.sqlite")}
+	ctx := context.Background()
+	refs := map[string]bool{}
+	for _, k := range q.References {
+		refs[k] = true
+	}
+	ids := make([]string, len(q.Records))
+	for i, v := range q.Records {
+		ids[i] = v.Spec
+	}
+	found, reports, err := l.registeredScopes(ctx, ids)
+	if err != nil || !reports || len(found) != 1024 {
+		t.Fatal("scope inventory")
+	}
+	digest := func(raw []byte) string { return fmt.Sprintf("%x", sha256.Sum256(raw)) }
+	count, mismatches := 0, 0
+	for i, v := range q.Records {
+		doc, trial, err := l.scopeRecord(ctx, v.Spec, true)
+		if err != nil || !found[v.Spec] || doc.SHA != v.Document || trial.ID != v.Trial ||
+			trial.SHA != v.Receipt || trial.ReceiptSHA != v.Receipt || trial.Scope != v.Ticker ||
+			trial.Version != v.Version || trial.Idea != v.Idea {
+			t.Fatalf("record %d", i)
+		}
+		direct, err := l.document(ctx, v.Spec)
+		if err != nil || direct != doc {
+			t.Fatalf("direct read %d", i)
+		}
+		report, err := hex.DecodeString(trial.ReceiptHex)
+		if err != nil || digest(report) != v.Receipt {
+			t.Fatalf("receipt %d", i)
+		}
+		data, err := hex.DecodeString(doc.Hex)
+		var protocol struct{ Inventory json.RawMessage }
+		if err != nil || json.Unmarshal(data, &protocol) != nil {
+			t.Fatalf("document %d", i)
+		}
+		if q.Mode == "legacy" && refs[v.Spec] {
+			if digest(data) == doc.SHA || string(protocol.Inventory) != strconv.Quote("TTI1:"+trial.Data) {
+				t.Fatalf("expected stored reference %d", i)
+			}
+			mismatches++
+		} else {
+			if digest(data) != doc.SHA || digest(protocol.Inventory) != trial.Data {
+				t.Fatalf("digest %d", i)
+			}
+			count++
+		}
+	}
+	fmt.Printf("read %s %d %d\n", q.Mode, count, mismatches)
+}

@@ -1,4 +1,18 @@
+import React from "react";
 import { artifactUrl, type TaskArtifact } from "../api";
+import { openDeckFullscreen } from "./deckFullscreenEvent";
+import { openTextViewer } from "./textViewerEvent";
+
+/** Текстовые типы артефактов — просмотр в текстовом вьюере (Sublime-стиль). */
+const TEXT_TYPES = new Set(["text", "json", "log"]);
+const TEXT_EXT_RE = /\.(txt|log|json|md|csv|tsv|ya?ml|py|ts|tsx|js|jsx|go|sh|toml|ini|cfg|html|css|sql)$/i;
+const PPTX_EXT_RE = /\.pptx$/i;
+
+function isTextArtifact(a: TaskArtifact): boolean {
+  if (a.type && TEXT_TYPES.has(a.type)) return true;
+  const name = a.name || "";
+  return !a.type || a.type === "file" ? TEXT_EXT_RE.test(name) : false;
+}
 
 /** Saved outputs remain reachable even for legacy tasks without a contract. */
 export default function TaskArtifacts({ taskId, artifacts, error, onRetry }: {
@@ -8,6 +22,25 @@ export default function TaskArtifacts({ taskId, artifacts, error, onRetry }: {
   onRetry?: () => void;
 }) {
   if (!artifacts.length && !error) return null;
+
+  const open = async (a: TaskArtifact) => {
+    const name = a.name || a.note || a.id;
+    if (PPTX_EXT_RE.test(name) || PPTX_EXT_RE.test(a.path || "")) {
+      // Презентация — единый слайдовый вьюер (роут читает слайды .pptx).
+      const res = await fetch(
+        `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(a.id)}/deck`);
+      if (!res.ok) throw new Error(String(res.status));
+      const deck = await res.json();
+      if (!deck || !Array.isArray(deck.slides)) throw new Error("bad deck");
+      openDeckFullscreen({ deck, title: deck.title || name });
+      return;
+    }
+    openTextViewer({
+      url: artifactUrl(taskId, a.id),
+      title: name,
+    });
+  };
+
   return (
     <section aria-label="Результаты и артефакты" className="rounded-lg border border-edge bg-panel-2 p-3 text-xs">
       <div className="mb-2 font-medium text-text">Результаты и артефакты ({artifacts.length})</div>
@@ -23,9 +56,40 @@ export default function TaskArtifacts({ taskId, artifacts, error, onRetry }: {
             📄 {artifact.name || artifact.note || artifact.id}
           </a>
           {artifact.version != null && <span className="ml-2 text-muted">версия {artifact.version}</span>}
+          {(TEXT_TYPES.has(artifact.type || "") || isTextArtifact(artifact)
+            || PPTX_EXT_RE.test(artifact.name || "") || PPTX_EXT_RE.test(artifact.path || "")) && (
+            <ArtifactViewButton artifact={artifact} onOpen={open} />
+          )}
           {artifact.note && artifact.note !== artifact.name && <div className="mt-0.5 break-words text-muted">{artifact.note}</div>}
         </li>)}
       </ul>}
     </section>
+  );
+}
+
+function ArtifactViewButton({ artifact, onOpen }: {
+  artifact: TaskArtifact;
+  onOpen: (a: TaskArtifact) => Promise<void>;
+}): JSX.Element {
+  const [state, setState] = React.useState<"idle" | "loading" | "error">("idle");
+  const open = async () => {
+    setState("loading");
+    try {
+      await onOpen(artifact);
+      setState("idle");
+    } catch {
+      setState("error");
+    }
+  };
+  return (
+    <span className="ml-2 inline-flex items-center gap-1">
+      <button onClick={open} disabled={state === "loading"}
+        title="Просмотр (текстовый редактор или слайды)"
+        className="rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5
+        hover:bg-accent/20 disabled:opacity-50">
+        {state === "loading" ? "…" : "Просмотр"}
+      </button>
+      {state === "error" && <span className="text-bad">не удалось открыть</span>}
+    </span>
   );
 }

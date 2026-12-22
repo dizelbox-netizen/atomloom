@@ -9,7 +9,11 @@ import SkillsPanel from "./SkillsPanel";
 // Теперь под списком есть свёрнутая секция «🗄 Архив» с кнопкой «↩».
 
 vi.mock("../api", () => ({
+  loomApi: vi.fn().mockResolvedValue({ state: "disabled" }),
   getSkill: vi.fn(),
+  getInboxSources: vi.fn().mockResolvedValue({sources:[]}),
+  getSkillTriggers: vi.fn().mockResolvedValue({rules:[],skills:[],recent:[]}),
+  getSkillWorkflow: vi.fn().mockResolvedValue(null),
   getHealth: vi.fn().mockResolvedValue({ adviser_ready: false }),
   listSkills: vi.fn(),
   patchSkill: vi.fn(),
@@ -75,6 +79,7 @@ describe("SkillsPanel — клонирование скила (§23.1, T384 пр
   it("кнопка «⧉ Клонировать» создаёт копию с подставленным именем", async () => {
     vi.mocked(getSkill).mockResolvedValue(ACTIVE);
     render(<SkillsPanel onClose={() => {}} tasks={[]} />);
+    fireEvent.click(await screen.findByText("Ещё"));
     fireEvent.click(await screen.findByTitle(/Создать копию скила/));
     // поле имени предзаполнено суффиксом «-копия»
     const input = await screen.findByPlaceholderText("имя копии");
@@ -125,7 +130,8 @@ describe("SkillsPanel — Self-Improvement (§36, T384 проход 15)", () => 
       ok: true, id: "imp-1", status: "accepted", applied: {},
     });
     render(<SkillsPanel onClose={() => {}} tasks={[]} />);
-    fireEvent.click(await screen.findByText("🔮 Улучшения"));
+    fireEvent.click(await screen.findByText("Ещё"));
+    fireEvent.click(await screen.findByText("Улучшения"));
     expect(await screen.findByText(/исчерпал retry/)).toBeInTheDocument();
     expect(screen.getByText(/повторов: 2/)).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("improve-accept"));
@@ -157,7 +163,8 @@ describe("SkillsPanel — Self-Improvement (§36, T384 проход 15)", () => 
       ok: true, id: "imp-2", status: "rejected", applied: {},
     });
     render(<SkillsPanel onClose={() => {}} tasks={[]} />);
-    fireEvent.click(await screen.findByText("🔮 Улучшения"));
+    fireEvent.click(await screen.findByText("Ещё"));
+    fireEvent.click(await screen.findByText("Улучшения"));
     fireEvent.click(await screen.findByTestId("improve-reject"));
     const input = await screen.findByTestId("improve-reject-comment");
     fireEvent.change(input, { target: { value: "норма" } });
@@ -179,7 +186,7 @@ describe("SkillsPanel — повторное открытие настроек �
     render(<SkillsPanel onClose={() => {}} tasks={[]} />);
     fireEvent.click(await screen.findByText(/контроль-очереди/));
     // форма настроек открыта по клику на скил
-    fireEvent.click(await screen.findByText("⚙ Настройки"));
+    fireEvent.click(await screen.findByText("Настройка"));
     expect(
       await screen.findByPlaceholderText(/например «контроль очереди»/),
     ).toBeInTheDocument();
@@ -188,7 +195,7 @@ describe("SkillsPanel — повторное открытие настроек �
     fireEvent.click(screen.getByText("Сохранить"));
     await waitFor(() => expect(patchSkill).toHaveBeenCalled());
     // регрессия T450: повторный клик по «Настройки» заново загружает шаблон
-    fireEvent.click(screen.getByText("⚙ Настройки"));
+    fireEvent.click(screen.getByText("Настройка"));
     expect(
       await screen.findByPlaceholderText(/например «контроль очереди»/),
     ).toBeInTheDocument();
@@ -235,4 +242,77 @@ describe("SkillsPanel — параметры запуска", () => {
     fireEvent.click(screen.getByRole("button", { name: /Предпросмотр/ }));
     expect(previewSkill).toHaveBeenCalledWith(ACTIVE.name, { flag: true });
   });
+});
+
+describe("Обзор строится из данных выбранного скила",()=>{
+  it("не выбирает особую карточку по имени и не приписывает ей чужие действия и запуски",async()=>{
+    const { getInboxSources,getSkillTriggers,loomApi,getSkillWorkflow }=await import("../api");
+    const event={...ACTIVE,name:"oms-mr-approve",title:"События склада",text:"Сверить остатки",settings:{event_only:true}};
+    const byTime:SkillDoc={...ACTIVE,name:"forecast",title:"Прогноз",run_mode:"schedule",schedule_text:"Каждую пятницу",
+      inputs:[{name:"token",type:"string",label:"Параметр запуска",default:"secret-value"}],success_criteria:["Итог не пуст"]};
+    vi.mocked(listSkills).mockResolvedValue([event,byTime]);
+    vi.mocked(getSkill).mockImplementation(async name=>name===event.name?event:byTime);
+    vi.mocked(getSkillWorkflow).mockResolvedValueOnce({workflow:{nodes:[{name:"sum",title:"Посчитать остаток"}]},errors:[]});
+    vi.mocked(getSkillTriggers).mockResolvedValue({
+      schema:2,skills:[{name:event.name,title:event.title,external:true,consent:"Разрешено обновление записи",
+        operations:[{id:"warehouse.write",title:"Обновить реестр склада"}]}],
+      rules:[{id:"stock",name:"Новая поставка",enabled:true,rev:3,source:"email",action:"skill",skill:event.name,
+        groups:[[{field:"sender",op:"equals",value:"supply"}],[{field:"title",op:"starts",value:"Поставка"}]]},
+        {id:"other",name:"Чужое правило",enabled:true,rev:1,source:"email",action:"archive",skill:event.name,groups:[]}],
+      observations:{stock:{since:"2026-12-01T10:30:00Z",pending:2}},recent:[{rule:"other",item_id:"12",status:"succeeded",task:"foreign"}]});
+    vi.mocked(getInboxSources).mockRejectedValueOnce(new Error("offline"));
+    render(<SkillsPanel onClose={()=>{}} tasks={[
+      {id:"older",status:"in_progress",skill:byTime.name,created:"2026-11-01"},
+      {id:"newer",status:"done",skill:byTime.name,created:"2026-12-01"},
+    ] as never}/>);
+    const overview=await screen.findByRole("article",{name:"Обзор скила"});
+    expect(await screen.findByText(/Новая поставка/)).toBeVisible();
+    expect(await screen.findByText("Не удалось проверить источник.")).toBeVisible();
+    expect(overview).toHaveTextContent("в очереди 2");
+    expect(overview).not.toHaveTextContent(/Обновить реестр склада|Разрешено обновление записи/);
+    expect(overview).toHaveTextContent("Посчитать остаток");
+    expect(overview).not.toHaveTextContent(/Чужое правило|Пробный прогон|Изменить проекты|Safari|foreign/);
+    expect(screen.getByRole("link",{name:/Открыть правило/})).toHaveAttribute("href","?page=inbox&settings=rules&skill=oms-mr-approve&rule=stock");
+    fireEvent.click(screen.getByText(/Условия запуска/));
+    expect(screen.getByText(/Отправитель равно supply/)).toBeVisible();
+    expect(screen.getByText(/Заголовок начинается с Поставка/)).toBeVisible();
+    fireEvent.click(screen.getByText("Прогноз"));
+    await screen.findByText(/Каждую пятницу/);
+    const second=screen.getByRole("article",{name:"Обзор скила"});
+    expect(second).toHaveTextContent("Итог не пуст");
+    expect(second).toHaveTextContent("Параметр запуска");
+    expect(second).not.toHaveTextContent(/secret-value|Новая поставка|Обновить реестр|Посчитать остаток|older/);
+    expect(screen.getByRole("link",{name:/Последняя задача/})).toHaveAttribute("href","?task=newer");
+    expect(vi.mocked(loomApi).mock.calls.every(([,body])=>!body)).toBe(true);
+  });
+
+  it("ошибка чтения правил не означает, что их нет",async()=>{
+    const {getSkillTriggers}=await import("../api");
+    vi.mocked(getSkill).mockResolvedValue(ACTIVE);
+    vi.mocked(getSkillTriggers).mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce({schema:2,skills:[],rules:[],recent:[]});
+    render(<SkillsPanel onClose={()=>{}} tasks={[]}/>);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось загрузить правила");
+    expect(screen.queryByText("Правил входящих нет.")).toBeNull();
+    fireEvent.click(screen.getByText("Повторить"));
+    expect(await screen.findByText("Правил входящих нет.")).toBeVisible();
+  });
+});
+
+it("скрывает ручной запуск при подключении по ссылке из входящих независимо от имени скила",async()=>{
+  const {loomApi}=await import("../api");
+  const skill={...ACTIVE,name:"visit-page",title:"Открыть страницу"};
+  const binding={skill:skill.name,name:"open",version:1,rev:1,hash:"pin",inbox_link:true};
+  vi.mocked(listSkills).mockResolvedValue([skill]);
+  vi.mocked(getSkill).mockResolvedValue(skill);
+  vi.mocked(loomApi).mockImplementation(async path=>path?null:{state:"ready",definitions:[],runs:[],bindings:[binding]});
+  try{
+    render(<SkillsPanel onClose={()=>{}} tasks={[]}/>);
+    expect(await screen.findByText(/По ссылке из входящих · Чатзон/)).toBeVisible();
+    expect(screen.queryByRole("button",{name:"Запустить"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"Запуски"}));
+    expect(await screen.findByText("Настроить запуск по ссылке из Чатзона ↗")).toBeVisible();
+    expect(screen.queryByRole("button",{name:"Запустить"})).toBeNull();
+    expect(screen.queryByRole("button",{name:"Предпросмотр"})).toBeNull();
+  }finally{vi.mocked(loomApi).mockResolvedValue({state:"disabled"});}
 });

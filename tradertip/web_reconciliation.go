@@ -46,6 +46,14 @@ func (d *dashboard) apiSubmissionInspectionHandler(w http.ResponseWriter, r *htt
 		writeInspectionUnavailable(w, code)
 		return
 	}
+	// Keep broker identity in the engine's validated evidence only.
+	for i := range report.Items {
+		if observation := report.Items[i].Observation; observation != nil {
+			public := *observation
+			public.AccountID = ""
+			report.Items[i].Observation = &public
+		}
+	}
 	_ = json.NewEncoder(w).Encode(report)
 }
 

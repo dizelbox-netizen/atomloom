@@ -1,0 +1,1105 @@
+diff --git a/decision_audit.go b/decision_audit.go
+--- a/decision_audit.go
++++ b/decision_audit.go
+@@ -26,6 +26,7 @@
+ const decisionAuditMaxRecord = decisionEnvelopeMaxBytes
+ 
+ type decisionAuditRecord struct {
++	LabGap                 *labProtectionGap               `json:",omitempty"`
+ 	LabProtection          map[string]*labProtectionCheck  `json:",omitempty"`
+ 	SegmentParent          *decisionAuditParent            `json:",omitempty"`
+ 	RecordingGap           *decisionAuditGap               `json:",omitempty"`
+@@ -288,6 +289,9 @@
+ 		if r.SegmentParent != nil && (r.Stage != "session_start" || !r.SegmentParent.valid(r.Session)) {
+ 			return nil, fmt.Errorf("invalid prior audit segment")
+ 		}
++		if err := validateLabGap(r); err != nil {
++			return nil, err
++		}
+ 		if err := validateLabProtection(r); err != nil {
+ 			return nil, err
+ 		}
+@@ -310,6 +314,10 @@
+ 			return nil, fmt.Errorf("execution control observation outside its stage")
+ 		}
+ 		switch r.Stage {
++		case "lab_protection_gap":
++			if len(open) != 0 {
++				return nil, fmt.Errorf("interleaved lab failure")
++			}
+ 		case "execution_control":
+ 			if validateExecutionControlObservation(r) != nil || seenControls[r.ExecutionControl.ID] {
+ 				return nil, fmt.Errorf("invalid or repeated execution control observation")
+diff --git a/engine_cycle.go b/engine_cycle.go
+--- a/engine_cycle.go
++++ b/engine_cycle.go
+@@ -198,6 +198,12 @@
+ 			s.closedIntervalMinutes = interval
+ 		})
+ 	}
++	// Only the admitted owner may report a failure. Keep it distinct from
++	// both a decision and successful access to the account.
++	guard := &labGuardCycle{audit: cycleAudit}
++	if closedSandboxCandles && e.sandboxFormulaMode() {
++		defer guard.reportGap(observation, ctx)
++	}
+ 	defer observation.end(ctx)
+ 
+ 	e.retryPendingClosedTrades()
+@@ -305,7 +311,13 @@
+ 	}
+ 	accountStartedAt := time.Now()
+ 	accountCtx, cancelAccount := context.WithTimeout(ctx, broker.OperationTimeout)
+-	snapshot, err := e.readCycleAccount(accountCtx, accountTarget, clock, entryQuoteUntil)
++	var protectionRead *labGuardCycle
++	if protectionOnly && closedSandboxCandles && interval == 5 && timing.step == sandboxConfirmationInterval &&
++		entryQuoteUntil.IsZero() && e.sandboxFormulaMode() {
++		guard.timing = timing
++		protectionRead = guard
++	}
++	snapshot, err := e.readCycleAccountGuarded(accountCtx, accountTarget, clock, entryQuoteUntil, protectionRead)
+ 	cancelAccount()
+ 	observation.update(func(s *cycleObservation) {
+ 		s.AccountElapsedMS = time.Since(accountStartedAt).Milliseconds()
+@@ -320,6 +332,7 @@
+ 				retryConfirmationBegin = failedAt.Truncate(timing.step).Add(-timing.step)
+ 			}
+ 		}
++		guard.failure = accountFailureLabel(err)
+ 		observation.finish("blocked", "account")
+ 		log.Printf("[engine] состояние счёта не подтверждено: %v", err)
+ 		return
+@@ -878,6 +891,10 @@
+ 	}
+ 	if closedSandboxCandles {
+ 		acts = e.checkedLabProfitExits(ctx, src, clock, quotes, pos, positionMarks, acts, decisions)
++		guard.reached = true
++		for _, c := range decisions.protection {
++			c.AccountRetried = guard.retried
++		}
+ 	}
+ 
+ 	// «Слой наблюдения» (trade execution layer): дискреционные рекомендации (новые
+@@ -922,6 +939,7 @@
+ 	// увеличить экспозицию вместо сокращения.
+ 	sortActionsForExecution(acts, pos)
+ 	decisionTrace.executionCandidates(e, exitAt, acts, decisions)
++	guard.publish(observation, decisions.protection)
+ 	recordExecutionOutcome := func(index int, action Action, outcome string) {
+ 		decisionTrace.action(index, action, outcome)
+ 		decisions.execution(action, pos[action.Ticker], outcome, nil)
+diff --git a/engine_cycle_status.go b/engine_cycle_status.go
+--- a/engine_cycle_status.go
++++ b/engine_cycle_status.go
+@@ -14,10 +14,11 @@
+ // Transient observations of the trading loop. These fields never authorize
+ // an order and are not restored as evidence of a new process being healthy.
+ type cycleObservation struct {
+-	State                 string    `json:"state"`
+-	Stage                 string    `json:"stage"`
+-	StartedAt             time.Time `json:"startedAt"`
+-	FinishedAt            time.Time `json:"finishedAt"`
++	LabGuard              *labGuardStatus `json:"labGuard,omitempty"`
++	State                 string          `json:"state"`
++	Stage                 string          `json:"stage"`
++	StartedAt             time.Time       `json:"startedAt"`
++	FinishedAt            time.Time       `json:"finishedAt"`
+ 	nextClosedCheckAt     time.Time
+ 	accountRetryUntil     time.Time
+ 	orbRetryUntil         time.Time
+@@ -334,6 +335,19 @@
+ }
+ 
+ func cycleObservationText(s cycleObservation) string {
++	message := cycleStatusText(s)
++	if g := s.LabGuard; g != nil {
++		if g.Gap != nil {
++			message += ". Не удалось проверить защиту открытых позиций"
++		}
++		if !g.Recorded {
++			message += ". Запись проверки в журнал не подтверждена"
++		}
++	}
++	return message
++}
++
++func cycleStatusText(s cycleObservation) string {
+ 	stage := map[string]string{
+ 		"context": "проверка запуска", "account_precheck": "сверка счёта перед загрузкой котировок",
+ 		"entry_cancellation": "отмена рабочих входов", "account_after_entry_cancellation": "сверка после отмены рабочих входов",
+diff --git a/engine_lab_check.go b/engine_lab_check.go
+--- a/engine_lab_check.go
++++ b/engine_lab_check.go
+@@ -8,18 +8,19 @@
+ // One cycle, one observation per positive Sandbox holding. This is evidence
+ // before submission. A candidate need not survive confirmation or fill.
+ type labProtectionCheck struct {
+-	State     string
+-	Minute    string
+-	Recovery  string `json:",omitempty"`
+-	Shares    int
+-	At        time.Time
+-	Bid       float64 `json:",omitempty"`
+-	Limit     float64 `json:",omitempty"`
+-	Net       float64 `json:",omitempty"`
+-	High      float64 `json:",omitempty"`
+-	Close     float64 `json:",omitempty"`
+-	Receipt   string  `json:",omitempty"`
+-	Candidate bool    `json:",omitempty"`
++	AccountRetried bool `json:",omitempty"`
++	State          string
++	Minute         string
++	Recovery       string `json:",omitempty"`
++	Shares         int
++	At             time.Time
++	Bid            float64 `json:",omitempty"`
++	Limit          float64 `json:",omitempty"`
++	Net            float64 `json:",omitempty"`
++	High           float64 `json:",omitempty"`
++	Close          float64 `json:",omitempty"`
++	Receipt        string  `json:",omitempty"`
++	Candidate      bool    `json:",omitempty"`
+ }
+ 
+ func validateLabProtection(r decisionAuditRecord) error {
+diff --git a/engine_lab_guard.go b/engine_lab_guard.go
+new file mode 100644
+--- /dev/null
++++ b/engine_lab_guard.go
+@@ -0,0 +1,277 @@
++package main
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"maps"
++	"slices"
++	"strings"
++	"time"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"tradertip/internal/broker"
++)
++
++// One admitted Sandbox cycle. No raw transport errors or account identifiers
++// enter either the failure record or the dashboard.
++type labGuardCycle struct {
++	audit            *engineDecisionAudit
++	timing           sandboxCycleTiming
++	reached, retried bool
++	changed          bool
++	failure          string
++}
++type labProtectionGap struct {
++	Started              time.Time
++	Stage, State, Reason string
++	LocalLongs           []string
++	AccountRetried       bool
++}
++type labGuardStatus struct {
++	Gap        *labProtectionGap `json:"gap,omitempty"`
++	Observed   int               `json:"observed"`
++	Priced     int               `json:"priced"`
++	Minutes    int               `json:"minutes"`
++	Candidates int               `json:"candidates"`
++	Retried    bool              `json:"accountRetried"`
++	Recorded   bool              `json:"recorded"`
++}
++
++func accountFailureLabel(err error) string {
++	switch {
++	case errors.Is(err, errWorkingEntryCancellation):
++		return "cancellation"
++	case errors.Is(err, errPositionAwaitingOrderStatus):
++		return "order_status"
++	case errors.Is(err, broker.ErrAccountSnapshotStale):
++		return "stale"
++	case errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled:
++		return "cancelled"
++	case errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded:
++		return "deadline"
++	case status.Code(err) == codes.Unavailable:
++		return "unavailable"
++	case status.Code(err) == codes.ResourceExhausted:
++		return "throttled"
++	case status.Code(err) == codes.PermissionDenied || status.Code(err) == codes.Unauthenticated:
++		return "access"
++	default:
++		return "unconfirmed"
++	}
++}
++
++func validateLabGap(r decisionAuditRecord) error {
++	bad := func() error { return fmt.Errorf("invalid lab protection gap") }
++	g := r.LabGap
++	if r.Stage != "lab_protection_gap" {
++		if g != nil {
++			return bad()
++		}
++		return nil
++	}
++	if g == nil || r.Cycle != "" || r.ActionIndex != -1 || r.Actions != nil || r.Envelope != nil || r.Outcome != "" ||
++		r.LabProtection != nil || r.SessionClocks != nil || r.Confirmations != nil || r.Failure != nil ||
++		r.ExecutionControl != nil || r.AdaptiveSizing != nil || r.AdaptiveSizingVersion != 0 || r.RecordingGap != nil || r.SegmentParent != nil ||
++		g.Started.IsZero() || r.At.Before(g.Started) || len(g.LocalLongs) == 0 || len(g.LocalLongs) > 4096 {
++		return bad()
++	}
++	switch g.Stage {
++	case "context", "account_precheck", "entry_cancellation", "quotes", "account", "behavior", "account_after_entry_cancellation", "account_refresh", "decision":
++	default:
++		return bad()
++	}
++	switch g.State {
++	case "cancelled", "blocked", "interrupted":
++	default:
++		return bad()
++	}
++	switch g.Reason {
++	case "cancelled", "deadline", "interrupted", "unconfirmed":
++	case "stale", "order_status", "cancellation", "access", "unavailable", "throttled":
++		if g.Stage != "account" {
++			return bad()
++		}
++	default:
++		return bad()
++	}
++	for i, k := range g.LocalLongs {
++		if !validLabTicker(k) || i > 0 && g.LocalLongs[i-1] >= k {
++			return bad()
++		}
++	}
++	return nil
++}
++
++func (g *labGuardCycle) reportGap(o *cycleObserver, ctx context.Context) {
++	if g.reached {
++		return
++	}
++	e := o.engine
++	e.mu.Lock()
++	s := e.cycleObservation
++	var local []string
++	for k, p := range e.ledger {
++		if p.labOwned() && p.qty > 0 && validLabTicker(k) {
++			local = append(local, k)
++		}
++	}
++	e.mu.Unlock()
++	if len(local) == 0 {
++		return
++	}
++	slices.Sort(local)
++	reason := g.failure
++	if ctx.Err() != nil {
++		reason = accountFailureLabel(ctx.Err())
++	}
++	if reason == "" {
++		reason = "unconfirmed"
++		if s.State == "interrupted" {
++			reason = "interrupted"
++		}
++	}
++	gap := &labProtectionGap{Started: s.StartedAt.UTC(), Stage: s.Stage, State: s.State, Reason: reason, LocalLongs: local, AccountRetried: g.retried}
++	event := decisionAuditRecord{Stage: "lab_protection_gap", ActionIndex: -1, At: time.Now().UTC(), LabGap: gap}
++	ok := g.audit != nil && g.audit.journal != nil && validateLabGap(event) == nil && g.audit.journal.write(event) == nil
++	o.update(func(s *cycleObservation) { s.LabGuard = &labGuardStatus{Gap: gap, Retried: g.retried, Recorded: ok} })
++}
++
++func (g *labGuardCycle) publish(o *cycleObserver, checks map[string]*labProtectionCheck) {
++	if len(checks) == 0 {
++		return
++	}
++	info := &labGuardStatus{Observed: len(checks), Retried: g.retried}
++	for _, c := range checks {
++		if c.Bid > 0 {
++			info.Priced++
++		}
++		if c.Minute == "evaluated" {
++			info.Minutes++
++		}
++		if c.Candidate {
++			info.Candidates++
++		}
++	}
++	info.Recorded = g.audit != nil && g.audit.journal != nil && g.audit.journal.recordingStatus().State == "recording"
++	o.update(func(s *cycleObservation) { s.LabGuard = info })
++}
++
++// The token is local to a single synchronous read under orderMu. Recheck
++// identity, quantities, session and all holds before and after that read.
++type labReadPosition struct {
++	entry          time.Time
++	decision, life string
++	qty            int
++	average        float64
++}
++
++func (e *Engine) guardReadBasis() map[string]labReadPosition {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	issues, uncertain := e.accountingOrderViewLocked()
++	if e.manual || e.workingSyncPending || e.fillCheckpoint.blocked || e.pendingCheckpointIssue != "" || len(e.exitContinuations) != 0 ||
++		len(e.submissionRecovery) != 0 || len(e.closedOutbox) != 0 || len(uncertain) != 0 || len(withoutSustainabilityHold(issues, true)) != 0 {
++		return nil
++	}
++	for _, p := range e.pending {
++		if pendingStateError(p) != nil || p.Status == statusWorking || p.Status == statusPartial || p.Status == statusProposed {
++			return nil
++		}
++	}
++	basis := map[string]labReadPosition{}
++	for k, p := range e.ledger {
++		if p == nil {
++			return nil
++		}
++		if p.qty == 0 {
++			continue
++		}
++		if !p.labOwned() || p.qty < 0 || p.qty != p.opened || !p.entryCaptured || p.entryDecisionIssue != "" || p.entryTime.IsZero() ||
++			!validLabTicker(k) || p.entryDecision.Ticker != k || p.entryDecision.ID == "" || !fillNumber(p.avg) || p.avg <= 0 ||
++			!fillNumber(p.commission) || p.commission < 0 || p.commissionEstimated || p.realized != 0 {
++			return nil
++		}
++		life := e.positionLifeLocked(k)
++		if life == "" {
++			return nil
++		}
++		basis[k] = labReadPosition{p.entryTime, p.entryDecision.ID, life, p.qty, p.avg}
++	}
++	return basis
++}
++
++func (g *labGuardCycle) prepareRetry(e *Engine, started time.Time) func(context.Context, error) (broker.AccountSnapshot, error) {
++	if g == nil || g.audit == nil || g.audit.journal == nil || g.retried || !e.sandboxFormulaMode() ||
++		!e.cfg.SandboxLabProfitLock || e.cfg.Proactive == nil || e.sessionSchedule == nil || !e.labProtection().enabled() ||
++		!e.sandboxPositionProtectionOnly(started, g.timing) {
++		return nil
++	}
++	b, ok := e.br.(interface {
++		broker.ContextAccountSnapshotter
++		SelectedAccountID() string
++	})
++	if !ok {
++		return nil
++	}
++	account := b.SelectedAccountID()
++	basis := e.guardReadBasis()
++	if strings.TrimSpace(account) == "" || len(basis) == 0 {
++		return nil
++	}
++	until := started.Truncate(time.Minute).Add(time.Minute)
++	ready := func(at time.Time) bool {
++		if at.Before(started) || !at.Before(until) || account != b.SelectedAccountID() || !e.sandboxFormulaMode() ||
++			!e.labProtection().enabled() || g.audit.journal.needsRotation() || g.audit.journal.recordingStatus().State != "recording" ||
++			!maps.Equal(basis, e.guardReadBasis()) || !e.sandboxPositionProtectionOnly(at, g.timing) {
++			return false
++		}
++		for k, p := range basis {
++			if !p.entry.Before(at) || !e.sessionSchedule.closedObservation(k, at, at, time.Second).InContinuousPhase(at) {
++				return false
++			}
++		}
++		return true
++	}
++	return func(ctx context.Context, err error) (broker.AccountSnapshot, error) {
++		var zero broker.AccountSnapshot
++		if ctx.Err() != nil || g.retried || !ready(time.Now()) {
++			return zero, err
++		}
++		switch accountFailureLabel(err) {
++		case "stale", "unavailable", "deadline":
++		default:
++			return zero, err
++		}
++		// Never extend the parent operation or cross into another minute.
++		attempt := time.Now()
++		limit := attempt.Add(mandatoryExitPriceReadBudget)
++		if until.Before(limit) {
++			limit = until
++		}
++		sub, done := context.WithDeadline(ctx, limit)
++		defer done()
++		if sub.Err() != nil {
++			return zero, err
++		}
++		g.retried = true
++		s, fail := broker.ReadAccountSnapshotContext(sub, e.br)
++		if fail != nil {
++			return zero, fail
++		}
++		if !ready(time.Now()) || s.AccountID != account || s.Valuation != "broker_market" || s.RetrievedAt.Before(attempt) || s.RetrievedAt.After(time.Now()) || sub.Err() != nil {
++			return zero, fmt.Errorf("protection read not confirmed")
++		}
++		// A changed holding still goes through normal reconciliation, including
++		// any durable accounting holds. Stop this recovery before planning.
++		g.changed = len(s.Positions) != len(basis)
++		for _, p := range s.Positions {
++			start, ok := basis[p.Ticker]
++			if !ok || !(positionObservationBasis{quantity: start.qty, average: start.average}).matches(p) {
++				g.changed = true
++			}
++		}
++		return s, nil
++	}
++}
+diff --git a/engine_lab_guard_test.go b/engine_lab_guard_test.go
+new file mode 100644
+--- /dev/null
++++ b/engine_lab_guard_test.go
+@@ -0,0 +1,581 @@
++//go:build go1.25
++
++package main
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++	"tradertip/internal/broker"
++	"tradertip/internal/execution"
++	"tradertip/internal/moex"
++	"tradertip/internal/strategy"
++)
++
++type labGuardBroker struct {
++	*cycleAccountRetryBroker
++	selected string
++	live     bool
++	quote    broker.Quote
++	quotes   int
++	onRead   func(int, context.Context)
++}
++
++func (b *labGuardBroker) Live() bool                { return b.live }
++func (b *labGuardBroker) SelectedAccountID() string { return b.selected }
++func (b *labGuardBroker) AccountSnapshotContext(ctx context.Context) (broker.AccountSnapshot, error) {
++	if b.onRead != nil {
++		b.onRead(len(b.deadlines), ctx)
++	}
++	return b.cycleAccountRetryBroker.AccountSnapshotContext(ctx)
++}
++func (b *labGuardBroker) Quote(string) (broker.Quote, error) { b.quotes++; return b.quote, b.quoteErr }
++func (*labGuardBroker) CachedInstrumentMetadata(string) (broker.InstrumentMetadata, bool) {
++	return broker.InstrumentMetadata{Tick: .05, Lot: 1, KnownAt: scheduleTestDay(9, 0)}, true
++}
++func guardFixture(t *testing.T, at time.Time) (*Engine, *labGuardBroker, *sandboxTradingCandles, string) {
++	t.Helper()
++	time.Sleep(time.Until(at))
++	dir := t.TempDir()
++	e, _, a := rebuyFixture(t, dir)
++	b := &labGuardBroker{cycleAccountRetryBroker: &cycleAccountRetryBroker{snapshotBroker: validSnapshotBroker()}, selected: "selected"}
++	b.snapshot.Positions = []broker.Position{{Ticker: "VKCO", Qty: 10, AvgPrice: 100}}
++	b.snapshot.MarketPricesRUB = map[string]float64{"VKCO": 100}
++	b.snapshot.Equity += 1000
++	b.positions = b.snapshot.Positions
++	b.quote = broker.Quote{At: at.Add(-time.Second), Bid: 100, Ask: 100.05, Book: &broker.TopOfBook{Ticker: "VKCO", FIGI: "fixture", InstrumentUID: "fixture", Depth: 1, LotSize: 1, BidLevels: 1, AskLevels: 1, BidLots: 100, AskLots: 100, RequestedAt: at.Add(-2 * time.Second), ReceivedAt: at}}
++	e.br = b
++	e.cfg.LivePrice = true
++	e.cost = execution.Default()
++	path := filepath.Join(dir, "calendar.json")
++	known, end := scheduleTestDay(9, 0), scheduleTestDay(18, 55)
++	scheduleTestPublish(t, path, known, end, scheduleTestRecord("", end), scheduleTestRecord("VKCO", end))
++	e.sessionSchedule = newRuntimeSessionSchedule(path)
++	e.sessionSchedule.reviewedSessionHours = true
++	e.sessionSchedule.refreshAt(known)
++	a.EntryDecision.ID = strings.Repeat("a", 64)
++	e.ledger["VKCO"] = &ledgerPos{qty: 10, opened: 10, avg: 100, commission: .5, entryCaptured: true, entryDecision: a.EntryDecision, entryTime: at.Add(-10 * time.Minute)}
++	cut := at.Truncate(time.Minute)
++	src := &sandboxTradingCandles{interval: 5, intraday: &sandboxQuoteWindowFixture{at: at.Add(-time.Second), candles: map[int][]moex.Candle{
++		1: {{Begin: cut.Add(-time.Minute), Open: 100, High: 100.1, Low: 100, Close: 100, Volume: 100}},
++	}}}
++	audit := filepath.Join(dir, "audit")
++	if err := configureDecisionAudit(e, audit, decisionParametersCode(), 8<<20); err != nil {
++		t.Fatal(err)
++	}
++	return e, b, src, filepath.Join(audit, "events.jsonl")
++}
++
++func guardRecords(t *testing.T, e *Engine, path string) []decisionAuditRecord {
++	t.Helper()
++	if err := e.closeDecisionAudit(); err != nil {
++		t.Fatal(err)
++	}
++	raw, err := os.ReadFile(path)
++	if err != nil || bytes.Contains(raw, []byte("PRIVATE_TRANSPORT_MARKER")) {
++		t.Fatal("unsafe audit")
++	}
++	rows, err := readDecisionAudit(bytes.NewReader(raw), 8<<20)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return rows
++}
++
++func TestLabGuardCycle(t *testing.T) {
++	temp := status.Error(codes.Unavailable, "PRIVATE_TRANSPORT_MARKER")
++	for _, scenario := range []string{"regular", "recovered", "stale", "twice", "denied", "throttled", "cancelled", "rpc_cancel", "no_account", "wrong_account", "changed_selection", "foreign_holding", "quantity_mismatch", "missing_holding", "late", "new_hold", "expired", "minute_deadline", "unknown_fill", "pending", "manual", "disabled", "unverified", "thin", "missing_quote", "no_journal", "broken_journal", "fresh_m5", "pre_canceled", "live", "flat", "unrelated"} {
++		t.Run(scenario, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				at := scheduleTestDay(12, 3).Add(20 * time.Second)
++				if scenario == "minute_deadline" {
++					at = scheduleTestDay(12, 3).Add(59500 * time.Millisecond)
++				}
++				if scenario == "fresh_m5" {
++					at = scheduleTestDay(12, 1).Add(10 * time.Second)
++				}
++				e, b, src, path := guardFixture(t, at)
++				ctx, cancel := context.WithCancel(context.Background())
++				defer cancel()
++				journal := e.decisionAudit
++				b.responses = []error{temp}
++				readCount, reason := 1, "unavailable"
++				check := false
++				recorded := true
++				scoped := true
++				switch scenario {
++				case "regular":
++					b.responses = nil
++					check = true
++				case "recovered":
++					readCount = 2
++					check = true
++				case "stale":
++					readCount = 2
++					check = true
++					b.responses = []error{broker.ErrAccountSnapshotStale}
++				case "twice":
++					readCount = 2
++					b.responses = []error{temp, temp}
++				case "denied":
++					reason = "access"
++					b.responses = []error{status.Error(codes.PermissionDenied, "PRIVATE_TRANSPORT_MARKER")}
++				case "throttled":
++					reason = "throttled"
++					b.responses = []error{status.Error(codes.ResourceExhausted, "PRIVATE_TRANSPORT_MARKER")}
++				case "cancelled":
++					reason = "cancelled"
++					b.onRead = func(int, context.Context) { cancel() }
++				case "rpc_cancel":
++					reason = "cancelled"
++					b.responses = []error{context.Canceled}
++				case "no_account":
++					b.selected = ""
++				case "wrong_account":
++					readCount = 2
++					reason = "unconfirmed"
++					b.snapshot.AccountID = "different"
++				case "foreign_holding", "quantity_mismatch", "missing_holding":
++					readCount, reason = 2, "unconfirmed"
++					switch scenario {
++					case "foreign_holding":
++						b.snapshot.Positions = append(b.snapshot.Positions, broker.Position{Ticker: "MAGN", Qty: 8, AvgPrice: 50})
++					case "quantity_mismatch":
++						b.snapshot.Positions[0].Qty = 9
++					case "missing_holding":
++						b.snapshot.Positions = nil
++					}
++				case "changed_selection":
++					readCount = 2
++					reason = "unconfirmed"
++					b.onRead = func(i int, _ context.Context) {
++						if i == 1 {
++							b.selected = "different"
++						}
++					}
++				case "late", "minute_deadline":
++					readCount = 2
++					reason = "deadline"
++					b.onRead = func(i int, c context.Context) {
++						if i == 1 {
++							<-c.Done()
++						}
++					}
++				case "new_hold":
++					readCount = 2
++					reason = "unconfirmed"
++					b.onRead = func(i int, _ context.Context) {
++						if i == 1 {
++							e.mu.Lock()
++							e.uncertainTickers = map[string]bool{"VKCO": true}
++							e.mu.Unlock()
++						}
++					}
++				case "expired":
++					b.onRead = func(int, context.Context) { time.Sleep(41 * time.Second) }
++				case "unknown_fill":
++					e.uncertainTickers = map[string]bool{"VKCO": true}
++				case "pending":
++					e.pending = []*PendingOrder{{Ticker: "VKCO", Status: statusProposed, Shares: 10}}
++				case "manual":
++					e.SetManual(true)
++				case "disabled":
++					e.cfg.SandboxLabProfitLock = false
++				case "unverified":
++					e.ledger["VKCO"].entryCaptured = false
++				case "thin":
++					readCount = 2
++					check = true
++					b.quote.Book.BidLots = 1
++				case "missing_quote":
++					readCount = 2
++					check = true
++					b.quoteErr = errors.New("unavailable")
++				case "no_journal":
++					e.decisionAudit = nil
++					recorded = false
++				case "broken_journal":
++					journal.journal.limit = journal.journal.used
++					recorded = false
++				case "fresh_m5":
++				case "pre_canceled":
++					cancel()
++					readCount = 0
++					scoped = false
++				case "live":
++					e.decisionAudit = nil
++					b.live = true
++					scoped = false
++				case "flat":
++					delete(e.ledger, "VKCO")
++					scoped = false
++				case "unrelated":
++					e.ledger["VKCO"].entryDecision.StrategyOrigin = nil
++					scoped = false
++				}
++				e.Cycle(ctx, src, mandatoryChoiceIndicator{strategy.Buy}, nil, 5, 2, 0, 0)
++				obs := e.CycleObservation()
++				g := obs.LabGuard
++				if len(b.deadlines) != readCount || b.buys+b.sells+b.cancels != 0 || obs.PlacementAttempts != 0 || obs.Proposed != 0 {
++					t.Fatalf("reads=%d expected=%d, stage=%s, orders=%d", len(b.deadlines), readCount, obs.Stage, b.buys+b.sells+b.cancels)
++				}
++				if readCount == 2 && (!b.deadlines[1].After(at) || b.deadlines[1].After(at.Add(2*time.Second)) || b.deadlines[1].After(at.Truncate(time.Minute).Add(time.Minute))) {
++					t.Fatal("retry outside deadline")
++				}
++				if !scoped {
++					if g != nil || journal.journal.sequence != 1 {
++						t.Fatal("unrelated audit")
++					}
++					_ = journal.journal.Close()
++					return
++				}
++				if g == nil || g.Retried != (readCount == 2) || g.Recorded != recorded {
++					t.Fatalf("guard state %+v", g)
++				}
++				if !check {
++					if g.Gap == nil || g.Gap.Stage != "account" || g.Gap.Reason != reason || g.Observed+g.Minutes+g.Priced+g.Candidates+b.quotes != 0 {
++						t.Fatalf("unexplained failure %+v", g.Gap)
++					}
++				} else {
++					if obs.State != "completed" || obs.Stage != "position_protection" || g.Observed != 1 || g.Gap != nil || g.Candidates != 0 || b.quotes != 1 {
++						t.Fatalf("missed protection, stage=%s obs=%+v quotes=%d", obs.Stage, g, b.quotes)
++					}
++					want := 1
++					if scenario == "thin" || scenario == "missing_quote" {
++						want = 0
++					}
++					if g.Minutes != want || g.Priced != want {
++						t.Fatalf("wrong M1 or bid %+v", g)
++					}
++				}
++				w := httptest.NewRecorder()
++				(&dashboard{eng: e, br: b}).apiOrdersHandler(w, httptest.NewRequest(http.MethodGet, "/api/orders", nil))
++				var response ordersResp
++				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Cycle.LabGuard == nil ||
++					response.Cycle.LabGuard.Recorded != recorded || bytes.Contains(w.Body.Bytes(), []byte("PRIVATE_TRANSPORT_MARKER")) {
++					t.Fatal("dashboard observation")
++				}
++				if !recorded {
++					if !strings.Contains(response.CycleMessage, "не подтверждена") {
++						t.Fatal("recording failure hidden")
++					}
++					if err := journal.journal.Close(); (err != nil) != (scenario == "broken_journal") {
++						t.Fatal("invalid seal")
++					}
++					return
++				}
++				rows := guardRecords(t, e, path)
++				if scenario == "manual" {
++					if len(rows) != 4 || rows[1].Stage != "execution_control" {
++						t.Fatal("manual switch not recorded")
++					}
++					rows = rows[1:]
++				}
++				if check {
++					found := 0
++					for _, r := range rows {
++						if r.LabGap != nil {
++							t.Fatal("gap on recovery")
++						}
++						if r.Stage == "execution_candidates" {
++							c := r.LabProtection["VKCO"]
++							if c == nil || c.AccountRetried != g.Retried || c.Candidate || (c.Minute == "evaluated") != (g.Minutes == 1) {
++								t.Fatalf("incorrect evidence %+v", c)
++							}
++							found++
++						}
++					}
++					if found != 1 {
++						t.Fatal("lost candidate stage")
++					}
++				} else if len(rows) != 3 || rows[1].LabGap == nil || rows[1].LabGap.Reason != reason || rows[1].LabGap.AccountRetried != g.Retried ||
++					len(rows[1].LabGap.LocalLongs) != 1 || rows[1].LabGap.LocalLongs[0] != "VKCO" {
++					t.Fatal("gap lost or counted as a decision")
++				}
++			})
++		})
++	}
++}
++
++func (*labGuardBroker) MarketOrderSupported() bool { return true }
++func (b *labGuardBroker) Sell(ticker string, qty int, price float64) (*broker.Order, error) {
++	b.sells++
++	if b.sellErr != nil {
++		return nil, b.sellErr
++	}
++	o := broker.Order{ID: "mock", Ticker: ticker, Shares: qty, Price: price, Status: broker.StatusWorking}
++	b.working = append(b.working, o)
++	return &o, nil
++}
++func (*labGuardBroker) OrderState(string) (*broker.OrderState, error) {
++	return &broker.OrderState{Status: broker.StatusWorking}, nil
++}
++func TestLabGuardSingleExit(t *testing.T) {
++	for _, scenario := range []string{"profit", "stop", "unknown_submission"} {
++		t.Run(scenario, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				at := scheduleTestDay(12, 3).Add(20 * time.Second)
++				e, b, src, path := guardFixture(t, at)
++				b.responses = []error{status.Error(codes.Unavailable, "first read")}
++				e.cfg.PanicStopPct = .02
++				b.quote.Bid, b.quote.Ask = 100.7, 100.75
++				candle := &src.intraday.(*sandboxQuoteWindowFixture).candles[1][0]
++				candle.High, candle.Close = 101.5, 100.7
++				if scenario == "stop" {
++					b.quote.Bid, b.quote.Ask = 97.9, 97.95
++				}
++				if scenario == "unknown_submission" {
++					b.sellErr = &broker.UncertainExecutionError{RequestID: "mock", Cause: status.Error(codes.Unavailable, "response lost")}
++				}
++				run := func() { e.Cycle(context.Background(), src, mandatoryChoiceIndicator{strategy.Buy}, nil, 5, 2, 0, 0) }
++				run()
++				obs := e.CycleObservation()
++				g := obs.LabGuard
++				if b.sells != 1 || b.buys+b.cancels != 0 || obs.PlacementAttempts != 1 || g == nil || !g.Retried ||
++					g.Gap != nil || (g.Candidates == 1) != (scenario != "stop") {
++					t.Fatalf("attempts=%d sells=%d errors=%d guard=%+v", obs.PlacementAttempts, b.sells, obs.PlacementErrors, g)
++				}
++				if scenario == "unknown_submission" {
++					if obs.PlacementErrors != 1 || !e.requiresReconciliation() {
++						t.Fatal("lost uncertain order")
++					}
++				} else if len(b.working) != 1 || b.working[0].Shares != 10 || (b.working[0].Price == 0) != (scenario == "stop") {
++					t.Fatal("wrong sale type or size")
++				}
++				before := len(b.deadlines)
++				b.responses = make([]error, before+1)
++				b.responses[before] = status.Error(codes.Unavailable, "account unavailable after placement")
++				run()
++				if b.sells != 1 || b.buys+b.cancels != 0 || len(b.deadlines) != before+1 {
++					t.Fatal("retry after placement")
++				}
++				rows := guardRecords(t, e, path)
++				actions, gaps := 0, 0
++				var outcomes []decisionAuditRecord
++				for _, r := range rows {
++					switch r.Stage {
++					case "execution_candidates":
++						actions += len(r.Actions)
++					case "execution_outcome":
++						outcomes = append(outcomes, r)
++					case "lab_protection_gap":
++						gaps++
++					}
++				}
++				last, err := runtimeActionOutcome(outcomes)
++				if err != nil || len(outcomes) != 2 || outcomes[0].Outcome != "placement_attempt" ||
++					(last.Outcome == "placement_returned_error") != (scenario == "unknown_submission") || actions != 1 || gaps != 1 {
++					t.Fatalf("actions=%d outcomes=%d gaps=%d", actions, len(outcomes), gaps)
++				}
++			})
++		})
++	}
++}
++
++func TestLabGuardGapIntegrity(t *testing.T) {
++	j, path := testDecisionJournal(t)
++	at := time.Now().UTC()
++	g := labProtectionGap{Started: at, Stage: "quotes", Reason: "cancelled", State: "cancelled", LocalLongs: []string{"MAGN", "VKCO"}}
++	event := decisionAuditRecord{Stage: "lab_protection_gap", ActionIndex: -1, At: at, LabGap: &g}
++	if err := j.write(event); err != nil {
++		t.Fatal(err)
++	}
++	writeDecisionTestCycle(t, j)
++	if err := j.Close(); err != nil {
++		t.Fatal(err)
++	}
++	raw, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	rows, err := readDecisionAudit(bytes.NewReader(raw), 8<<20)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, _, err := runtimeCycles(rows); err == nil {
++		t.Fatal("incomplete financial coverage")
++	}
++	for _, edit := range []func(*decisionAuditRecord){
++		func(r *decisionAuditRecord) { r.Cycle = "fake" },
++		func(r *decisionAuditRecord) { r.LabGap.State = "completed" },
++		func(r *decisionAuditRecord) { r.LabGap.Stage = "execution" },
++		func(r *decisionAuditRecord) { r.LabGap.Reason = "PRIVATE_TRANSPORT_MARKER" },
++		func(r *decisionAuditRecord) { r.LabGap.LocalLongs = []string{"VKCO", "VKCO"} },
++		func(r *decisionAuditRecord) { r.LabGap.LocalLongs = []string{" "} },
++		func(r *decisionAuditRecord) { r.LabGap.Started = r.At.Add(time.Minute) },
++		func(r *decisionAuditRecord) { r.LabGap = nil },
++		func(r *decisionAuditRecord) { r.Actions = []Action{{Ticker: "VKCO", Shares: 1}} },
++		func(r *decisionAuditRecord) { r.Stage = "execution_candidates" },
++	} {
++		copyGap := g
++		r := event
++		r.LabGap = &copyGap
++		edit(&r)
++		if validateLabGap(r) == nil {
++			t.Fatal("invalid record accepted")
++		}
++	}
++}
++
++func TestLabGuardNoUnsafeRead(t *testing.T) {
++	for _, scenario := range []string{"sync", "partial", "working", "accounting", "unknown", "reduction", "suspended", "short", "shortened", "no_schedule", "journal_error", "canceled", "rebound_only", "corrupt_pending", "incomplete_fill"} {
++		t.Run(scenario, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				at := scheduleTestDay(12, 3).Add(20 * time.Second)
++				e, b, src, _ := guardFixture(t, at)
++				defer e.closeDecisionAudit()
++				g := &labGuardCycle{audit: e.decisionAudit, timing: candleCycleTiming(src)}
++				parent, cancel := context.WithCancel(context.Background())
++				defer cancel()
++				temp := status.Error(codes.Unavailable, "no response")
++				switch scenario {
++				case "sync":
++					e.workingSyncPending = true
++				case "working", "partial":
++					addWorking(e, "fixture", "VKCO", false, 10, 100.35)
++					if scenario == "partial" {
++						e.pending[0].Status = statusPartial
++						e.pending[0].Filled = 1
++					}
++				case "accounting":
++					e.accountingIssues = map[string]string{"VKCO": "unresolved"}
++				case "unknown":
++					e.uncertainTickers = map[string]bool{"*": true}
++				case "reduction", "suspended":
++					intent := e.exitContinuations["VKCO"]
++					intent.Suspended = scenario == "suspended"
++					e.exitContinuations = map[string]exitContinuation{}
++					e.exitContinuations["VKCO"] = intent
++				case "short":
++					e.ledger["VKCO"].qty = -10
++				case "shortened":
++					e.ledger["VKCO"].qty = 9
++				case "no_schedule":
++					e.sessionSchedule = newRuntimeSessionSchedule("")
++				case "journal_error":
++					e.decisionAudit.journal.err = errors.New("disk")
++				case "canceled":
++					cancel()
++				case "rebound_only":
++					e.cfg.SandboxLabProfitLock = false
++				case "corrupt_pending":
++					e.pending = []*PendingOrder{nil}
++				case "incomplete_fill":
++					e.fillCheckpoint.blocked = true
++				}
++				if retry := g.prepareRetry(e, at); retry != nil {
++					if _, err := retry(parent, temp); err == nil {
++						t.Fatal("unexpected recovery")
++					}
++				}
++				if g.retried || len(b.deadlines) != 0 || b.sells+b.buys+b.cancels != 0 {
++					t.Fatal("unsafe replay")
++				}
++			})
++		})
++	}
++}
++
++func TestLabGuardInterruption(t *testing.T) {
++	for _, stage := range []string{"account_precheck", "quotes", "account", "entry_cancellation", "account_after_entry_cancellation", "behavior", "account_refresh"} {
++		t.Run(stage, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				at := scheduleTestDay(12, 3).Add(20 * time.Second)
++				e, b, src, path := guardFixture(t, at)
++				parent, cancel := context.WithCancel(context.Background())
++				defer cancel()
++				switch stage {
++				case "account_precheck":
++					addWorking(e, "fixture", "MAGN", true, 10, 100)
++					b.responses = []error{status.Error(codes.Unavailable, "PRIVATE_TRANSPORT_MARKER")}
++					e.Cycle(parent, src, mandatoryChoiceIndicator{strategy.Hold}, nil, 5, 2, 0, 0)
++					if len(b.deadlines) != 1 {
++						t.Fatal("entry precheck retried")
++					}
++				case "quotes":
++					e.cycleWithDecisionClock(parent, src, mandatoryChoiceIndicator{strategy.Hold}, nil, 5, 2, 0, 0, func() time.Time {
++						if e.CycleObservation().Stage == "quotes" {
++							cancel()
++						}
++						return time.Now()
++					})
++					if len(b.deadlines) != 0 {
++						t.Fatal("account read after cancel")
++					}
++				case "account":
++					e.orderMu.Lock()
++					limited, stop := context.WithTimeout(parent, time.Second)
++					e.Cycle(limited, src, mandatoryChoiceIndicator{strategy.Hold}, nil, 5, 2, 0, 0)
++					e.orderMu.Unlock()
++					stop()
++					if len(b.deadlines) != 0 {
++						t.Fatal("account read without ownership")
++					}
++				default:
++					// Exercise observer-only branches without manufacturing an execution.
++					o := e.beginCycleObservation()
++					g := labGuardCycle{audit: e.decisionAudit}
++					o.finish("blocked", stage)
++					o.end(parent)
++					g.reportGap(o, parent)
++				}
++				obs := e.CycleObservation()
++				if obs.LabGuard == nil || obs.LabGuard.Gap == nil || obs.LabGuard.Gap.Stage != stage || !obs.LabGuard.Recorded ||
++					b.buys+b.sells+b.cancels != 0 {
++					t.Fatalf("wanted %s, got %s", stage, obs.Stage)
++				}
++				rows := guardRecords(t, e, path)
++				if len(rows) != 3 || rows[1].LabGap == nil || rows[1].LabGap.Stage != stage {
++					t.Fatal("lost stage")
++				}
++			})
++		})
++	}
++}
++
++func TestLabGuardRotation(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		at := scheduleTestDay(12, 3).Add(20 * time.Second)
++		e, b, src, path := guardFixture(t, at)
++		dir := filepath.Dir(path)
++		d := e.decisionAudit
++		d.enableRotation(dir, at)
++		run := func() { e.Cycle(context.Background(), src, mandatoryChoiceIndicator{strategy.Hold}, nil, 5, 2, 0, 0) }
++		b.responses = []error{status.Error(codes.PermissionDenied, "denied")}
++		run()
++		first := d.recordingStatus()
++		d.rotation.date = decisionAuditDate(at.AddDate(0, 0, -1))
++		run()
++		second := d.recordingStatus()
++		if first.Session == second.Session || second.IncompleteSegments != 0 {
++			t.Fatal("rotation")
++		}
++		rows := guardRecords(t, e, filepath.Join(dir, second.Segment, "events.jsonl"))
++		if rows[0].SegmentParent == nil || rows[0].SegmentParent.Session != first.Session {
++			t.Fatal("lost parent")
++		}
++		raw, err := os.ReadFile(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		previous, err := readDecisionAudit(bytes.NewReader(raw), 8<<20)
++		if err != nil || len(previous) != 3 || previous[1].LabGap == nil {
++			t.Fatal("lost previous failure")
++		}
++		if g := e.CycleObservation().LabGuard; g == nil || g.Gap != nil || !g.Recorded || g.Minutes != 1 {
++			t.Fatal("stale failure")
++		}
++	})
++}
+diff --git a/engine_position_observation.go b/engine_position_observation.go
+--- a/engine_position_observation.go
++++ b/engine_position_observation.go
+@@ -39,12 +39,15 @@
+ // Keep the order status, reconciled capital and cancellation under one order
+ // boundary. Fills and new valuations can tighten the limits on working entries.
+ func (e *Engine) readCycleAccount(ctx context.Context, observed **cycleAccountObservation, clock func() time.Time, retryUntil time.Time) (broker.AccountSnapshot, error) {
++	return e.readCycleAccountGuarded(ctx, observed, clock, retryUntil, nil)
++}
++func (e *Engine) readCycleAccountGuarded(ctx context.Context, observed **cycleAccountObservation, clock func() time.Time, retryUntil time.Time, guard *labGuardCycle) (broker.AccountSnapshot, error) {
+ 	started := time.Now()
+ 	if err := e.orderMu.LockContext(ctx); err != nil {
+ 		return broker.AccountSnapshot{}, err
+ 	}
+ 	defer e.orderMu.Unlock()
+-	snapshot, err := e.readReconciledAccountSerial(ctx, observed, started)
++	snapshot, err := e.readReconciledAccountGuarded(ctx, observed, started, guard)
+ 	// A transient read can fail while the current Sandbox M5 is still fresh.
+ 	// Repeat reconciliation once on a flat account, before any cancellation.
+ 	if !retryUntil.IsZero() && ctx.Err() == nil && retryableCycleAccountRead(err) &&
+@@ -109,9 +112,14 @@
+ 
+ // Caller holds orderMu through any state update that uses this snapshot.
+ func (e *Engine) readReconciledAccountSerial(ctx context.Context, observed **cycleAccountObservation, started time.Time) (broker.AccountSnapshot, error) {
++	return e.readReconciledAccountGuarded(ctx, observed, started, nil)
++}
++func (e *Engine) readReconciledAccountGuarded(ctx context.Context, observed **cycleAccountObservation, started time.Time, guard *labGuardCycle) (broker.AccountSnapshot, error) {
+ 	if err := ctx.Err(); err != nil {
+ 		return broker.AccountSnapshot{}, err
+ 	}
++	// Capture eligibility before any order, sync or fill side effects.
++	retry := guard.prepareRetry(e, started)
+ 	if e.needsWorkingOrderSync() {
+ 		readCtx, cancel, err := engineOperationContext(ctx)
+ 		if err != nil {
+@@ -128,6 +136,14 @@
+ 			return broker.AccountSnapshot{}, err
+ 		}
+ 		snapshot, err := broker.ReadAccountSnapshotContext(ctx, e.br)
++		// Only the first snapshot RPC, never a status, reconciliation,
++		// cancellation, submission, or a read following an order advance.
++		if retry != nil {
++			if err != nil {
++				snapshot, err = retry(ctx, err)
++			}
++			retry = nil
++		}
+ 		if err != nil {
+ 			return broker.AccountSnapshot{}, err
+ 		}
+@@ -166,6 +182,9 @@
+ 	}
+ 	if err := e.reconcile(snapshot.Positions); err != nil {
+ 		return broker.AccountSnapshot{}, err
++	}
++	if guard != nil && guard.changed {
++		return broker.AccountSnapshot{}, fmt.Errorf("protection holdings changed")
+ 	}
+ 	e.mu.Lock()
+ 	repairReadHold := len(e.accountingIssues) == 1 && e.accountingIssues["*"] == sandboxWorkingReadHold
+diff --git a/runtime_chain.go b/runtime_chain.go
+--- a/runtime_chain.go
++++ b/runtime_chain.go
+@@ -186,6 +186,9 @@
+ 			lastIndex = -1
+ 			cycles[r.Cycle] = &runtimeCycle{decision: r, outcomes: map[int][]decisionAuditRecord{}, sizing: map[int]decisionAuditRecord{}}
+ 			order = append(order, r.Cycle)
++		case "lab_protection_gap":
++			// The pre-decision attempt has no verified financial inputs.
++			return nil, nil, fmt.Errorf("incomplete position protection cycle")
+ 		case "capture_error":
+ 			return nil, nil, fmt.Errorf("runtime decision capture failed")
+ 		default:

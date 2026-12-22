@@ -1,0 +1,90 @@
+package main
+
+import (
+    "encoding/json"
+    "fmt"
+    "os"
+    "testing"
+    "time"
+    "tradertip/internal/trades"
+)
+
+func TestResumedProtection(t *testing.T) {
+    if os.Getenv("TT_BOUNDARY")!="isolated" {t.Skip("test-only account")}
+    var in struct{
+        Before,After runtimeChainInputs
+        Path string
+        First int
+        Witness restartWitness
+    }
+    d:=json.NewDecoder(os.Stdin)
+    d.DisallowUnknownFields()
+    if d.Decode(&in)!=nil {t.Fatal("input")}
+    store,e:=trades.NewStore("trades")
+    if e!=nil {t.Fatal("cannot open test store")}
+    closed,e:=store.All()
+    if e!=nil || len(closed)!=1 {t.Fatal("trade count")}
+    trade:=closed[0]
+    entered,e:=time.Parse(time.RFC3339Nano,trade.EntryTime)
+    exit,f:=time.Parse(time.RFC3339Nano,trade.ExitTime)
+    if e!=nil || f!=nil {t.Fatal("lifetime")}
+    price,high,minutes:=100.70,100.70,3
+    if in.Path=="rebound" {price,high,minutes=99.83,99.97,11} else if in.Path!="peak" {t.Fatal("path")}
+    cut:=entered.Truncate(time.Minute).Add(time.Duration(minutes)*time.Minute)
+    slots:=[]coverageSlot{{"SBER",0,entered,cut,exit,high,price}}
+    pin:=decisionParametersCode()
+    w,a,b:=in.Witness,in.Before,in.After
+    report,err:=resumedProtection(slots,w,pin,a,b,closed)
+    if err!=nil {t.Fatal("restart verification",err)}
+    if report==nil || report.Fills==nil || *report.Fills!=1 || report.Expected!=1 ||
+        report.Checked!=1 || report.Priced!=1 || report.Attempts!=1 || report.Signals!=1 ||
+        report.Initial!=in.First || report.Remaining!=5-in.First || (report.FollowUp==0)!=w.Early ||
+        in.Path=="rebound" && report.Evaluated!=1 {t.Fatal("wrong coverage")}
+    if v,err:=verifyCarriedSale(".",pin,a,b,closed);err==nil || v!=nil {t.Fatal("treated as rotation")}
+    at:=map[string]time.Time{trade.Ticker:exit}
+    if restartLossStamp(at,trade.Ticker,exit,1) || restartLossStamp(nil,trade.Ticker,exit,-1) ||
+        restartLossStamp(at,"OTHER",exit,-1) || restartLossStamp(at,trade.Ticker,exit.Add(time.Nanosecond),-1) {
+        t.Fatal("unbound loss")
+    }
+    tests:=[]string{"sent","loaded","sync","timing","program","suffix","duplicate","no_order","fee","shares","entry","profit","missing_check"}
+    for _,item:=range tests {
+        witness,x,y,version:=w,a,b,pin
+        evidence:=[]trades.Trade{trade}
+        cuts:=slots
+        switch item {
+        case "sent":witness.Sent=""
+        case "loaded":witness.Loaded=""
+        case "sync":witness.Synced=pin
+        case "timing":witness.Early=!w.Early
+        case "program":version=""
+        case "suffix":y.Fills=x.Fills
+        case "duplicate":y.Fills=append(append([]byte{},b.Fills...),b.Fills[len(a.Fills):]...)
+        case "no_order":y.Submissions=nil
+        case "fee":evidence[0].Commission+=.01
+        case "shares":evidence[0].Qty++
+        case "entry":evidence[0].EntryDecision=nil
+        case "profit":evidence[0].PnL+=.01
+        case "missing_check":cuts=nil
+        default:t.Fatal("mutation")
+        }
+        if r,err:=resumedProtection(cuts,witness,version,x,y,evidence);err==nil || r!=nil {
+            t.Fatal("false sale",item)
+        }
+    }
+    prev,_:=carriedObservations(a)
+    post,_:=carriedObservations(b)
+    mutations:=[]string{"account","missing","same","mixed","overlap"}
+    for _,item:=range mutations {
+        copy:=append([]cycleAccountObservation(nil),post...)
+        switch item {
+        case "account":copy[0].Snapshot.AccountID+="other"
+        case "missing":copy[0].PositionRunID=""
+        case "same":for i:=range copy {copy[i].PositionRunID=prev[0].PositionRunID}
+        case "mixed":copy[len(copy)-1].PositionRunID=prev[0].PositionRunID
+        case "overlap":copy[0].StartedAt=prev[0].CompletedAt.Add(-time.Second)
+        }
+        if checkRestartRuns(prev[0],copy) {t.Fatal("invalid identity accepted",item)}
+    }
+    fmt.Printf("resumed %d %d %d %d %d %d\n",report.Initial,report.Remaining,
+        report.FollowUp,report.Evaluated,len(tests),len(mutations))
+}

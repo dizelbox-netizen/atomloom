@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Защитная продажа и следующие покупки · TraderTip</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f7;color:#142e3a;font:15px/1.45 -apple-system,system-ui,sans-serif;font-variant-numeric:tabular-nums}main{max-width:1120px;margin:auto;padding:30px 20px 52px}h1{font-size:clamp(26px,4vw,40px);line-height:1.12;margin:10px 0}h2{font-size:21px;margin:0 0 8px}p{color:#445c68;margin:8px 0 15px}strong{color:#095952}section{background:white;padding:22px;border:1px solid #dbe3e9;border-radius:14px;margin-top:16px;min-width:0}.controls,.pager{display:flex;gap:12px;align-items:center;flex-wrap:wrap}label{flex:1;min-width:155px;font-weight:600;font-size:13px}select,button{border-radius:7px;padding:9px;background:white;border:1px solid #acbcc6;font:inherit;cursor:pointer;color:inherit}select{display:block;width:100%;font-size:15px;margin-top:5px}button:disabled{cursor:default;opacity:.4}button:hover:enabled,button[aria-pressed=true]{background:#e4f5f1;border-color:#057063}button:focus-visible,select:focus-visible{outline:3px solid #028297}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:right;padding:9px 6px;border-bottom:1px solid #e3e8ec;white-space:nowrap}th{font-size:12px;color:#566d78}td:first-child,th:first-child{text-align:left}.scroll{overflow-x:auto}.split{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:18px}.split>*{min-width:0}.detail{padding:18px;background:#f1f6fa;border-radius:10px}.item{font-size:14px;display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 12px;text-align:left;width:100%;margin-bottom:6px}.item small{grid-column:1/-1;color:#4d6573}.up{color:#006653}.down{color:#ad382b}.strong{font-weight:700}.pager{justify-content:space-between;font-size:13px;margin-top:10px}.chip{color:#076a60;font-size:13px;font-weight:650;letter-spacing:.04em}.muted{font-size:13px;color:#546978}h3{margin:0 0 10px}ol{padding-left:20px}li{margin:9px 0;font-size:14px}a{color:#075c86}#count{margin-top:14px}#detail{overflow-wrap:anywhere;align-self:start}.sign{border-left:4px solid #117466;padding-left:12px;margin:16px 0}#list{max-height:490px;overflow-y:auto}#list button{min-height:62px}
+@media(max-width:770px){.split{grid-template-columns:1fr}main{padding:18px 10px}section{padding:14px}.detail{padding:12px}#list{max-height:232px}.item{font-size:13px}.detail td{white-space:normal}label{min-width:135px}}
+</style>
+<main>
+<div class="chip">TRADERTIP · ИСТОРИЧЕСКИЙ РАСЧЁТ · 2026</div>
+<h1>Когда защитная продажа помогла</h1>
+<p>93 пары «бумага и стратегия». Каждый счёт начинал с 1 млн ₽. Цены и объёмы взяты из минутных свечей. Все времена московские.</p>
+<div class="controls">
+<label>Период<select id="period"><option value="late">Июнь — ноябрь</option><option value="early">Февраль — май</option></select></label>
+<label>Задержка<select id="delay"><option value="2">2 минуты</option><option value="5">5 минут</option></select></label>
+<label>Расходы<select id="cost"><option value="base">Обычные</option><option value="double-cost-delay">Двойные</option></select></label>
+</div>
+<section><h2>Общий счёт</h2>
+<p>При паузе защита продаёт как обычно. Для следующей покупки счёт ждёт, когда формула закрыла бы оставшуюся копию позиции.</p>
+<div class="scroll"><table><thead><tr><th>Вариант</th><th>Покупок</th><th>До расходов, ₽</th><th>Расходы, ₽</th><th>Просадка</th><th>Итог, ₽</th></tr></thead><tbody id="accounts"></tbody></table></div>
+<p class="muted">Показатели до расходов и расходы относятся к закрытиям. Итог включает оценку остатка. В каждом варианте счёт заново выбирает следующие покупки.</p>
+<div class="sign" id="delta"></div></section>
+<section><h2>Одна покупка, два варианта продажи</h2>
+<p>Выберите сделку. Плюс означает, что с защитой осталось больше денег. Копии могут пересекаться по времени, поэтому их результаты нельзя складывать в баланс счёта.</p>
+<div class="controls"><label>Сигнал и исполнение<select id="state"><option value="all">Все покупки</option><option value="none">Нет сигнала</option><option value="expired">Все попытки истекли</option><option value="standard">Фиксация на откате</option><option value="profit_exit">Адаптивная фиксация прибыли</option><option value="rebound_exit">Продажа после отскока</option></select></label>
+<label>Результат защиты<select id="effect"><option value="all">Все результаты</option><option value="gain">Помогла</option><option value="harm">Ухудшила</option><option value="same">Итог совпал</option></select></label>
+<label>Бумага<select id="ticker"></select></label></div>
+<div id="count" aria-live="polite"></div>
+<div class="split"><div><div id="list"></div>
+<div class="pager"><button id="prev">Назад</button><span id="page"></span><button id="next">Дальше</button></div></div>
+<div id="detail" class="detail" aria-live="polite"></div></div></section>
+<p class="muted">Модель не восстанавливает биржевую очередь и исторический стакан. Сценарии используют пересекающиеся данные. <a href="REPORT.md">Методика и ограничения</a> · <a href="comparison.csv">Итоги CSV</a></p>
+</main>
+<script>
+'use strict';
+const data=REPLAY_DATA;
+const el=id=>document.getElementById(id);
+const labels=Object.fromEntries(Array.from(el('state').options,x=>[x.value,x.text]));
+const reasons={price:'Цена ниже лимита',volume:'Недостаточно объёма',both:'Не подошли цена и объём',no_print:'Нет сделок в минуте',filled:'Продажа исполнена'};
+const money=n=>n.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const signed=n=>'<b class="'+(n>0?'up':n<0?'down':'')+'">'+(n>0?'+':'')+money(n)+' ₽</b>';
+const clock=s=>s?s.slice(3,5)+'.'+s.slice(0,2)+s.slice(5):'Остаток на конец периода';
+let start=0,selected=[],arm;
+for(const name of ['Все бумаги',...new Set(data.flatMap(d=>d.items.map(r=>r[0])).sort())]){
+  el('ticker').add(new Option(name,name==='Все бумаги'?'all':name));
+}
+function pick(i){
+ const [symbol,rule,buy,q,type,outcome,other,diff,sold,closed,decision,orders]=selected[i];
+ for(const button of el('list').children)button.setAttribute('aria-pressed',String(+button.dataset.idx===i));
+ const rows=orders.map(([at,due,c,limit,price,offered])=>'<li><b>'+clock(at)+' · '+reasons[c]+'</b><br>Результат в '+clock(due)+'. Лимит '+limit+' ₽. '+(c==='no_print'?'':('Расчётная цена '+price+' ₽. Доступно по модели '+offered+' шт.'))+'</li>');
+ el('detail').innerHTML='<h3>'+symbol+' №'+rule+' · '+q+' шт.</h3>Покупка '+clock(buy)+'<p>'+labels[type]+'</p><table><tr><td>С защитой<br>'+clock(sold)+'</td><td>'+money(outcome)+' ₽</td></tr><tr><td>По формуле<br>'+clock(closed)+'</td><td>'+money(other)+' ₽</td></tr><tr><td>Эффект защиты</td><td>'+signed(diff)+'</td></tr></table><p>'+(decision?'Решение формулы без защиты в '+clock(decision):'До конца периода формула не дала сигнал на продажу')+'.</p><b>Защитных заявок '+orders.length+'</b><ol>'+rows.join('')+'</ol>';
+}
+function page(){
+ const box=el('list');
+ box.replaceChildren();
+ for(let i=start;i<Math.min(selected.length,start+10);i++){
+   const r=selected[i],b=document.createElement('button');
+   b.dataset.idx=i;
+   b.className='item';
+   b.innerHTML='<b>'+r[0]+' №'+r[1]+'</b>'+signed(r[7])+'<small>'+clock(r[2])+' · '+labels[r[4]]+'</small>';
+   b.onclick=()=>pick(i);
+   box.appendChild(b);
+ }
+ box.scrollTop=0;
+ el('prev').disabled=start===0;
+ el('next').disabled=start+10>=selected.length;
+ el('page').textContent=selected.length?(start+1)+'–'+Math.min(selected.length,start+10)+' из '+selected.length:'';
+ if(selected.length)pick(start);else el('detail').textContent='Для этих условий нет покупок.';
+}
+function render(){
+ arm=data.find(r=>['period','cost','delay'].every(k=>String(r[k])===el(k).value));
+ const [a,b,c]=arm.accounts;
+ el('accounts').innerHTML=arm.accounts.map((x,i)=>'<tr><td>'+['С защитой','Только формула','С защитой и паузой'][i]+'</td><td>'+x.entries+'</td><td>'+money(x.gross)+'</td><td>'+money(x.executionCosts)+'</td><td>'+money(x.drawdownPct)+'%</td><td><b>'+money(x.net)+'</b></td></tr>').join('');
+ el('delta').innerHTML='Защита относительно формулы '+signed(a.net-b.net)+'. Пауза относительно обычной защиты '+signed(c.net-a.net)+'.';
+ const state=el('state').value,effect=el('effect').value,ticker=el('ticker').value;
+ selected=arm.items.filter(r=>(state==='all'||state===r[4])&&(ticker==='all'||ticker===r[0])&&(effect==='all'||effect===(r[7]>0?'gain':r[7]<0?'harm':'same'))).sort((x,y)=>Math.abs(y[7])-Math.abs(x[7]));
+ el('count').textContent='Покупок '+selected.length+' из '+arm.items.length+'. Сначала показаны самые большие различия.';
+ start=0;
+ page();
+}
+document.querySelectorAll('select').forEach(x=>x.onchange=render);
+el('prev').onclick=()=>{start-=10;page()};
+el('next').onclick=()=>{start+=10;page()};
+render();
+</script>
+</html>

@@ -1,0 +1,193 @@
+package main
+
+import (
+    "bytes"
+    "context"
+    "encoding/json"
+    "fmt"
+    "reflect"
+    "strings"
+    "time"
+
+    "tradertip/internal/filljournal"
+    "tradertip/internal/researchstore"
+    "tradertip/internal/trades"
+)
+
+// The runner takes Sent before launching the new process. Loaded and Synced
+// come from the restoring process itself, before the first cycle. These
+// digests only attest to the observed test run, never to a live broker.
+type restartWitness struct {
+    Sent, Loaded, Synced string
+    Early bool
+}
+
+func boundaryStamp(in runtimeChainInputs) string {
+    h:=researchstore.Hash
+    return h([]byte(h(in.Checkpoint)+h(in.Fills)+h(in.Submissions)+h(in.Preflights)))
+}
+
+func restartOrigin(cp *engineStateJSON,run string) bool {
+    return cp!=nil && validateAccountingCheckpointOrigin(cp)==nil &&
+        cp.AccountingOrigin!=nil && cp.AccountingOrigin.RunID==run &&
+        cp.AccountingOrigin.SourceIssue=="" && accountingBoundaryPrefix(nil,true,cp.AccountingOrigin.Source)==nil
+}
+
+// The isolated account starts with no earlier loss. The only allowed
+// addition is the exact last execution time of this losing position.
+func restartLossStamp(losses map[string]time.Time,ticker string,at time.Time,pnl float64) bool {
+    if pnl>=0 {return len(losses)==0}
+    return pnl<0 && !at.IsZero() && len(losses)==1 && losses[ticker].Equal(at)
+}
+
+func checkRestartRuns(first cycleAccountObservation,post []cycleAccountObservation) bool {
+    if len(post)==0 || !validPositionRunID(first.PositionRunID) ||
+        !validPositionRunID(post[0].PositionRunID) || post[0].PositionRunID==first.PositionRunID ||
+        first.Snapshot.AccountID=="" {return false}
+    previous:=first.CompletedAt
+    for _,obs:=range post {
+        if obs.Snapshot.AccountID!=first.Snapshot.AccountID || obs.PositionRunID!=post[0].PositionRunID ||
+            obs.StartedAt.Before(previous) || obs.CompletedAt.Before(obs.StartedAt) {return false}
+        previous=obs.CompletedAt
+    }
+    return true
+}
+
+// The amount newly recorded by startup can differ from the amount carried
+// by a journal. In the early case the entire sale is already in the prefix.
+type restartDelta struct {
+    RequestID,BrokerOrderID,Ticker string
+    OpeningShares,AddedShares int
+    AddedNotionalRub,AddedCommissionRub float64
+    OriginalPendingPlanMatched bool
+}
+
+func verifyResumedSale(w restartWitness,code string,first,next runtimeChainInputs,closed []trades.Trade) (*carriedSaleEvidence,error) {
+    if w.Sent!=boundaryStamp(first) || w.Loaded!=w.Sent || !validResearchHash(w.Synced) {
+        return nil,fmt.Errorf("missing restart witness")
+    }
+    // SEGMENTS
+    if a.Session==b.Session || a.ClosingAccountMatched || !b.ClosingAccountMatched ||
+        len(a.Cycles)!=1 || len(b.Cycles)<2 || a.Requests!=1 || b.Requests!=0 ||
+        a.Opening.OpeningPending!=0 || len(a.Opening.CarriedFills)!=0 ||
+        !bytes.Equal(first.Submissions,next.Submissions) || !bytes.Equal(first.Preflights,next.Preflights) ||
+        !bytes.HasPrefix(next.Fills,first.Fills) ||
+        bytes.Count(next.Fills[len(first.Fills):],[]byte{10})!=1 {
+        return nil,fmt.Errorf("non-contiguous execution")
+    }
+    left,e1:=readDecisionAudit(bytes.NewReader(first.Events),runtimeChainMaxBytes)
+    right,e2:=readDecisionAudit(bytes.NewReader(next.Events),runtimeChainMaxBytes)
+    if e1!=nil || e2!=nil || len(left)<2 || len(right)<2 || right[0].SegmentParent!=nil ||
+        right[0].At.Before(left[len(left)-1].At) {
+        return nil,fmt.Errorf("not a new session")
+    }
+    prev,err:=carriedObservations(first)
+    if err!=nil || len(prev)!=1 {return nil,fmt.Errorf("dispatch observation")}
+    post,err:=carriedObservations(next)
+    if err!=nil || len(post)!=len(b.Cycles) || !checkRestartRuns(prev[0],post) {
+        return nil,fmt.Errorf("unproven process change")
+    }
+    start,mid,last:=prev[0],post[0],post[len(post)-1]
+    var op runtimeOpeningEvidence
+    if decisionStrictJSON(next.Opening,&op)!=nil || op.Session!=b.Session ||
+        op.Submissions!=string(first.Submissions) || op.Preflights!=string(first.Preflights) {
+        return nil,fmt.Errorf("different order history")
+    }
+    prefix:=first.Fills
+    if w.Early {prefix=next.Fills}
+    opening:=runtimeChainInputs{Checkpoint:[]byte(op.Checkpoint),Fills:prefix,Submissions:first.Submissions,Preflights:first.Preflights}
+    // An early fill is absent at SyncWorking and enters the prefix during
+    // the first poll. For a working order the sync already wrote the new run.
+    expectedSync:=boundaryStamp(opening)
+    if w.Early {expectedSync=w.Loaded}
+    if w.Synced!=expectedSync || b.Opening.CheckpointID!=researchstore.Hash(opening.Checkpoint) ||
+        b.Opening.PrefixBytes!=int64(len(prefix)) || b.Opening.PrefixFillsID!=researchstore.Hash(prefix) {
+        return nil,fmt.Errorf("unexpected startup state")
+    }
+    prior,err:=decodeEngineCheckpoint(first.Checkpoint)
+    if err!=nil || !restartOrigin(prior,start.PositionRunID) || prior.SavedAt.Before(start.CompletedAt) ||
+        prior.SavedAt.After(left[len(left)-1].At) {return nil,fmt.Errorf("dispatch checkpoint")}
+    opened,err:=decodeEngineCheckpoint(opening.Checkpoint)
+    if err!=nil || !restartOrigin(opened,mid.PositionRunID) ||
+        !reflect.DeepEqual(opened.AccountingOrigin.Source,prior.AccountingOrigin.Source) ||
+        opened.AccountingOrigin.PositionEpoch!=mid.PositionEpoch ||
+        opened.SavedAt.Before(prior.SavedAt) || opened.SavedAt.After(mid.CompletedAt) {
+        return nil,fmt.Errorf("opening checkpoint")
+    }
+    end,err:=decodeEngineCheckpoint(next.Checkpoint)
+    if err!=nil || !restartOrigin(end,mid.PositionRunID) || end.SavedAt.Before(opened.SavedAt) ||
+        len(end.Pending)!=0 || len(end.Ledger)!=1 || !openingLedgerMatches(end,last) ||
+        end.AccountingOrigin.PositionEpoch!=last.PositionEpoch {return nil,fmt.Errorf("closing checkpoint")}
+    records,err:=parseSubmissionHistory(first.Submissions)
+    if err!=nil || len(records)!=2 || len(prior.Pending)!=1 || len(prior.Ledger)!=1 {
+        return nil,fmt.Errorf("one outstanding sale required")
+    }
+    pending:=prior.Pending[0]
+    original:=records[1]
+    position:=prior.Ledger[pending.Ticker]
+    flat,ok:=end.Ledger[pending.Ticker]
+    if !ok || flat.Qty!=0 {return nil,fmt.Errorf("missing zero balance")}
+    if !validOpeningPending(pending) || !sameOpeningRequest(pending,original) ||
+        original.Completion==nil || original.Completion.BrokerOrderID!=pending.OrderID ||
+        pending.IsBuy || pending.Short || pending.Cover || pending.Reason!=closed[0].Reason ||
+        pending.Shares!=closed[0].Qty || position.Qty!=pending.Shares-pending.Filled ||
+        position.EntryDecision==nil || !reflect.DeepEqual(position.EntryDecision,closed[0].EntryDecision) ||
+        pending.Created.After(prior.SavedAt) || pending.Updated.After(prior.SavedAt) {
+        return nil,fmt.Errorf("pending plan or original position")
+    }
+    journal,err:=filljournal.Parse(context.Background(),next.Fills)
+    if err!=nil || len(journal.Orders)!=2 {return nil,fmt.Errorf("order count")}
+    order:=journal.Orders[pending.OrderID]
+    if !sameOpeningFillRequest(order,original) || !sameOpeningPendingSource(pending,order) ||
+        order.CumulativeShares!=pending.Shares || order.LastRecordedAt.Before(left[len(left)-1].At) {
+        return nil,fmt.Errorf("unbound completion")
+    }
+    link:=restartDelta{original.Intent.ID,pending.OrderID,pending.Ticker,pending.Filled,position.Qty,
+        order.CumulativeNotional-pending.FilledNotional,order.CumulativeCommission-pending.FilledCommission,true}
+    // Match the pending watermark to the actual pre-restart journal, including
+    // the zero-quantity case in which no sale may yet be recorded.
+    head,err:=filljournal.Parse(context.Background(),first.Fills)
+    booked,exists:=head.Orders[pending.OrderID]
+    if err!=nil || exists!=(pending.Filled>0) || booked.CumulativeShares!=pending.Filled ||
+        !filljournal.SameAmount(booked.CumulativeCommission,pending.FilledCommission) ||
+        !filljournal.SameAmount(booked.CumulativeNotional,pending.FilledNotional) {
+        return nil,fmt.Errorf("pre-restart watermark")
+    }
+    remaining:=position.Qty
+    openingCash:=start.Snapshot.Cash+pending.FilledNotional-pending.FilledCommission
+    expected:=*prior
+    expected.SavedAt,expected.AccountingOrigin=opened.SavedAt,opened.AccountingOrigin
+    if len(prior.LastLoss)!=0 || !restartLossStamp(end.LastLoss,pending.Ticker,order.LastRecordedAt,closed[0].PnL) {
+        return nil,fmt.Errorf("incorrect loss timestamp")
+    }
+    if w.Early {
+        if b.Opening.OpeningPending!=0 || len(b.Opening.CarriedFills)!=0 || b.OrderFills!=0 ||
+            order.LastRecordedAt.After(opened.SavedAt) || order.LastRecordedAt.After(mid.CompletedAt) ||
+            !reflect.DeepEqual(opened.Ledger,end.Ledger) || len(opened.Pending)!=0 ||
+            !reflect.DeepEqual(opened.FillJournal,end.FillJournal) ||
+            !reflect.DeepEqual(opened.ProactiveBudget,end.ProactiveBudget) {
+            return nil,fmt.Errorf("not fully settled at startup")
+        }
+        expected.LastLoss=end.LastLoss
+        expected.FillJournal,expected.ProactiveBudget=opened.FillJournal,opened.ProactiveBudget
+        expected.Ledger,expected.Pending=opened.Ledger,opened.Pending
+        remaining=0
+        openingCash+=link.AddedNotionalRub-link.AddedCommissionRub
+    } else {
+        if b.Opening.OpeningPending!=1 || len(b.Opening.CarriedFills)!=1 || b.OrderFills!=1 ||
+            !order.LastRecordedAt.After(mid.CompletedAt) {return nil,fmt.Errorf("missing carried execution")}
+        c:=b.Opening.CarriedFills[0]
+        if !c.OriginalPendingPlanMatched || c.RequestID!=link.RequestID || c.BrokerOrderID!=link.BrokerOrderID ||
+            c.Ticker!=link.Ticker || c.OpeningShares!=link.OpeningShares || c.AddedShares!=link.AddedShares ||
+            !filljournal.SameAmount(c.AddedCommissionRub,link.AddedCommissionRub) ||
+            !filljournal.SameAmount(c.AddedNotionalRub,link.AddedNotionalRub) {
+            return nil,fmt.Errorf("unmatched carried execution")
+        }
+    }
+    if !reflect.DeepEqual(expected,*opened) {return nil,fmt.Errorf("unexplained checkpoint changes")}
+    // TRADE
+
+func resumedProtection(slots []coverageSlot,w restartWitness,code string,sent,after runtimeChainInputs,closed []trades.Trade) (*saleReport,error) {
+    link,err:=verifyResumedSale(w,code,sent,after,closed)
+    if err!=nil {return nil,err}
+    // COVERAGE

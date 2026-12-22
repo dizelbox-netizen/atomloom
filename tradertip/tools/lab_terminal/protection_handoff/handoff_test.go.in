@@ -1,0 +1,278 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"testing/synctest"
+	"time"
+	"tradertip/internal/broker"
+	"tradertip/internal/researchstore"
+	"tradertip/internal/strategy"
+)
+
+type handoffMarket struct{ advanceWindowBroker }
+
+func (b *handoffMarket) Live() bool { return false }
+func (b *handoffMarket) CachedInstrumentMetadata(string) (broker.InstrumentMetadata, bool) {
+	return broker.InstrumentMetadata{Lot: 1, Tick: .01, KnownAt: scheduleTestDay(9, 0), Source: "synthetic"}, true
+}
+
+type flowPoint struct {
+	Shares, Floor, Deltas, Hold [2]int
+	Manual                      bool
+	Attempts                    int
+}
+
+func TestOrderHandoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root, err := os.Getwd()
+		if err != nil || root != os.Getenv("TMPDIR") || os.Getenv("HANDOFF") != "isolated" {
+			t.Fatal("isolated directory")
+		}
+		phase, kind, manual := os.Getenv("PHASE"), os.Getenv("REPLY"), os.Getenv("MANUAL") == "1"
+		phases := map[string]int{"start": 1, "back": 2, "return": 3, "again": 4}
+		if phases[phase] == 0 {
+			t.Fatal("unknown phase")
+		}
+		time.Sleep(time.Until(scheduleTestDay(12, phases[phase])))
+		state := filepath.Join(root, "engine.json")
+		audit := filepath.Join(root, "segment-"+phase)
+		read := func(p string) []byte {
+			x, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal("missing", filepath.Base(p))
+			}
+			return x
+		}
+		b := &handoffMarket{}
+		b.balance = 10000
+		b.replies = map[string]broker.OrderState{}
+		ctx := context.Background()
+		e := recoveryEngine(t, state, b, nil)
+		e.cfg.MaxShare, e.cfg.MinEntryScore = .2, .6
+		names := []string{"A", "B"}
+		reply := func(i, n int) {
+			fee := float64(n) / 20
+			b.replies["bx-"+names[i]] = broker.OrderState{Status: statusCanceled, FilledShares: n, Price: 100, Commission: &fee}
+		}
+		if phase == "start" {
+			for i, s := range names {
+				e.ledger[s] = &ledgerPos{qty: 6, opened: 6, avg: 100, entryTime: scheduleTestDay(11, 40)}
+				addWorking(e, s, s, false, 6, 99)
+				e.pending[i].ExecutionType = broker.OrderTypeLimit
+				fee := .1
+				b.replies["bx-"+s] = broker.OrderState{Status: broker.StatusPartial, FilledShares: 2, Price: 100, Commission: &fee}
+				n := 3 + i
+				listed := float64(n) / 20
+				b.working = append(b.working, broker.Order{ID: "bx-" + s, Ticker: s, Price: 99, Shares: 6, FilledShares: n, FilledPrice: 100,
+					Commission: &listed, Status: broker.StatusPartial, ExecutionType: broker.OrderTypeLimit})
+			}
+			e.saveState()
+			e.refreshWorking(ctx)
+			if e.requiresReconciliation() || b.calls != 2 {
+				t.Fatal("initial fills")
+			}
+			if manual && e.SetManualContext(ctx, true) != nil {
+				t.Fatal("manual restriction")
+			}
+			b.replies = map[string]broker.OrderState{}
+			b.stop = "timeout"
+			if e.SyncWorking(ctx) == nil || b.snapshots != 1 || b.calls != 2 || !e.needsWorkingOrderSync() {
+				t.Fatal("expected positions timeout")
+			}
+			b.stop = ""
+			b.working = nil
+		} else {
+			e.RestoreState()
+		}
+		if e.Manual() != manual {
+			t.Fatal("mode changed at startup")
+		}
+		if e.SyncWorking(ctx) != nil || e.needsWorkingOrderSync() {
+			t.Fatal("could not retry list")
+		}
+		if err := configureDecisionAudit(e, audit, decisionParametersCode(), 8<<20); err != nil {
+			t.Fatal("audit setup")
+		}
+		d := e.decisionAudit
+		d.enableRotation(audit, time.Now())
+		var sessions []decisionAuditStatus
+		var points []flowPoint
+		var heads [][]byte
+		var checks []string
+		observe := func(attempt bool) flowPoint {
+			t.Helper()
+			row := flowPoint{Manual: e.Manual()}
+			doc, err := LoadEngineState(state)
+			raw := read(state + ".fills.jsonl")
+			if err != nil || doc == nil || doc.FillJournal == nil || int(doc.FillJournal.Bytes) != len(raw) || doc.FillJournal.SHA256 != researchstore.Hash(raw) {
+				t.Fatal("checkpoint cursor")
+			}
+			if len(heads) > 0 && !bytes.HasPrefix(raw, heads[len(heads)-1]) {
+				t.Fatal("changed execution history")
+			}
+			j, err := readOrderFillJournal(ctx, state+".fills.jsonl")
+			if err != nil || len(j.Orders) != 2 || j.LegacyRecords != 0 {
+				t.Fatal("fill count")
+			}
+			for i, s := range names {
+				o := j.Orders["bx-"+s]
+				if o.Buy || o.Ticker != s || o.RequestedShares != 6 || !o.CoverageComplete || o.Overfilled || !o.FeesConfirmed ||
+					!sameFillAmount(o.CumulativeCommission, float64(o.CumulativeShares)/20) || !sameFillAmount(o.CumulativeNotional, 100*float64(o.CumulativeShares)) ||
+					e.heldShares(s) != 6-o.CumulativeShares || doc.Ledger[s].Qty != 6-o.CumulativeShares {
+					t.Fatal("quantity or fee")
+				}
+				row.Shares[i] = o.CumulativeShares
+				row.Deltas[i] = o.RecordedDeltas
+				for _, p := range doc.Pending {
+					if p.Ticker != s || p.Status != statusPartial && p.Status != statusWorking {
+						continue
+					}
+					f := p.ListedProgress
+					if f == nil || f.OrderID != "bx-"+s || f.Ticker != s || f.Filled != 3+i || f.Average != 100 || !f.FeeKnown || f.Fee != float64(3+i)/20 ||
+						!p.StatusReadPending || p.Filled != 2 || row.Floor[i] != 0 || p.Filled != row.Shares[i] {
+						t.Fatal("reservation differs")
+					}
+					row.Floor[i] = f.Filled
+				}
+				a := Action{Ticker: s, Shares: 1, Price: 100}
+				if e.checkAccountingOrder(a) != nil {
+					row.Hold[i] = 1
+					if attempt {
+						if e.place(ctx, a, nil) == nil {
+							t.Fatal("accepted repeat sale")
+						}
+						row.Attempts++
+					}
+				}
+				if row.Floor[i] != 0 && row.Hold[i] != 1 {
+					t.Fatal("unprotected order")
+				}
+			}
+			if row.Manual != manual || b.sells+b.buys+b.cancels != 0 || !bytes.Equal(raw, read(state+".fills.jsonl")) {
+				t.Fatal("unexpected broker operation")
+			}
+			return row
+		}
+		first := observe(false)
+		for step := 0; step < 3; step++ {
+			if step == 1 {
+				d.rotation.date = decisionAuditDate(time.Now().AddDate(0, 0, -1))
+			}
+			if step == 2 {
+				j := d.activeSegment().journal
+				j.mu.Lock()
+				j.used = j.limit - j.limit/4
+				j.mu.Unlock()
+			}
+			if phase == "back" && step == 1 {
+				if kind != "delay" && kind != "both" {
+					reply(1, 4)
+				}
+				switch kind {
+				case "agree":
+					reply(0, 3)
+				case "later":
+					reply(0, 5)
+				case "stale", "both":
+					reply(0, 2)
+				case "price", "fee", "missing":
+					reply(0, 3)
+					v := b.replies["bx-A"]
+					switch kind {
+					case "price":
+						v.Price = 100.5
+					case "fee":
+						fee := .19
+						v.Commission = &fee
+					case "missing":
+						v.Commission = nil
+					}
+					b.replies["bx-A"] = v
+				}
+				if kind == "both" {
+					reply(1, 3)
+				}
+			}
+			if phase == "return" && step == 2 {
+				reply(0, 3)
+				reply(1, 4)
+			}
+			if phase == "again" {
+				reply(0, 3)
+				reply(1, 4)
+			}
+			b.positions = nil
+			for i, s := range names {
+				n := 6 - e.heldShares(s)
+				if r, ok := b.replies["bx-"+s]; ok && n == 2 && r.FilledShares >= 3+i && r.Price == 100 && r.Commission != nil && *r.Commission == float64(r.FilledShares)/20 {
+					n = r.FilledShares
+				}
+				b.positions = append(b.positions, broker.Position{Ticker: s, Qty: 6 - n, AvgPrice: 100})
+			}
+			time.Sleep(time.Second)
+			e.Cycle(ctx, workflowTestSource{}, mandatoryChoiceIndicator{strategy.Hold}, []Stock{{Ticker: "FESH"}}, 1, 2, 0, 0)
+			r := d.recordingStatus()
+			if r.State != "recording" || r.MissedCycles != 0 || r.IncompleteSegments != 0 || r.RotationPending {
+				t.Fatal("rotation failed", step)
+			}
+			sessions = append(sessions, r)
+			points = append(points, observe(true))
+			heads = append(heads, read(state+".fills.jsonl"))
+			checks = append(checks, string(read(state)))
+		}
+		if e.closeDecisionAudit() != nil {
+			t.Fatal("close")
+		}
+		var parent *decisionAuditParent
+		for i, r := range sessions {
+			label := "."
+			if i > 0 {
+				label = fmt.Sprintf("segments/%s/%06d", decisionAuditDate(time.Now()), i+1)
+			}
+			if r.Segment != label {
+				t.Fatal("journal index")
+			}
+			dir := filepath.Join(audit, label)
+			events := read(filepath.Join(dir, "events.jsonl"))
+			rows, err := readDecisionAudit(bytes.NewReader(events), 8<<20)
+			if err != nil || len(rows) < 2 || rows[0].Session != r.Session || rows[0].CodeID != decisionParametersCode() || !reflect.DeepEqual(rows[0].SegmentParent, parent) {
+				t.Fatal("journal chain", i)
+			}
+			parent = &decisionAuditParent{Segment: label, Session: r.Session}
+			raw := read(filepath.Join(dir, "opening.json"))
+			profile := read(filepath.Join(dir, "parameter-profiles.jsonl"))
+			result, err := verifyDecisionParameterAudit(events, profile, decisionParametersCode(), 8<<20)
+			if err != nil || len(result.Bindings) != 1 || result.Bindings[0].Cycle != r.Session+"/1" {
+				t.Fatal("decision profile", i)
+			}
+			var doc runtimeOpeningEvidence
+			var pr decisionParameterAuditRecord
+			var inputs cycleInputsObservation
+			if json.Unmarshal(raw, &doc) != nil || doc.Session != r.Session || doc.Issue != "" || doc.Checkpoint == "" ||
+				json.Unmarshal(profile, &pr) != nil || json.Unmarshal([]byte(pr.CycleObservation), &inputs) != nil || inputs.Account == nil ||
+				inputs.Account.OpeningID != researchstore.Hash(raw) || doc.AccountObservationID != openingAccountID(*inputs.Account) {
+				t.Fatal("opening identity", i)
+			}
+			start, err := decodeEngineCheckpoint([]byte(doc.Checkpoint))
+			end, x := decodeEngineCheckpoint([]byte(checks[i]))
+			if err != nil || x != nil || start.FillJournal == nil || start.FillJournal.SHA256 != researchstore.Hash(heads[i]) ||
+				!reflect.DeepEqual(start.FillJournal, end.FillJournal) || !reflect.DeepEqual(start.Pending, end.Pending) || !reflect.DeepEqual(start.ExecutionControl, end.ExecutionControl) {
+				t.Fatal("opening or seal changed pending state", i)
+			}
+		}
+		summary, err := json.Marshal(map[string]any{"initial": first, "segments": points})
+		if err != nil {
+			t.Fatal("summary")
+		}
+		fmt.Printf("handoff %s\n", summary)
+	})
+}

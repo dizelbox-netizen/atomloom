@@ -1,0 +1,164 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"time"
+
+	"tradertip/internal/filljournal"
+	"tradertip/internal/trades"
+)
+
+// A fill changes the holding at its recorded time. These points are local
+// ledger facts, not attestations of exchange execution at that time.
+type sharePoint struct {
+	at        time.Time
+	remaining int
+}
+type shareHistory struct {
+	ticker string
+	points []sharePoint
+}
+
+func closedShareHistory(ctx context.Context, raw []byte, trade trades.Trade) (*shareHistory, error) {
+	invalid := func() (*shareHistory, error) { return nil, fmt.Errorf("incomplete or ambiguous fill history") }
+	start, err := time.Parse(time.RFC3339Nano, trade.EntryTime)
+	end, endErr := time.Parse(time.RFC3339Nano, trade.ExitTime)
+	d := trade.EntryDecision
+	if err != nil || endErr != nil || !end.After(start) || trade.IsShort || trade.Qty <= 0 || trade.EntryDecisionIssue != "" ||
+		trade.AccountingIssue != "" || trade.CommissionSource != "broker" || trades.VerifyLifecycleCash(trade, end) != nil ||
+		d == nil || d.Validate() != nil || !d.Buy || d.Ticker != trade.Ticker || d.At.After(start) || d.StrategyOrigin == nil || d.StrategyOrigin.Number == 0 {
+		return invalid()
+	}
+	// Parse and validate the complete captured journal before selecting any
+	// record. A ticker or timestamp alone never attributes an execution.
+	j, err := filljournal.Parse(ctx, raw)
+	if err != nil || !j.Available || j.LegacyRecords != 0 {
+		return invalid()
+	}
+	orders := map[string]int{}
+	for id, o := range j.Orders {
+		matches := o.EntryDecision != nil && o.EntryDecision.ID == d.ID
+		for _, p := range o.StrategyAllocations {
+			matches = matches || p.EntryDecisionID == d.ID
+		}
+		if !matches {
+			continue
+		}
+		if o.Ticker != trade.Ticker || o.Overfilled || !o.FeesConfirmed || !o.CoverageComplete || o.HasFeeAdjustments ||
+			len(o.StrategyAllocations) != 1 || o.StrategyAllocations[0].Shares != o.CumulativeShares || o.RecordedDeltas <= 0 {
+			return invalid()
+		}
+		orders[id] = o.RecordedDeltas
+	}
+	c := trades.NewLifecycleCash(trade.Ticker, false, 0, 0)
+	history := &shareHistory{ticker: trade.Ticker}
+	l := bufio.NewScanner(bytes.NewReader(raw))
+	l.Buffer(make([]byte, 4096), 1<<20)
+	var last time.Time
+	remaining := 0
+	for l.Scan() {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var r filljournal.Record
+		if json.Unmarshal(l.Bytes(), &r) != nil || r.Order == nil {
+			return invalid()
+		}
+		o := r.Order
+		if _, matched := orders[o.OrderID]; !matched {
+			if r.Ticker == trade.Ticker && !r.At.Before(start) && !r.At.After(end) {
+				return invalid()
+			}
+			continue
+		}
+		if len(r.StrategyAllocations) != 1 || r.At.Before(start) || r.At.After(end) || !r.At.After(last) ||
+			!last.IsZero() && remaining == 0 || r.FeeSource != "broker" || r.Fee < 0 {
+			return invalid()
+		}
+		p := r.StrategyAllocations[0]
+		if p.EntryDecisionID != d.ID || p.StrategyOrigin != *d.StrategyOrigin || p.Shares != r.Shares || p.Exit == r.Buy {
+			return invalid()
+		}
+		fee := r.Fee
+		if r.Buy {
+			if o.EntryDecision == nil || o.EntryDecision.ID != d.ID || r.Shares > trade.Qty-remaining {
+				return invalid()
+			}
+			remaining += r.Shares
+		} else {
+			if o.EntryDecision != nil || r.Shares > remaining {
+				return invalid()
+			}
+			// Same arithmetic and rounding order as the long side of engine_ledger.go.
+			fee = fee * float64(r.Shares) / float64(r.Shares)
+			remaining -= r.Shares
+			if remaining == 0 && r.Reason != trade.Reason {
+				return invalid()
+			}
+		}
+		if c.Record(trades.LifecycleCashEvent{Entry: r.Buy, Shares: r.Shares, OriginalShares: r.Shares, Price: r.Price,
+			Fee: fee, OriginalFee: r.Fee, FeeSource: r.FeeSource, At: r.At.Format(time.RFC3339Nano), OrderID: o.OrderID,
+			RequestedShares: o.RequestedShares, CumulativeShares: o.CumulativeShares, CumulativeNotional: o.CumulativeNotional}) != nil {
+			return invalid()
+		}
+		last = r.At
+		history.points = append(history.points, sharePoint{r.At, remaining})
+		orders[o.OrderID]--
+	}
+	if l.Err() != nil || remaining != 0 || len(history.points) < 2 || !history.points[0].at.Equal(start) || !last.Equal(end) ||
+		*c != *trade.CashFlow {
+		return invalid()
+	}
+	for _, left := range orders {
+		if left != 0 {
+			return invalid()
+		}
+	}
+	return history, nil
+}
+
+// Use the last change strictly preceding the observation. If a fill occurs
+// on either boundary or during the check, the observed size is ambiguous.
+func (h *shareHistory) stable(from, through time.Time) (int, bool) {
+	if through.Before(from) {
+		return 0, false
+	}
+	i := sort.Search(len(h.points), func(i int) bool { return !h.points[i].at.Before(from) })
+	if i == 0 || i == len(h.points) || !h.points[i].at.After(through) {
+		return 0, false
+	}
+	return h.points[i-1].remaining, true
+}
+
+// The independent candle calendar is retained. A fixed slot size is never
+// applied to observations of a partially filled order.
+func coverageWithFills(ctx context.Context, raw []byte, trade trades.Trade, slots []coverageSlot) (*protectionCoverage, error) {
+	h, err := closedShareHistory(ctx, raw, trade)
+	if err != nil {
+		return nil, err
+	}
+	copySlots := append([]coverageSlot(nil), slots...)
+	for i, s := range copySlots {
+		if s.Ticker != h.ticker || !s.Entered.Equal(h.points[0].at) || s.Until.After(h.points[len(h.points)-1].at) {
+			return nil, fmt.Errorf("wrong lifecycle")
+		}
+		// newProtectionCoverage requires a positive size. Use the quantity at
+		// the candle close only for indexing. Check each decision separately.
+		n := sort.Search(len(h.points), func(i int) bool { return h.points[i].at.After(s.End) })
+		if n == 0 || n == len(h.points) {
+			return nil, fmt.Errorf("outside lifecycle")
+		}
+		copySlots[i].Qty = h.points[n-1].remaining
+	}
+	a, err := newProtectionCoverage(copySlots)
+	if err != nil {
+		return nil, err
+	}
+	a.history = h
+	return a, nil
+}

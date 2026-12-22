@@ -1,0 +1,82 @@
+// Local projection only. No broker, ledger access, persistence or order submission.
+package main
+
+import (
+	"time"
+
+	"tradertip/internal/trades"
+)
+
+type labCashOrder struct {
+	OrderID, Ticker, LastRecordedAt, State, Issue, LastFillReason, EntryDecisionID string
+	ReadOnly, FeeConfirmed, IsBuy                                                  bool
+	FilledShares, RequestedShares, RecordedDeltas                                  int
+	AverageFillPrice, NotionalRUB, ReportedCommissionRUB                           float64
+	StrategyAllocations                                                            []struct {
+		StrategyRevisionID, EntryDecisionID string
+		StrategyNumber                      uint64
+		Shares                              int
+		Exit                                bool
+	}
+}
+type labCashPair struct {
+	Trade trades.Trade
+	Rows  [2]labCashOrder
+}
+
+func verifyLabCashPair(p labCashPair, used map[string]bool) string {
+	t := p.Trade
+	d := t.EntryDecision
+	first, e1 := time.Parse(time.RFC3339Nano, t.EntryTime)
+	last, e2 := time.Parse(time.RFC3339Nano, t.ExitTime)
+	if e1 != nil || e2 != nil || !last.After(first) || t.IsShort || t.Qty <= 0 ||
+		t.AccountingIssue != "" || t.EntryDecisionIssue != "" || t.CommissionSource != "broker" ||
+		trades.VerifyLifecycleCash(t, last) != nil {
+		return "journal"
+	}
+	if d == nil || d.Validate() != nil || !d.Buy || d.Ticker != t.Ticker || d.At.After(first) ||
+		d.StrategyOrigin == nil || d.StrategyOrigin.Number == 0 || used["entry/"+d.ID] {
+		return "origin"
+	}
+	used["entry/"+d.ID] = true
+	c := trades.NewLifecycleCash(t.Ticker, false, 0, 0)
+	for i, r := range p.Rows {
+		entry := i == 0
+		if !r.ReadOnly || !r.FeeConfirmed || r.RecordedDeltas != 1 || r.State != "full_recorded" ||
+			r.Issue != "" || r.OrderID == "" || used["order/"+r.OrderID] || r.Ticker != t.Ticker ||
+			r.IsBuy != entry || r.RequestedShares != t.Qty || r.FilledShares != t.Qty ||
+			r.AverageFillPrice != r.NotionalRUB/float64(t.Qty) || len(r.StrategyAllocations) != 1 {
+			return "order"
+		}
+		used["order/"+r.OrderID] = true
+		a := r.StrategyAllocations[0]
+		if a.Exit == entry || a.Shares != t.Qty || a.EntryDecisionID != d.ID ||
+			a.StrategyNumber != d.StrategyOrigin.Number || a.StrategyRevisionID != d.StrategyOrigin.RevisionID {
+			return "allocation"
+		}
+		fee := r.ReportedCommissionRUB
+		if entry {
+			if r.LastRecordedAt != t.EntryTime || r.EntryDecisionID != d.ID {
+				return "buy"
+			}
+		} else {
+			if r.LastRecordedAt != t.ExitTime || r.EntryDecisionID != "" || r.LastFillReason != t.Reason {
+				return "sale"
+			}
+			// Preserve the long close allocation order in engine_ledger.go, including floating point rounding.
+			fee = fee * float64(t.Qty) / float64(r.FilledShares)
+		}
+		if c.Record(trades.LifecycleCashEvent{
+			Entry: entry, Shares: t.Qty, OriginalShares: r.FilledShares, Price: r.AverageFillPrice,
+			Fee: fee, OriginalFee: r.ReportedCommissionRUB, FeeSource: "broker", At: r.LastRecordedAt,
+			OrderID: r.OrderID, RequestedShares: r.RequestedShares, CumulativeShares: r.FilledShares,
+			CumulativeNotional: r.NotionalRUB,
+		}) != nil {
+			return "event"
+		}
+	}
+	if *c != *t.CashFlow {
+		return "cash"
+	}
+	return "exact"
+}

@@ -1,0 +1,71 @@
+package main
+
+import (
+	"context"
+	"reflect"
+	"time"
+
+	"tradertip/internal/broker"
+)
+
+type sandboxCombinedReader interface {
+	ReadSandboxCombined(context.Context, broker.OrderRequest, time.Time, broker.SubmissionObservation, float64) (broker.SandboxCombined, error)
+}
+
+type combinedReview struct {
+	lateSaleReview
+	Executions int
+	settlement broker.SandboxCombined
+}
+
+type combinedReader struct {
+	client sandboxCombinedReader
+	result broker.SandboxCombined
+}
+
+func (r *combinedReader) ReadSandboxSettlement(ctx context.Context, req broker.OrderRequest, posted time.Time, o broker.SubmissionObservation, opening float64) (broker.SandboxSettlement, error) {
+	v, err := r.client.ReadSandboxCombined(ctx, req, posted, o, opening)
+	if err != nil {
+		return broker.SandboxSettlement{}, err
+	}
+	settlement, n := v.Summary()
+	if n < 2 || n > req.Shares || o.Order.Status != broker.StatusFilled || o.Order.FilledShares != req.Shares {
+		return broker.SandboxSettlement{}, broker.ErrSubmissionMismatch
+	}
+	r.result = v
+	return settlement, nil
+}
+
+// Reuse the single-sale source, journal, snapshot and hold checks. Pass a
+// dedicated reader so a missing combined record never falls back to a guess.
+func (e *Engine) inspectCombinedSale(ctx context.Context, in runtimeChainInputs, prior *combinedReview) combinedReview {
+	denied := combinedReview{lateSaleReview: lateSaleReview{sandboxSaleReview: sandboxSaleReview{Status: "unresolved", ReadOnly: true, RequiresReconciliation: true}}}
+	client, ok := e.br.(sandboxCombinedReader)
+	if !ok || ctx == nil || ctx.Err() != nil {
+		return denied
+	}
+	reader := &combinedReader{client: client}
+	sale := e.inspectSaleUsing(ctx, in, reader)
+	if sale.Status != "sale_and_debit_observed_missing_locally" || !sale.ReadOnly || sale.ExecutionAuthorized ||
+		!sale.RequiresReconciliation || ctx.Err() != nil {
+		return denied
+	}
+	_, n := reader.result.Summary()
+	if prior != nil {
+		if !reflect.DeepEqual(prior.source, sale.source) || prior.reason != sale.reason ||
+			prior.Executions != n || prior.order.ID != sale.order.ID {
+			return denied
+		}
+		switch reader.result.ChangeFrom(prior.settlement) {
+		case "fee_revised":
+			sale.Status = "fee_revision_requires_review"
+		case "unchanged":
+			if prior.Status == "fee_revision_requires_review" {
+				sale.Status = prior.Status
+			}
+		default:
+			return denied
+		}
+	}
+	return combinedReview{lateSaleReview: sale, Executions: n, settlement: reader.result}
+}

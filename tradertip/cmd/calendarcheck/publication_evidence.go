@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"time"
 
-	"tradertip/internal/researchstore"
+	"tradertip/internal/evidencefile"
 	"tradertip/internal/sessioncalendar"
 	"tradertip/internal/sessionfeed"
 	"tradertip/internal/strictjson"
@@ -51,8 +51,8 @@ func runPublishedWindows(f *flag.FlagSet, publication, publicationHash, windows,
 		fmt.Fprintln(diagnostics, "published-window check requires a publication, windows and both SHA256 values")
 		return 1
 	}
-	pubRaw, pubErr := researchstore.ReadFile(publication, 2<<20)
-	windowRaw, windowErr := researchstore.ReadFile(windows, 1<<20)
+	pubRaw, pubErr := evidencefile.ReadFile(publication, 2<<20)
+	windowRaw, windowErr := evidencefile.ReadFile(windows, 1<<20)
 	if pubErr != nil || windowErr != nil || !matchesDigest(pubRaw, publicationHash) || !matchesDigest(windowRaw, windowsHash) {
 		fmt.Fprintln(diagnostics, "archived publication or windows unavailable or changed")
 		return 1

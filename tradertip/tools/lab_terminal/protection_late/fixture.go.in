@@ -1,0 +1,218 @@
+package broker
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// Test-only feed. It records price and quantity on the venue's execution
+// path, before the transport error and independently of any order-state read.
+func RecordSaleOperations(shares int, bid float64, next bool) []byte {
+	at := time.Now().UTC()
+	feeTime := at.Add(time.Second)
+	if next {
+		feeTime = moscowMidnight(at).Add(24*time.Hour + time.Second)
+	}
+	gross := float64(shares) * bid
+	sale := &pb.OperationItem{Id: "sale", BrokerAccountId: "fixture", Figi: "test", InstrumentUid: "asset",
+		Date: timestamppb.New(at), State: pb.OperationState_OPERATION_STATE_EXECUTED, Type: pb.OperationType_OPERATION_TYPE_SELL,
+		Payment: lostMoney(gross), Commission: lostMoney(gross * .0005), Price: lostMoney(bid), Quantity: int64(shares), QuantityDone: int64(shares),
+		TradesInfo: &pb.OperationItemTrades{Trades: []*pb.OperationItemTrade{{Num: "venue-trade", Quantity: int64(shares), Price: lostMoney(bid), Date: timestamppb.New(at)}}}}
+	fee := &pb.OperationItem{Id: "debit", ParentOperationId: sale.Id, BrokerAccountId: "fixture", Date: timestamppb.New(feeTime),
+		State: pb.OperationState_OPERATION_STATE_EXECUTED, Type: pb.OperationType_OPERATION_TYPE_BROKER_FEE, Payment: lostMoney(-gross * .0005)}
+	raw, err := proto.Marshal(&pb.GetOperationsByCursorResponse{Items: []*pb.OperationItem{sale, fee}})
+	if err != nil {
+		panic("fixture encoding")
+	}
+	return raw
+}
+
+func (v *LostVenue) AttachOperations(data []byte, cash float64, at time.Time, fault string) *[3]int {
+	var src pb.GetOperationsByCursorResponse
+	if proto.Unmarshal(data, &src) != nil || len(src.Items) != 2 {
+		panic("invalid venue archive")
+	}
+	sale, fee := src.Items[0], src.Items[1]
+	trade := sale.TradesInfo.Trades[0]
+	missing := errors.New("missing page")
+	if fault == "changed_trade" || fault == "changed_fee" || fault == "point_error" {
+		original := v.Client.lookupOrderState
+		v.Client.lookupOrderState = func(ctx context.Context, q *pb.GetOrderStateRequest) (*pb.OrderState, error) {
+			s, err := original(ctx, q)
+			if err != nil || q.GetOrderIdType() != pb.OrderIdType_ORDER_ID_TYPE_EXCHANGE {
+				return s, err
+			}
+			switch fault {
+			case "changed_trade":
+				s.Stages[0].TradeId = "other"
+			case "changed_fee":
+				s.ExecutedCommission.Nano++
+			case "point_error":
+				return nil, missing
+			}
+			return s, nil
+		}
+	}
+	switch fault {
+	case "live":
+		v.Client.sandbox = false
+	case "no_stage":
+		v.State.Stages = nil
+	case "no_trade_id":
+		v.State.Stages[0].TradeId = ""
+	case "partial":
+		v.State.LotsExecuted--
+	case "nil_price":
+		v.State.Stages[0].Price = nil
+	case "other_side":
+		v.State.Direction = pb.OrderDirection_ORDER_DIRECTION_BUY
+	case "instrument":
+		sale.InstrumentUid = "different"
+	case "figi":
+		sale.Figi = "different"
+	case "fee_instrument":
+		fee.InstrumentUid = "different"
+	case "account":
+		fee.BrokerAccountId = "different"
+	case "quantity":
+		sale.Quantity++
+	case "part":
+		sale.QuantityDone--
+	case "rest":
+		sale.QuantityRest++
+	case "trade_size":
+		trade.Quantity++
+	case "price":
+		trade.Price.Nano++
+	case "other_trade":
+		trade.Num = "different"
+	case "two_trades":
+		sale.TradesInfo.Trades = append(sale.TradesInfo.Trades, trade)
+	case "no_trade":
+		sale.TradesInfo = nil
+	case "pending":
+		sale.State = pb.OperationState_OPERATION_STATE_PROGRESS
+	case "fee_pending":
+		fee.State = pb.OperationState_OPERATION_STATE_PROGRESS
+	case "fee_link":
+		fee.ParentOperationId = v.State.OrderId
+	case "fee_positive":
+		fee.Payment.Nano = -fee.Payment.Nano
+	case "fee_nano":
+		fee.Payment.Nano--
+	case "fee_currency":
+		fee.Payment.Currency = "usd"
+	case "gross_nano":
+		sale.Payment.Nano++
+	case "gross_currency":
+		sale.Payment.Currency = "eur"
+	case "fee_report":
+		sale.Commission.Nano++
+	case "duplicate_id":
+		fee.Id = sale.Id
+	case "early_sale":
+		sale.Date = timestamppb.New(at.Add(-time.Second))
+	case "fee_order":
+		fee.Date = timestamppb.New(trade.Date.AsTime().Add(-time.Millisecond))
+	case "fee_early":
+		fee.Date = timestamppb.New(at.Add(-time.Second))
+	case "fee_future":
+		fee.Date = timestamppb.New(time.Now().Add(time.Minute))
+	case "trade_early":
+		trade.Date = timestamppb.New(at.Add(-time.Millisecond))
+	case "trade_future":
+		trade.Date = timestamppb.New(time.Now().Add(time.Second))
+	case "trade_absent":
+		trade.Date = nil
+	case "cash_both":
+		cash += .01
+	}
+	var calls [3]int
+	amount := func(index int) *pb.MoneyValue {
+		m := lostMoney(cash)
+		if fault == "cash_nano" && index == 2 {
+			m.Nano++
+		}
+		return m
+	}
+	v.Client.evidenceReads = evidenceReads{
+		portfolio: func(ctx context.Context, q *pb.PortfolioRequest) (*pb.PortfolioResponse, error) {
+			if q.AccountId != "fixture" {
+				panic("portfolio account")
+			}
+			calls[0]++
+			return &pb.PortfolioResponse{AccountId: q.AccountId, TotalAmountPortfolio: amount(calls[0])}, nil
+		},
+		positions: func(ctx context.Context, q *pb.PositionsRequest) (*pb.PositionsResponse, error) {
+			if q.AccountId != "fixture" {
+				panic("positions account")
+			}
+			calls[1]++
+			p := &pb.PositionsResponse{AccountId: q.AccountId, Money: []*pb.MoneyValue{amount(calls[1])}}
+			if fault == "blocked" {
+				p.Blocked = []*pb.MoneyValue{lostMoney(.01)}
+			}
+			if fault == "security" {
+				p.Securities = []*pb.PositionsSecurities{{Figi: "test", Balance: 1}}
+			}
+			if fault == "loading" {
+				p.LimitsLoadingInProgress = true
+			}
+			if fault == "snapshot_id" {
+				p.AccountId = ""
+			}
+			return p, nil
+		},
+		operations: func(ctx context.Context, q *pb.GetOperationsByCursorRequest) (*pb.GetOperationsByCursorResponse, error) {
+			if q.AccountId != "fixture" || !q.From.AsTime().Equal(at) || q.To.AsTime().After(time.Now()) || q.GetWithoutTrades() || q.GetWithoutCommissions() {
+				panic("operation scope")
+			}
+			calls[2]++
+			page := &pb.GetOperationsByCursorResponse{}
+			switch q.GetCursor() {
+			case "":
+				page.HasNext = true
+				page.NextCursor = "second"
+				if fault != "no_fee" && (!fee.Date.AsTime().After(q.To.AsTime()) || fault == "fee_future") {
+					page.Items = []*pb.OperationItem{fee}
+				}
+				if fault == "more_fee" {
+					x := proto.Clone(fee).(*pb.OperationItem)
+					x.Id = "extra"
+					page.Items = append(page.Items, x)
+				}
+				if fault == "other_cash" {
+					x := proto.Clone(fee).(*pb.OperationItem)
+					x.Id = "extra"
+					x.Type = pb.OperationType_OPERATION_TYPE_INPUT
+					page.Items = append(page.Items, x)
+				}
+			case "second":
+				if fault == "page_error" {
+					return nil, missing
+				}
+				if fault == "repeat_cursor" {
+					page.HasNext = true
+					page.NextCursor = "second"
+				}
+				if fault != "no_sale" {
+					page.Items = []*pb.OperationItem{sale}
+				}
+				if fault == "more_sale" {
+					x := proto.Clone(sale).(*pb.OperationItem)
+					x.Id = "extra"
+					page.Items = append(page.Items, x)
+				}
+			default:
+				panic("unexpected cursor")
+			}
+			return page, nil
+		},
+	}
+	return &calls
+}

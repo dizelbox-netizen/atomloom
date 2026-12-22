@@ -42,3 +42,10 @@ web/tsconfig.tsbuildinfo
 /.playwright-mcp
 /graphify-out
 /screenagent/.install.log
+
+# Synthetic, versioned AtomLoom examples
+!/server/loom_examples/*.json
+!/server/portable/*.json
+!/server/skills/oms-mr-approve/flow.json
+!/server/skills/oms-mr-approve/flow-v2.json
+!/server/skills/oms-mr-approve/flow-v3.json

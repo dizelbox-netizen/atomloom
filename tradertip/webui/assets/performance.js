@@ -20,11 +20,145 @@
     set("reportState",text);
     el("reportState").dataset.state=state;
   }
+  const control=t=>typeof t.strategy==="string" && t.strategy.startsWith("Sandbox QA ");
+  function verifiedFees(t){
+    return t.commissionSource==="broker" && t.cashFlow?.UnconfirmedFees===false &&
+      Number.isFinite(t.commission) && t.commission>=0 && Number.isFinite(t.cashFlow.FeesRub) && Math.abs(t.cashFlow.FeesRub-t.commission)<.000001;
+  }
+  function onPurchases(list){
+    let paid=0,net=0;
+    for(const t of list){
+      const c=t.cashFlow;
+      if(!verifiedFees(t) || t.isShort || c.Short!==false || c.SeedShares!==0 || c.Ticker!==t.ticker ||
+        !Number.isSafeInteger(t.qty) || t.qty<=0 || c.EntryShares!==t.qty || c.ExitShares!==t.qty ||
+        !Number.isFinite(c.EntryNotionalRub) || c.EntryNotionalRub<=0 ||
+        !Number.isFinite(c.ExitNotionalRub) || c.ExitNotionalRub<=0 ||
+        Math.abs(c.ExitNotionalRub-c.EntryNotionalRub-c.FeesRub-t.pnl)>=.000001)return null;
+      paid+=c.EntryNotionalRub;
+      net+=t.pnl;
+    }
+    const value=net/paid*10000;
+    return paid>0 && Number.isFinite(paid) && Number.isFinite(value)?value:null;
+  }
+  function breakdown(list){
+    const qa=list.filter(control);
+    const confirmed=list.every(verifiedFees);
+    set("netTitle",confirmed?"Закрытые сделки · после комиссий":"Закрытые сделки · предварительный итог");
+    el("pendingFees").hidden=confirmed;
+    const qaNet=qa.reduce((sum,t)=>sum+t.pnl,0);
+    el("qaResult").hidden=el("restResult").hidden=!qa.length;
+    set("qaLabel","Контрольные сделки · "+qa.length);
+    set("vQA",rub(qaNet),color(qaNet));
+    const rest=list.reduce((sum,t)=>sum+t.pnl,0)-qaNet;
+    set("vRest",rub(rest),color(rest));
+    const lost=list.filter(t=>t.pnl<=0 && t.pnl+t.commission>1e-7).length;
+    el("costResult").hidden=!lost || !confirmed;
+    set("vCostCount",lost+" из "+list.length);
+    const scaled=onPurchases(list);
+    el("onPaid").hidden=scaled===null;
+    set("vOnPaid",rub(scaled),scaled===null?"":color(scaled));
+  }
+  function pairGroups(list){
+    const rows=new Map();
+    for(const t of list){
+      const qa=control(t), decision=t.entryDecision;
+      const link=!qa && !t.entryDecisionIssue && decision?.ticker===t.ticker &&
+        window.tradeStrategyLinks.find(t.strategyLink,decision.id,"");
+      const direction=t.isShort?"шорт":"лонг";
+      const label=qa?"Контрольные сделки":link?.label||"Без подтверждённой версии";
+      const id=JSON.stringify([t.ticker,direction,qa,link?.href,link?.migrated]);
+      if(!rows.has(id)){
+        const revision=link?t.strategyLink.revision.replace(/^IDEA-/,"").slice(0,10):"";
+        rows.set(id,{id,key:[t.ticker,label,direction,revision].join(" "),ticker:t.ticker,label,direction,revision,link,trades:[]});
+      }
+      rows.get(id).trades.push(t);
+    }
+    return [...rows.values()].map(row=>{
+      const a=row.trades, pnl=a.reduce((n,t)=>n+t.pnl,0), confirmed=a.every(verifiedFees);
+      const fees=confirmed?a.reduce((n,t)=>n+t.commission,0):null;
+      return {...row,count:a.length,positive:confirmed?a.filter(t=>t.pnl>0).length:null,pnl:confirmed?pnl:null,fees,
+        gross:confirmed?pnl+fees:null,scaled:onPurchases(a)};
+    });
+  }
+  function exitLabel(reason){
+    const text=typeof reason==="string"?reason.trim().toLowerCase():"";
+    if(!text)return "Причина не указана";
+    if(text==="выход по формуле лаборатории")return "Формула Лаборатории";
+    if(text.startsWith("проактивная фиксация · "))return "Проактивная фиксация";
+    if(text.startsWith("проактивное сопровождение · "))return "Проактивное сопровождение";
+    if(/^панический стоп(?: шорта)?(?: \(|: )/.test(text))return "Панический стоп";
+    if(/^стоп-лосс(?:$|: | \(| t3489: )/.test(text))return "Стоп-лосс";
+    if(/^выход по сроку удержания стратегии №\d+/.test(text))return "Срок удержания";
+    return "Другая причина";
+  }
+  function exitDetails(g,expanded){
+    const rows=new Map();
+    for(const t of g.trades){
+      const label=exitLabel(t.reason);
+      if(!rows.has(label))rows.set(label,{label,count:0,net:0,confirmed:true});
+      const r=rows.get(label);
+      r.count++;r.net+=t.pnl;r.confirmed&&=verifiedFees(t);
+    }
+    const parts=[...rows.values()].sort((a,b)=>a.net-b.net);
+    if(parts.length===1)return '<small class="exit-cause">'+parts[0].label+'</small>';
+    return '<details class="pair-exits" data-pair="'+esc(g.id)+'"'+(expanded.has(g.id)?' open':'')+'>'+
+      '<summary>Причины выхода · '+parts.length+'</summary><ul>'+parts.map(r=>
+        '<li><span>'+r.label+' × '+r.count+'</span>'+(r.confirmed?
+          '<strong data-tone="'+color(r.net)+'">'+rub(r.net)+'</strong>':'<small>Комиссия не подтверждена</small>')+'</li>'
+      ).join("")+'</ul></details>';
+  }
+  let checkExpiry;
+  function resetCheck(message=""){
+    clearTimeout(checkExpiry);
+    for(const id of ["checkedEquity","checkedChange","checkedClosed","checkedGap"])set(id,"—");
+    set("checkedRate","");
+    set("checkMessage",message);
+  }
+  function checkScope(){
+    const all=!from.value && !to.value && !ticker.value && from.validity.valid && to.validity.valid;
+    el("checkScope").hidden=all;
+    el("checkBody").hidden=!all;
+    return all;
+  }
+  function readRub(id){
+    const s=el(id).value.trim().replace(/[ \u00a0\u202f]/g,"").replace(",",".").replace("−","-");
+    return /^-?\d{1,12}(\.\d{1,2})?$/.test(s)?Number(s):NaN;
+  }
+  function showCheck(p,s){
+    const start=readRub("startRub"), flow=readRub("flowRub");
+    if(!(start>0) || !Number.isFinite(flow)){
+      resetCheck("Укажите положительную сумму на старте и сумму переводов с точностью до копеек.");
+      return;
+    }
+    const now=Date.now(), at=Date.parse(p?.retrievedAt), until=Date.parse(p?.validUntil);
+    if(p?.live!==true || typeof p.sandbox!=="boolean" || p.valuation!=="broker_market" ||
+       !Array.isArray(p.positions) || !Number.isFinite(p.deposit) ||
+       !(at<=now && now-at<15000 && now<until && until-at<=15000)){
+      resetCheck("Нет свежей рыночной оценки брокера. Повторите сверку.");
+      return;
+    }
+    const change=p.deposit-start-flow, gap=change-s.total;
+    const pct=flow===0?num(change/start*100,4)+"% к старту":"";
+    const uncertain=!trades.every(verifiedFees);
+    const detail=uncertain?"Не все комиссии подтверждены брокером.":
+      p.positions.length?"Есть открытые позиции. В стоимость счёта входит их рыночная оценка.":
+      Math.abs(gap)<.005?"Позиций нет. Суммы совпали до копейки.":
+      "Проверьте старт, переводы, другие операции и полноту журнала.";
+    resetCheck((p.sandbox?"SANDBOX":"REAL")+" · Брокер · "+clock(at)+" МСК · "+detail);
+    set("checkedEquity",rub(p.deposit,false));
+    set("checkedChange",rub(change),color(change));
+    set("checkedRate",pct,color(change));
+    set("checkedClosed",rub(s.total),color(s.total));
+    set("checkedGap",rub(gap),Math.abs(gap)>=.005?"warn":"");
+    checkExpiry=setTimeout(()=>resetCheck("Оценка устарела. Повторите сверку."),until-now);
+  }
   function clear(message){
     signature="";trades=[];groups=[];page=0;
+    breakdown([]);resetCheck(message);
     for(const id of ["vTotal","vCount","vWR","vAvg","vPF","vDelta","vGross","vDD"])set(id,"—");
     for(const id of ["groupsBox","tradesBox","contributions"])set(id,message);
     el("tradePages").hidden=true;
+    el("pairNote").hidden=true;
     plot.set([],message);
   }
   // A refresh keeps the same DOM until the new report passes all checks.
@@ -50,6 +184,7 @@
     const focus=document.activeElement;
     return {id:anchor?.id,offset:row?row.getBoundingClientRect().top-box.getBoundingClientRect().top:0,
       selected:trades[Number(focus.closest("[data-close]")?.dataset.close)]?.id,
+      pair:focus.closest(".pair-exits")?.dataset.pair,
       link:focus.matches("a"),sort:focus.dataset.sort,stock:focus.dataset.stock,
       scrollers:[...tables,"contributions"].map(id=>[id,el(id).scrollTop,el(id).scrollLeft])};
   }
@@ -63,6 +198,7 @@
     if(saved.link)focus=focus?.querySelector("a");
     if(saved.sort)focus=[...el("groupsBox").querySelectorAll("[data-sort]")].find(n=>n.dataset.sort===saved.sort);
     if(saved.stock)focus=[...document.querySelectorAll("[data-stock]")].find(n=>n.dataset.stock===saved.stock);
+    if(saved.pair)focus=[...el("groupsBox").querySelectorAll(".pair-exits")].find(n=>n.dataset.pair===saved.pair)?.querySelector("summary");
     focus?.focus({preventScroll:true});
   }
   function addTicker(value,name){
@@ -73,7 +209,7 @@
   function contributions(list){
     const amounts=new Map();
     for(const t of list)amounts.set(t.ticker,(amounts.get(t.ticker)??0)+t.pnl);
-    const sorted=[...amounts].sort((a,b)=>b[1]-a[1]);
+    const sorted=[...amounts].sort((a,b)=>Math.abs(b[1])-Math.abs(a[1]) || a[0].localeCompare(b[0],"ru"));
     const max=Math.max(.01,...sorted.map(row=>Math.abs(row[1])));
     el("contributions").innerHTML=sorted.map(([key,value])=>
       '<button class="share-row" data-stock="'+esc(key)+'" data-tone="'+color(value)+'">'+
@@ -83,14 +219,31 @@
   const weekdays={Monday:"Понедельник",Tuesday:"Вторник",Wednesday:"Среда",Thursday:"Четверг",Friday:"Пятница",Saturday:"Суббота",Sunday:"Воскресенье"};
   function renderGroups(){
     const box=el("groupsBox");
+    const paired=group.value==="pair";
+    const expanded=new Set([...box.querySelectorAll(".pair-exits[open]")].map(n=>n.dataset.pair));
+    el("pairNote").hidden=!paired || !groups.length;
     set("groupsTitle","Результаты · "+group.selectedOptions[0].text);
     if(!groups.length){box.textContent="Нет закрытых сделок";return}
-    const cols={key:group.value==="ticker"?"Акция":"Группа",pnl:"Итог",count:"Сделок",wins:"Без убытка",winRate:"Доля",avgPnl:"Средняя",profitFactor:"Прибыль / убыток"};
+    const cols=paired?{key:"Акция и стратегия",pnl:"После комиссий",count:"Сделок",positive:"В плюс",gross:"До комиссий",fees:"Комиссии",scaled:"На 10 000 ₽ покупок"}:
+      {key:group.value==="ticker"?"Акция":"Группа",pnl:"Итог",count:"Сделок",wins:"Без убытка",winRate:"Доля",avgPnl:"Средняя",profitFactor:"Прибыль / убыток"};
     const value=g=>sortBy==="profitFactor"&&g.profitFactor<0?Infinity:g[sortBy];
-    const sorted=groups.slice().sort((a,b)=>direction*(sortBy==="key"?a.key.localeCompare(b.key,"ru"):value(a)-value(b)));
+    const sorted=groups.slice().sort((a,b)=>{
+      if(value(a)===null || value(b)===null)return Number(value(a)===null)-Number(value(b)===null);
+      return direction*(sortBy==="key"?a.key.localeCompare(b.key,"ru"):value(a)-value(b));
+    });
     const header=Object.entries(cols).map(([key,title])=>'<th aria-sort="'+(key!==sortBy?"none":direction===1?"ascending":"descending")+
       '"><button data-sort="'+key+'">'+title+(key===sortBy?(direction>0?" ↑":" ↓"):"")+'</button></th>').join("");
-    box.innerHTML='<table class="pulse-table"><thead><tr>'+header+'</tr></thead><tbody>'+sorted.map(g=>{
+    box.innerHTML='<table class="pulse-table'+(paired?' pair-table':'')+'"><thead><tr>'+header+'</tr></thead><tbody>'+sorted.map(g=>{
+      if(paired){
+        const name=g.link?'<a href="'+esc(g.link.href)+'">'+esc(g.label)+' ↗</a>':esc(g.label);
+        const tag=g.link?' · '+esc(g.revision)+(g.link.migrated?' · после переноса':''):'';
+        const cell=(key,text,tone="")=>'<td data-label="'+cols[key]+'" data-tone="'+tone+'">'+text+'</td>';
+        return '<tr><td><button class="pulse-link" data-stock="'+esc(g.ticker)+'">'+esc(g.ticker)+'</button> · '+name+
+          '<small>'+g.direction+tag+'</small>'+exitDetails(g,expanded)+'</td>'+
+          cell("pnl",g.fees===null?'—<small>Комиссия не подтверждена</small>':rub(g.pnl),g.fees===null?"":color(g.pnl))+cell("count",g.count)+
+          cell("positive",g.positive??"—")+cell("gross",rub(g.gross))+cell("fees",rub(g.fees,false))+
+          cell("scaled",rub(g.scaled),color(g.scaled))+'</tr>';
+      }
       const key=group.value==="weekday"?weekdays[g.key]||g.key:g.key;
       const name=group.value==="ticker"?'<button class="pulse-link" data-stock="'+esc(key)+'">'+esc(key)+'</button>':esc(key);
       return '<tr><td>'+name+'</td><td data-tone="'+color(g.pnl)+'">'+rub(g.pnl)+'</td><td>'+g.count+'</td><td>'+g.wins+
@@ -159,9 +312,11 @@
     for(const field of [from,to,ticker])if(field.value)q.set(field.id,field.value);
     return q;
   }
-  async function load(auto=false){
+  async function load(auto=false,check=false){
     if(auto&&controller)return;
     controller?.abort();controller=null;
+    const compare=checkScope() && check && el("accountCheck").open;
+    el("checkNow").disabled=compare;
     if(preset!==null)range(preset);
     period.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",Number(b.dataset.days)===preset));
     el("allTickers").hidden=!ticker.value;
@@ -175,9 +330,12 @@
     const timer=setTimeout(()=>ctl.abort(),8000);
     const same=signature && displayedQuery===q.toString();
     if(!same){loading(true);clear("Загружаем сделки…")}
+    if(compare)resetCheck("Сверяем журнал и счёт…");
     if(!auto||!signature)status("loading","Обновляем отчёт…");
     try{
-      const res=await fetch("/api/analytics?"+q,{cache:"no-store",signal:ctl.signal});
+      const apiQuery=new URLSearchParams(q);
+      if(apiQuery.get("group")==="pair")apiQuery.set("group","ticker");
+      const res=await fetch("/api/analytics?"+apiQuery,{cache:"no-store",signal:ctl.signal});
       if(!res.ok)throw Error("http");
       const data=await res.json();
       if(controller!==ctl)return;
@@ -189,10 +347,13 @@
       const key=JSON.stringify([q.toString(),data.trades,rows,s]);
       if(signature!==key){
         const saved=same?keepPlace():null;
-        groups=rows;trades=points.map(p=>p.t).reverse();
+        trades=points.map(p=>p.t).reverse();
+        groups=group.value==="pair"?pairGroups(trades):rows;
         const anchor=saved?.id && (page||el("tradesBox").scrollTop>0)?trades.findIndex(t=>t.id===saved.id):-1;
         page=!same?0:anchor>=0?Math.floor(anchor/pageSize):Math.min(page,Math.max(0,Math.ceil(trades.length/pageSize)-1));
         set("vDelta",rub(fees,false));set("vGross",rub(s.total+fees));
+        breakdown(trades);
+        if(!compare)resetCheck(same?"Журнал изменился. Повторите сверку.":"");
         set("vDD",s.count?rub(drawdown):"—",color(drawdown));
         set("vTotal",rub(s.total),color(s.total));set("vCount",s.count);
         set("vWR",s.count?s.wins+" / "+s.count+" · "+percent(s.winRate):"—");
@@ -202,18 +363,33 @@
         if(saved)restorePlace(saved);
       }
       status(s.count?"ready":"empty",(s.count?"Журнал сделок":"Нет закрытых сделок")+" · "+clock(Date.now())+" МСК");
+      if(compare){
+        try{
+          const r=await fetch("/api/portfolio?poll=1",{cache:"no-store",signal:ctl.signal});
+          if(!r.ok)throw Error("portfolio");
+          const p=await r.json();
+          if(controller===ctl && checkScope() && el("accountCheck").open)showCheck(p,s);
+        }catch{
+          if(controller===ctl)resetCheck("Брокер не подтвердил стоимость счёта. Повторите сверку.");
+        }
+      }
     }catch(e){
       if(controller!==ctl)return;
       const msg=e.message==="totals"?"Суммы отчёта расходятся со сделками. Обновите данные.":"Отчёт недоступен. Нажмите «Обновить».";
       clear(msg);status("error",msg);
     }finally{
       clearTimeout(timer);
-      if(controller===ctl){loading(false);controller=null}
+      if(controller===ctl){loading(false);controller=null;el("checkNow").disabled=false}
     }
   }
   el("apply").onclick=()=>load();
+  el("showLedger").onclick=()=>{range(0);chooseTicker("")};
+  el("checkNow").onclick=()=>load(false,true);
+  for(const id of ["startRub","flowRub"])el(id).oninput=()=>resetCheck();
+  el("accountCheck").ontoggle=()=>{if(!el("accountCheck").open)resetCheck()};
   el("allTickers").onclick=()=>chooseTicker("");
   for(const field of [from,to,group,ticker])field.onchange=()=>{
+    if(field===group){sortBy="pnl";direction=group.value==="pair"?1:-1}
     if(field===from||field===to)preset=null;
     load();
   };
@@ -237,6 +413,7 @@
     from.value=params.get("from")||"";to.value=params.get("to")||"";
   }else range(1);
   if([...group.options].some(o=>o.value===params.get("group")))group.value=params.get("group");
+  if(group.value==="pair")direction=1;
   const initial=(params.get("ticker")||"").trim().toUpperCase();
   addTicker(initial);ticker.value=initial;
   if(["trade","drawdown"].includes(params.get("mode")))setMode(params.get("mode"));

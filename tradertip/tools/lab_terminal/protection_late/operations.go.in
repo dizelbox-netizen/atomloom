@@ -1,0 +1,158 @@
+package broker
+
+import (
+	"context"
+	"math/big"
+	"reflect"
+	"strings"
+	"time"
+
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"github.com/shopspring/decimal"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+)
+
+// Strict sandbox case: one sale, one execution, one related debit and no
+// other activity. Neither of the two current snapshots is the opening cash.
+type SandboxSettlement struct {
+	ExecutedAt, DebitedAt, ObservedAt time.Time
+	Gross, Fee, Cash                  float64
+}
+
+func sameWireRub(a, b *pb.MoneyValue) bool {
+	_, ea := checkedRUB(a)
+	_, eb := checkedRUB(b)
+	return ea == nil && eb == nil && priceNanos(a).Cmp(priceNanos(b)) == 0
+}
+
+func settlementCash(docs []EvidenceDocument, account string, want *big.Int) (float64, bool) {
+	var pf pb.PortfolioResponse
+	var ps pb.PositionsResponse
+	if len(docs) != 2 || protojson.Unmarshal(docs[0].Response, &pf) != nil || protojson.Unmarshal(docs[1].Response, &ps) != nil ||
+		ps.AccountId != account || len(ps.Money) != 1 || ps.Money[0].GetCurrency() != "rub" || len(ps.Securities) != 0 ||
+		!sameWireRub(ps.Money[0], pf.TotalAmountPortfolio) || priceNanos(ps.Money[0]).Cmp(want) != 0 {
+		return 0, false
+	}
+	s, err := decodeAccountSnapshot(&pf, &ps, account, nil, docs[0].RequestedAt)
+	return s.Cash, err == nil && len(s.Positions) == 0 && s.BlockedCash == 0 && s.Cash == s.AvailableCash && s.Cash == s.Equity
+}
+
+func (t *Tinkoff) ReadSandboxSettlement(parent context.Context, r OrderRequest, posted time.Time, first SubmissionObservation, opening float64) (SandboxSettlement, error) {
+	var blank SandboxSettlement
+	bad := ErrSubmissionMismatch
+	now := time.Now().UTC()
+	if t == nil || !t.sandbox || parent == nil || parent.Err() != nil || t.lookupOrderState == nil ||
+		t.accID == "" || first.AccountID != t.accID || first.Validate(r, now) != nil || r.Validate() != nil ||
+		r.IsBuy || r.Limit <= 0 || !finite(opening) || opening < 0 || posted.IsZero() ||
+		first.RetrievedAt.Before(posted) || first.RetrievedAt.After(now) || now.Sub(posted) > 31*24*time.Hour ||
+		first.Order.Status != StatusFilled || first.Order.ID == r.RequestID || first.Order.FilledShares != r.Shares ||
+		first.Order.Commission == nil || len(first.Order.ID) > 256 {
+		return blank, bad
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	account := t.accID
+	t.mu.RLock()
+	info := t.figis[r.Ticker]
+	t.mu.RUnlock()
+	sent, err := buildPostOrderRequest(r, info, account)
+	if err != nil {
+		return blank, bad
+	}
+	// Check the full wire records too. The decoded order alone has no trade ID.
+	read := func(id string, k pb.OrderIdType) *pb.OrderState {
+		if t.waitRateLimit(ctx) != nil || ctx.Err() != nil {
+			return nil
+		}
+		x, err := t.lookupOrderState(ctx, &pb.GetOrderStateRequest{AccountId: account, OrderId: id, OrderIdType: &k, PriceType: pb.PriceType_PRICE_TYPE_CURRENCY})
+		if err != nil || x == nil || ctx.Err() != nil {
+			return nil
+		}
+		return proto.Clone(x).(*pb.OrderState)
+	}
+	s := read(r.RequestID, pb.OrderIdType_ORDER_ID_TYPE_REQUEST)
+	if s == nil || s.OrderId != first.Order.ID || s.OrderRequestId != r.RequestID || s.Figi != sent.InstrumentId ||
+		strings.TrimSpace(s.InstrumentUid) == "" || s.Direction != sent.Direction || s.OrderType != sent.OrderType ||
+		s.LotsExecuted != sent.Quantity || s.LotsRequested != sent.Quantity || s.OrderDate.CheckValid() != nil ||
+		s.OrderDate.AsTime().Before(posted) || s.OrderDate.AsTime().After(first.RetrievedAt) || len(s.Stages) != 1 ||
+		s.Stages[0] == nil || s.Stages[0].Price == nil || s.Stages[0].Quantity != sent.Quantity ||
+		s.ExecutionReportStatus != pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_FILL ||
+		!proto.Equal(s, read(s.OrderId, pb.OrderIdType_ORDER_ID_TYPE_EXCHANGE)) {
+		return blank, bad
+	}
+	o, err := t.decodeOrderStateReference(s, s.OrderId, &orderInstrumentReference{ticker: r.Ticker, info: info})
+	if err != nil || !reflect.DeepEqual(first.Order, o) || !exactSandboxSale(s, r.Shares, info.Lot, sent.Price) {
+		return blank, bad
+	}
+	through := time.Now().UTC()
+	ev, err := t.ReadAccountEvidence(ctx, posted, through)
+	docs := ev.Documents
+	if err != nil || ctx.Err() != nil || !ev.Complete || ev.Environment != "SANDBOX" || t.accID != account ||
+		ev.AccountID != account || len(docs) < 5 || !ev.From.Equal(posted) || !ev.To.Equal(through) {
+		return blank, bad
+	}
+	var sale, fee *pb.OperationItem
+	for _, doc := range docs[2 : len(docs)-2] {
+		var page pb.GetOperationsByCursorResponse
+		if doc.Kind != "operations" || protojson.Unmarshal(doc.Response, &page) != nil {
+			return blank, bad
+		}
+		for _, op := range page.Items {
+			if op == nil || op.State != pb.OperationState_OPERATION_STATE_EXECUTED || op.CancelDateTime != nil ||
+				op.CancelReason != "" || strings.TrimSpace(op.Id) == "" || op.BrokerAccountId != account {
+				return blank, bad
+			}
+			switch op.Type {
+			case pb.OperationType_OPERATION_TYPE_SELL:
+				if sale != nil {
+					return blank, bad
+				}
+				sale = op
+			case pb.OperationType_OPERATION_TYPE_BROKER_FEE:
+				if fee != nil {
+					return blank, bad
+				}
+				fee = op
+			default:
+				return blank, bad
+			}
+		}
+	}
+	if sale == nil || fee == nil || sale.InstrumentUid != s.InstrumentUid || sale.Figi != "" && sale.Figi != s.Figi ||
+		sale.Quantity != int64(r.Shares) || sale.QuantityDone != sale.Quantity || sale.QuantityRest != 0 ||
+		len(sale.GetTradesInfo().GetTrades()) != 1 || !sameWireRub(sale.Payment, s.ExecutedOrderPrice) ||
+		!sameWireRub(sale.Price, s.Stages[0].Price) || !sameWireRub(sale.Commission, s.ExecutedCommission) ||
+		fee.ParentOperationId != sale.Id || fee.Quantity != 0 || fee.QuantityDone != 0 || fee.QuantityRest != 0 ||
+		fee.TradesInfo != nil || fee.Commission != nil || fee.Price != nil || fee.InstrumentUid != "" && fee.InstrumentUid != s.InstrumentUid ||
+		fee.Figi != "" && fee.Figi != s.Figi {
+		return blank, bad
+	}
+	trade := sale.TradesInfo.Trades[0]
+	if trade == nil || trade.Num != s.Stages[0].TradeId || trade.Quantity != sale.Quantity ||
+		trade.Date.CheckValid() != nil || !sameWireRub(trade.Price, s.Stages[0].Price) {
+		return blank, bad
+	}
+	at, debit := trade.Date.AsTime(), fee.Date.AsTime()
+	if at.Before(s.OrderDate.AsTime()) || at.After(first.RetrievedAt) || sale.Date.AsTime().Before(at) ||
+		debit.Before(sale.Date.AsTime()) || debit.After(through) {
+		return blank, bad
+	}
+	amount, err := checkedRUB(fee.Payment)
+	if err != nil || amount >= 0 || new(big.Int).Neg(priceNanos(fee.Payment)).Cmp(priceNanos(sale.Commission)) != 0 {
+		return blank, bad
+	}
+	start := decimal.NewFromFloat(opening).Shift(9)
+	if !start.IsInteger() {
+		return blank, bad
+	}
+	want := start.BigInt()
+	want.Add(want, priceNanos(sale.Payment)).Add(want, priceNanos(fee.Payment))
+	before, ok := settlementCash(docs[:2], account, want)
+	after, ok2 := settlementCash(docs[len(docs)-2:], account, want)
+	if !ok || !ok2 || before != after || ctx.Err() != nil {
+		return blank, bad
+	}
+	gross, _ := checkedRUB(sale.Payment)
+	return SandboxSettlement{at, debit, ev.FinishedAt, gross, -amount, after}, nil
+}

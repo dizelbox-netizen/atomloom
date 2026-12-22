@@ -1,0 +1,252 @@
+package broker
+
+import (
+	"context"
+	"math/big"
+	"reflect"
+	"sort"
+	"strings"
+	"time"
+
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+	"github.com/shopspring/decimal"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+)
+
+// Each part must have a separately attributable payment and broker debit.
+// No fee allocation is guessed from an aggregate or a rounded average price.
+type SandboxPart struct {
+	Shares                 int
+	Price, Gross, Fee      float64
+	At, Debit              time.Time
+	trade, sale, debit     string
+	paymentNanos, feeNanos string
+}
+
+type SandboxParts struct {
+	Parts                 []SandboxPart
+	Filled, Remaining     int
+	Gross, Fee, Cash      float64
+	Observed              time.Time
+	account, order, asset string
+	request               OrderRequest
+	posted, created       time.Time
+}
+
+// Compare consecutive reads of the original interval. A correction is
+// evidence for review only. Never add the revised total to an earlier fee.
+func (x SandboxParts) ChangeFrom(old SandboxParts) string {
+	if len(old.Parts) == 0 || len(x.Parts) < len(old.Parts) || x.account != old.account ||
+		x.request != old.request || x.order != old.order || x.asset != old.asset || !x.created.Equal(old.created) ||
+		!x.posted.Equal(old.posted) || x.Observed.Before(old.Observed) {
+		return "conflict"
+	}
+	changed := false
+	for k, a := range old.Parts {
+		b := x.Parts[k]
+		if a.trade != b.trade || a.sale != b.sale || a.debit != b.debit || a.paymentNanos != b.paymentNanos ||
+			a.Shares != b.Shares || a.Price != b.Price || !a.At.Equal(b.At) {
+			return "conflict"
+		}
+		if a.feeNanos != b.feeNanos {
+			if old.Remaining != 0 || x.Remaining != 0 || !b.Debit.After(old.Observed) {
+				return "conflict"
+			}
+			changed = true
+		} else if !a.Debit.Equal(b.Debit) {
+			return "conflict"
+		}
+	}
+	if len(x.Parts) > len(old.Parts) {
+		if old.Remaining == 0 || !x.Parts[len(old.Parts)].At.After(old.Observed) {
+			return "conflict"
+		}
+		return "more_fills"
+	}
+	if changed {
+		return "fee_revised"
+	}
+	if x.Cash != old.Cash {
+		return "conflict"
+	}
+	return "unchanged"
+}
+
+func partBalance(docs []EvidenceDocument, account, figi, ticker string, left int, want *big.Int) (float64, bool) {
+	if left == 0 {
+		return settlementCash(docs, account, want)
+	}
+	var pf pb.PortfolioResponse
+	var ps pb.PositionsResponse
+	if left < 0 || len(docs) != 2 || protojson.Unmarshal(docs[0].Response, &pf) != nil ||
+		protojson.Unmarshal(docs[1].Response, &ps) != nil || ps.AccountId != account || len(ps.Money) != 1 ||
+		ps.Money[0].GetCurrency() != "rub" || priceNanos(ps.Money[0]).Cmp(want) != 0 ||
+		len(ps.Securities) != 1 || len(pf.Positions) != 1 || pf.Positions[0].GetFigi() != figi ||
+		ps.Securities[0].GetFigi() != figi || ps.Securities[0].Balance < 0 {
+		return 0, false
+	}
+	snap, err := decodeAccountSnapshot(&pf, &ps, account, map[string]string{figi: ticker}, docs[0].RequestedAt)
+	return snap.Cash, err == nil && len(snap.Positions) == 1 && snap.Positions[0].Qty == left &&
+		snap.Positions[0].Ticker == ticker && snap.BlockedCash == 0 && snap.ReconcileMarkedEquity()
+}
+
+func matchingPart(s *pb.OrderState, stage *pb.OrderStage, lot int, sale, fee *pb.OperationItem, through time.Time) (SandboxPart, bool) {
+	var z SandboxPart
+	n, err := checkedLotShares(stage.Quantity, lot)
+	if err != nil || sale == nil || fee == nil || sale.InstrumentUid != s.InstrumentUid ||
+		sale.Figi != "" && sale.Figi != s.Figi || sale.Quantity != int64(n) || sale.QuantityDone != sale.Quantity ||
+		sale.QuantityRest != 0 || len(sale.GetTradesInfo().GetTrades()) != 1 || !sameWireRub(sale.Price, stage.Price) ||
+		fee.ParentOperationId != sale.Id || fee.Quantity != 0 || fee.QuantityRest != 0 || fee.QuantityDone != 0 ||
+		fee.TradesInfo != nil || fee.Commission != nil || fee.Price != nil || fee.InstrumentUid != "" && fee.InstrumentUid != s.InstrumentUid ||
+		fee.Figi != "" && fee.Figi != s.Figi {
+		return z, false
+	}
+	tr := sale.TradesInfo.Trades[0]
+	if tr == nil || tr.Num != stage.TradeId || tr.Date.CheckValid() != nil || tr.Quantity != sale.Quantity ||
+		!sameWireRub(tr.Price, stage.Price) {
+		return z, false
+	}
+	at, debit := tr.Date.AsTime(), fee.Date.AsTime()
+	if at.Before(s.OrderDate.AsTime()) || at.After(through) || sale.Date.AsTime().Before(at) ||
+		debit.Before(sale.Date.AsTime()) {
+		return z, false
+	}
+	gross, e1 := checkedRUB(sale.Payment)
+	charge, e2 := checkedRUB(sale.Commission)
+	amount, e3 := checkedRUB(fee.Payment)
+	price, e4 := checkedRUB(tr.Price)
+	if e1 != nil || e2 != nil || e3 != nil || e4 != nil || price <= 0 || charge <= 0 || charge >= gross || amount >= 0 ||
+		new(big.Int).Mul(priceNanos(stage.Price), big.NewInt(int64(n))).Cmp(priceNanos(sale.Payment)) != 0 ||
+		new(big.Int).Neg(priceNanos(fee.Payment)).Cmp(priceNanos(sale.Commission)) != 0 {
+		return z, false
+	}
+	return SandboxPart{n, price, gross, charge, at, debit, tr.Num, sale.Id, fee.Id, priceNanos(sale.Payment).String(), priceNanos(sale.Commission).String()}, true
+}
+
+func (t *Tinkoff) ReadSandboxParts(ctx context.Context, r OrderRequest, posted time.Time, first SubmissionObservation, opening float64) (SandboxParts, error) {
+	var zero SandboxParts
+	bad := ErrSubmissionMismatch
+	if t == nil || !t.sandbox || ctx == nil || ctx.Err() != nil || t.lookupOrderState == nil ||
+		t.accID == "" || first.AccountID != t.accID || r.Validate() != nil || r.IsBuy || r.Limit <= 0 ||
+		first.Validate(r, time.Now()) != nil || first.Order.ID == r.RequestID || len(first.Order.ID) > 256 ||
+		first.Order.FilledShares <= 0 || first.Order.Commission == nil || posted.IsZero() || posted.After(first.RetrievedAt) ||
+		first.RetrievedAt.After(time.Now()) || time.Since(posted) > 31*24*time.Hour || !finite(opening) || opening < 0 {
+		return zero, bad
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	account := t.accID
+	t.mu.RLock()
+	info := t.figis[r.Ticker]
+	t.mu.RUnlock()
+	sent, err := buildPostOrderRequest(r, info, account)
+	if err != nil {
+		return zero, bad
+	}
+	read := func(id string, k pb.OrderIdType) *pb.OrderState {
+		if t.waitRateLimit(ctx) != nil || ctx.Err() != nil {
+			return nil
+		}
+		v, err := t.lookupOrderState(ctx, &pb.GetOrderStateRequest{AccountId: account, OrderId: id, OrderIdType: &k, PriceType: pb.PriceType_PRICE_TYPE_CURRENCY})
+		if err != nil || v == nil || ctx.Err() != nil {
+			return nil
+		}
+		return proto.Clone(v).(*pb.OrderState)
+	}
+	s := read(r.RequestID, pb.OrderIdType_ORDER_ID_TYPE_REQUEST)
+	if s == nil || s.OrderId != first.Order.ID || s.OrderRequestId != r.RequestID || s.Figi != sent.InstrumentId ||
+		strings.TrimSpace(s.InstrumentUid) == "" || s.Direction != sent.Direction || s.OrderType != sent.OrderType ||
+		s.LotsRequested != sent.Quantity || s.LotsExecuted <= 0 || s.LotsExecuted > sent.Quantity || len(s.Stages) == 0 ||
+		len(s.Stages) > 4096 || s.OrderDate.CheckValid() != nil || s.OrderDate.AsTime().Before(posted) ||
+		s.OrderDate.AsTime().After(first.RetrievedAt) || !proto.Equal(s, read(s.OrderId, pb.OrderIdType_ORDER_ID_TYPE_EXCHANGE)) {
+		return zero, bad
+	}
+	status := pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_PARTIALLYFILL
+	if s.LotsExecuted == sent.Quantity {
+		status = pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_FILL
+	}
+	if s.ExecutionReportStatus != status {
+		return zero, bad
+	}
+	o, err := t.decodeOrderStateReference(s, s.OrderId, &orderInstrumentReference{ticker: r.Ticker, info: info})
+	if err != nil || !reflect.DeepEqual(o, first.Order) || !exactSandboxSale(s, o.FilledShares, info.Lot, sent.Price) {
+		return zero, bad
+	}
+	through := time.Now().UTC()
+	ev, err := t.ReadAccountEvidence(ctx, posted, through)
+	docs := ev.Documents
+	if err != nil || !ev.Complete || ctx.Err() != nil || ev.AccountID != account || t.accID != account || ev.Environment != "SANDBOX" ||
+		!ev.From.Equal(posted) || !ev.To.Equal(through) || len(docs) < 5 {
+		return zero, bad
+	}
+	sales := map[string]*pb.OperationItem{}
+	fees := map[string]*pb.OperationItem{}
+	for _, doc := range docs[2 : len(docs)-2] {
+		var page pb.GetOperationsByCursorResponse
+		if doc.Kind != "operations" || protojson.Unmarshal(doc.Response, &page) != nil {
+			return zero, bad
+		}
+		for _, op := range page.Items {
+			if op == nil || op.State != pb.OperationState_OPERATION_STATE_EXECUTED || op.CancelDateTime != nil ||
+				op.CancelReason != "" || strings.TrimSpace(op.Id) == "" || op.BrokerAccountId != account {
+				return zero, bad
+			}
+			switch op.Type {
+			case pb.OperationType_OPERATION_TYPE_SELL:
+				trades := op.GetTradesInfo().GetTrades()
+				if len(trades) != 1 || trades[0] == nil || sales[trades[0].Num] != nil {
+					return zero, bad
+				}
+				sales[trades[0].Num] = op
+			case pb.OperationType_OPERATION_TYPE_BROKER_FEE:
+				if op.ParentOperationId == "" || fees[op.ParentOperationId] != nil {
+					return zero, bad
+				}
+				fees[op.ParentOperationId] = op
+			default:
+				return zero, bad
+			}
+		}
+	}
+	if len(sales) != len(s.Stages) || len(fees) != len(s.Stages) {
+		return zero, bad
+	}
+	out := SandboxParts{Filled: o.FilledShares, Remaining: r.Shares - o.FilledShares, Observed: ev.FinishedAt,
+		account: account, order: o.ID, request: r, asset: s.InstrumentUid, posted: posted, created: s.OrderDate.AsTime()}
+	total, cost := new(big.Int), new(big.Int)
+	for _, stage := range s.Stages {
+		sale := sales[stage.TradeId]
+		if sale == nil {
+			return zero, bad
+		}
+		part, ok := matchingPart(s, stage, info.Lot, sale, fees[sale.Id], first.RetrievedAt)
+		if !ok {
+			return zero, bad
+		}
+		out.Parts = append(out.Parts, part)
+		total.Add(total, priceNanos(sale.Payment))
+		cost.Add(cost, priceNanos(sale.Commission))
+	}
+	sort.Slice(out.Parts, func(i, j int) bool { return out.Parts[i].At.Before(out.Parts[j].At) })
+	for i := 1; i < len(out.Parts); i++ {
+		if !out.Parts[i].At.After(out.Parts[i-1].At) {
+			return zero, bad
+		}
+	}
+	start := decimal.NewFromFloat(opening).Shift(9)
+	if !start.IsInteger() || total.Cmp(priceNanos(s.ExecutedOrderPrice)) != 0 || cost.Cmp(priceNanos(s.ExecutedCommission)) != 0 {
+		return zero, bad
+	}
+	want := new(big.Int).Add(start.BigInt(), total)
+	want.Sub(want, cost)
+	a, ok := partBalance(docs[:2], account, s.Figi, r.Ticker, out.Remaining, want)
+	b, ok2 := partBalance(docs[len(docs)-2:], account, s.Figi, r.Ticker, out.Remaining, want)
+	if !ok || !ok2 || a != b || ctx.Err() != nil {
+		return zero, bad
+	}
+	out.Gross, _ = checkedRUB(s.ExecutedOrderPrice)
+	out.Fee = *o.Commission
+	out.Cash = a
+	return out, nil
+}

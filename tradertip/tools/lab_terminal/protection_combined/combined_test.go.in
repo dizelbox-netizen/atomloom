@@ -1,0 +1,319 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"tradertip/internal/broker"
+	"tradertip/internal/researchstore"
+	"tradertip/internal/trades"
+)
+
+func (b *stagedBroker) ReadSandboxCombined(ctx context.Context, req broker.OrderRequest, posted time.Time, first broker.SubmissionObservation, opening float64) (broker.SandboxCombined, error) {
+	v := b.venueForReview(req, "immediate")
+	c := b.tape.CombinedInputs(v, b.lookup, posted)
+	proof, err := v.Client.ReadSandboxCombined(ctx, req, posted, first, opening)
+	if v.Posts != 0 || v.Days != 0 || err == nil && (*c != [3]int{2, 2, 2} || v.ByOrder != 1 || v.ByRequest != 1) {
+		b.t.Fatal("unexpected call")
+	}
+	return proof, err
+}
+
+func TestCombinedSale(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root, err := os.Getwd()
+		if err != nil || root != os.Getenv("TMPDIR") || os.Getenv("TEST_TRANSITION") != "isolated" {
+			t.Fatal("isolation")
+		}
+		mode, phase := os.Getenv("MODE"), os.Getenv("PHASE")
+		audit := phase == "audit"
+		manual := strings.Contains(mode, "_manual")
+		delta := .01
+		if strings.HasSuffix(mode, "_down") {
+			delta = -delta
+		}
+		var a transitionAccount
+		var in runtimeChainInputs
+		if json.Unmarshal(lateBytes(t, "exchange.json"), &a) != nil || a.Orders != 2 || a.Qty != 3 ||
+			json.Unmarshal(lateBytes(t, "submitted.json"), &in) != nil || in.CodeID != decisionParametersCode() ||
+			!bytes.Equal(in.Submissions, lateBytes(t, "engine.json.submissions.jsonl")) ||
+			!bytes.Equal(in.Fills, lateBytes(t, "engine.json.fills.jsonl")) {
+			t.Fatal("fixture archive")
+		}
+		time.Sleep(time.Until(a.Now.Add(4 * time.Second)))
+		path := filepath.Join(root, "engine.json")
+		round := func(x float64) float64 { return math.Round(x*1e9) / 1e9 }
+		b := &stagedBroker{cashSandbox: &cashSandbox{executionOriginBroker: &executionOriginBroker{
+			workflowTestBroker: &workflowTestBroker{cash: round(a.Cash), quantity: 3}, path: path, t: t}}, kind: "lost", reviewMode: true}
+		if json.Unmarshal(lateBytes(t, "order.json"), &b.sale) != nil || b.sale.Order.FilledShares != 2 || b.sale.Order.Status != broker.StatusPartial {
+			t.Fatal("partial order")
+		}
+		tape := broker.NewPartsTape(b.venueForReview(b.sale.Request, "immediate").State, lateBytes(t, "operations.bin"), b.cash)
+		b.tape = tape
+		e, _ := partsEngine(t, root, b, manual)
+		ctx := context.Background()
+		src, ok := e.pendingSaleSource(ctx, submissionAccountSHA256(b))
+		if !ok {
+			t.Fatal("missing unresolved intent")
+		}
+		review := func(prior *combinedReview) combinedReview { return e.inspectCombinedSale(ctx, in, prior) }
+		denied := combinedReview{lateSaleReview: lateSaleReview{sandboxSaleReview: sandboxSaleReview{
+			Status: "unresolved", ReadOnly: true, RequiresReconciliation: true}}}
+		refusals := 0
+		reject := func(prior *combinedReview, fault string) {
+			b.lookup = fault
+			if !reflect.DeepEqual(review(prior), denied) {
+				t.Fatal("accepted incomplete evidence", fault)
+			}
+			b.lookup = ""
+			refusals++
+			partsHeld(t, e, b, manual)
+		}
+		reject(nil, "")
+		lastAt := src.Intent.At.Add(time.Minute + 4*time.Millisecond)
+		time.Sleep(time.Until(lastAt))
+		price := b.sale.InitialPrice + .05
+		b.advance(3, price)
+		b.cash = round(b.cash)
+		tape.Complete(b.sale.Order, price, b.cash)
+		b.tape = tape.Combined(false)
+		reject(nil, "") // The fee page has not caught up yet.
+		time.Sleep(2 * time.Second)
+		check := func(x combinedReview, status string) {
+			t.Helper()
+			sum, n := x.settlement.Summary()
+			if x.Status != status || x.ExecutionAuthorized || !x.ReadOnly || !x.RequiresReconciliation ||
+				x.Executions != 2 || n != 2 || x.Shares != 5 || x.order.ID != b.sale.Order.ID ||
+				!x.ExecutedAt.Equal(lastAt) || !exactRub(sum.Cash, b.cash) ||
+				!exactRub(x.GrossRub, b.sale.Order.FilledPrice*5) || !exactRub(x.SaleFeeRub, *b.sale.Order.Commission) ||
+				!exactRub(x.EstimatedNetRub, b.cash-10000) {
+				t.Fatal("combined review", x.Status, status)
+			}
+			raw, err := json.Marshal(x)
+			if err != nil || bytes.Contains(raw, []byte(x.order.ID)) || bytes.Contains(raw, []byte(b.sale.Request.RequestID)) ||
+				bytes.Contains(raw, []byte("fixture")) || bytes.Contains(raw, []byte(src.Intent.CycleID)) ||
+				bytes.Contains(raw, []byte("venue-trade")) {
+				t.Fatal("exposed reference")
+			}
+			partsHeld(t, e, b, manual)
+		}
+		const accepted = "sale_and_debit_observed_missing_locally"
+		initial := review(nil)
+		check(initial, accepted)
+		failures := 0
+		invalid := func() {
+			first, err := b.LookupSubmission(ctx, b.sale.Request)
+			if err != nil {
+				t.Fatal("reference lookup")
+			}
+			faults := []string{
+				"stale_cash", "still_five", "commission", "bad_lot", "gross", "orphan", "different_trade",
+				"trade_quantity", "stage_quantity", "quantity_done", "wrong_debit", "wrong_fee", "wrong_payment",
+				"wrong_price", "wrong_date", "bad_link", "fee_missing", "asset", "duplicate_fee", "duplicate_sale",
+				"drift", "extra_share", "broken_page", "loop", "duplicate_stage", "missing_leg", "extra_leg",
+				"duplicate_leg", "unmatched_leg", "swapped_refs", "swapped_qty", "equal_gross", "last_price", "last_qty",
+				"late_leg", "empty_leg_time", "before_leg", "early_fee", "bad_average", "fee_currency", "id_collision",
+				"extra_fee", "fee_with_volume", "fee_has_legs", "fee_link", "cancelled", "quantity_rest", "bad_account", "other_activity",
+			}
+			for _, fault := range faults {
+				b.lookup = fault
+				got, err := b.ReadSandboxCombined(ctx, b.sale.Request, src.Intent.At, first, 9499.75)
+				if err == nil || !reflect.DeepEqual(got, broker.SandboxCombined{}) {
+					t.Fatal("accepted bad wire data", fault)
+				}
+				failures++
+			}
+			b.lookup = ""
+		}
+		if audit {
+			invalid()
+			for _, fault := range []string{"foreign_snapshot", "remaining", "stale_snapshot", "changed_first", "moved_first", "changed_sale_time", "changed_debit_time", "new_debit"} {
+				reject(&initial, fault)
+			}
+			for _, fault := range []string{"no_average", "reordered"} {
+				b.lookup = fault
+				repeated := review(&initial)
+				check(repeated, accepted)
+				if repeated.settlement.ChangeFrom(initial.settlement) != "unchanged" {
+					t.Fatal("unstable trade identity")
+				}
+			}
+			b.lookup = ""
+			b.tape = tape.Combined(true)
+			check(review(nil), accepted)
+			reject(&initial, "") // a previously observed trade moved in time
+			b.tape = tape
+			reject(nil, "") // two separately billed sales
+			b.tape = tape.Combined(false)
+			saved := in
+			in.Events = nil
+			reject(nil, "")
+			in = saved
+			if e.inspectSandboxParts(ctx, in, nil).Status != "unresolved" || e.inspectLateSale(ctx, in).Status != "unresolved" {
+				t.Fatal("ambiguous settlement")
+			}
+		}
+		next := scheduleTestDay(0, 0).AddDate(0, 0, 1).Add(time.Second)
+		time.Sleep(time.Until(next))
+		b.cash = round(b.cash - delta)
+		fee := round(*b.sale.Order.Commission + delta)
+		b.sale.Order.Commission = &fee
+		tape.Revise(delta, b.cash)
+		b.tape = tape.Combined(false)
+		time.Sleep(time.Second)
+		revised := review(&initial)
+		check(revised, "fee_revision_requires_review")
+		if !revised.DebitedAt.Equal(next) || revised.settlement.ChangeFrom(initial.settlement) != "fee_revised" ||
+			initial.settlement.ChangeFrom(revised.settlement) != "conflict" || !exactRub(initial.EstimatedNetRub-revised.EstimatedNetRub, delta) {
+			t.Fatal("revision")
+		}
+		if audit {
+			invalid()
+			for _, fault := range []string{"changed_first", "new_debit", "old_debit", "moved_first"} {
+				reject(&initial, fault)
+			}
+			check(review(&revised), "fee_revision_requires_review")
+			fmt.Printf("combined %.8f %.8f %.8f %.8f %.8f %d %d\n", initial.GrossRub, initial.SaleFeeRub, revised.SaleFeeRub, initial.EstimatedNetRub, revised.EstimatedNetRub, failures, refusals)
+			return
+		}
+
+		// Only create cumulative ledger entries in private copies. Never infer a
+		// separate fee, execution price or chronology for a constituent trade.
+		for _, view := range []struct {
+			name       string
+			x          combinedReview
+			correction bool
+		}{
+			{"original_view", initial, true}, {"adjusted_view", revised, false},
+		} {
+			x := view.x
+			dest := filepath.Join(root, view.name)
+			if phase == "apply" {
+				if os.Mkdir(dest, 0700) != nil {
+					t.Fatal("not a fresh copy")
+				}
+				entries, err := os.ReadDir(root)
+				if err != nil {
+					t.Fatal("fixture entries")
+				}
+				for _, f := range entries {
+					if f.Type().IsRegular() && strings.HasPrefix(f.Name(), "engine.json") {
+						if os.WriteFile(filepath.Join(dest, f.Name()), lateBytes(t, f.Name()), 0600) != nil {
+							t.Fatal("fixture copy")
+						}
+					}
+				}
+			} else if phase != "restart" {
+				t.Fatal("phase")
+			}
+			ledger, store := partsEngine(t, dest, b, manual)
+			p := partsPending(t, ledger, partsReview{order: x.order})
+			ledger.fillMu.Lock()
+			ledger.mu.Lock()
+			n, px := ledger.advanceFillLocked(p, x.Shares, x.order.FilledPrice)
+			charge, source := ledger.cumulativeFeeLocked(p, n, px, &x.SaleFeeRub)
+			ref := orderFillEvidenceLocked(p)
+			ledger.mu.Unlock()
+			if source != "broker" {
+				t.Fatal("commission source")
+			}
+			if phase == "apply" {
+				if n != 5 || !exactRub(px*5, x.GrossRub) || !exactRub(charge, x.SaleFeeRub) {
+					t.Fatal("combined delta")
+				}
+				ledger.applyFillRecordedSerial("SBER", false, n, px, charge, x.reason, "", nil, x.ExecutedAt, true, source, ref)
+			} else if n != 0 || charge != 0 {
+				t.Fatal("repeated delta")
+			}
+			ledger.fillMu.Unlock()
+			if phase == "apply" && view.correction {
+				recordPartsRevision(t, ledger, partsReview{order: x.order, sandboxSaleReview: x.sandboxSaleReview},
+					partsReview{order: revised.order, sandboxSaleReview: revised.sandboxSaleReview})
+			}
+			combinedBook(t, ledger, store, a, in, x, revised, view.correction)
+			if !reflect.DeepEqual(ledger.inspectCombinedSale(ctx, in, nil), denied) {
+				t.Fatal("would settle twice")
+			}
+			partsHeld(t, ledger, b, manual)
+		}
+		partsHeld(t, e, b, manual)
+		fmt.Println("combined-books", phase, 2)
+	})
+}
+
+func combinedBook(t *testing.T, e *Engine, store *trades.Store, a transitionAccount, in runtimeChainInputs, x, newer combinedReview, correct bool) {
+	t.Helper()
+	state, err := LoadEngineState(e.statePath)
+	if err != nil || state == nil || state.FillJournal == nil || len(state.ClosedOutbox) != 0 || state.Ledger["SBER"].Qty != 0 {
+		t.Fatal("checkpoint")
+	}
+	raw := lateBytes(t, e.statePath+".fills.jsonl")
+	if !bytes.Equal(in.Submissions, lateBytes(t, e.statePath+".submissions.jsonl")) || !bytes.HasPrefix(raw, in.Fills) ||
+		bytes.Count(raw[len(in.Fills):], []byte{'\n'}) != 1 || state.FillJournal.SHA256 != researchstore.Hash(raw) ||
+		int(state.FillJournal.Bytes) != len(raw) {
+		t.Fatal("journal cursor")
+	}
+	j, err := readOrderFillJournal(context.Background(), e.statePath+".fills.jsonl")
+	s := j.Orders[x.order.ID]
+	if err != nil || j.LegacyRecords != 0 || len(j.Orders) != 2 || s.Buy || !s.CoverageComplete || !s.FeesConfirmed || s.HasFeeAdjustments ||
+		s.CumulativeShares != 5 || s.RequestedShares != 5 || s.RecordedDeltas != 1 || !s.LastRecordedAt.Equal(x.ExecutedAt) ||
+		!exactRub(s.CumulativeNotional, x.GrossRub) || !exactRub(s.CumulativeCommission, x.SaleFeeRub) {
+		t.Fatal("cumulative evidence")
+	}
+	closed, err := store.All()
+	if err != nil || len(closed) != 1 {
+		t.Fatal("close count")
+	}
+	tr := closed[0]
+	at, err := time.Parse(time.RFC3339Nano, tr.ExitTime)
+	if err != nil || !at.Equal(x.ExecutedAt) || tr.Qty != 5 || tr.Ticker != "SBER" || tr.EntryDecision == nil ||
+		tr.EntryDecision.ID != a.Decision || tr.Reason != x.reason || tr.CommissionSource != "broker" ||
+		!exactRub(tr.Commission, .25+x.SaleFeeRub) || !exactRub(tr.PnL, x.EstimatedNetRub) ||
+		!exactRub(tr.ExitPrice*5, x.GrossRub) || tr.EntryPrice != 100 ||
+		tr.PnL < 0 && !state.LastLoss["SBER"].Equal(at) || tr.PnL >= 0 && !state.LastLoss["SBER"].IsZero() ||
+		trades.VerifyLifecycleCash(tr, time.Now()) != nil || tr.CashFlow.NativeEvents != 2 || tr.CashFlow.UnconfirmedFees ||
+		tr.CashFlow.Issue != "" || !exactRub(tr.CashFlow.ExitNotionalRub, x.GrossRub) {
+		t.Fatal("combined close")
+	}
+	count := 0
+	values := bytes.Split(bytes.TrimSpace(lateBytes(t, e.statePath+".fee-observations.jsonl")), []byte{'\n'})
+	for _, line := range values {
+		var row map[string]any
+		if json.Unmarshal(line, &row) != nil {
+			t.Fatal("bad fee record")
+		}
+		if row["order_id"] != x.order.ID {
+			continue
+		}
+		if row["cumulative_shares"] != float64(5) {
+			t.Fatal("fee quantity")
+		}
+		if count == 0 {
+			if row["allocation"] != "increment_from_confirmed_prefix" || row["new_shares"] != float64(5) ||
+				row["reported_commission"] != strconv.FormatFloat(x.SaleFeeRub, 'g', -1, 64) {
+				t.Fatal("first fee")
+			}
+		} else if !correct || count != 1 || row["allocation"] != "cumulative_only_requires_reconciliation" ||
+			row["new_shares"] != float64(0) || row["previous_source"] != "broker" || row["previous_commission"] != x.SaleFeeRub ||
+			row["reported_commission"] != strconv.FormatFloat(newer.SaleFeeRub, 'g', -1, 64) {
+			t.Fatal("fee revision")
+		}
+		count++
+	}
+	if count != 1 && !correct || count != 2 && correct {
+		t.Fatal("fee total")
+	}
+}

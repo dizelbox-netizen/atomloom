@@ -562,7 +562,11 @@ def aggregate(parent_id: str) -> bool:
             pass
         return True
     combined = _summary(cards)
-    blockers = [card for card in cards if card.get("status") != "done"]
+    # dropped-подзадача — снятая с работы (T3956), а не блокер: иначе родитель
+    # навсегда блокировался списком отменённых черновиков (инцидент 22.12,
+    # T4272: три dropped-черновика держали родителя в blocked).
+    blockers = [card for card in cards
+                if card.get("status") not in ("done", "dropped")]
     all_done = not blockers
     if all_done and owner_question_root(parent) == parent_id:
         # Координатор отвечает за оставшиеся шаги между этапами и за итог.

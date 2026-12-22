@@ -1,0 +1,332 @@
+{
+  "document": {
+    "schema": 1,
+    "name": "gitlab-read-mr",
+    "inputs": {
+      "origin": "string",
+      "project": "string",
+      "iid": "int64"
+    },
+    "steps": [
+      {
+        "id": "host",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "pattern": {
+            "value": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
+          },
+          "text": {
+            "ref": "inputs.origin"
+          }
+        }
+      },
+      {
+        "id": "api",
+        "use": "text.concat@1.0.0",
+        "control": {
+          "op": "assert"
+        },
+        "with": {
+          "when": {
+            "ref": "steps.host"
+          },
+          "left": {
+            "ref": "inputs.origin"
+          },
+          "right": {
+            "value": "/api/v4/projects/"
+          }
+        }
+      },
+      {
+        "id": "valid",
+        "use": "text.regex_match@1.0.0",
+        "with": {
+          "text": {
+            "ref": "inputs.project"
+          },
+          "pattern": {
+            "value": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$"
+          }
+        }
+      },
+      {
+        "id": "segment",
+        "use": "url.encode_path_segment@1.0.0",
+        "control": {
+          "op": "assert"
+        },
+        "with": {
+          "when": {
+            "ref": "steps.valid"
+          },
+          "segment": {
+            "ref": "inputs.project"
+          }
+        }
+      },
+      {
+        "id": "base",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.api"
+          },
+          "right": {
+            "ref": "steps.segment"
+          }
+        }
+      },
+      {
+        "id": "prefix",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.base"
+          },
+          "right": {
+            "value": "/merge_requests/"
+          }
+        }
+      },
+      {
+        "id": "positive",
+        "use": "logic.greater@1.0.0",
+        "with": {
+          "a": {
+            "ref": "inputs.iid"
+          },
+          "b": {
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": "number",
+        "use": "json.encode_int64@1.0.0",
+        "control": {
+          "op": "assert"
+        },
+        "with": {
+          "when": {
+            "ref": "steps.positive"
+          },
+          "value": {
+            "ref": "inputs.iid"
+          }
+        }
+      },
+      {
+        "id": "url",
+        "use": "text.concat@1.0.0",
+        "with": {
+          "left": {
+            "ref": "steps.prefix"
+          },
+          "right": {
+            "ref": "steps.number"
+          }
+        }
+      },
+      {
+        "id": "get",
+        "use": "http.get@1.0.0",
+        "with": {
+          "url": {
+            "ref": "steps.url"
+          }
+        }
+      },
+      {
+        "id": "mr",
+        "use": "json.decode@1.0.0",
+        "with": {
+          "text": {
+            "ref": "steps.get"
+          }
+        }
+      },
+      {
+        "id": "iid",
+        "use": "object.get_int64@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.mr"
+          },
+          "field": {
+            "value": "iid"
+          }
+        }
+      },
+      {
+        "id": "same",
+        "use": "logic.equal_int64@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.iid"
+          },
+          "b": {
+            "ref": "inputs.iid"
+          }
+        }
+      },
+      {
+        "id": "state",
+        "use": "object.get_string@1.0.0",
+        "control": {
+          "op": "assert"
+        },
+        "with": {
+          "when": {
+            "ref": "steps.same"
+          },
+          "object": {
+            "ref": "steps.mr"
+          },
+          "field": {
+            "value": "state"
+          }
+        }
+      },
+      {
+        "id": "draft",
+        "use": "object.get_bool@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.mr"
+          },
+          "field": {
+            "value": "draft"
+          }
+        }
+      },
+      {
+        "id": "sha",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.mr"
+          },
+          "field": {
+            "value": "sha"
+          }
+        }
+      },
+      {
+        "id": "page",
+        "use": "object.get_string@1.0.0",
+        "with": {
+          "object": {
+            "ref": "steps.mr"
+          },
+          "field": {
+            "value": "web_url"
+          }
+        }
+      }
+    ],
+    "outputs": {
+      "iid": {
+        "ref": "steps.iid"
+      },
+      "state": {
+        "ref": "steps.state"
+      },
+      "draft": {
+        "ref": "steps.draft"
+      },
+      "sha": {
+        "ref": "steps.sha"
+      },
+      "web_url": {
+        "ref": "steps.page"
+      }
+    }
+  },
+  "presentation": {
+    "steps": {
+      "host": {
+        "title": "Проверить HTTPS-адрес сервера"
+      },
+      "api": {
+        "title": "Добавить путь к API"
+      },
+      "valid": {
+        "title": "Проверить путь к проекту"
+      },
+      "segment": {
+        "title": "Закодировать путь проекта"
+      },
+      "base": {
+        "title": "Собрать адрес проекта"
+      },
+      "prefix": {
+        "title": "Добавить путь к списку MR"
+      },
+      "positive": {
+        "title": "Номер MR положительный?"
+      },
+      "number": {
+        "title": "Преобразовать номер в текст"
+      },
+      "url": {
+        "title": "Собрать полный адрес API"
+      },
+      "get": {
+        "title": "Выполнить HTTPS GET и получить текст ответа"
+      },
+      "mr": {
+        "title": "Разобрать JSON карточки"
+      },
+      "iid": {
+        "title": "Получить номер MR из ответа"
+      },
+      "same": {
+        "title": "Номер совпадает?"
+      },
+      "state": {
+        "title": "При совпадении получить статус"
+      },
+      "draft": {
+        "title": "Это черновик?"
+      },
+      "sha": {
+        "title": "Получить SHA коммита"
+      },
+      "page": {
+        "title": "Получить адрес страницы MR"
+      }
+    },
+    "inputs": {
+      "origin": "Сервер HTTPS без пути",
+      "project": "Путь к проекту",
+      "iid": "Номер MR"
+    },
+    "outputs": {
+      "iid": "Номер MR",
+      "state": "Статус",
+      "draft": "Черновик",
+      "sha": "SHA коммита",
+      "web_url": "Ссылка на MR"
+    }
+  },
+  "sample": {
+    "origin": "https://gitlab.ozon.ru",
+    "project": "sample/project",
+    "iid": 42
+  },
+  "expected": {
+    "iid": 42,
+    "state": "opened",
+    "draft": false,
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "web_url": "https://gitlab.ozon.ru/sample/project/-/merge_requests/42"
+  },
+  "reads": [
+    {
+      "step": "get",
+      "url": "https://gitlab.ozon.ru/api/v4/projects/sample%2Fproject/merge_requests/42",
+      "body": "{\n  \"iid\": 42,\n  \"state\": \"opened\",\n  \"draft\": false,\n  \"sha\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"web_url\": \"https://gitlab.ozon.ru/sample/project/-/merge_requests/42\"\n}"
+    }
+  ]
+}

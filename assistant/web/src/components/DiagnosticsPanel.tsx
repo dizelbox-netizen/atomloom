@@ -1,3 +1,4 @@
+import { useVisiblePoll } from "../hooks/useVisiblePoll";
 import { useEffect, useState } from "react";
 import { useSpeechVoices } from "../hooks/useSpeechVoices";
 import ActionPlansPanel from "./ActionPlansPanel";
@@ -86,50 +87,23 @@ export default function DiagnosticsPanel({ onClose, onOpenTask, onOpenGoals }: {
   const [grantsMsg, setGrantsMsg] = useState<string | null>(null);
   const [stuckMsg, setStuckMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    let closed = false;
-    const load = async () => {
-      try {
-        const [h, m, s, pr, hr, st, qd, tasks, gr] = await Promise.all([
-          getHealth(), getLlmMetrics(), getSystemStatus(),
-          listAgentProfiles(), listHarness(), getSettings().catch(() => null),
-          getQualityDashboard().catch(() => null),
-          listTasks().catch(() => [] as Task[]),
-          listGrants().catch(() => ({ grants: [] as OwnerGrant[] })),
-        ]);
-        if (closed) return;
-        setHealth(h);
-        setMetrics(m);
-        setSystem(s);
-        setProfiles(pr);
-        setHarness(hr.adapters ?? []);
-        setQuality(qd);
-        setGrants((gr?.grants ?? []).slice(-20).reverse());
-        // Застрявшие (T427/P1-8): бэкофф/охлаждение после неудач агентов —
-        // их можно переназначить другому runner-у одной кнопкой
-        const now = Date.now();
-        setStuck(tasks.filter((t) => {
-          if (t.status === "done" || t.status === "archived" || t.status === "dropped") return false;
-          const fails = t.agent_fail_at ? Object.keys(t.agent_fail_at).length : 0;
-          if (t.next_claim_after) {
-            const at = Date.parse(t.next_claim_after);
-            if (!Number.isNaN(at) && now - at > 60_000) return true;
-          }
-          return fails > 0;
-        }).slice(0, 8));
-        if (st?.voice) setVoiceCfg(st.voice);
-        setError("");
-      } catch (e) {
-        if (!closed) setError(e instanceof Error ? e.message : String(e));
-      }
-    };
-    load();
-    const iv = setInterval(load, 10000);
-    return () => {
-      closed = true;
-      clearInterval(iv);
-    };
-  }, []);
+  // Independent requests never wait for the quality report or overlap their own previous poll.
+  useVisiblePoll(getHealth,h=>{setHealth(h);setError("");},15_000,()=>setError("Не удалось обновить состояние сервера."));
+  useVisiblePoll(getLlmMetrics,setMetrics,30_000);
+  useVisiblePoll(getSystemStatus,setSystem,30_000);
+  useVisiblePoll(listAgentProfiles,setProfiles,60_000);
+  useVisiblePoll(listHarness,hr=>setHarness(hr.adapters??[]),60_000);
+  useVisiblePoll(getSettings,st=>{if(st?.voice)setVoiceCfg(st.voice);},60_000);
+  useVisiblePoll(getQualityDashboard,setQuality,120_000);
+  useVisiblePoll(listGrants,r=>setGrants((r.grants??[]).slice(-20).reverse()),15_000);
+  useVisiblePoll(listTasks,tasks=>{
+    const now=Date.now();
+    setStuck(tasks.filter(t=>{
+      if (["done","archived","dropped"].includes(t.status)) return false;
+      return !!(t.next_claim_after && now-Date.parse(t.next_claim_after)>60_000) ||
+        Object.keys(t.agent_fail_at??{}).length>0;
+    }).slice(0,8));
+  },30_000);
 
   // T684 (уточнение): нейроголос диагностики = выбор озвучки чата:
   // localStorage приоритетнее (как в TaskResultSpeech), иначе — серверное voice.neural.

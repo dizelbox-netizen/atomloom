@@ -1,0 +1,49 @@
+--- a/native_settlement_test.go
++++ b/native_settlement_test.go
+@@ -98,7 +98,7 @@
+ 	return lab
+ }
+ 
+-func cashEvidenceFixture(t *testing.T, mode string) ([]coverageSlot, runtimeChainInputs, []trades.Trade, []byte) {
++func cashEvidenceFixture(t *testing.T, mode string, failure ...*accountInterruption) ([]coverageSlot, runtimeChainInputs, []trades.Trade, []byte) {
+ 	t.Helper()
+ 	at := scheduleTestDay(12, 0).Add(20 * time.Second)
+ 	time.Sleep(time.Until(at))
+@@ -112,7 +112,12 @@
+ 		t.Fatal(err)
+ 	}
+ 	b := &cashSandbox{executionOriginBroker: &executionOriginBroker{workflowTestBroker: &workflowTestBroker{cash: 10000}, path: state, t: t}, bid: 99.99}
+-	e := recoveryEngine(t, state, b, store)
++	var adapter broker.Broker = b
++	if len(failure) > 0 {
++		failure[0].cashSandbox = b
++		adapter = failure[0]
++	}
++	e := recoveryEngine(t, state, adapter, store)
+ 	e.cfg.MaxShare = .1
+ 	e.cfg.PanicStopPct = .02
+ 	e.cfg.LivePrice = true
+@@ -163,6 +168,9 @@
+ 	case "stop":
+ 		bids = []float64{97.90}
+ 	}
++	if len(failure) > 0 && failure[0].kind == "miss" {
++		bids = append(bids, 99.79)
++	}
+ 	last := 100.0
+ 	for i, price := range bids {
+ 		cut := at.Truncate(time.Minute).Add(time.Duration(i+2) * time.Minute)
+@@ -187,7 +195,12 @@
+ 			fixture.candles[5] = append(fixture.candles[5], bar)
+ 		}
+ 		last = price
+-		run()
++		if len(failure) == 0 || !failure[0].before(t, e, run, i) {
++			run()
++		}
++		if len(failure) > 0 {
++			failure[0].after(t, e, i)
++		}
+ 		slots = append(slots, coverageSlot{"SBER", qty, entered, cut, cut.Add(time.Minute), high, price})
+ 		if (i < len(bids)-1 || mode == "falling") && (b.quantity != qty || len(b.requests) != 1) {
+ 			t.Fatalf("early order at minute %d", i+1)

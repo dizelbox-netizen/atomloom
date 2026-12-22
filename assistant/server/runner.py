@@ -197,7 +197,7 @@ class Runner:
         provider = executor.get("provider") or config.LLM_EXEC_PROVIDER
         model = executor.get("model") or config.LLM_EXEC_MODEL
         self._log(f"▶ Движок запущен: {provider}/{model}")
-        body = task.get("body") or task.get("text") or ""
+        body = store.task_statement_view(task.get("body") or task.get("text") or "")
         # уточнения пользователя — часть контекста: движок обязан их учесть
         notes = note_kind.owner_updates(task)
         if notes:

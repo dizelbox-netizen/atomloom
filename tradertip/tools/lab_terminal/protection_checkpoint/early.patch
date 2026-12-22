@@ -1,0 +1,52 @@
+--- a/engine_orders.go
++++ b/engine_orders.go
+@@ -1506,9 +1506,7 @@
+ 	if err != nil {
+ 		return readFailed(err)
+ 	}
+-	if err := ctx.Err(); err != nil {
+-		return readFailed(err)
+-	}
++	// ReadWorkingOrders already discards responses received after cancellation.
+ 	// Validate the complete list before adopting anything. A malformed suffix
+ 	// must not leave apparently valid but incomplete reservations in the engine.
+ 	seen := make(map[string]bool, len(ords))
+@@ -1558,7 +1556,27 @@
+ 		seen[o.ID] = true
+ 		o.Status = st
+ 	}
++	// The next read may time out, and a canceled order may be absent on
++	// retry. Persist all validated advances for known orders together before
++	// requesting positions. No new reservation or fill is implied by a row.
++	advanced := false
++	for i := range ords {
++		o := &ords[i]
++		if p := existing[o.ID]; p != nil && o.FilledShares > p.Filled {
++			p.listedProgress = listedProgressOf(o)
++			p.statusReadPending = true
++			advanced = true
++		}
++	}
+ 	e.mu.Unlock()
++	if advanced {
++		e.fillMu.Lock()
++		err = e.saveStateSerial()
++		e.fillMu.Unlock()
++		if err != nil {
++			return fail(err)
++		}
++	}
+ 	if err := ctx.Err(); err != nil {
+ 		return readFailed(err)
+ 	}
+@@ -1589,10 +1607,6 @@
+ 	const restoredProtectionReason = "защитный тейк-профит (восстановлено после рестарта)"
+ 	for _, o := range ords {
+ 		if known := existing[o.ID]; known != nil {
+-			if o.FilledShares > known.Filled {
+-				known.listedProgress = listedProgressOf(&o)
+-				known.statusReadPending = true
+-			}
+ 			// Older checkpoints did not keep the execution type of orders
+ 			// recovered from the broker. Use only the broker's explicit type.
+ 			if known.ExecutionType == "" && o.ExecutionType != "" {

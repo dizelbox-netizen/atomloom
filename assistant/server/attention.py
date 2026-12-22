@@ -462,6 +462,9 @@ def _apply(item: dict, choice: str, *, note: str = "") -> dict:
         text = _answer_note(task_id, str(note or ""))
         if not text:
             raise ValueError("для ответа нужен текст (note)")
+        from server import loom
+        if result := loom.answer_attention(store.read_task(task_id) or {}, text):
+            return result
         store.append_note(task_id, text)
         return dict(kind="note_appended", task_id=task_id)
     if origin == "task_blocked":

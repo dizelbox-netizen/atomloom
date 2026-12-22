@@ -1,0 +1,159 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"reflect"
+	"strconv"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"tradertip/internal/broker"
+)
+
+// Unexported references are retained only for the isolated accounting test.
+// No HTTP route, write, retry or release of a hold follows this inspection.
+type lateSaleReview struct {
+	sandboxSaleReview
+	ExecutedAt, DebitedAt time.Time
+	source                pendingSaleSource
+	order                 broker.Order
+	reason                string
+}
+type sandboxSettlementReader interface {
+	ReadSandboxSettlement(context.Context, broker.OrderRequest, time.Time, broker.SubmissionObservation, float64) (broker.SandboxSettlement, error)
+}
+
+// Bind the archived cash before the sell to the actual decision cycle.
+// Both snapshots from the subsequent operation search are post-sale.
+func lateSaleOpening(in runtimeChainInputs, src pendingSaleSource) (broker.AccountSnapshot, string, bool) {
+	var empty broker.AccountSnapshot
+	verified, err := verifyRuntimeChain(in)
+	if err != nil || !verified.ReadOnly || verified.ExecutionAuthorized || verified.Opening == nil ||
+		!verified.Opening.OriginalCaptureBound || !verified.Opening.AccountLedgerMatched ||
+		!verified.CheckpointFillCursorMatched || verified.Requests != 1 || verified.OrderFills != 0 ||
+		adaptiveSourceHash(in.Fills) != src.Fills {
+		return empty, "", false
+	}
+	i := src.Intent
+	matched := 0
+	for _, c := range verified.Cycles {
+		for _, a := range c.Actions {
+			if c.CycleID == i.CycleID && a.ActionID == i.DecisionActionID && a.RequestID == i.ID && a.Ticker == i.Ticker &&
+				a.Side == "SELL" && a.Outcome == "placement_returned_error" && a.BrokerOrderID == "" && a.FilledShares == 0 {
+				matched++
+			}
+		}
+	}
+	if matched != 1 {
+		return empty, "", false
+	}
+	rows, err := readDecisionAudit(bytes.NewReader(in.Events), runtimeChainMaxBytes)
+	if err != nil {
+		return empty, "", false
+	}
+	_, cycles, err := runtimeCycles(rows)
+	if err != nil || cycles[i.CycleID] == nil {
+		return empty, "", false
+	}
+	var reason string
+	for index, attempts := range cycles[i.CycleID].outcomes {
+		if i.CycleID+"/execution/"+strconv.Itoa(index) != i.DecisionActionID {
+			continue
+		}
+		row, err := runtimeActionOutcome(attempts)
+		if err != nil || len(row.Actions) != 1 || reason != "" || row.Outcome != "placement_returned_error" {
+			return empty, "", false
+		}
+		a := row.Actions[0]
+		if a.Ticker != i.Ticker || a.IsBuy || a.Short || a.Cover || a.Shares != i.Request.Shares || a.Reason == "" {
+			return empty, "", false
+		}
+		reason = a.Reason
+	}
+	if reason == "" {
+		return empty, "", false
+	}
+	for _, data := range bytes.Split(bytes.TrimSpace(in.Profiles), []byte{'\n'}) {
+		var p decisionParameterAuditRecord
+		if decisionStrictJSON(data, &p) != nil {
+			return empty, "", false
+		}
+		if p.Cycle != i.CycleID {
+			continue
+		}
+		var obs cycleInputsObservation
+		if decisionStrictJSON([]byte(p.CycleObservation), &obs) != nil || obs.Account == nil || obs.Account.Issue != "" ||
+			obs.Account.CompletedAt.After(i.At) || obs.Account.Ledger[i.Ticker].Quantity != i.Request.Shares {
+			return empty, "", false
+		}
+		s := obs.Account.Snapshot
+		if s.Validate(i.At) != nil || s.RetrievedAt.After(i.At) || adaptiveSourceHash([]byte(s.AccountID)) != i.AccountSHA256 ||
+			len(s.Positions) != 1 || s.Positions[0].Ticker != i.Ticker || s.Positions[0].Qty != i.Request.Shares || s.BlockedCash != 0 {
+			return empty, "", false
+		}
+		return s, reason, true
+	}
+	return empty, "", false
+}
+
+func (e *Engine) inspectLateSale(parent context.Context, in runtimeChainInputs) lateSaleReview {
+	stop := lateSaleReview{sandboxSaleReview: sandboxSaleReview{Status: "unresolved", ReadOnly: true, RequiresReconciliation: true}}
+	reader, ok := e.br.(sandboxSettlementReader)
+	if !ok || !e.sandboxFormulaMode() || !e.cfg.SandboxLabProfitLock || !e.requiresReconciliation() {
+		return stop
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	account := submissionAccountSHA256(e.br)
+	src, ok := e.pendingSaleSource(ctx, account)
+	if !ok || e.checkAccountingUncertainty(src.Intent.Ticker) == nil {
+		return stop
+	}
+	start, reason, ok := lateSaleOpening(in, src)
+	if !ok {
+		return stop
+	}
+	report, err := e.InspectSubmissions(ctx, 0)
+	if err != nil || !report.ReadOnly || !report.RequiresReconciliation || report.TotalPending != 1 ||
+		len(report.Items) != 1 || report.Truncated || report.PreflightJournalStatus != "replayed_native_inputs" {
+		return stop
+	}
+	item := report.Items[0]
+	i := src.Intent
+	r := *i.Request
+	if item.Completed || item.IntentID != i.ID || item.CycleID != i.CycleID || item.DecisionActionID != i.DecisionActionID ||
+		item.Ticker != i.Ticker || !item.CreatedAt.Equal(i.At) || item.Status != "observed_requires_review" ||
+		item.Comparison != "no_attributed_fill_evidence" || item.Observation == nil || item.LocalFills != nil {
+		return stop
+	}
+	first := *item.Observation
+	if first.AccountID != start.AccountID || first.RetrievedAt.Before(report.LocalCapturedAt) {
+		return stop
+	}
+	result, err := reader.ReadSandboxSettlement(ctx, r, i.At, first, start.Cash)
+	if err != nil || result.ExecutedAt.Before(i.At) || result.ExecutedAt.After(first.RetrievedAt) ||
+		result.DebitedAt.Before(result.ExecutedAt) || result.DebitedAt.After(result.ObservedAt) ||
+		result.ObservedAt.Before(first.RetrievedAt) || first.Order.Commission == nil || result.Fee != *first.Order.Commission {
+		return stop
+	}
+	snap, err := broker.ReadAccountSnapshotContext(ctx, e.br)
+	if err != nil || snap.AccountID != start.AccountID || snap.RetrievedAt.Before(result.ObservedAt) ||
+		len(snap.Positions) != 0 || snap.BlockedCash != 0 || snap.Cash != result.Cash || snap.Equity != snap.Cash {
+		return stop
+	}
+	after, ok := e.pendingSaleSource(ctx, account)
+	now := time.Now()
+	if !ok || !reflect.DeepEqual(src, after) || submissionAccountSHA256(e.br) != account ||
+		first.Validate(r, now) != nil || snap.Validate(now) != nil || ctx.Err() != nil ||
+		!e.requiresReconciliation() || e.checkAccountingUncertainty(i.Ticker) == nil {
+		return stop
+	}
+	stop.Status = "sale_and_debit_observed_missing_locally"
+	stop.Shares, stop.GrossRub, stop.SaleFeeRub = r.Shares, result.Gross, result.Fee
+	d := decimal.NewFromFloat
+	stop.EstimatedNetRub = d(result.Gross).Sub(d(src.Basis)).Sub(d(src.PaidFees)).Sub(d(result.Fee)).InexactFloat64()
+	stop.ExecutedAt, stop.DebitedAt = result.ExecutedAt, result.DebitedAt
+	stop.source, stop.order, stop.reason = src, first.Order, reason
+	return stop
+}

@@ -33,6 +33,22 @@ def test_claim_is_atomic_and_marks_task(prep):
         leases.claim(t["id"], "claude")
 
 
+def test_update_drains_new_loop_claims_but_keeps_existing_lease(prep):
+    running, queued = _task("Уже выполняется"), _task("Ожидает выдачи")
+    active = leases.claim(running["id"], "claude", managed_loop=True, pid=os.getpid())
+    marker = config.RUNTIME / "service-restart.pending"
+    marker.write_text(f"{os.getpid()} {int(time.time())+60}\n")
+    with pytest.raises(leases.LeaseHeld, match="Обновление"):
+        leases.claim(queued["id"], "codex", managed_loop=True, pid=os.getpid())
+    assert store.read_task(queued["id"])["status"] == "open"
+    leases.heartbeat(running["id"], "claude", run_id=active["run_id"])
+    leases.release(running["id"], "claude", run_id=active["run_id"])
+    for stale in ("", "bad marker", f"{os.getpid()} 1", f"0 {int(time.time())+60}"):
+        marker.write_text(stale)
+        assert not leases.restart_waiting()
+    assert leases.claim(queued["id"], "codex", managed_loop=True, pid=os.getpid())["agent"] == "codex"
+
+
 def test_claim_reports_pre_claim_status(prep):
     """T639: claim возвращает from_status, зафиксированный до перезаписи
     статуса — иначе история всегда показывает «from: in_progress», даже
@@ -512,8 +528,13 @@ def test_queue_sweep_requeues_ghost_lease(prep):
     assert task["assignee"] == ""
 
 
-def test_queue_sweep_does_not_reopen_task_finished_after_scan(prep, monkeypatch):
+def test_queue_sweep_does_not_reopen_task_finished_after_scan(prep, monkeypatch, tmp_path):
     from server import queue_service
+
+    # sweep в машине с живым atomloom уходит в ветку has_runs=True
+    # (status=None) — изолируем каталог runs в tmp, чтобы проверялся
+    # именно ghost-путь с выборкой in_progress.
+    monkeypatch.setattr(config, "STATE", tmp_path / "state")
 
     tid = _task()["id"]
     lease = leases.claim(tid, "opencode")
@@ -749,3 +770,32 @@ def test_release_open_compensates_attempt_after_long_gap(prep):
     # задача по-прежнему берётся очередью
     got = leases.claim(t["id"], "opencode")
     assert got["task_id"] == t["id"]
+
+
+def test_managed_claim_timeout_never_leaves_multiple_tasks_per_slot(prep):
+    a, b = _task("первая"), _task("вторая")
+    slot = dict(agent="claude", managed_loop=True, pid=os.getpid())
+    with pytest.raises(leases.LeaseHeld):
+        leases.claim(a["id"], **slot, claim_before=int(time.time()) - 1)
+    assert not leases.info(a["id"])
+    lease = leases.claim(a["id"], **slot)
+    with pytest.raises(leases.LeaseHeld):
+        leases.claim(b["id"], **slot)
+    assert not leases.info(b["id"])
+    assert not store.read_task(b["id"]).get("attempts")
+    assert leases.claim(b["id"], "claude#1", managed_loop=True, pid=os.getpid())
+    assert leases.info(a["id"])["run_id"] == lease["run_id"]
+
+
+def test_lost_claim_response_recovery_requires_this_loop_and_attempt(prep):
+    from scripts.recover_claim import recover
+    task = _task()
+    start = int(time.time())
+    lease = leases.claim(task["id"], "claude#1", managed_loop=True, pid=os.getpid())
+    path = config.LEASES / task["id"] / "owner.json"
+    assert recover(path, "claude#1", os.getpid(), start) == lease["run_id"]
+    assert not recover(path, "claude", os.getpid(), start)
+    assert not recover(path, "claude#1", os.getpid() + 1, start)
+    assert not recover(path, "claude#1", os.getpid(), start + 60)
+    leases.heartbeat(task["id"], "claude#1", run_id=lease["run_id"], worker_pid=os.getpid())
+    assert not recover(path, "claude#1", os.getpid(), start)

@@ -1,4 +1,8 @@
-import { useEffect, useState } from "react";
+import SkillOverview from "./SkillOverview";
+import { runStatus } from "../skillStatus";
+import LoomPanel from "./LoomPanel";
+import SkillInputs from "./SkillInputs";
+import { useEffect, useRef, useState } from "react";
 import Page from "./ui/Page";
 import {
   createSkill,
@@ -27,7 +31,7 @@ import {
   decideSkillImprovement,
 } from "../api";
 import type { SkillMetrics, SkillImprovement, SkillOpportunity } from "../api";
-import type { SkillDoc } from "../api";
+import type { SkillDoc, SkillSummary } from "../api";
 import WorkflowEditor from "./WorkflowEditor";
 import SkillServiceTabs from "./SkillServiceTabs";
 import type { WorkflowDef } from "../types";
@@ -35,11 +39,6 @@ import type { Task } from "../types";
 
 type RunMode = "manual" | "schedule";
 type Misfire = "skip" | "queue";
-
-/** Окно «Скилы» (редизайн 03.11 по уточнению владельца: «современный вид»).
- *  Слева — поиск и карточки скилов (+ архив), справа — табы
- *  Обзор / Настройки / Workflow / Опыт / Запуски. Вся логика API
- *  (шаблон T030, версии Ф1, workflow Ф3/Ф7, архив T355/T048) сохранена. */
 
 type SkillForm = {
   name: string;
@@ -90,7 +89,7 @@ const MSG_RESTORED = "✓ Восстановлен из архива: ";
 const MSG_CLONED = "✓ Клон создан: ";
 const MSG_WF_SAVED = "✓ Workflow сохранён";
 const MSG_IMPORTED = "✓ Импортирован: ";
-const MSG_AI_DRAFT = "✨ AI-черновик готов — проверьте и сохраните (это подтвердит создание)";
+const MSG_AI_DRAFT = "Черновик с ИИ готов — проверьте и сохраните (это подтвердит создание)";
 const MSG_STOPPED = "✓ Остановлена: ";
 const MSG_STOPPED_ALL = "✓ Остановлено: ";
 const MSG_EMPTY_FORM = "{}";
@@ -107,15 +106,14 @@ const LIFECYCLE_LABEL: Record<string, string> = {
   deprecated: "устарел",
   archived: "архив",
 };
-const LIFECYCLE_STYLE: Record<string, string> = {
-  draft: "text-muted border-edge",
-  published: "text-emerald-400 border-emerald-500/40",
-  deprecated: "text-amber-400 border-amber-500/40",
-  archived: "text-rose-400 border-rose-500/40",
-};
-
-const TABS: [string, string][] = [["обзор", "📄 Обзор"], ["настройки", "⚙ Настройки"], ["workflow", "🕸 Workflow"], ["опыт", "📚 Опыт"], ["запуски", "▶ Запуски"], ["agents", "👥 Агенты"], ["tools", "🔧 Инструменты"], ["knowledge", "🧠 Знания"], ["quality", "🧪 Качество"], ["permissions", "🔑 Права"], ["versions", "🧾 Версии"], ["metrics", "📈 Метрики"], ["improve", "🔮 Улучшения"]];
-
+const TABS = [["обзор","Обзор"],["formula","Формула"],["настройки","Настройка"],["запуски","Запуски"]];
+const EXTRA = [["versions","Версии"],["metrics","Метрики"],["improve","Улучшения"],["quality","Качество"],
+  ["permissions","Права"],["workflow","Сценарий"],["опыт","Опыт"],["knowledge","Знания"],
+  ["agents","Агенты"],["tools","Инструменты"]];
+function launchLabel(s: SkillSummary) {
+  if (s.settings?.event_only) return "Из входящих";
+  return s.run_mode === MODE_SCHEDULE ? "По расписанию" : "Вручную";
+}
 
 const lblTitle = "text-xs font-semibold text-text";
 const lblDesc = "text-[0.75rem] text-muted mt-0.5";
@@ -144,7 +142,7 @@ export default function SkillsPanel({
   onClose: () => void;
   tasks: Task[];
 }) {
-  const [skills, setSkills] = useState<SkillDoc[]>([]);
+  const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [sel, setSel] = useState<SkillDoc | null>(null);
   const [search, setSearch] = useState("");
   // Избранные скилы (T967, фаза F, п.13.1): звёздочка в каталоге,
@@ -167,6 +165,10 @@ export default function SkillsPanel({
       }
       return next;
     });
+  const [inboxSkills,setInboxSkills]=useState<string[]>([]);
+  const [formulaTarget,setFormulaTarget] = useState<HTMLDivElement|null>(null);
+  const [catalogOpen,setCatalogOpen]=useState(false);
+  const requestId=useRef(0);
   const [tab, setTab] = useState("обзор");
   const [skillForm, setSkillForm] = useState<SkillForm | null>(null);
   const [savingSkill, setSavingSkill] = useState(false);
@@ -213,7 +215,9 @@ export default function SkillsPanel({
   // §8.2: busy AI-черновика
   const [aiBusy, setAiBusy] = useState(false);
   // §8.2: в редакторе черновик от советника — «Сохранить» создаёт скил
-  const [aiDraftOpen, setAiDraftOpen] = useState(false);
+  const [creatingSkill, setCreatingSkill] = useState(false);
+  const [lastFormulaTask,showResult]=useState<Task>();
+  const [launching,waitForRun]=useState(false);
   // Фабрика навыков (P1-06, T1514): предложения из повторяемых done-задач
   const [opps, setOpps] = useState<SkillOpportunity[] | null>(null);
   const [oppsOpen, setOppsOpen] = useState(false);
@@ -234,16 +238,16 @@ export default function SkillsPanel({
     const sp = new URLSearchParams(window.location.search);
     const wantSkill = sp.get("skill");
     const wantTab = sp.get("tab");
-    if (wantTab) setTab(wantTab);
-    listSkills()
+    if (wantTab && [...TABS,...EXTRA].some(([id])=>id===wantTab)) setTab(wantTab);
+    // A deep link can load the selected skill without waiting for the whole catalog.
+    const requested=wantSkill && /^[a-zа-яё0-9-]{1,60}$/.test(wantSkill) ? wantSkill : "";
+    if (requested) void openSkillDoc(requested);
+    const started=requestId.current;
+    listSkills(true)
       .then((s) => {
         if (closed) return;
         setSkills(s);
-        const target = wantSkill && s.find((x) => x.name === wantSkill);
-        if (target) {
-          openSkillDoc(target.name);
-          return;
-        }
+        if (requestId.current!==started || (requested && s.some(x=>x.name===requested))) return;
         // по умолчанию открываем первый АКТИВНЫЙ скил (архив скрыт, T048) —
         // иначе при старте показывался archived-скил (баг владельца 25.10)
         const act = s.filter((x) => x.enabled !== false);
@@ -259,7 +263,7 @@ export default function SkillsPanel({
   // §23.5: автосохранение черновика при каждой правке формы (дебаунс 800 мс).
   // Сохраняем в localStorage по имени скила; при сохранении в шаблон — стираем.
   useEffect(() => {
-    if (!skillForm || !sel) return;
+    if (!skillForm || !sel || !sel.name || (!creatingSkill && JSON.stringify(skillForm)===JSON.stringify(mkForm(sel)))) return;
     const t = setTimeout(() => {
       try {
         localStorage.setItem(draftKey(sel.name), JSON.stringify(skillForm));
@@ -272,7 +276,7 @@ export default function SkillsPanel({
     }, 800);
     return () => clearTimeout(t);
 
-  }, [skillForm, sel?.name]);
+  }, [skillForm, sel, creatingSkill]);
 
 
   // форма из документа скила (единая для открытия и после сохранения)
@@ -289,7 +293,7 @@ export default function SkillsPanel({
         ? String(s.update_interval_min)
         : "",
       email_result: s.email_result === true,
-      runner: RUNNERS.includes(s.runner || "") ? (s.runner as string) : "any",
+      runner: s.runner || "any",
       inputs_json: JSON.stringify(s.inputs || [], null, 2),
       success_criteria_text: (s.success_criteria || []).join("\n"),
       max_concurrent: String(s.max_concurrent || 1),
@@ -300,10 +304,12 @@ export default function SkillsPanel({
   }
 
   const openSkillDoc = (name: string) => {
+    const id=++requestId.current;
     // промис возвращается: вызывающие могут дождаться открытия (клонирование)
     setSkillMsg(null);
     return getSkill(name)
       .then((s) => {
+        if (requestId.current!==id) return;
         setSel(s);
         // параметры шаблона (T030) — из skill.md, а не из задачи
         const form = mkForm(s);
@@ -317,7 +323,7 @@ export default function SkillsPanel({
           draft = null;
         }
         setSkillForm(draft ?? form);
-        setAiDraftOpen(false);
+        setCreatingSkill(false);
         setDraftInfo(draft ? "черновик восстановлен" : null);
         setRunInputs(MSG_EMPTY_FORM);
         setLaunchValues({});
@@ -333,6 +339,7 @@ export default function SkillsPanel({
         setCloneOpen(false);
       })
       .catch(() => {
+        if (requestId.current!==id) return;
         setSel(null);
         setSkillForm(null);
       });
@@ -346,8 +353,9 @@ export default function SkillsPanel({
     try {
       // §8.2: черновик от AI-советника — сохранение создаёт скил
       // (подтверждение владельцем), а не патчит несуществующий каталог
-      if (aiDraftOpen) {
+      if (creatingSkill) {
         const created = await createSkill({
+          create_only: true,
           name: (f.name || "").trim() || name,
           text: f.text,
           enabled: f.enabled,
@@ -369,8 +377,8 @@ export default function SkillsPanel({
         if (flags.auto_send_first || flags.auto_dialog) {
           await patchSkill(created.name, { settings: flags });
         }
-        setAiDraftOpen(false);
-        listSkills().then(setSkills).catch(() => {});
+        setCreatingSkill(false);
+        listSkills(true).then(setSkills).catch(() => {});
         setSel(created);
         setSkillForm(mkForm(created));
         try {
@@ -387,10 +395,10 @@ export default function SkillsPanel({
       // переименование (T043): изменено имя — сначала переносим скил целиком
       let cur = sel;
       const newName = (f.name || "").trim();
-      const renamed = Boolean(newName && newName !== name && cur);
+      const renamed = Boolean(!sel?.settings?.event_only && newName && newName !== name && cur);
       if (renamed) cur = await renameSkill(cur!.name, newName);
       // правка шаблона — уже по актуальному имени
-      const sk = await patchSkill((cur ?? sel)!.name, {
+      const sk = await patchSkill((cur ?? sel)!.name, sel?.settings?.event_only ? {text:f.text,enabled:f.enabled} : {
         text: f.text,
         enabled: f.enabled,
         run_mode: f.run_mode,
@@ -434,7 +442,7 @@ export default function SkillsPanel({
       setDraftInfo(null);
       setSkillMsg(renamed ? MSG_SAVED_RENAMED : MSG_SAVED);
       // обновляем список слева (имя/архив могли измениться)
-      listSkills().then(setSkills).catch(() => {});
+      listSkills(true).then(setSkills).catch(() => {});
       // по уточнению владельца (T050): сохранение закрывает редактирование
       setSkillForm(null);
       setTab("обзор");
@@ -446,7 +454,7 @@ export default function SkillsPanel({
   };
 
   const launchFields = sel?.inputs ?? [];
-  const showLaunchFields = launchFields.length > 0 && launchFields.every((field) => field.label);
+  const showLaunchFields = launchFields.length > 0;
   const currentLaunchInputs = (): Record<string, unknown> => {
     if (!showLaunchFields) return JSON.parse(runInputs || MSG_EMPTY_FORM);
     return Object.fromEntries(
@@ -467,13 +475,17 @@ export default function SkillsPanel({
   };
 
   const launchSkill = async (name: string) => {
+    if(inboxSkills.includes(name))return;
     setSkillMsg(null);
     try {
-      await runSkill(name, currentLaunchInputs());
-      setSkillMsg(MSG_LAUNCHED);
+      waitForRun(true);showResult(undefined);
+      const task=await runSkill(name, currentLaunchInputs());
+      if(task?.loom_run){
+        showResult(task);setSkillMsg(null);
+      }else setSkillMsg(MSG_LAUNCHED);
     } catch (e) {
       setSkillMsg(MSG_ERR + String((e as Error)?.message || e));
-    }
+    }finally{waitForRun(false);}
   };
 
   const previewLaunch = async (name: string) => {
@@ -499,7 +511,7 @@ export default function SkillsPanel({
     setSkillMsg(null);
     try {
       await patchSkill(name, { enabled: true });
-      const ls = await listSkills();
+      const ls = await listSkills(true);
       setSkills(ls);
       setSkillMsg(MSG_RESTORED + name);
     } catch (e) {
@@ -665,7 +677,7 @@ export default function SkillsPanel({
     try {
       const sk = await cloneSkill(sel.name, cloneName.trim());
       setCloneOpen(false);
-      const ls = await listSkills();
+      const ls = await listSkills(true);
       setSkills(ls);
       // сообщение после открытия карточки: openSkillDoc сбрасывает skillMsg
       await openSkillDoc(sk.name);
@@ -707,16 +719,46 @@ export default function SkillsPanel({
     : [];
   const running = inst.filter((t) => t.status === "in_progress");
 
+  const eventOnly=sel?.settings?.event_only===true;
+  const browserInbox=!!sel && inboxSkills.includes(sel.name);
+  const manualLaunch=!eventOnly && !browserInbox;
+  const counts=new Map<string,number>();
+  for(const t of tasks) if(t.skill) counts.set(t.skill,1+(counts.get(t.skill)??0));
+  const rulesLink="?page=inbox&settings=rules&skill="+encodeURIComponent(sel?.name??"");
+  const selectSkill=(name:string)=>{
+    setCatalogOpen(false);
+    setTab("обзор");
+    void openSkillDoc(name);
+  };
+  const navigate=(id:string)=>{
+    setTab(id);
+    if(id==="настройки" && !skillForm && sel) void openSkillDoc(sel.name);
+  };
   return (
-    <Page id="skills" onClose={onClose}
-      headerExtra={<span className={chipCls}>{activeSkills.length} активн. · {archivedSkills.length} в архиве</span>}
+    <Page id="skills" subtitle="Инструкции, формулы и история запусков" onClose={onClose}
+      headerExtra={<span className={chipCls}>Скилов {activeSkills.length} · {archivedSkills.length} в архиве</span>}
       bodyClass="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
-      <div className={"skills-layout grid min-h-0 flex-1 " + (tab === "workflow" ? "grid-cols-1" : "grid-cols-[280px_minmax(0,1fr)]")}>
+
+      <div className={"skills-layout grid min-h-0 flex-1 " + (catalogOpen || !sel ? "catalog-open " : "") + (tab === "workflow" ? "grid-cols-1" : "grid-cols-[280px_minmax(0,1fr)]")}>
           {/* левая колонка: поиск + список скилов + архив (на вкладке
               workflow скрывается — канвас занимает всё поле, T415) */}
-          <div className={"flex flex-col min-h-0 " + (tab === "workflow" ? "hidden" : "border-r border-edge")}>
-            <div className="p-2.5 shrink-0 flex items-center gap-1.5">
+          <div className={"skill-catalog flex flex-col min-h-0 " + (tab === "workflow" ? "hidden" : "border-r border-edge")}>
+            <div className="flex items-center gap-2 px-3 pt-3">
+              <b className="mr-auto text-sm">Каталог</b>
+              <LoomPanel tasks={tasks} skills={skills} onInboxSkills={setInboxSkills} selectedSkill={creatingSkill?undefined:sel?.name} target={formulaTarget} eventOnly={eventOnly}
+                overview={tab==="обзор"} inline={tab==="formula"} navigate={navigate}/>
+              <button className={btnGhost+" skill-mobile"} onClick={()=>setCatalogOpen(false)}>Назад</button>
+            </div>
+            <details className="mx-3 mt-2 shrink-0 text-xs">
+              <summary className="cursor-pointer text-accent-2">Добавить скил</summary>
+              <div className="flex flex-wrap gap-1.5 pt-2">
+              <button className={btnPrimary} onClick={()=>{
+                ++requestId.current;
+                const draft:SkillDoc={name:"",title:"Новый скил",text:"",skill:"",experience:"",runs:0,last:""};
+                setSel(draft);setSkillForm(mkForm(draft));setCreatingSkill(true);setDraftInfo(null);
+                setTab("настройки");setCatalogOpen(false);setSkillMsg("Укажите имя и инструкцию. После сохранения можно подключить формулу.");
+              }}>Создать вручную</button>
               {/* §8.2: AI-черновик — только когда советник реально настроен */}
               {adviserReady && (
               <button
@@ -765,7 +807,7 @@ export default function SkillsPanel({
                         last: "",
                       } as SkillDoc);
                       setTab("настройки");
-                      setAiDraftOpen(true);
+                      setCreatingSkill(true);
                       setSkillMsg(MSG_AI_DRAFT);
                     }
                   } catch (e) {
@@ -775,7 +817,7 @@ export default function SkillsPanel({
                   }
                 }}
               >
-                {aiBusy ? "…" : "✨ AI-черновик"}
+                {aiBusy ? "…" : "Черновик с ИИ"}
               </button>
               )}
               {/* Фабрика навыков (P1-06, T1514): предложения из истории */}
@@ -796,11 +838,11 @@ export default function SkillsPanel({
                   }
                 }}
               >
-                💡 Предложения
+                Из истории задач
               </button>
               {/* §7: импорт пакета скила из файла */}
               <label className={btnGhost + " cursor-pointer shrink-0"} title="Импортировать скил из .skill-pack.json (sha256 проверяется сервером)">
-                ⬆ Импорт
+                Импорт из файла
                 <input
                   type="file"
                   accept=".json,application/json"
@@ -814,7 +856,7 @@ export default function SkillsPanel({
                     try {
                       const pack = JSON.parse(await file.text());
                       const sk = await importSkill(pack);
-                      const ls = await listSkills();
+                      const ls = await listSkills(true);
                       setSkills(ls);
                       await openSkillDoc(sk.name);
                       setSkillMsg(MSG_IMPORTED + sk.name);
@@ -826,13 +868,16 @@ export default function SkillsPanel({
                   }}
                 />
               </label>
+              </div>
+            </details>
+            <div className="p-2.5">
               <input
                 type="search"
                 spellCheck={false}
                 style={{ caretColor: "var(--color-text)" }}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="🔍 поиск скила…"
+                placeholder="Найти скил" aria-label="Найти скил"
                 className={inputCls}
               />
             </div>
@@ -860,7 +905,7 @@ export default function SkillsPanel({
                 }
                 title="Только избранные скилы"
               >
-                ⭐ Избранные{favs.length ? ` · ${favs.length}` : ""}
+                Избранные{favs.length ? ` · ${favs.length}` : ""}
               </button>
             </div>
             <div className="overflow-auto min-h-0 flex-1 px-2.5 pb-2.5 space-y-1.5">
@@ -869,7 +914,7 @@ export default function SkillsPanel({
                 return (
                   <button
                     key={s.name}
-                    onClick={() => openSkillDoc(s.name)}
+                    onClick={() => selectSkill(s.name)}
                     className={
                       "w-full text-left px-3 py-2.5 rounded-lg border transition-colors " +
                       (active
@@ -879,7 +924,7 @@ export default function SkillsPanel({
                   >
                     <span className="flex items-center gap-1.5 min-w-0">
                       <span className="truncate text-sm font-medium text-text">
-                        {favs.includes(s.name) ? "★ " : ""}{s.title || s.name}
+                        {s.title || s.name}
                       </span>
                       <span
                         role="button"
@@ -907,24 +952,7 @@ export default function SkillsPanel({
                         {favs.includes(s.name) ? "★" : "☆"}
                       </span>
                     </span>
-                    <span className="mt-1 flex items-center gap-1.5 flex-wrap">
-                      <span className={chipCls}>
-                        {s.runs} прогон{s.runs === 1 ? "" : "ов"}
-                      </span>
-                      <span className={chipCls}>
-                        {s.run_mode === MODE_SCHEDULE ? "⏰ расписание" : "▶ вручную"}
-                      </span>
-                      {s.runner && s.runner !== "any" && (
-                        <span className={chipCls + " text-accent-2 border-accent-2/40"}>
-                          {s.runner}
-                        </span>
-                      )}
-                    </span>
-                    {s.last && (
-                      <span className={lblDesc + " line-clamp-1 block"}>
-                        последний: {s.last}
-                      </span>
-                    )}
+                    <span className="mt-1 block text-xs text-muted">{inboxSkills.includes(s.name)?"По ссылке из входящих":launchLabel(s)} · Задач {counts.get(s.name)??0}</span>
                   </button>
                 );
               })}
@@ -932,7 +960,7 @@ export default function SkillsPanel({
                 <div className={lblDesc + " px-1 py-2"}>
                   {favOnly
                     ? "В избранном пока пусто — добавьте скил звёздочкой ☆"
-                    : "Нет типизированных задач — создайте через «🧩 Скил»"}
+                    : "Скилов не найдено"}
                 </div>
               )}
 
@@ -953,7 +981,7 @@ export default function SkillsPanel({
                         className="mt-1 flex items-center gap-1 px-3 py-1.5 rounded-lg border border-edge bg-surface/30"
                       >
                         <button
-                          onClick={() => openSkillDoc(s.name)}
+                          onClick={() => selectSkill(s.name)}
                           className="flex-1 min-w-0 text-left text-xs text-muted hover:text-text truncate"
                           title="Открыть карточку архивного скила"
                         >
@@ -978,33 +1006,22 @@ export default function SkillsPanel({
           <div className="flex flex-col min-h-0 overflow-hidden">
             {sel ? (
               <>
-                {/* шапка карточки: имя, версия, публикация */}
-                <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-edge shrink-0">
-                  <div className="min-w-0">
-                    <h4 className="text-sm font-semibold truncate">
-                      {sel.title || sel.name}
-                      <span className={chipCls + " ml-2"}>
-                        {sel.runs} прогон{sel.runs === 1 ? "" : "ов"}
-                      </span>
-                    </h4>
-                    <div className="mt-1 flex items-center gap-2 text-xs text-muted flex-wrap">
-                      <span
-                        className={chipCls}
-                        title="Опубликованная версия шаблона (неизменяемая); экземпляры задач фиксируют её при запуске"
-                      >
-                        {sel.published_version ? "v" + sel.published_version : "без версии"}
-                      </span>
-                      <span
-                        className={
-                          chipCls + " " + (LIFECYCLE_STYLE[sel.lifecycle || "draft"] || "")
-                        }
-                        title="Статус жизненного цикла (§7): черновик → опубликован → устарел/архив"
-                      >
-                        {LIFECYCLE_LABEL[sel.lifecycle || "draft"] || sel.lifecycle}
-                      </span>
-                      <span className={chipCls} title="Всего снапшотов шаблона (versions/)">
-                        {sel.version_count || 0} верс.
-                      </span>
+                <header className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-2">
+                  <button className={btnGhost+" skill-mobile"} onClick={()=>setCatalogOpen(true)}>‹ Каталог</button>
+                  <h3 className="min-w-0 flex-1 text-base font-semibold break-words">{sel.title || sel.name}</h3>
+                  <span className="text-xs text-muted">{sel.enabled===false?"В архиве":browserInbox?"По ссылке из входящих":launchLabel(sel)}</span>
+                </header>
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <nav className="skill-nav" aria-label="Разделы скила">
+                    {TABS.map(([id,label])=><button key={id} disabled={creatingSkill && id!=="настройки"} onClick={()=>navigate(id)}
+                      aria-current={tab===id?"page":undefined}>{label}</button>)}
+                    <button disabled={creatingSkill} className="ml-auto" aria-current={TABS.some(([id])=>id===tab)?undefined:"page"}
+                      onClick={()=>navigate(tab==="more"?"обзор":"more")}>Ещё</button>
+                  </nav>
+                  <div key={tab+sel.name} className={"min-h-0 flex-1 " + (tab==="workflow"?"flex flex-col overflow-hidden p-3":"skill-content overflow-auto space-y-4 p-4")}>
+                  {tab==="more" && <>
+                    <Section title="Управление скилом" desc={[sel.name,sel.published_version?"Шаблон v"+sel.published_version:"",LIFECYCLE_LABEL[sel.lifecycle||"draft"]].filter(Boolean).join(" · ")}>
+                      <div className="flex flex-wrap gap-2">
                       <button
                         className={btnGhost}
                         disabled={savingSkill}
@@ -1014,7 +1031,7 @@ export default function SkillsPanel({
                           setSkillMsg(null);
                           try {
                             const upd = await publishSkill(sel.name);
-                            const ls = await listSkills();
+                            const ls = await listSkills(true);
                             setSkills(ls);
                             setSel(upd);
                             setSkillMsg("✓ Опубликована версия v" + (upd.published_version ?? ""));
@@ -1027,114 +1044,175 @@ export default function SkillsPanel({
                       >
                         📌 Опубликовать
                       </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* табы (T407v4): вертикальная навигация — 13 разделов скила
-                    больше не переносятся в многострочные элементы, каждому —
-                    своя строка с обрезкой (whitespace-nowrap + truncate) */}
-                <div className="grid min-h-0 flex-1 grid-cols-[176px_1fr] max-md:grid-cols-[120px_1fr]">
-                  <nav
-                    className="min-h-0 shrink-0 overflow-y-auto border-r border-edge px-1.5 py-2"
-                    aria-label="Разделы скила"
-                  >
-                    {TABS.map(([id, label]) => (
-                      <button
-                        key={id}
-                        onClick={() => {
-                      setTab(id);
-                      // T450: после сохранения форма настроек закрыта (T050),
-                      // но вкладка Настройки при skillForm=null показывала
-                      // только Шаблон не загружен — при повторном открытии
-                      // вкладки загружаем шаблон скила заново
-                      if (id === "настройки" && !skillForm && sel) openSkillDoc(sel.name);
+                  <button
+                    onClick={() => {
+                      setCloneName(sel.name + "-копия");
+                      setCloneOpen(true);
                     }}
-                        aria-current={tab === id ? "page" : undefined}
-                        title={label}
-                        className={
-                          "block w-full truncate whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition-colors " +
-                          (tab === id
-                            ? "bg-panel-2 text-accent-2"
-                            : "text-muted hover:bg-panel-2/60 hover:text-text")
-                        }
+                    disabled={savingSkill}
+                    className={btnGhost}
+                    title="Создать копию скила: шаблон, опыт, скрипты и workflow; версии и история запусков у копии свои"
+                  >
+                    ⧉ Клонировать
+                  </button>
+                  {cloneOpen && (
+                    <span className="flex items-center gap-1">
+                      <input
+                        value={cloneName}
+                        onChange={(e) => setCloneName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") doClone();
+                        }}
+                        placeholder="имя копии"
+                        className={inputCls + " w-44"}
+                        autoFocus
+                      />
+                      <button
+                        onClick={doClone}
+                        disabled={savingSkill || !cloneName.trim()}
+                        className={btnPrimary}
+                        title="Создать клон с этим именем"
                       >
-                        {label}
+                        ✓
                       </button>
-                    ))}
-                  </nav>
-
-                  {/* содержимое вкладки; workflow — без скролла: канвас
-                      занимает всё место (уточнение владельца 04.11) */}
-                  <div className={"min-h-0 flex-1 " + (tab === "workflow" ? "flex flex-col overflow-hidden p-3" : "overflow-auto space-y-3 p-4")}>
-                  {tab === "обзор" && (
-                    <>
-                      <Section
-                        title="Шаблон задачи"
-                        desc="Каждый запуск создаёт новую задачу-экземпляр из этого текста"
+                      <button
+                        onClick={() => setCloneOpen(false)}
+                        className={btnGhost}
+                        title="Отменить клонирование"
                       >
-                        <div className="rounded-lg border border-edge bg-surface p-2.5 text-xs whitespace-pre-wrap max-h-56 overflow-auto">
-                          {sel.text || ""}
-                        </div>
-                      </Section>
-                      <Section title="Контекст «как и что работать»">
-                        <div className="rounded-lg border border-edge bg-surface p-2.5 text-xs whitespace-pre-wrap max-h-56 overflow-auto">
-                          {sel.skill || ""}
-                        </div>
-                      </Section>
-                      <Section title="Параметры запуска">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className={chipCls}>
-                            {sel.run_mode === MODE_SCHEDULE ? "⏰ по расписанию" : "▶ вручную"}
-                          </span>
-                          {sel.schedule_text && (
-                            <span className={chipCls}>{sel.schedule_text}</span>
-                          )}
-                          <span className={chipCls}>
-                            исполнитель: {sel.runner || "любой"}
-                          </span>
-                          <span className={chipCls}>
-                            параллельно: {sel.max_concurrent || 1}
-                          </span>
-                          <span className={chipCls}>
-                            пропуск: {sel.misfire_policy || "skip"}
-                          </span>
-                          {sel.duration_min ? (
-                            <span className={chipCls}>длительность: {sel.duration_min} мин</span>
-                          ) : null}
-                          {sel.until ? (
-                            <span className={chipCls}>до: {sel.until}</span>
-                          ) : null}
-                          <span className={chipCls}>
-                            {sel.enabled === false ? "🗄 в архиве" : "✓ включён"}
-                          </span>
-                        </div>
-                      </Section>
-                    </>
+                        ✖
+                      </button>
+                    </span>
                   )}
+                  {/* §7: смена статуса жизненного цикла */}
+                  <select
+                    value={sel.lifecycle || "draft"}
+                    disabled={savingSkill}
+                    onChange={async (e) => {
+                      const lc = e.target.value;
+                      setSavingSkill(true);
+                      setSkillMsg(null);
+                      try {
+                        const sk = await patchSkill(sel.name, { lifecycle: lc });
+                        setSel(sk);
+                        listSkills(true).then(setSkills).catch(() => {});
+                        setSkillMsg("✓ Статус: " + (LIFECYCLE_LABEL[lc] || lc));
+                      } catch (err) {
+                        setSkillMsg(MSG_ERR + String((err as Error)?.message || err));
+                      } finally {
+                        setSavingSkill(false);
+                      }
+                    }}
+                    className={inputCls + " w-auto py-1"}
+                    title="Статус жизненного цикла скила (§7)"
+                  >
+                    {Object.entries(LIFECYCLE_LABEL).map(([v, label]) => (
+                      <option key={v} value={v}>{label}</option>
+                    ))}
+                  </select>
+                  {/* §7: экспорт пакета скила в файл */}
+                  <button
+                    onClick={async () => {
+                      setSkillMsg(null);
+                      try {
+                        const pack = await exportSkill(sel.name);
+                        const blob = new Blob([JSON.stringify(pack, null, 2)],
+                          { type: "application/json" });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = sel.name + ".skill-pack.json";
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        setSkillMsg("✓ Экспортирован: " + sel.name + ".skill-pack.json");
+                      } catch (err) {
+                        setSkillMsg(MSG_ERR + String((err as Error)?.message || err));
+                      }
+                    }}
+                    className={btnGhost}
+                    title="Скачать весь каталог скила одним файлом (skill.md, опыт, скрипты, версии) с sha256"
+                  >
+                    ⬇ Экспорт
+                  </button>
+                  <button
+                    onClick={async () => {
+                      setSavingSkill(true);
+                      try {
+                        const sk = await patchSkill(sel.name, {
+                          enabled: sel.enabled === false,
+                        });
+                        setSel(sk);
+                        setSkillForm((f) =>
+                          f ? { ...f, enabled: sk.enabled !== false } : f,
+                        );
+                        setSkillMsg(
+                          sk.enabled === false ? "✓ В архиве" : "✓ Активен",
+                        );
+                        // после архивации переключаемся на активный скил
+                        listSkills(true)
+                          .then((ls) => {
+                            setSkills(ls);
+                            if (sk.enabled === false) {
+                              const act = ls.filter(
+                                (x) => x.enabled !== false,
+                              );
+                              if (act[0]) openSkillDoc(act[0].name);
+                            }
+                          })
+                          .catch(() => {});
+                      } catch (e) {
+                        setSkillMsg(MSG_ERR + String((e as Error)?.message || e));
+                      } finally {
+                        setSavingSkill(false);
+                      }
+                    }}
+                    disabled={savingSkill}
+                    className={btnGhost + " ml-auto"}
+                    title={
+                      sel.enabled === false
+                        ? "Вернуть скил из архива"
+                        : "Перенести скил в архив"
+                    }
+                  >
+                    {sel.enabled === false ? "↩ Из архива" : "🗄 В архив"}
+                  </button>
+                      </div>
+                    </Section>
+                    <Section title="Дополнительно">
+                      <div className="flex flex-wrap gap-2">
+                        {EXTRA.map(([id,label])=><button className={btnGhost} key={id} onClick={()=>navigate(id)}>{label}</button>)}
+                      </div>
+                    </Section>
+                  </>}
+                  {tab==="formula" && <div ref={setFormulaTarget}/>}
+                  {tab==="обзор" && <SkillOverview skill={sel} browserInbox={browserInbox} tasks={inst} navigate={navigate}>
+                    <div ref={setFormulaTarget} className="empty:hidden" />
+                  </SkillOverview>}
 
                   {tab === "настройки" && (skillForm ? (
                     <>
+                      {eventOnly && <div ref={setFormulaTarget} className="empty:hidden" />}
                       <Section
-                        title="Основное"
-                        desc="Название и текст шаблона; смена имени перенесёт каталог и перепривяжет задачи"
+                        title="Инструкция"
+                        desc={eventOnly?"Скил запускается по правилам входящих. После изменения инструкции заново подтвердите правило.":"Для переименования измените имя скила."}
                       >
-                        <label className="block">
-                          <span className={lbl}>Название скила</span>
+                        {!eventOnly && <label className="block">
+                          <span className={lbl}>Имя скила</span>
                           <input
                             type="text"
                             spellCheck={false}
                             style={{ caretColor: "var(--color-text)" }}
-                            value={skillForm.name}
+                            disabled={eventOnly}
+                            value={eventOnly?sel.name:skillForm.name}
                             onChange={(e) =>
                               setSkillForm({ ...skillForm, name: e.target.value })
                             }
                             placeholder="например «контроль очереди» — пробелы станут дефисами"
                             className={inputCls + " mt-1"}
                           />
-                        </label>
+                        </label>}
                         <label className="block">
-                          <span className={lbl}>Что нужно сделать</span>
+                          <span className={lbl}>{eventOnly?"Что сделать при срабатывании правила":"Что нужно сделать"}</span>
                           <textarea
                             rows={8}
                             spellCheck={false}
@@ -1160,7 +1238,7 @@ export default function SkillsPanel({
                             />
                             Включён (планирование/запуск разрешены)
                           </label>
-                          <label className="flex items-center gap-2 text-xs">
+                          {!eventOnly && <label className="flex items-center gap-2 text-xs">
                             <input
                               type="checkbox"
                               checked={skillForm.email_result}
@@ -1172,7 +1250,7 @@ export default function SkillsPanel({
                               }
                             />
                             Результат на e-mail
-                          </label>
+                          </label>}
                           {sel?.name === DUTY_SKILL && (
                           <>
                           <label className="flex items-center gap-2 text-xs">
@@ -1208,42 +1286,16 @@ export default function SkillsPanel({
                         </div>
                       </Section>
 
-                      <Section
-                        title="Входные параметры и критерии"
-                        desc="Схема inputs подставляется при запуске; критерии — по одному на строку"
-                      >
-                        <label className="block">
-                          <span className={lbl}>Схема входных параметров (JSON)</span>
-                          <textarea
-                            rows={5}
-                            spellCheck={false}
-                            value={skillForm.inputs_json}
-                            onChange={(e) =>
-                              setSkillForm({ ...skillForm, inputs_json: e.target.value })
-                            }
-                            placeholder="JSON-схема: список полей с name/type/required"
-                            className={inputCls + " mt-1 font-mono"}
-                          />
-                          <span className={lblDesc}>Типы: string, number, integer, boolean.</span>
-                        </label>
-                        <label className="block">
-                          <span className={lbl}>Критерии готовности (по одному на строку)</span>
-                          <textarea
-                            rows={3}
-                            value={skillForm.success_criteria_text}
-                            onChange={(e) =>
-                              setSkillForm({ ...skillForm, success_criteria_text: e.target.value })
-                            }
-                            className={inputCls + " mt-1"}
-                          />
-                        </label>
-                      </Section>
-
+                      <a href={rulesLink} className="block text-xs text-accent-2 hover:underline">Настроить запуск из входящих ↗</a>
+                      {!eventOnly && !creatingSkill && <div ref={setFormulaTarget} className="empty:hidden" />}
+                      {!eventOnly && <>
                       <Section title="Расписание и лимиты">
+                        {browserInbox && <p>Сейчас скил запускается по ссылке из Чатзона. Чтобы сменить режим, откройте вкладку «Формула» и измените подключение.</p>}
                         <div className="grid grid-cols-2 gap-2.5">
                           <label className="block">
                             <span className={lbl}>Режим запуска</span>
                             <select
+                              disabled={browserInbox}
                               value={skillForm.run_mode}
                               onChange={(e) =>
                                 setSkillForm({
@@ -1253,7 +1305,7 @@ export default function SkillsPanel({
                               }
                               className={inputCls + " mt-1"}
                             >
-                              <option value="manual">Вручную</option>
+                              <option value="manual">{browserInbox?"По правилу Чатзона":"Вручную"}</option>
                               <option value={MODE_SCHEDULE}>По расписанию</option>
                             </select>
                           </label>
@@ -1372,6 +1424,27 @@ export default function SkillsPanel({
                           </label>
                         </div>
                       </Section>
+                      <details className="space-y-2 text-xs"><summary className="cursor-pointer text-accent-2">Параметры и критерии готовности</summary>
+                      <Section
+                        title="Входные параметры и критерии"
+                        desc="Задайте параметры и укажите критерии по одному на строку"
+                      >
+                        <SkillInputs value={skillForm.inputs_json} change={inputs_json=>setSkillForm({...skillForm,inputs_json})}/>
+                        <label className="block">
+                          <span className={lbl}>Критерии готовности (по одному на строку)</span>
+                          <textarea
+                            rows={3}
+                            value={skillForm.success_criteria_text}
+                            onChange={(e) =>
+                              setSkillForm({ ...skillForm, success_criteria_text: e.target.value })
+                            }
+                            className={inputCls + " mt-1"}
+                          />
+                        </label>
+                      </Section>
+
+                      </details>
+                      </>}
                     </>
                   ) : (
                     <div className={lblDesc}>Шаблон не загружен.</div>
@@ -1742,7 +1815,8 @@ export default function SkillsPanel({
 
                   {tab === "запуски" && (
                     <>
-                      <Section
+                      {browserInbox && <p>Ручной запуск отключён. <a className="text-accent-2" href={rulesLink}>Настроить запуск по ссылке из Чатзона ↗</a></p>}
+                      {manualLaunch && <Section
                         title="Параметры текущего запуска"
                         desc="Кнопки «Предпросмотр» и «Запустить» внизу панели"
                       >
@@ -1759,7 +1833,7 @@ export default function SkillsPanel({
                                     onChange={(e) => changeLaunchField(field.name, e.target.checked)}
                                   />
                                 )}
-                                {field.label}
+                                {field.label||field.name}
                               </span>
                               {field.description && <span className={lblDesc}>{field.description}</span>}
                               {numeric && (
@@ -1798,7 +1872,8 @@ export default function SkillsPanel({
                             {previewText}
                           </pre>
                         )}
-                      </Section>
+                      </Section>}
+                      {!inst.length && <p className="text-sm text-muted">В списке нет задач этого скила.</p>}
                       {inst.length > 0 && (
                         <Section title={"Задачи по скилу: " + inst.length}>
                           <div className="flex items-center justify-between gap-2">
@@ -1826,26 +1901,18 @@ export default function SkillsPanel({
                                 : "запущенных нет"}
                             </button>
                           </div>
-                          {inst.slice(0, 8).map((t) => (
+                          {inst.map((t) => (
                             <div
                               key={t.id}
                               className="flex items-center gap-2 min-w-0"
                             >
-                              <span
-                                className="flex-1 truncate text-xs"
+                              <a href={"?task="+encodeURIComponent(t.id)}
+                                className="flex-1 truncate text-xs hover:underline"
                                 title={t.id + "\n" + (t.text || "")}
                               >
-                                {t.text?.split("\n")[0] || t.id}
-                              </span>
-                              <span className="text-muted shrink-0 text-xs">
-                                {t.status === "in_progress"
-                                  ? "⏳"
-                                  : t.status === "open"
-                                    ? "○"
-                                    : t.status === "done"
-                                      ? "✓"
-                                      : "▫"}
-                              </span>
+                                {[t.id,t.title||t.text?.split("\n")[0]].filter(Boolean).join(" · ")}
+                              </a>
+                              <span className="text-muted shrink-0 text-xs">{runStatus[t.status]??t.status} ↗</span>
                               {t.status === "in_progress" && (
                                 <button
                                   onClick={async () => {
@@ -1865,11 +1932,6 @@ export default function SkillsPanel({
                               )}
                             </div>
                           ))}
-                          {inst.length > 8 && (
-                            <div className={lblDesc}>
-                              … и ещё {inst.length - 8} экземпляр(ов)
-                            </div>
-                          )}
                         </Section>
                       )}
                     </>
@@ -1877,178 +1939,24 @@ export default function SkillsPanel({
                 </div>
                 </div>
 
-                {/* панель действий: всегда под рукой (на workflow — скрыта,
-                    там канвас на всю высоту, у графа своё сохранение) */}
-                <div className={"flex items-center gap-2 px-4 py-2.5 shrink-0 flex-wrap " + (tab === "workflow" ? "hidden" : "border-t border-edge")}>
-                  <button
-                    onClick={() => saveSkill(sel.name)}
-                    disabled={savingSkill || !skillForm}
-                    className={btnPrimary}
-                  >
-                    {savingSkill ? "…" : "Сохранить"}
-                  </button>
-                  <button
-                    onClick={() => previewLaunch(sel.name)}
-                    disabled={savingSkill || sel.enabled === false}
-                    className={btnGhost}
-                  >
-                    Предпросмотр
-                  </button>
-                  <button
-                    onClick={() => launchSkill(sel.name)}
-                    disabled={savingSkill || sel.enabled === false}
-                    className={btnGhost}
-                    title="Создать экземпляр задачи из шаблона и решать в текущих процессах"
-                  >
-                    ▶ Запустить
-                  </button>
-                  {skillMsg && <span className={lblDesc}>{skillMsg}</span>}
-                  {draftInfo && (
-                    <span
-                      className="text-[0.75rem] text-amber-400"
-                      title="§23.5: правки сохраняются в браузере и восстановятся при повторном открытии"
-                    >
-                      ⚿ {draftInfo}
-                    </span>
-                  )}
-                  <button
-                    onClick={() => {
-                      setCloneName(sel.name + "-копия");
-                      setCloneOpen(true);
-                    }}
-                    disabled={savingSkill}
-                    className={btnGhost}
-                    title="Создать копию скила: шаблон, опыт, скрипты и workflow; версии и история запусков у копии свои"
-                  >
-                    ⧉ Клонировать
-                  </button>
-                  {cloneOpen && (
-                    <span className="flex items-center gap-1">
-                      <input
-                        value={cloneName}
-                        onChange={(e) => setCloneName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") doClone();
-                        }}
-                        placeholder="имя копии"
-                        className={inputCls + " w-44"}
-                        autoFocus
-                      />
-                      <button
-                        onClick={doClone}
-                        disabled={savingSkill || !cloneName.trim()}
-                        className={btnPrimary}
-                        title="Создать клон с этим именем"
-                      >
-                        ✓
-                      </button>
-                      <button
-                        onClick={() => setCloneOpen(false)}
-                        className={btnGhost}
-                        title="Отменить клонирование"
-                      >
-                        ✖
-                      </button>
-                    </span>
-                  )}
-                  {/* §7: смена статуса жизненного цикла */}
-                  <select
-                    value={sel.lifecycle || "draft"}
-                    disabled={savingSkill}
-                    onChange={async (e) => {
-                      const lc = e.target.value;
-                      setSavingSkill(true);
-                      setSkillMsg(null);
-                      try {
-                        const sk = await patchSkill(sel.name, { lifecycle: lc });
-                        setSel(sk);
-                        listSkills().then(setSkills).catch(() => {});
-                        setSkillMsg("✓ Статус: " + (LIFECYCLE_LABEL[lc] || lc));
-                      } catch (err) {
-                        setSkillMsg(MSG_ERR + String((err as Error)?.message || err));
-                      } finally {
-                        setSavingSkill(false);
-                      }
-                    }}
-                    className={inputCls + " w-auto py-1"}
-                    title="Статус жизненного цикла скила (§7)"
-                  >
-                    {Object.entries(LIFECYCLE_LABEL).map(([v, label]) => (
-                      <option key={v} value={v}>{label}</option>
-                    ))}
-                  </select>
-                  {/* §7: экспорт пакета скила в файл */}
-                  <button
-                    onClick={async () => {
-                      setSkillMsg(null);
-                      try {
-                        const pack = await exportSkill(sel.name);
-                        const blob = new Blob([JSON.stringify(pack, null, 2)],
-                          { type: "application/json" });
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = sel.name + ".skill-pack.json";
-                        a.click();
-                        URL.revokeObjectURL(url);
-                        setSkillMsg("✓ Экспортирован: " + sel.name + ".skill-pack.json");
-                      } catch (err) {
-                        setSkillMsg(MSG_ERR + String((err as Error)?.message || err));
-                      }
-                    }}
-                    className={btnGhost}
-                    title="Скачать весь каталог скила одним файлом (skill.md, опыт, скрипты, версии) с sha256"
-                  >
-                    ⬇ Экспорт
-                  </button>
-                  <button
-                    onClick={async () => {
-                      setSavingSkill(true);
-                      try {
-                        const sk = await patchSkill(sel.name, {
-                          enabled: sel.enabled === false,
-                        });
-                        setSel(sk);
-                        setSkillForm((f) =>
-                          f ? { ...f, enabled: sk.enabled !== false } : f,
-                        );
-                        setSkillMsg(
-                          sk.enabled === false ? "✓ В архиве" : "✓ Активен",
-                        );
-                        // после архивации переключаемся на активный скил
-                        listSkills()
-                          .then((ls) => {
-                            setSkills(ls);
-                            if (sk.enabled === false) {
-                              const act = ls.filter(
-                                (x) => x.enabled !== false,
-                              );
-                              if (act[0]) openSkillDoc(act[0].name);
-                            }
-                          })
-                          .catch(() => {});
-                      } catch (e) {
-                        setSkillMsg(MSG_ERR + String((e as Error)?.message || e));
-                      } finally {
-                        setSavingSkill(false);
-                      }
-                    }}
-                    disabled={savingSkill}
-                    className={btnGhost + " ml-auto"}
-                    title={
-                      sel.enabled === false
-                        ? "Вернуть скил из архива"
-                        : "Перенести скил в архив"
-                    }
-                  >
-                    {sel.enabled === false ? "↩ Из архива" : "🗄 В архив"}
-                  </button>
-                </div>
+                {(tab==="настройки" || (manualLaunch && ["обзор","запуски"].includes(tab)) || skillMsg) && <div className="flex items-center gap-2 px-4 py-2.5 shrink-0 flex-wrap border-t border-edge">
+                  {tab==="настройки" ? <>
+                    <button onClick={()=>saveSkill(sel.name)} disabled={savingSkill||!skillForm||(creatingSkill && (!skillForm.name.trim()||!skillForm.text.trim()))} className={btnPrimary}>{savingSkill?"Сохраняю…":"Сохранить"}</button>
+                    {draftInfo && <span className={lblDesc}>{draftInfo}</span>}
+                  </> : manualLaunch && ["обзор","запуски"].includes(tab) && <>
+                    {tab==="запуски" && <button onClick={()=>previewLaunch(sel.name)} disabled={savingSkill||sel.enabled===false} className={btnGhost}>Предпросмотр</button>}
+                    <button onClick={()=>tab==="обзор" && launchFields.length?navigate("запуски"):launchSkill(sel.name)} disabled={launching||savingSkill||sel.enabled===false} className={btnPrimary}>
+                      {launching?"Выполняю…":tab==="обзор" && launchFields.length?"Настроить запуск":"Запустить"}</button>
+                  </>}
+                  {lastFormulaTask?.skill===sel.name && <a href={"?task="+encodeURIComponent(lastFormulaTask.id)} className="text-xs text-accent-2" role="status">
+                    AtomLoom · {lastFormulaTask.formula_result_pending?"Запись результата ещё не подтверждена. Не запускайте повторно":
+                      runStatus[lastFormulaTask.status]??(lastFormulaTask.status==="waits_owner"?"Ждёт ответа":lastFormulaTask.status)} · Открыть результат ↗</a>}
+                  {skillMsg && <span role="status" className={lblDesc}>{skillMsg}</span>}
+                </div>}
               </>
             ) : (
               <div className={lblDesc + " p-4"}>
-                Выберите скил слева — здесь появятся шаблон, настройки запуска,
-                накопленный опыт и задачи по скилу.
+                Выберите скил в каталоге.
               </div>
             )}
         </div>

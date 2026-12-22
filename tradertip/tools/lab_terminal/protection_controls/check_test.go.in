@@ -1,0 +1,232 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"tradertip/internal/researchstore"
+)
+
+func archivedMixed(t *testing.T, mode string) runtimeChainInputs {
+	t.Helper()
+	if os.Getenv("MIXED_TEST") != "isolated" {
+		t.Fatal("isolated samples required")
+	}
+	return mixedInput(t, filepath.Join(os.Getenv("TMPDIR"), mode))
+}
+
+func TestReadMixedControls(t *testing.T) {
+	for _, mode := range mixedModes {
+		t.Run(mode, func(t *testing.T) {
+			in := archivedMixed(t, mode)
+			r, err := verifyRuntimeChain(in)
+			if err != nil {
+				t.Fatalf("mixed session: %v", err)
+			}
+			if len(r.Cycles) != 4 || r.Opening == nil || !r.Opening.AccountLedgerMatched || !r.Opening.PrefixMatched || !r.Opening.OriginalCaptureBound || !r.ReadOnly || !r.RecordedExecutionLinked || !r.ClosingAccountMatched || !r.CheckpointFillCursorMatched || r.ExecutionAuthorized || r.ValidatedOOS || r.FullProfileReady || r.LiveApproved {
+				t.Fatal("incomplete chain or unexpected grant")
+			}
+			for name, raw := range map[string][]byte{"audit": in.Events, "profiles": in.Profiles, "opening": in.Opening, "preflights": in.Preflights, "submissions": in.Submissions, "fills": in.Fills, "checkpoint": in.Checkpoint} {
+				if r.Inputs[name] != researchstore.Hash(raw) {
+					t.Fatal("lost input", name)
+				}
+			}
+			expected := runtimeControlEvidence{}
+			switch mode {
+			case "plain":
+			case "before", "protected_hold", "uncertain":
+				expected.Applied = 2
+			case "manual", "panic":
+				expected.Applied, expected.ManualProfiles, expected.ManualAtClose = 1, 3, true
+			case "release":
+				expected.Applied, expected.ManualProfiles = 2, 1
+			case "after":
+				expected.Applied, expected.ManualAtClose = 1, true
+			case "reject":
+				expected.Rejected = 1
+			case "cancel":
+				expected.Cancelled = 1
+			case "unavailable":
+				expected.Cancelled, expected.Unavailable = 1, 1
+			case "refuse_release":
+				expected.Applied, expected.Rejected, expected.ManualProfiles, expected.ManualAtClose = 1, 1, 3, true
+			case "cancel_release":
+				expected.Applied, expected.Cancelled, expected.ManualProfiles, expected.ManualAtClose = 1, 1, 3, true
+			case "repeated":
+				expected.Applied, expected.Cancelled, expected.Unavailable, expected.ManualProfiles, expected.ManualAtClose = 3, 1, 1, 3, true
+			default:
+				t.Fatal("unknown case")
+			}
+			if (r.Controls != nil) != (mode != "plain") || r.Controls != nil && *r.Controls != expected || slices.Contains(r.MissingBindings, "execution_control_observations_only") != (mode != "plain") {
+				t.Fatal("changed or hidden mode evidence")
+			}
+			filled := 2
+			if mode == "manual" || mode == "refuse_release" || mode == "cancel_release" || mode == "repeated" || mode == "protected_hold" || mode == "uncertain" {
+				filled = 1
+			}
+			if r.OrderFills != filled || r.Requests != filled || r.ReconciledPositions != 2-filled {
+				t.Fatal("order or position count")
+			}
+			fmt.Printf("mixed read %s %d %d %d %d %d %d %t\n", mode, r.OrderFills, expected.Applied, expected.Rejected, expected.Cancelled, expected.Unavailable, expected.ManualProfiles, expected.ManualAtClose)
+		})
+	}
+}
+
+// Re-seal the mutated test copies so linkage checks must stand on their own.
+// The original sealed inputs stay immutable and are never concatenated.
+func TestMixedControlRefusals(t *testing.T) {
+	for _, kind := range []string{"cancel_instead_of_release", "reject_instead_of_release", "missing_release", "missing_manual", "reordered", "different_mode", "ephemeral", "foreign_cycle", "duplicate", "bad_observation", "bad_clock", "invalid_outcome", "hidden_action", "unrelated_session", "before_buy", "during_buy", "missing_return", "wrong_checkpoint", "missing_checkpoint", "missing_fills", "wrong_commission", "orphan_preflight", "foreign_orders", "wrong_code", "unsealed"} {
+		t.Run(kind, func(t *testing.T) {
+			mode := "release"
+			switch kind {
+			case "before_buy", "during_buy":
+				mode = "after"
+			case "wrong_checkpoint", "missing_checkpoint":
+				mode = "manual"
+			}
+			in := archivedMixed(t, mode)
+			mustPassNative := false
+			want := ""
+			switch kind {
+			case "wrong_checkpoint", "missing_checkpoint":
+				c, err := decodeEngineCheckpoint(in.Checkpoint)
+				if err != nil || c.ExecutionControl == nil || !c.ExecutionControl.Manual {
+					t.Fatal("fixture checkpoint")
+				}
+				if kind == "wrong_checkpoint" {
+					c.ExecutionControl.Manual = false
+				} else {
+					c.ExecutionControl = nil
+				}
+				in.Checkpoint, err = json.Marshal(c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := decodeEngineCheckpoint(in.Checkpoint); err != nil {
+					t.Fatal("checkpoint shape")
+				}
+				want = "runtime control differs from closing checkpoint"
+			case "missing_fills":
+				in.Fills = bytes.SplitAfterN(in.Fills, []byte("\n"), 2)[0]
+			case "wrong_commission":
+				if !bytes.Contains(in.Fills, []byte(`"fee":0.25`)) {
+					t.Fatal("buy fee not found")
+				}
+				in.Fills = bytes.Replace(in.Fills, []byte(`"fee":0.25`), []byte(`"fee":0.15`), 1)
+			case "orphan_preflight":
+				in.Preflights = archivedMixed(t, "manual").Preflights
+			case "foreign_orders":
+				in.Submissions = archivedMixed(t, "manual").Submissions
+			case "wrong_code":
+				in.CodeID = strings.Repeat("a", 64)
+			case "unsealed":
+				in.Events = in.Events[:len(in.Events)-1]
+			default:
+				in.Events = runtimeRechain(t, in.Events, func(rows []decisionAuditRecord) []decisionAuditRecord {
+					var ids []int
+					buy := -1
+					for i, r := range rows {
+						if r.ExecutionControl != nil {
+							ids = append(ids, i)
+						}
+						if buy < 0 && r.Outcome == "placement_attempt" {
+							buy = i
+						}
+					}
+					if buy < 0 || len(ids) == 0 {
+						t.Fatal("missing control or attempt")
+					}
+					first, last := ids[0], ids[len(ids)-1]
+					o := rows[last].ExecutionControl
+					switch kind {
+					case "cancel_instead_of_release", "reject_instead_of_release":
+						status := "cancelled"
+						if kind == "reject_instead_of_release" {
+							status = "rejected"
+						}
+						rows[last].Outcome = status
+						o.Outcome, o.Observed, o.Checkpoint = status, "manual", "not_confirmed"
+						mustPassNative = true
+						want = "runtime control differs from decision profile"
+					case "missing_release", "missing_manual":
+						if kind == "missing_manual" {
+							last = first
+						}
+						mustPassNative = true
+						want = "runtime control differs from decision profile"
+						return slices.Delete(rows, last, last+1)
+					case "reordered":
+						rows[first].ExecutionControl, rows[last].ExecutionControl = rows[last].ExecutionControl, rows[first].ExecutionControl
+						mustPassNative = true
+						want = "runtime control differs from decision profile"
+					case "different_mode":
+						o.Observed, o.Requested = "manual", "manual"
+						mustPassNative = true
+						want = "runtime control differs from decision profile"
+					case "ephemeral":
+						o.Checkpoint = "ephemeral"
+						mustPassNative = true
+						want = "runtime control lacks durable mode"
+					case "foreign_cycle":
+						rows[last].Cycle = rows[buy].Cycle
+					case "duplicate":
+						o.ID = rows[first].ExecutionControl.ID
+					case "bad_observation":
+						o.Observed = "manual"
+					case "bad_clock":
+						rows[last].At = rows[first].At.Add(-time.Millisecond)
+						want = "runtime event clock moved backwards"
+						mustPassNative = true
+					case "invalid_outcome":
+						o.Outcome = "unknown"
+					case "hidden_action":
+						rows[last].Actions = rows[buy].Actions
+					case "unrelated_session":
+						rows[last].Session = "other"
+					case "before_buy", "during_buy":
+						at := buy
+						want = "runtime automatic order conflicts with manual mode"
+						if kind == "during_buy" {
+							at++
+							want = "runtime mode changed during dispatch"
+						}
+						r := rows[last]
+						r.At = rows[buy].At
+						rows = slices.Delete(rows, last, last+1)
+						mustPassNative = true
+						return slices.Insert(rows, at, r)
+					case "missing_return":
+						for i, r := range rows {
+							if r.Outcome == "placement_returned_success" {
+								mustPassNative = true
+								return slices.Delete(rows, i, i+1)
+							}
+						}
+						t.Fatal("missing test event")
+					default:
+						t.Fatal("unknown edit")
+					}
+					return rows
+				})
+			}
+			if mustPassNative {
+				if _, err := verifyDecisionParameterAudit(in.Events, in.Profiles, in.CodeID, runtimeChainMaxBytes); err != nil {
+					t.Fatalf("premature rejection: %v", err)
+				}
+			}
+			r, err := verifyRuntimeChain(in)
+			if err == nil || want != "" && !strings.Contains(err.Error(), want) || !reflect.DeepEqual(r, runtimeChainResult{}) {
+				t.Fatalf("wrong refusal %s: %v", kind, err)
+			}
+		})
+	}
+}

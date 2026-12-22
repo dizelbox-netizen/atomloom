@@ -1,0 +1,270 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"time"
+)
+
+// The exposure calendar is independent of the process being monitored.
+// End is the close of a traded M1, Until is the exclusive monitoring cutoff.
+// No journal response is a broker fill.
+type coverageSlot struct {
+	Ticker              string
+	Qty                 int
+	Entered, End, Until time.Time
+	High, Close         float64
+}
+type coverageKey struct {
+	Ticker string
+	End    int64
+}
+type minuteResult struct {
+	Checks, Priced, Evaluated, Gaps, Retried, Legacy int
+	Signals, Attempts, Success, Errors, Held         int
+	Reasons                                          map[string]int
+}
+type protectionCoverage struct {
+	Slots    map[coverageKey]*minuteResult
+	expected map[coverageKey]coverageSlot
+	used     map[string]bool
+	receipts map[string]bool
+	invalid  bool
+}
+
+func coverageIndex(ticker string, at time.Time) coverageKey {
+	return coverageKey{ticker, at.Truncate(time.Minute).Unix()}
+}
+func newProtectionCoverage(slots []coverageSlot) (*protectionCoverage, error) {
+	if len(slots) == 0 {
+		return nil, fmt.Errorf("no exposure calendar")
+	}
+	a := &protectionCoverage{Slots: map[coverageKey]*minuteResult{}, expected: map[coverageKey]coverageSlot{}, used: map[string]bool{}, receipts: map[string]bool{}}
+	for _, x := range slots {
+		k := coverageIndex(x.Ticker, x.End)
+		if a.Slots[k] != nil || !validLabTicker(x.Ticker) || x.Qty <= 0 || x.Entered.IsZero() ||
+			!x.End.Truncate(time.Minute).Equal(x.End) || x.End.Add(-time.Minute).Before(x.Entered) ||
+			!x.Until.After(x.End) || x.Until.After(x.End.Add(time.Minute)) ||
+			!fillNumber(x.High) || !fillNumber(x.Close) || x.Close <= 0 || x.High < x.Close {
+			return nil, fmt.Errorf("invalid or duplicate exposure")
+		}
+		a.expected[k] = x
+		a.Slots[k] = &minuteResult{Reasons: map[string]int{}}
+	}
+	return a, nil
+}
+
+func (a *protectionCoverage) find(ticker string, at time.Time) (coverageSlot, *minuteResult) {
+	k := coverageIndex(ticker, at)
+	s := a.expected[k]
+	if !at.Before(s.Until) {
+		return coverageSlot{}, nil
+	}
+	return s, a.Slots[k]
+}
+
+// Only sealed, digest-checked data. Poison the whole report after an error,
+// including when a caller ignores an error after partially consuming a segment.
+func (a *protectionCoverage) read(r io.Reader, maxBytes int64) error {
+	if a.invalid {
+		return fmt.Errorf("invalid prior input")
+	}
+	a.invalid = true
+	rows, err := readDecisionAudit(r, maxBytes)
+	if err != nil {
+		return err
+	}
+	var cycle []decisionAuditRecord
+	for _, row := range rows {
+		if a.used[row.Digest] {
+			return fmt.Errorf("duplicate evidence")
+		}
+		a.used[row.Digest] = true
+		switch row.Stage {
+		case "lab_protection_gap":
+			g := row.LabGap
+			for _, ticker := range g.LocalLongs {
+				if _, m := a.find(ticker, g.Started); m != nil {
+					m.Gaps++
+					m.Reasons["gap/"+g.Stage+"/"+g.Reason]++
+					if g.AccountRetried {
+						m.Retried++
+					}
+				}
+			}
+		case "session_start", "session_end", "execution_control":
+			if len(cycle) > 0 && row.Stage != "execution_control" {
+				return fmt.Errorf("open cycle")
+			}
+		case "capture_error":
+			return fmt.Errorf("incomplete inputs")
+		default:
+			cycle = append(cycle, row)
+			if row.Stage == "cycle_end" {
+				if err := a.cycle(cycle); err != nil {
+					return err
+				}
+				cycle = nil
+			}
+		}
+	}
+	if len(cycle) > 0 {
+		return fmt.Errorf("unfinished cycle")
+	}
+	a.invalid = false
+	return nil
+}
+
+func (a *protectionCoverage) cycle(rows []decisionAuditRecord) error {
+	ids, cycles, err := runtimeCycles(rows)
+	if err != nil {
+		return fmt.Errorf("unverified outcome chain: %w", err)
+	}
+	if len(ids) != 1 {
+		return fmt.Errorf("unexpected cycle count")
+	}
+	c := cycles[ids[0]]
+	positions := c.decision.Envelope.Input.State.Positions
+	var event decisionAuditRecord
+	for _, r := range rows {
+		if r.Stage == "execution_candidates" {
+			event = r
+		}
+	}
+	for ticker, qty := range positions {
+		if qty <= 0 || event.LabProtection[ticker] != nil {
+			continue
+		}
+		if len(event.LabProtection) > 0 {
+			return fmt.Errorf("missing holding")
+		}
+		if _, m := a.find(ticker, c.decision.At); m != nil {
+			m.Legacy++
+		}
+	}
+	for ticker, x := range event.LabProtection {
+		if positions[ticker] != x.Shares || x.At.Before(c.decision.At) || x.At.After(event.At) {
+			return fmt.Errorf("unbound position check")
+		}
+		s, m := a.find(ticker, x.At)
+		if m == nil {
+			continue
+		}
+		if s.Qty != x.Shares || c.decision.At.Before(s.Entered) {
+			return fmt.Errorf("exposure mismatch")
+		}
+		m.Checks++
+		if x.AccountRetried {
+			m.Retried++
+		}
+		if x.Bid > 0 {
+			switch x.State {
+			case "waiting", "armed", "triggered", "below_floor", "manual", "unavailable":
+			default:
+				return fmt.Errorf("inconsistent price state")
+			}
+			if x.Limit <= 0 || x.Limit > x.Bid {
+				return fmt.Errorf("invalid priced observation")
+			}
+			m.Priced++
+		}
+		if x.Minute == "evaluated" {
+			switch x.Recovery {
+			case "warming", "watch", "recovering", "trailing", "bid_check", "profit_exit", "below_floor", "loss_limit", "confirm_loss", "rebound_exit":
+			default:
+				return fmt.Errorf("invalid recovery state")
+			}
+			if x.High != s.High || x.Close != s.Close ||
+				a.receipts[x.Receipt] || m.Evaluated > 0 {
+				return fmt.Errorf("unconfirmed or duplicate candle")
+			}
+			a.receipts[x.Receipt] = true
+			m.Evaluated++
+		} else {
+			m.Reasons[x.State+"/"+x.Minute]++
+		}
+		if !x.Candidate {
+			continue
+		}
+		if x.State == "manual" || x.State == "unavailable" {
+			return fmt.Errorf("invalid candidate state")
+		}
+		m.Signals++
+		index := -1
+		for i, v := range c.candidates {
+			if v.Ticker == ticker && !v.IsBuy && !v.Cover && !v.Short {
+				if index >= 0 || v.Shares != s.Qty || v.Price != x.Limit || v.PositionLifeID == "" {
+					return fmt.Errorf("ambiguous or changed protective sale")
+				}
+				index = i
+			}
+		}
+		if index < 0 {
+			return fmt.Errorf("protective candidate missing")
+		}
+		outcomes := c.outcomes[index]
+		for _, r := range outcomes {
+			v := r.Actions[0]
+			if v.Shares != s.Qty || v.Price != x.Limit || v.PositionLifeID != c.candidates[index].PositionLifeID {
+				return fmt.Errorf("order changed after check")
+			}
+		}
+		if outcomes[0].Outcome != "placement_attempt" {
+			m.Held++
+			continue
+		}
+		m.Attempts++
+		if outcomes[1].Outcome == "placement_returned_success" {
+			m.Success++
+		} else {
+			m.Errors++
+		}
+	}
+	return nil
+}
+
+type coverageTotals struct {
+	Expected, Checked, Priced, Evaluated, Gaps, Absent, Unproven int
+	Signals, Attempts, Success, Errors, Held, Retried            int
+	Fills                                                        *int // unset without an independently reconciled cash ledger
+}
+
+func (a *protectionCoverage) totals() (coverageTotals, error) {
+	var r coverageTotals
+	if a.invalid {
+		return r, fmt.Errorf("incomplete or conflicting evidence")
+	}
+	for _, m := range a.Slots {
+		r.Expected++
+		if m.Checks > 0 {
+			r.Checked++
+		}
+		if m.Gaps > 0 {
+			r.Gaps++
+		}
+		if m.Priced > 0 {
+			r.Priced++
+		}
+		if m.Evaluated > 0 {
+			r.Evaluated++
+		}
+		if m.Checks+m.Gaps == 0 {
+			if m.Legacy > 0 {
+				r.Unproven++
+			} else {
+				r.Absent++
+			}
+		}
+		r.Signals += m.Signals
+		r.Attempts += m.Attempts
+		r.Success += m.Success
+		r.Errors += m.Errors
+		r.Held += m.Held
+		r.Retried += m.Retried
+	}
+	if r.Expected == 0 || r.Evaluated > r.Priced || r.Priced > r.Checked ||
+		r.Attempts+r.Held != r.Signals || r.Success+r.Errors != r.Attempts {
+		return coverageTotals{}, fmt.Errorf("invalid totals")
+	}
+	return r, nil
+}

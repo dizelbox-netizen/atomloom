@@ -7,6 +7,7 @@
  * из нескольких файлов — свой блок на каждый файл).
  */
 import React from "react";
+import { openMarkdownFullscreen } from "./MdFullscreen";
 
 /** Лёгкая подсветка синтаксиса без внешних библиотек (T046): строки,
  *  комментарии, числа и ключевые слова разными тонами. Возвращает массив
@@ -206,6 +207,15 @@ function CodeBlock({ lang, code, title }: { lang?: string; code: string; title?:
               <span className="text-bad">−{dels}</span>
             </span>
           )}
+          <button
+            onClick={() =>
+              openMarkdownFullscreen({ text: code, title: title || langLabel, code: true, lang: langPlain })
+            }
+            title="На весь экран"
+            className="text-[0.75rem] text-muted hover:text-text px-1.5 py-0.5 rounded hover:bg-panel-2"
+          >
+            ⛶
+          </button>
           <button
             onClick={async () => {
               try {

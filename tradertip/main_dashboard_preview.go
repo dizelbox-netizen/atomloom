@@ -23,7 +23,7 @@ import (
 func runDashboardPreview(ctx context.Context, args []string, stderr io.Writer) error {
 	f := flag.NewFlagSet("dashboard-preview", flag.ContinueOnError)
 	f.SetOutput(stderr)
-	addr := f.String("addr", "127.0.0.1:18083", "локальный адрес предпросмотра")
+	addr := f.String("addr", defaultDashboardAddr, "локальный адрес предпросмотра")
 	stocksPath := f.String("config", "", "список бумаг для карты")
 	aiConfig := f.String("ai-config", "", "конфигурация ИИ с путём к копии архива")
 	ai2File := f.String("ai2-file", "", "сохранённая публикация ИИ2")
@@ -37,7 +37,7 @@ func runDashboardPreview(ctx context.Context, args []string, stderr io.Writer) e
 	}
 	host, _, err := net.SplitHostPort(*addr)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return fmt.Errorf("адрес предпросмотра должен быть локальным, например 127.0.0.1:18083")
+		return fmt.Errorf("адрес предпросмотра должен быть локальным, например %s", defaultDashboardAddr)
 	}
 	if f.NArg() != 0 || (*aiConfig == "" && !*publicHistory && !*publicMarket) {
 		return fmt.Errorf("укажите --ai-config с копией архива или источник MOEX (--public-history, --public-market)")

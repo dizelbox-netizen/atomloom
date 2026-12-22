@@ -1,0 +1,305 @@
+--- a/engine_orders.go
++++ b/engine_orders.go
+@@ -365,7 +365,7 @@
+ 		return nil
+ 	}
+ 	var os *broker.OrderState
+-	var err error
++	var err, feeErr error
+ 	if b, ok := e.br.(broker.ContextPostCancelOrderBroker); ok {
+ 		var order *broker.Order
+ 		order, err = b.OrderStateAfterCancelContext(ctx, p.OrderID)
+@@ -374,6 +374,7 @@
+ 				err = fmt.Errorf("cancellation state differs from the recorded order")
+ 			} else {
+ 				os = &broker.OrderState{Status: order.Status, FilledShares: order.FilledShares, Price: order.FilledPrice, Commission: order.Commission}
++				feeErr = e.confirmCancellationFee(ctx, b, p, os)
+ 			}
+ 		}
+ 	} else {
+@@ -388,7 +389,44 @@
+ 		}
+ 		return fmt.Errorf("cannot confirm final fill for %s: %w", p.OrderID, err)
+ 	}
+-	return e.applyFinalFillObservation(p, os)
++	if err := e.applyFinalFillObservation(p, os); err != nil {
++		return err
++	}
++	return feeErr
++}
++
++// Only reread a new terminal fill after an already confirmed partial fill.
++// Do not retry the cancellation. A timeout cannot erase the first fill.
++// A contradictory second answer must not provide a fee or release the hold.
++func (e *Engine) confirmCancellationFee(ctx context.Context, b broker.ContextPostCancelOrderBroker, p *PendingOrder, first *broker.OrderState) error {
++	if first.Commission != nil || p.Filled == 0 || first.FilledShares <= p.Filled || p.FeeSource != "broker" ||
++		(first.Status != statusCanceled && first.Status != statusFilled) || ctx == nil || ctx.Err() != nil {
++		return nil
++	}
++	if _, err := checkedEngineObservation(p, first); err != nil {
++		return nil
++	}
++	next, err := b.OrderStateAfterCancelContext(ctx, p.OrderID)
++	if err != nil || next == nil {
++		return nil
++	}
++	second := &broker.OrderState{Status: next.Status, FilledShares: next.FilledShares, Price: next.FilledPrice, Commission: next.Commission}
++	if _, err = checkedEngineObservation(p, second); err == nil &&
++		next.ID == p.OrderID && next.Ticker == p.Ticker && next.IsBuy == p.IsBuy && next.Shares == p.Shares &&
++		second.Status == first.Status && second.FilledShares == first.FilledShares &&
++		sameFillAmount(float64(first.FilledShares)*first.Price, float64(second.FilledShares)*second.Price) &&
++		(second.Commission == nil || *second.Commission >= p.FilledCommission) {
++		first.Commission = second.Commission
++		return nil
++	}
++	if err == nil {
++		err = fmt.Errorf("inconsistent cancellation confirmation")
++	}
++	e.mu.Lock()
++	e.recordRejectedObservationLocked(p, second, "cancel_fee", err, next)
++	e.uncertainExecutionLocked(p.Ticker, p.OrderID)
++	e.mu.Unlock()
++	return err
+ }
+ 
+ // Caller holds orderMu. A terminal observation must be accounted for and
+@@ -424,6 +462,9 @@
+ 	observedAt := time.Now()
+ 	terminal := status == statusFilled || status == statusCanceled || status == statusError
+ 	confirmed := p.Filled == filled && (listedFill > 0 || terminal)
++	if p.listedProgress != nil && p.Filled >= p.listedProgress.Filled {
++		p.listedProgress = nil
++	}
+ 	if confirmed {
+ 		p.Status, p.Updated = status, observedAt
+ 		p.statusReadPending = false
+@@ -590,6 +631,7 @@
+ 		commission, feeSource := e.cumulativeFeeLocked(p, newly, fillPrice, reportedFee)
+ 		readRecovered := p.statusReadPending
+ 		p.statusReadPending = false
++		p.listedProgress = nil
+ 		evidence := orderFillEvidenceLocked(p)
+ 		// Every newly observed fill starts the pause, including a partial fill
+ 		// or a fill discovered with cancellation. Status-only changes do not.
+@@ -1515,6 +1557,12 @@
+ 				validationErr = fmt.Errorf("working order contradicts local identity, execution type or terminal state")
+ 			} else {
+ 				_, validationErr = checkedEngineObservation(known, os)
++				if validationErr == nil {
++					validationErr = checkUnchangedProgress(known, os)
++				}
++				if validationErr == nil && known.FeeSource == "broker" && o.Commission != nil && *o.Commission < known.FilledCommission {
++					validationErr = fmt.Errorf("listed commission decreased")
++				}
+ 			}
+ 		}
+ 		if validationErr != nil {
+@@ -1556,6 +1604,10 @@
+ 	const restoredProtectionReason = "защитный тейк-профит (восстановлено после рестарта)"
+ 	for _, o := range ords {
+ 		if known := existing[o.ID]; known != nil {
++			if o.FilledShares > known.Filled {
++				known.listedProgress = listedProgressOf(&o)
++				known.statusReadPending = true
++			}
+ 			// Older checkpoints did not keep the execution type of orders
+ 			// recovered from the broker. Use only the broker's explicit type.
+ 			if known.ExecutionType == "" && o.ExecutionType != "" {
+@@ -1620,7 +1672,34 @@
+ 	if err != nil {
+ 		return fail(err)
+ 	}
+-	return nil
++	// The entire list has been validated and external reservations saved.
++	// Confirm advances for known orders before reporting a successful sync.
++	// Never account an execution solely from a working-list row.
++	var firstErr error
++	for i := range ords {
++		o := &ords[i]
++		p := existing[o.ID]
++		if p == nil || o.FilledShares <= p.Filled {
++			continue
++		}
++		if err := e.confirmWorkingProgress(ctx, p, o); err != nil && firstErr == nil {
++			firstErr = err
++		}
++	}
++	return firstErr
++}
++
++// Caller holds orderMu. Snapshot the list row as an independent cumulative
++// lower bound. The addressed reply may already include subsequent fills.
++func (e *Engine) confirmWorkingProgress(ctx context.Context, p *PendingOrder, listed *broker.Order) error {
++	actual, err := e.readOrderStateContext(ctx, p.OrderID)
++	if err == nil {
++		// Apply checks both the locally consumed and the observed list
++		// prefix while holding the ledger and fill locks.
++		return e.applyPreflightFillObservation(p, actual, listed.FilledShares)
++	}
++	e.recordDetailedOrderReadFailure(p, err)
++	return fmt.Errorf("cannot confirm listed fills for %s: %w", p.OrderID, err)
+ }
+ 
+ // Reserved возвращает сумму, зарезервированную активными заявками на покупку
+--- a/engine_order_observation.go
++++ b/engine_order_observation.go
+@@ -67,7 +67,32 @@
+ 			status = statusFilled
+ 		}
+ 	}
++	if progress := p.listedProgress; progress != nil {
++		if err := progress.check(p, os); err != nil {
++			return "", err
++		}
++	}
++	if status == statusCanceled {
++		if err := checkUnchangedProgress(p, os); err != nil {
++			return "", err
++		}
++	}
+ 	return status, nil
++}
++
++// A change of order status must not silently revise a confirmed cumulative
++// amount at the same quantity. An absent commission is not a reported zero.
++func checkUnchangedProgress(p *PendingOrder, os *broker.OrderState) error {
++	if p.Filled == 0 || p.Filled != os.FilledShares {
++		return nil
++	}
++	if p.FilledNotional > 0 && !sameFillAmount(p.FilledNotional, float64(os.FilledShares)*os.Price) {
++		return fmt.Errorf("cumulative notional changed without an additional fill")
++	}
++	if p.FeeSource == "broker" && os.Commission != nil && p.FilledCommission != *os.Commission {
++		return fmt.Errorf("confirmed commission changed without an additional fill")
++	}
++	return nil
+ }
+ 
+ func submittedObservation(o *broker.Order) *broker.OrderState {
+@@ -148,3 +173,60 @@
+ 	e.recordRejectedObservationLocked(p, os, source, cause, nil)
+ 	e.uncertainExecutionLocked(p.Ticker, p.OrderID)
+ }
++
++// A list row is a lower bound for the next addressed observation, never a
++// fill. Keep it across read timeouts and process restarts. Older readers
++// reject the extra field until a verified observation consumes it.
++type listedOrderProgress struct {
++	OrderID   string  `json:"orderId"`
++	Ticker    string  `json:"ticker"`
++	Buy       bool    `json:"buy"`
++	Requested int     `json:"requested"`
++	Filled    int     `json:"filled"`
++	Average   float64 `json:"average"`
++	FeeKnown  bool    `json:"feeKnown"`
++	Fee       float64 `json:"fee"`
++}
++
++func listedProgressOf(order *broker.Order) *listedOrderProgress {
++	v := &listedOrderProgress{OrderID: order.ID, Ticker: order.Ticker, Buy: order.IsBuy, Requested: order.Shares,
++		Filled: order.FilledShares, Average: order.FilledPrice}
++	if order.Commission != nil {
++		v.FeeKnown, v.Fee = true, *order.Commission
++	}
++	return v
++}
++
++func (v *listedOrderProgress) validate(p *PendingOrder) error {
++	if !p.statusReadPending || v.OrderID == "" || v.OrderID != p.OrderID || v.Ticker != p.Ticker || v.Buy != p.IsBuy ||
++		v.Requested != p.Shares || v.Filled <= p.Filled || v.Filled >= p.Shares || !v.FeeKnown && v.Fee != 0 ||
++		v.FeeKnown && p.FeeSource == "broker" && v.Fee < p.FilledCommission {
++		return fmt.Errorf("invalid unconfirmed working order progress")
++	}
++	prefix := &PendingOrder{Shares: p.Shares, Price: p.Price, IsBuy: p.IsBuy, ExecutionType: p.ExecutionType,
++		Filled: p.Filled, FilledNotional: p.FilledNotional}
++	state := &broker.OrderState{Status: broker.StatusPartial, FilledShares: v.Filled, Price: v.Average}
++	if v.FeeKnown {
++		state.Commission = &v.Fee
++	}
++	_, err := checkedEngineObservation(prefix, state)
++	return err
++}
++
++func (v *listedOrderProgress) check(p *PendingOrder, state *broker.OrderState) error {
++	if err := v.validate(p); err != nil {
++		return err
++	}
++	floor := &PendingOrder{Shares: p.Shares, Price: p.Price, IsBuy: p.IsBuy, ExecutionType: p.ExecutionType,
++		Filled: v.Filled, FilledNotional: float64(v.Filled) * v.Average}
++	if v.FeeKnown {
++		if state.Commission == nil || *state.Commission < v.Fee {
++			return fmt.Errorf("addressed commission does not cover listed cumulative fee")
++		}
++		floor.FeeSource, floor.FilledCommission = "broker", v.Fee
++	}
++	if _, err := checkedEngineObservation(floor, state); err != nil {
++		return err
++	}
++	return checkUnchangedProgress(floor, state)
++}
+--- a/engine.go
++++ b/engine.go
+@@ -988,6 +988,7 @@
+ // статус исполнения, чтобы секция «Заявки и автоторговля» отражала реальное
+ // состояние заявки на бирже
+ type PendingOrder struct {
++	listedProgress       *listedOrderProgress
+ 	pilotFlags           pilotEntryFlags
+ 	statusReadPending    bool                  // retryable read failure for this broker order
+ 	legacyPilotEntry     bool                  // restored pre-upgrade proposal without pilot classification
+--- a/persist.go
++++ b/persist.go
+@@ -246,6 +246,7 @@
+ // они нужны: заявка, исполнившаяся после рестарта, должна сохранить в записи сделки
+ // сработавшую стратегию — это признак модели.
+ type pendingOrderJSON struct {
++	ListedProgress       *listedOrderProgress  `json:"listedProgress,omitempty"`
+ 	PilotFlags           pilotEntryFlags       `json:"pilotFlags,omitempty"`
+ 	StatusReadPending    bool                  `json:"statusReadPending,omitempty"`
+ 	CycleID              string                `json:"cycleId,omitempty"`
+--- a/engine_state.go
++++ b/engine_state.go
+@@ -354,7 +354,8 @@
+ 		}
+ 		e.pending = append(e.pending, &PendingOrder{
+ 			pilotFlags: j.PilotFlags, statusReadPending: j.StatusReadPending,
+-			CycleID: j.CycleID, DecisionActionID: j.DecisionActionID,
++			listedProgress: j.ListedProgress,
++			CycleID:        j.CycleID, DecisionActionID: j.DecisionActionID,
+ 			ProactExit:    proactive.CopyEntryExit(j.ProactExit),
+ 			EntryDecision: trades.CopyEntryDecision(j.EntryDecision), PolicyID: j.PolicyID, PolicyContextID: j.PolicyContextID,
+ 			PortfolioSelectionID: j.PortfolioSelectionID,
+--- a/engine_pending_safety.go
++++ b/engine_pending_safety.go
+@@ -27,6 +27,11 @@
+ 	}
+ 	active := p.Status == statusWorking || p.Status == statusPartial
+ 	proposed := p.Status == statusProposed
++	if p.listedProgress != nil {
++		if err := p.listedProgress.validate(p); err != nil {
++			return err
++		}
++	}
+ 	if p.statusReadPending && !active {
+ 		return fmt.Errorf("status read pending for an inactive order")
+ 	}
+@@ -172,7 +177,8 @@
+ func pendingCheckpointRow(p *PendingOrder) pendingOrderJSON {
+ 	return pendingOrderJSON{
+ 		PilotFlags: p.pilotFlags, StatusReadPending: p.statusReadPending,
+-		CycleID: p.CycleID, DecisionActionID: p.DecisionActionID,
++		ListedProgress: p.listedProgress,
++		CycleID:        p.CycleID, DecisionActionID: p.DecisionActionID,
+ 		ProactExit:     proactive.CopyEntryExit(p.ProactExit),
+ 		ExitIntentID:   p.ExitIntentID,
+ 		PositionLifeID: p.PositionLifeID, Trial: p.Trial,
+--- a/persist_compatibility.go
++++ b/persist_compatibility.go
+@@ -106,6 +106,7 @@
+ 
+ func engineStateNullShape(value any, target reflect.Type) bool {
+ 	if value == nil && (target == reflect.TypeOf((*accountingSafetyState)(nil)) ||
++		target == reflect.TypeOf((*listedOrderProgress)(nil)) ||
+ 		target == reflect.TypeOf((*accountingCheckpointOrigin)(nil)) ||
+ 		target == reflect.TypeOf((*executionControlState)(nil)) ||
+ 		target == reflect.TypeOf((*pilotQuotaState)(nil))) {

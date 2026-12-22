@@ -1,0 +1,222 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"tradertip/internal/execution"
+	"tradertip/internal/moex"
+	"tradertip/internal/proactive"
+	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
+)
+
+var mixedModes = []string{"plain", "before", "manual", "release", "reject", "cancel", "unavailable", "refuse_release", "cancel_release", "after", "repeated", "panic", "protected_hold", "uncertain"}
+
+// The original producer writes the complete native session once. All subsequent
+// checks use those exact files in other processes with file writes forbidden.
+func TestRecordMixedControls(t *testing.T) {
+	if os.Getenv("MIXED_TEST") != "isolated" {
+		t.Fatal("missing test directory")
+	}
+	for _, mode := range mixedModes {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { recordMixedControls(t, mode) })
+		})
+	}
+}
+
+func mixedInput(t *testing.T, root string) runtimeChainInputs {
+	t.Helper()
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || len(b) == 0 {
+			t.Fatal("missing native input", name)
+		}
+		return b
+	}
+	return runtimeChainInputs{Events: read("audit/events.jsonl"), Profiles: read("audit/parameter-profiles.jsonl"), Opening: read("audit/opening.json"),
+		Submissions: read("engine.json.submissions.jsonl"), Preflights: read("engine.json.entry-preflights.jsonl"), Fills: read("engine.json.fills.jsonl"), Checkpoint: read("engine.json"), CodeID: decisionParametersCode()}
+}
+
+func recordMixedControls(t *testing.T, mode string) {
+	t.Helper()
+	at := scheduleTestDay(12, 0).Add(20 * time.Second)
+	time.Sleep(time.Until(at))
+	root := filepath.Join(os.Getenv("TMPDIR"), mode)
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal("fresh directory required")
+	}
+	state := filepath.Join(root, "engine.json")
+	store, err := trades.NewStore(filepath.Join(root, "trades"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &cashSandbox{executionOriginBroker: &executionOriginBroker{workflowTestBroker: &workflowTestBroker{cash: 10000}, path: state, t: t}, bid: 99.99}
+	e := recoveryEngine(t, state, b, store)
+	e.cfg.MaxShare = .1
+	e.cfg.PanicStopPct = .02
+	e.cfg.LivePrice = true
+	e.cost = execution.Default()
+	e.cfg.Proactive = proactive.NewIsolated(proactive.DefaultCfg())
+	e.cfg.SandboxLabProfitLock = true
+	schedule := filepath.Join(root, "calendar.json")
+	known, end := scheduleTestDay(9, 0), scheduleTestDay(18, 55)
+	scheduleTestPublish(t, schedule, known, end, scheduleTestRecord("", end), scheduleTestRecord("SBER", end))
+	e.sessionSchedule = newRuntimeSessionSchedule(schedule)
+	e.sessionSchedule.reviewedSessionHours = true
+	e.sessionSchedule.refreshAt(known)
+	if !e.restoreDashboardState(false) {
+		t.Fatal("restore")
+	}
+	e.labFormulaTrading = cashLabRule(t, root)
+	if err := configureDecisionAudit(e, filepath.Join(root, "audit"), decisionParametersCode(), 8<<20); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	change := func(on bool) {
+		time.Sleep(time.Millisecond)
+		if e.SetManualContext(ctx, on) != nil || e.Manual() != on {
+			t.Fatal("owner change failed")
+		}
+	}
+	refuse := func(want bool, cancelled, unavailable bool) {
+		time.Sleep(time.Millisecond)
+		prior := e.Manual()
+		var parent context.Context
+		if cancelled {
+			var cancel context.CancelFunc
+			parent, cancel = context.WithCancel(ctx)
+			cancel()
+		}
+		if unavailable {
+			e.mu.Lock()
+		}
+		err := e.SetManualContext(parent, want)
+		if unavailable {
+			e.mu.Unlock()
+		}
+		if err == nil || cancelled != errors.Is(err, context.Canceled) || prior != e.Manual() {
+			t.Fatal("rejected request changed mode")
+		}
+	}
+	feed := &sandboxQuoteWindowFixture{at: at.Add(-time.Second), candles: map[int][]moex.Candle{}}
+	for i := 22; i > 0; i-- {
+		feed.candles[5] = append(feed.candles[5], moex.Candle{Begin: at.Truncate(5 * time.Minute).Add(-time.Duration(i) * 5 * time.Minute), Open: 99.9, High: 100.1, Low: 99.8, Close: 100, Volume: 10000, VolumeUnit: moex.VolumeShares})
+	}
+	src := &sandboxTradingCandles{interval: 5, intraday: cashFeed{feed}}
+	cycle := func() {
+		feed.at = time.Now().Add(-time.Second)
+		e.Cycle(ctx, src, mandatoryChoiceIndicator{strategy.Hold}, []Stock{{Ticker: "SBER"}}, 5, 2, 0, 0)
+	}
+	if mode == "before" {
+		change(true)
+		change(false)
+	}
+	cycle()
+	if b.quantity != 5 || b.cash != 9499.75 || len(b.requests) != 1 || !e.ledger["SBER"].labOwned() {
+		t.Fatal("missing original buy")
+	}
+	switch mode {
+	case "manual", "release", "repeated", "refuse_release", "cancel_release", "panic":
+		change(true)
+	case "reject":
+		refuse(true, false, false)
+	case "cancel":
+		refuse(true, true, false)
+	case "unavailable":
+		refuse(true, true, true)
+	case "protected_hold":
+		e.HoldNewEntries("synthetic financial hold")
+		change(true)
+		change(false)
+	case "uncertain":
+		e.mu.Lock()
+		e.uncertainExecutionLocked("SBER", "synthetic")
+		e.mu.Unlock()
+		change(true)
+		change(false)
+	}
+	tick := func(i int, price float64) {
+		cut := at.Truncate(time.Minute).Add(time.Duration(i) * time.Minute)
+		time.Sleep(time.Until(cut.Add(20 * time.Second)))
+		b.bid = price
+		feed.candles[1] = append(feed.candles[1], moex.Candle{Begin: cut.Add(-time.Minute), Open: price, High: price, Low: price, Close: price, Volume: 1000, VolumeUnit: moex.VolumeShares})
+		cycle()
+	}
+	tick(2, 101.50)
+	if len(b.requests) != 1 || b.quantity != 5 {
+		t.Fatal("unexpected early exit")
+	}
+	switch mode {
+	case "release":
+		change(false)
+	case "refuse_release":
+		refuse(false, false, false)
+	case "cancel_release":
+		refuse(false, true, false)
+	case "repeated":
+		change(true)
+		refuse(false, true, true)
+		change(true)
+	}
+	price := 100.70
+	if mode == "panic" {
+		price = 97.90
+	}
+	tick(3, price)
+	time.Sleep(time.Second)
+	cycle()
+	if mode == "after" {
+		change(true)
+	}
+	if e.closeDecisionAudit() != nil {
+		t.Fatal("cannot close mixed audit")
+	}
+	manual := mode == "manual" || mode == "refuse_release" || mode == "cancel_release" || mode == "after" || mode == "repeated" || mode == "panic"
+	sold := !manual && mode != "protected_hold" && mode != "uncertain" || mode == "after" || mode == "panic"
+	wantOrders, qty, wantCash := 1, 5, 9499.75
+	if sold {
+		wantOrders, qty, wantCash = 2, 0, 10000+5*(price-100)-5*(price+100)*.0005
+	}
+	closed, err := store.All()
+	if err != nil || len(closed) != wantOrders-1 || len(b.requests) != wantOrders || b.quantity != qty || math.Abs(b.cash-wantCash) > 1e-8 || e.Manual() != manual {
+		t.Fatalf("wrong financial path %s orders=%d qty=%d manual=%t", mode, len(b.requests), b.quantity, e.Manual())
+	}
+	if sold && (closed[0].ExitPrice != price || closed[0].Qty != 5 || math.Abs(closed[0].PnL+10000-b.cash) > 1e-8 || math.Abs(closed[0].Commission-5*(price+100)*.0005) > 1e-8) {
+		t.Fatal("sale amount")
+	}
+	if (e.accountingIssues["*"] == policySafetyHoldPrefix+"synthetic financial hold") != (mode == "protected_hold") || e.uncertainTickers["SBER"] != (mode == "uncertain") {
+		t.Fatal("lost hold")
+	}
+	input := mixedInput(t, root)
+	raw, err := readDecisionAudit(bytes.NewReader(input.Events), runtimeChainMaxBytes)
+	if err != nil || len(raw) < 3 {
+		t.Fatal("not a complete native session")
+	}
+	count := 0
+	for _, r := range raw {
+		if r.ExecutionControl != nil {
+			count++
+		}
+	}
+	segment, err := verifyRuntimeChain(input)
+	if mode == "plain" {
+		if err != nil || count != 0 || !segment.ClosingAccountMatched || segment.OrderFills != 2 {
+			t.Fatalf("baseline audit %v", err)
+		}
+	} else if count == 0 || err == nil || err.Error() != "runtime event has foreign cycle or clock" {
+		t.Fatalf("missing original error %v", err)
+	}
+	fmt.Printf("mixed native %s %d %d %d %.8f %t\n", mode, count, wantOrders, qty, b.cash, manual)
+}

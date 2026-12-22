@@ -100,7 +100,8 @@ export default function AgentsPanel({
 
   return <Page id="agents" onClose={onClose}
     subtitle="Откройте задачу, чтобы посмотреть ход работы или дать уточнение."
-    headerExtra={<Button size="sm" variant="ghost" onClick={onOpenDiagnostics}>Управление агентами</Button>}>
+    headerExtra={<><a className="text-sm text-accent-2 hover:underline" href="?page=settings&tab=agents">Включить или выключить агентов</a>
+      <Button size="sm" variant="ghost" onClick={onOpenDiagnostics}>Диагностика</Button></>}>
     <div className="section-feed">
       {failed && <p role="alert" className="work-error">
         {health ? "Не удалось обновить статусы. Показаны последние данные." : "Не удалось загрузить статусы агентов."}

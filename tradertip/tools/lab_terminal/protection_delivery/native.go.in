@@ -1,0 +1,56 @@
+// RPC fixture for a real adapter. Does not belong to either compiled dashboard.
+func PairReader(buy, sale OrderRequest, bought, old Order, opened, placed time.Time, fault string) *Tinkoff {
+	venue := NewLostVenue(sale, 1, "", func() Order { panic("read attempted a post") })
+	makeRow := func(r OrderRequest, o Order, t time.Time) *pb.OrderState {
+		x := &pb.OrderState{OrderId: o.ID, OrderRequestId: r.RequestID, OrderDate: timestamppb.New(t),
+			ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_NEW, Figi: "test",
+			Direction: pb.OrderDirection_ORDER_DIRECTION_SELL, OrderType: pb.OrderType_ORDER_TYPE_LIMIT,
+			LotsRequested: int64(r.Shares), LotsExecuted: int64(o.FilledShares), InitialSecurityPrice: lostMoney(r.Limit)}
+		if r.IsBuy {
+			x.Direction = pb.OrderDirection_ORDER_DIRECTION_BUY
+		}
+		if o.FilledShares > 0 {
+			x.ExecutionReportStatus = pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_PARTIALLYFILL
+			if o.FilledShares == r.Shares {
+				x.ExecutionReportStatus = pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_FILL
+			}
+			x.ExecutedOrderPrice = lostMoney(float64(o.FilledShares) * o.FilledPrice)
+			x.ExecutedCommission = lostMoney(*o.Commission)
+			x.Stages = []*pb.OrderStage{{TradeId: "trade-" + r.RequestID, Quantity: int64(o.FilledShares), Price: lostMoney(o.FilledPrice)}}
+		}
+		return x
+	}
+	a, z := makeRow(buy, bought, opened), makeRow(sale, old, placed)
+	c := venue.Client
+	c.reads.orders = func(ctx context.Context, q *pb.GetOrdersRequest) (*pb.GetOrdersResponse, error) {
+		if q.AccountId != "fixture" {
+			panic("foreign account")
+		}
+		if q.AdvancedFilters == nil {
+			return &pb.GetOrdersResponse{Orders: []*pb.OrderState{z}}, nil
+		}
+		if fault == "native-untyped" {
+			z.OrderType = pb.OrderType_ORDER_TYPE_UNSPECIFIED
+		}
+		if fault == "native-market" {
+			z.OrderType = pb.OrderType_ORDER_TYPE_MARKET
+		}
+		return &pb.GetOrdersResponse{Orders: []*pb.OrderState{a, z}}, nil
+	}
+	c.lookupOrderState = func(ctx context.Context, q *pb.GetOrderStateRequest) (*pb.OrderState, error) {
+		if q.AccountId != "fixture" || q.OrderIdType == nil || *q.OrderIdType != pb.OrderIdType_ORDER_ID_TYPE_REQUEST {
+			panic("foreign lookup")
+		}
+		if q.OrderId == buy.RequestID {
+			return a, nil
+		}
+		if q.OrderId != sale.RequestID {
+			panic("unrelated request")
+		}
+		if fault == "native-point-market" {
+			z.OrderType = pb.OrderType_ORDER_TYPE_MARKET
+		}
+		return z, nil
+	}
+	return c
+}

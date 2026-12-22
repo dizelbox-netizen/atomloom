@@ -1,5 +1,6 @@
 import React from "react";
 import CodeBlock from "./CodeBlock";
+import DeckBlock from "./DeckBlock";
 
 /**
  * Интерактивные блоки результата в чате задачи (T1520, промпт 15/30).
@@ -44,7 +45,7 @@ export type ResultAction = {
 
 export type ResultBlock = {
   block_id: string;
-  type: "table" | "diff" | "chart" | "approval";
+  type: "table" | "diff" | "chart" | "approval" | "deck";
   version: number;
   rev?: number;
   data: Record<string, unknown>;
@@ -77,7 +78,7 @@ export function parseResultBlocksPayload(
     const ok = p.blocks.every((b) => {
       if (!b || typeof b !== "object" || Array.isArray(b)) return false;
       if (typeof b.block_id !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(b.block_id)) return false;
-      if (!["table", "diff", "chart", "approval"].includes(b.type)) return false;
+      if (!["table", "diff", "chart", "approval", "deck"].includes(b.type)) return false;
       if (typeof b.version !== "number") return false;
       if (!b.data || typeof b.data !== "object" || Array.isArray(b.data)) return false;
       if (b.actions !== undefined && !Array.isArray(b.actions)) return false;
@@ -428,7 +429,8 @@ export default function ResultBlocks({ json }: { json: string }): JSX.Element {
             {block.type === "table" ? <ResultTable block={block} />
               : block.type === "diff" ? <ResultDiff block={block} />
                 : block.type === "chart" ? <ResultChart block={block} />
-                  : block.type === "approval" && taskId ? (
+                  : block.type === "deck" ? <DeckBlock block={block} />
+                    : block.type === "approval" && taskId ? (
                     <ResultApproval block={block} taskId={taskId} onBlockUpdated={updateBlock} />
                   ) : (
                     <ResultFallback block={block} />

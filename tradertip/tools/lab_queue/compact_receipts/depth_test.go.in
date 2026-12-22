@@ -1,0 +1,64 @@
+package formulamarket
+
+import (
+    "context"
+    "encoding/json"
+    "fmt"
+    "os"
+    "slices"
+    "testing"
+    "time"
+    "tradertip/internal/strategyformula"
+)
+
+// Read exactly the fixed-calendar inventories in the original requests.
+// Never fill a missing symbol or extend a lookback using a future session.
+func TestRegistryDepth(t *testing.T) {
+    var group struct {
+        Request MinutePortfolioRequest
+        Cases []struct{
+            Number, Version string
+            Rules strategyformula.Rules
+        }
+    }
+    if err := json.NewDecoder(os.Stdin).Decode(&group); err!=nil { t.Fatal(err) }
+    q := group.Request
+    if q.Policy.HistorySessions!=q.WarmupSessions || q.Policy.WarmupByTicker || q.Policy.EntryUntil!=860 ||
+        q.Policy.SessionUntil!=868 || q.Policy.AllowEntryOmissions || len(q.Days)!=q.WarmupSessions+328 ||
+        q.Days[q.WarmupSessions].Day!="2025-12-12" || q.Days[len(q.Days)-1].Day!="2026-12-02" { t.Fatal("protocol") }
+    var symbols []string
+    for _, c := range group.Cases {
+        s, err := VerifyMinuteFormula(c.Rules)
+        if err!=nil || s.ID()!=c.Version || s.Minutes()!=15 || len(s.Symbols())!=15 { t.Fatal("strategy", c.Number, err) }
+        if symbols==nil { symbols=s.Symbols() }
+        if !slices.Equal(symbols,s.Symbols()) { t.Fatal("universe") }
+        fmt.Printf("rule,%s,%d,%d\n", c.Number,s.RowLookback("bars"),s.RowLookback("clock"))
+    }
+    terms,err:=newMinuteTermsReader(q.TermsRoot,q.Policy)
+    if err!=nil { t.Fatal(err) }
+    step:=15*time.Minute
+    var prior []minuteTape
+    for i,d:=range q.Days {
+        inputs,issue:=loadMinuteSession(context.Background(),q.ArchiveRoot,&terms,q.Policy,d,symbols)
+        if i>=q.WarmupSessions && (issue!="" || len(inputs)!=len(symbols)) {t.Fatal("session",d.Day)}
+        prior,err=q.Policy.priorSessions(d.Day,inputs,prior)
+        if err!=nil { t.Fatal(err) }
+        if i<q.WarmupSessions { continue }
+        for _,tape:=range prior {
+            before:=0
+            for _,prev:=range tape.prior {
+                h,e:=prev.historyBars(step,false,false)
+                if e!=nil { t.Fatal(e) }
+                before+=len(h.bars)
+            }
+            today,e:=tape.historyBars(step,false,false)
+            if e!=nil || tape.unavailable!="" { t.Fatal("unavailable",d.Day,tape.ticker,e) }
+            at:=before
+            for _,b:=range today.bars {
+                local:=b.EventAt.In(moscow)
+                if local.Hour()*60+local.Minute()<=q.Policy.EntryUntil { at++ }
+            }
+            fmt.Printf("depth,%s,%s,%d,%d,%d,%d,%t\n", d.Day,tape.ticker,len(tape.prior),before,at,len(today.bars),tape.noTrades)
+        }
+    }
+}

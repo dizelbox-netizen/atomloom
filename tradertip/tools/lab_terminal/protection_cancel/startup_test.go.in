@@ -1,0 +1,73 @@
+package main
+
+import (
+    "context"
+    "fmt"
+    "path/filepath"
+    "testing"
+    "tradertip/internal/broker"
+)
+
+type startupListFixture struct {
+    observationSyncBroker
+    detail broker.OrderState
+    reads int
+}
+
+func(b *startupListFixture) OrderStateContext(ctx context.Context,id string)(*broker.OrderState,error){
+    if ctx.Err()!=nil || id!="bx-sale" {return nil,fmt.Errorf("foreign order")}
+    b.reads++
+    return &b.detail,nil
+}
+
+// A minimal saved partial sale. This does not need any lab or dashboard patch.
+// Run the same test on the original release and an otherwise identical copy.
+func TestStartupListWitness(t *testing.T) {
+    for _,kind:=range []string{"smaller","price","fee","valid","same","next","belowlimit","backfee","unpricedfee","revisedlist","revisedcost"} {
+        t.Run(kind,func(t *testing.T){
+            path:=filepath.Join(t.TempDir(),"engine.json")
+            f:=.15
+            row:=broker.Order{ID:"bx-sale",Ticker:"A",Price:99,Shares:5,FilledShares:3,FilledPrice:100,
+                Commission:&f,Status:broker.StatusPartial,ExecutionType:broker.OrderTypeLimit}
+            b:=&startupListFixture{}
+            e:=recoveryEngine(t,path,b,nil)
+            e.ledger["A"]=&ledgerPos{qty:3,opened:5,avg:100}
+            addWorking(e,"sale","A",false,5,99)
+            p:=e.pending[0]
+            p.Status=statusPartial
+            p.ExecutionType=broker.OrderTypeLimit
+            p.Filled,p.FilledNotional,p.FilledCommission,p.FeeSource=2,200,.1,"broker"
+            e.saveState()
+            quantity,price,fee:=3,100.,.15
+            switch kind {
+            case "smaller":quantity,fee=2,.1
+            case "price":price=101
+            case "fee":fee=.17
+            case "same","revisedlist","revisedcost":
+                row.FilledShares,f=2,.1
+                quantity,fee=2,.1
+                if kind=="revisedlist" {row.FilledPrice=100.25}
+                if kind=="revisedcost" {f=.12}
+            case "next":quantity,fee=4,.2
+            case "belowlimit":quantity,price,fee=4,99.625,.2 // fourth share 98.50, previous prefix alone would allow this
+            case "backfee":quantity,fee=4,.14
+            }
+            b.working=[]broker.Order{row}
+            b.positions=[]broker.Position{{Ticker:"A",Qty:5-row.FilledShares,AvgPrice:100}}
+            b.detail=broker.OrderState{Status:statusCanceled,FilledShares:quantity,Price:price,Commission:&fee}
+            if kind=="unpricedfee" {b.detail.Commission=nil}
+            next:=recoveryEngine(t,path,b,nil)
+            next.RestoreState()
+            if len(next.pending)!=1 || next.pending[0].Filled!=2 || next.requiresReconciliation() {t.Fatal("bad starting reservation")}
+            ctx:=context.Background()
+            err:=next.SyncWorking(ctx)
+            if err==nil && b.reads==0 {next.refreshWorking(ctx)}
+            if b.buys+b.sells+b.cancels!=0 || b.reads>1 {t.Fatal("unexpected dispatch or excessive reads")}
+            state:=recoveryEngine(t,path,b,nil)
+            state.RestoreState()
+            restored:=state.ledger["A"]
+            if restored==nil || restored.qty<1 || restored.qty>3 {t.Fatal("missing saved position")}
+            fmt.Printf("witness %s %t %t %d %d %d\n",kind,err!=nil,state.checkAccountingOrder(Action{Ticker:"A",Shares:1,Price:100})!=nil,restored.qty,len(state.pending),b.reads)
+        })
+    }
+}

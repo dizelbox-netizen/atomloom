@@ -49,9 +49,9 @@ def _lease_live_held(task_id: str) -> bool:
         return False
 
 
-def ready_tasks(exclude: set[str] | None = None) -> list[dict]:
+def ready_tasks(exclude: set[str] | None = None, *, use_snapshot: bool = False) -> list[dict]:
     skip = exclude or set()
-    tasks = [t for t in store.list_tasks(queue_order=False)
+    tasks = [t for t in store.list_tasks(queue_order=False, use_snapshot=use_snapshot)
              if t.get("status") in ("open", "in_progress")]
     tasks.sort(key=lambda t: (store.scoring.compute_score(t)[0], t.get("created", "")), reverse=True)
     active_by_skill: dict[str, int] = {}
@@ -200,7 +200,10 @@ def next_for(agent: str, caps: set[str], *, lease_s: int | None = None,
              exclude: set[str] | None = None, pid: int | None = None,
              peek: bool = False) -> dict | None:
     skip = exclude or set()
-    ready = [t for t in ready_tasks(exclude=skip)
+    # Idle long polls share a short-lived file inventory. Claims still select and
+    # validate against fresh files. App writes invalidate the inventory immediately.
+    candidates = ready_tasks(exclude=skip, use_snapshot=True) if peek else ready_tasks(exclude=skip)
+    ready = [t for t in candidates
              if not _agent_failed_recently(t, agent)]
     for t in orchestrator.ranked_tasks(ready, agent, caps):
         try:
@@ -245,9 +248,13 @@ def mark_backoff(task_id: str, agent: str = "unknown") -> None:
 
 
 def sweep() -> list[str]:
+    from server import loom, loom_repo
     touched = leases.sweep()
     for tid in touched:
         t = store.read_task(tid) or {}
+        if loom.is_formula_task(t):
+            loom.reconcile_interruption(t)
+            continue
         if t.get("status") in ("open", "blocked"):
             append_history(tid, from_status="in_progress", to_status=t["status"],
                            actor=str(t.get("assignee") or "lease-sweep"),
@@ -260,9 +267,28 @@ def sweep() -> list[str]:
     # in_progress с истёкшим lease_until, но каталог аренды уже исчез —
     # leases.sweep() ходит только по каталогам и такие никогда не видит.
     # Подчищаем: возвращаем в очередь тем же путём, что и обычный sweep.
-    for snapshot in store.list_tasks(status="in_progress"):
+    # Only installations with formula runs also need open/blocked attempts
+    # left by a partial sweep and committed tasks awaiting publication.
+    try:
+        has_runs = loom_repo.path("runs", "probe").parent.is_dir()
+        pending = loom_repo.prepared_ids() if has_runs else set()
+    except (loom.LoomError, OSError):
+        has_runs, pending = False, set()
+    for snapshot in store.list_tasks(status=None if has_runs else "in_progress", queue_order=False):
         tid = str(snapshot.get("id") or "")
-        if not tid:
+        if not tid or tid in touched:
+            continue
+        if loom.is_formula_task(snapshot):
+            status = snapshot.get("status")
+            if (status == "in_progress" or snapshot.get("loom_run") in pending
+                    or status == "open" and snapshot.get("loom_run")
+                    or status == "blocked" and snapshot.get("loom_run")
+                    and (not snapshot.get("loom_commit") or snapshot.get("dead_lettered"))
+                    and snapshot.get("loom_interrupted") != snapshot.get("run_id")):
+                if loom.reconcile_interruption(snapshot):
+                    touched.append(tid)
+            continue
+        if snapshot.get("status") != "in_progress":
             continue
         # release убирает аренду и пишет итог под теми же блокировками.
         # Проверяем свежую карточку, чтобы снимок между этими записями не
@@ -277,6 +303,8 @@ def sweep() -> list[str]:
             except (ValueError, TypeError):
                 lease_expired = True
             if not lease_expired:
+                continue
+            if loom.is_formula_task(t):
                 continue
             store.update_task(tid, status="open", assignee="", lease_until="",
                               released_open_at=store.now_iso(), next_claim_after=None)
@@ -293,3 +321,43 @@ def sweep() -> list[str]:
     except Exception:
         pass
     return touched
+
+
+def finish_formula(task_id: str, run_id: str, revision: int, *, status: str,
+                   summary: str, question: str = "", prepared: dict | None = None) -> dict | None:
+    """Fence the deterministic runner before applying any outcome to the task."""
+    from server import loom, loom_repo, results
+    if status not in {"done", "waits_owner", "blocked", "dropped"}:
+        raise ValueError("invalid formula status")
+    with loom_repo.LOCK, results._RESULT_LOCK, leases._LOCK, store._WRITE_LOCK:
+        task = store.read_task(task_id)
+        lease = leases.info(task_id)
+        if (not task or task.get("status") != "in_progress"
+                or task.get("assignee") != "fastpath" or not lease
+                or not run_id or task.get("run_id") != run_id or lease.get("agent") != "fastpath"
+                or lease.get("run_id") != run_id or leases.stale(task_id)):
+            return None
+        if task.get("rev") != revision:
+            status, summary, question = "blocked", "Условия задачи изменились", ""
+            prepared = None
+        if ((prepared or status == "done")
+                and not loom.valid_preparation(task, prepared, status)):
+            status, summary, question = "blocked", "Не удалось сверить сохранённый результат формулы.", ""
+            prepared = None
+        entry = _history_entry(task_id, "in_progress", status, "fastpath", "AtomLoom")
+        entry["run_id"] = run_id
+        # This is the commit point. Keep the lease until the status, attempt,
+        # history and digests are durable in a single revision. release() will
+        # see an empty assignee and therefore won't create another revision.
+        fields = dict(loom_commit=prepared["checksum"] if prepared else None,
+                      loom_result=prepared.get("result_digest") if prepared else None)
+        if status == "done":
+            fields["verification"] = "completed_unverified"
+        done = store.update_task(task_id, expected_rev=task["rev"], status=status, result=summary[:2000],
+                                 owner_question=question, assignee="", lease_until="",
+                                 history=[*(task.get("history") or []), entry][-100:], **fields)
+        leases.release(task_id, "fastpath", run_id=run_id)
+        store.append_log(task_id, f"AtomLoom · {status}")
+        audit.record("task.release", actor="fastpath", resource=task_id, result=status,
+                     reason="AtomLoom")
+        return done

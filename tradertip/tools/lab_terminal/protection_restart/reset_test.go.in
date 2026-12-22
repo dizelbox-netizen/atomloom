@@ -1,0 +1,148 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+func TestProtectionResetSettings(t *testing.T) {
+	for _, mode := range []string{"unchanged", "toggle", "two_toggles", "later_edit", "stale", "cancelled", "write_error", "public_json", "client_field", "missing", "null", "empty", "foreign_type", "noncanonical", "wrong_uuid_version", "v5_reset", "unknown_version", "broken_file"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			e, _, a := rebuyFixture(t, root)
+			init := e.currentRuntimeSettings()
+			save := func(on bool) error {
+				current := e.currentRuntimeSettings()
+				next := current
+				next.PerTradeRisk = .008
+				next.MaxPosShare = .05
+				next.Protection.setEnabled(on)
+				return e.updateRuntimeSettings(context.Background(), current, next)
+			}
+			if err := save(true); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(e.runtimeSettingsPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var original runtimeSettingsFile
+			if decodePositionBody(b, &original) != nil || original.Version != 5 || original.ProtectionReset != nil || e.labProtectionReset() != "" {
+				t.Fatal("unexpected migration")
+			}
+			if mode == "unchanged" {
+				return
+			}
+			e.ledger[a.Ticker] = &ledgerPos{profitPeaks: labProfitPeaks{High: 123}, profitScan: &labProfitScan{State: "armed"}}
+			if mode == "write_error" || mode == "cancelled" || mode == "stale" {
+				prev := e.currentRuntimeSettings()
+				next := prev
+				next.Protection.setEnabled(false)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				switch mode {
+				case "cancelled":
+					cancel()
+				case "write_error":
+					if os.Rename(e.runtimeSettingsPath(), e.runtimeSettingsPath()+".saved") != nil || os.Mkdir(e.runtimeSettingsPath(), 0700) != nil {
+						t.Fatal("cannot block destination")
+					}
+				case "stale":
+					prev.Protection.LossPause++
+				}
+				if e.updateRuntimeSettings(ctx, prev, next) == nil || !e.labProtection().enabled() || e.labProtectionReset() != "" || e.ledger[a.Ticker].profitPeaks.High != 123 || e.ledger[a.Ticker].profitScan == nil {
+					t.Fatal("unsaved reset became active")
+				}
+				return
+			}
+			if err := save(false); err != nil {
+				t.Fatal(err)
+			}
+			off := e.labProtectionReset()
+			if off == "" || e.ledger[a.Ticker].profitPeaks != (labProfitPeaks{}) || e.ledger[a.Ticker].profitScan != nil {
+				t.Fatal("no reset")
+			}
+			if err := save(true); err != nil {
+				t.Fatal(err)
+			}
+			on := e.labProtectionReset()
+			if on == "" || on == off {
+				t.Fatal("reset identity reused")
+			}
+			if mode == "two_toggles" {
+				if save(false) != nil || save(true) != nil || on == e.labProtectionReset() {
+					t.Fatal("reused initial activation")
+				}
+				on = e.labProtectionReset()
+			}
+			if mode == "later_edit" {
+				current := e.currentRuntimeSettings()
+				next := current
+				next.MaxLongPositions++
+				if e.updateRuntimeSettings(context.Background(), current, next) != nil || e.labProtectionReset() != on {
+					t.Fatal("lost reset during unrelated change")
+				}
+			}
+			data, err := os.ReadFile(e.runtimeSettingsPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var file runtimeSettingsFile
+			if decodePositionBody(data, &file) != nil || file.Version != 6 || len(file.ProtectionReset) == 0 || !bytes.Contains(file.ProtectionReset, []byte(on)) {
+				t.Fatal("missing durable marker")
+			}
+			next, _, _ := rebuyFixture(t, root)
+			switch mode {
+			case "toggle", "later_edit", "two_toggles":
+				if err := next.restoreRuntimeSettings(); err != nil || next.currentRuntimeSettings() != e.currentRuntimeSettings() || next.labProtectionReset() != on {
+					t.Fatal("restored wrong settings")
+				}
+				return
+			case "public_json":
+				raw, err := json.Marshal(e.currentRuntimeSettings())
+				if err != nil || bytes.Contains(raw, []byte(on)) || bytes.Contains(raw, []byte("protectionReset")) || !bytes.Equal(raw, file.Settings) {
+					t.Fatal("internal marker exposed")
+				}
+				return
+			case "client_field":
+				bad := append([]byte("{\"protectionReset\":\"foreign\","), file.Settings[1:]...)
+				if _, err := decodeRuntimeTradingSettings(bad, init, false); err == nil {
+					t.Fatal("accepted client marker")
+				}
+				return
+			case "missing":
+				file.ProtectionReset = nil
+			case "null":
+				file.ProtectionReset = json.RawMessage("null")
+			case "empty":
+				file.ProtectionReset = json.RawMessage(`""`)
+			case "foreign_type":
+				file.ProtectionReset = json.RawMessage("5")
+			case "noncanonical":
+				file.ProtectionReset = json.RawMessage(`"A0FC88EF-264B-4FED-888B-FFFFFFFFFFFF"`)
+			case "wrong_uuid_version":
+				file.ProtectionReset = json.RawMessage(`"a0fc88ef-264b-1fed-888b-ffffffffffff"`)
+			case "v5_reset":
+				file.Version = 5
+			case "unknown_version":
+				file.Version = 7
+			case "broken_file":
+			default:
+				t.Fatal("unknown test")
+			}
+			invalid, err := json.Marshal(file)
+			if mode == "broken_file" {
+				invalid = invalid[:len(invalid)-1]
+			}
+			if err != nil || os.WriteFile(next.runtimeSettingsPath(), invalid, 0600) != nil {
+				t.Fatal("failed setup")
+			}
+			if next.restoreRuntimeSettings() == nil || next.runtimeSettings.Load() != nil {
+				t.Fatal("accepted invalid marker")
+			}
+		})
+	}
+}

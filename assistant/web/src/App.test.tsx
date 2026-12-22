@@ -9,6 +9,7 @@ vi.mock("./hooks/useTaskNotifications", () => ({ useTaskNotifications: () => {} 
 vi.mock("./components/ContextSidebar", () => ({ default: () => null }));
 vi.mock("./components/CommandPalette", () => ({ default: () => null }));
 vi.mock("./components/Composer", () => ({ default: () => null }));
+vi.mock("./components/ConnectorsPage", () => ({ default: () => <h2>Формулы коннекторов</h2> }));
 vi.mock("./components/TaskDetailPanel", () => ({
   default: ({ taskId }: { taskId: string }) => <article aria-label={taskId} />,
 }));
@@ -28,6 +29,16 @@ it("открывает прямую ссылку до получения спи�
   window.history.replaceState(null, "", `/?task=${task.id}`);
   render(<App />);
   expect(await screen.findByRole("article", { name: task.id })).toBeInTheDocument();
+});
+
+it("открывает коннекторы по адресу и показывает их рядом со скилами", async () => {
+  vi.mocked(useLiveTasks).mockReturnValue([]);
+  window.history.replaceState(null, "", "/?page=connectors");
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: "Формулы коннекторов" })).toBeVisible();
+  const tabs = within(screen.getByRole("navigation", { name: "Смежные разделы" }));
+  const current = tabs.getByRole("button", { name: "Коннекторы", current: "page" });
+  expect(tabs.getByRole("button", { name: "Скилы" }).nextElementSibling).toBe(current);
 });
 
 it("открывает ссылку со старым идентификатором, когда задача появилась в списке", async () => {

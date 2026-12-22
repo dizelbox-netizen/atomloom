@@ -47,6 +47,14 @@ export function Filters({ filters, view, compact, hasData, onChange }: {
     filters[key as keyof InboxFilters] !== DEFAULT_FILTERS[key as keyof InboxFilters]);
   const selects = (
     <>
+      {filters.source === "chatzone" && (
+        <select aria-label="Сообщения Чатзона" value={filters.chat ?? "all"}
+          onChange={e => onChange({ chat: e.target.value as InboxFilters["chat"] })}>
+          <option value="all">Весь Чатзон</option>
+          <option value="direct">Директ</option>
+          <option value="mentions">Мои упоминания</option>
+        </select>
+      )}
       <select aria-label="Область" value={filters.scope}
         onChange={e => onChange({ scope: e.target.value as InboxFilters["scope"] })}>
         <option value="all">{compact ? "Область" : "Все области"}</option>
@@ -112,7 +120,7 @@ export function Filters({ filters, view, compact, hasData, onChange }: {
                 </button>
               ))}
             </div>
-            <div className="ml-auto flex gap-2">{selects}</div>
+            <div className="ml-auto flex flex-wrap gap-2">{selects}</div>
           </div>
         </>
       )}
@@ -161,7 +169,8 @@ export function InboxList({ view, onThread, picked, activeId, collapsed, toggle,
         return (
           <section key={source} aria-label={name}>
             <div className="sticky top-0 z-10 flex items-center gap-3 border-y border-edge bg-panel-2 px-4 text-xs">
-              {!folded && <PickBox label={"Выбрать весь блок " + name} items={items} picked={picked} toggle={toggle} />}
+              {!folded && <PickBox label={"Выбрать весь блок " + name}
+                items={items.flatMap(item => view.directGroups.get(item.item_id) ?? item)} picked={picked} toggle={toggle} />}
               <button aria-label={(folded ? "Развернуть блок " : "Свернуть блок ") + name} aria-expanded={!folded} onClick={() => onCollapse(source)}
                 className="flex flex-1 items-center gap-2 py-2 font-semibold hover:text-accent-2">
                 <InboxIcon name={source} size={15} /> {name}
@@ -173,15 +182,17 @@ export function InboxList({ view, onThread, picked, activeId, collapsed, toggle,
               <ul>
                 {items.map(item => {
                   const chain = view.threads?.get(item.item_id);
+                  const messages = view.directGroups.get(item.item_id);
                   const title = itemTitle(item);
+                  const label = messages ? `${senderLabel(item)} · новых сообщений ${messages.length} · ${title}` : title;
                   const active = activeId === item.item_id;
                   const snippet = preview(item);
                   return (
                     <li key={item.item_id}
                       className={`flex items-start gap-3 border-b border-l-[3px] border-b-edge pl-[13px] pr-4 transition-colors ${active
                         ? "border-l-accent bg-accent/10" : "border-l-transparent hover:bg-panel-2/60"}`}>
-                      <div className="flex py-3.5"><PickBox label={"Выбрать " + title} items={[item]} picked={picked} toggle={toggle} /></div>
-                      <button aria-current={active || undefined} aria-label={"Открыть " + title}
+                      <div className="flex py-3.5"><PickBox label={"Выбрать " + label} items={messages ?? [item]} picked={picked} toggle={toggle} /></div>
+                      <button aria-current={active || undefined} aria-label={"Открыть " + label}
                         className="min-w-0 flex-1 scroll-mt-10 py-3 text-left" onClick={() => onOpen(item)}
                         onKeyDown={e => {
                           if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -191,6 +202,8 @@ export function InboxList({ view, onThread, picked, activeId, collapsed, toggle,
                         }}>
                         <span className="flex items-center gap-2 text-xs text-muted">
                           <span className={`truncate ${active ? "text-accent-2" : ""}`}>{senderLabel(item)}</span>
+                          {messages && <span className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 font-semibold tabular-nums text-accent-2"
+                            title="Новых сообщений">{messages.length}</span>}
                           <time className="ml-auto shrink-0 tabular-nums">{fmtMskShort(item.received_at)}</time>
                         </span>
                         <span className="mt-1 line-clamp-2 text-sm font-semibold [overflow-wrap:anywhere]">{title}</span>

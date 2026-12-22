@@ -1,0 +1,18 @@
+          if (dividendChecks?.length) {
+            const review = document.createElement('aside');
+            review.className = 'lab-dividend-review';
+            const head = document.createElement('strong');
+            head.textContent = 'Проверьте дивиденды';
+            const why = document.createElement('p');
+            why.textContent = 'Позиция оставалась открытой в последний день покупки с правом на дивиденды. В календаре расчёта выплаты нет. Итог сохранён без поправки.';
+            const list = document.createElement('ul');
+            for (const event of dividendChecks) {
+              const item = document.createElement('li');
+              item.textContent = event.ticker + ' · ' + formatDate.format(new Date(event.lastPurchase));
+              list.append(item);
+            }
+            const source = document.createElement('small');
+            source.textContent = 'Сверка по архивам Т-Банка и Smart-Lab. Для шорта проверьте компенсацию.';
+            review.append(head, why, list, source);
+            card.append(review);
+          }

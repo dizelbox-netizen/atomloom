@@ -35,8 +35,12 @@ def test_capture_respects_since_by_default(tmp_path, monkeypatch):
     monkeypatch.setattr(inbox_automation, "_active", lambda: [rule])
     item = _cz_item("2026-12-21T18:00:00+00:00")
     inbox_automation.capture(item)
+    # тот же ключ, что строит capture из envelope: без него assert
+    # проверял несуществующий файл и не ловил регресс since
     assert inbox_automation.repo.get(
-        "incoming", inbox_automation.repo.key("chatzone", item["item_id"], rule["id"]),
+        "incoming",
+        inbox_automation.repo.key("urn:assistant:chatzone",
+                                  item["external_id"], rule["id"]),
         optional=True) is None
 
 

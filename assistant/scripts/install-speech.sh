@@ -5,6 +5,26 @@ cd "$(dirname "$0")/.."
 runtime="${ASSISTANT_STATE_DIR:-$PWD/state}/runtime"
 models="${ASSISTANT_STATE_DIR:-$PWD/state}/models/speech"
 venv="$runtime/tts-venv"
+piper_package='piper-tts==1.9.1'
+edge_package='edge-tts==7.4.2'
+
+# The updater builds a replacement in a private staging profile. Never enter
+# the model installer or let uv download a Python interpreter during repair.
+if [[ "$#" -eq 1 && "$1" == --offline-runtime ]]; then
+    if [[ -e "$venv" || -L "$venv" ]]; then
+        echo "Для восстановления нужен пустой временный каталог." >&2
+        exit 1
+    fi
+    uv --no-config --offline venv --no-project --no-python-downloads --relocatable --python 3.11 "$venv"
+    install=(uv --no-config --offline pip install --no-python-downloads --no-build --python "$venv/bin/python")
+    # A missing optional Edge wheel must not prevent local synthesis.
+    "${install[@]}" "$piper_package" "$edge_package" || "${install[@]}" "$piper_package"
+    exit 0
+fi
+if [[ "$#" -ne 0 ]]; then
+    echo "Использование: bash scripts/install-speech.sh [--offline-runtime]" >&2
+    exit 2
+fi
 mkdir -p "$models"
 
 if [[ ! -x "$venv/bin/python" ]]; then
@@ -19,7 +39,7 @@ except PackageNotFoundError:
 raise SystemExit(0 if ok else 1)
 PY
 then
-    uv --no-config pip install --python "$venv/bin/python" 'piper-tts==1.9.1' 'edge-tts==7.4.2'
+    uv --no-config pip install --python "$venv/bin/python" "$piper_package" "$edge_package"
 fi
 
 stage="$(mktemp -d "$models/.install.XXXXXXXX")"

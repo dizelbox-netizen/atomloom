@@ -108,6 +108,8 @@ def _maybe_autosolve(inst: dict | None, skill_name: str) -> None:
     """Если у навыка объявлен solve_script — решаем экземпляр в фоне."""
     if not inst:
         return
+    if inst.get("formula_pin") or inst.get("loom_run"):
+        return
     try:
         script = store.skill_solve_script(skill_name)
     except (OSError, ValueError):
@@ -236,6 +238,9 @@ def _tick_locked(now: datetime | None = None) -> list[str]:
             if inst is None:
                 inst = store.run_skill(s["name"], schedule_occurrence=occurrence,
                                        trigger="schedule")
+            elif inst.get("formula_pin"):
+                from server import loom
+                inst = loom.resume_scheduled(inst, s["name"])
         except (ValueError, OSError):
             # Invalid scheduled inputs are not task outcomes; do not pollute
             # the learned skill experience with scheduler errors.

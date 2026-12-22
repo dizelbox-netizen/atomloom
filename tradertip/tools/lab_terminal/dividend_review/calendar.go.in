@@ -1,0 +1,32 @@
+package main
+
+import "tradertip/internal/formulamarket"
+
+// This is a read-only comparison of the calendar pinned to this receipt
+// with archived last-buy dates. It never changes a fill or adds cash.
+type labDividendReview struct {
+ Ticker string `json:"ticker"`
+ LastPurchase string `json:"lastPurchase"`
+}
+
+const reviewedDividendPin = "335a05bfbfdd33b5c598a7f83042029e818504d3115e8d0daacc55efb3171da1"
+
+// Generated offline from agreements on symbol, last buy, registry date
+// and amount. No per-share amount is applied to unsourced share units.
+var labUnlistedDays = map[labDividendReview]bool{
+ // ENTRIES
+}
+
+func reviewCarriedDividends(days []formulamarket.MinuteScreenDay, scenario, arm, pin string, carry bool) []labDividendReview {
+ if !carry || pin!=reviewedDividendPin { return nil }
+ var warnings []labDividendReview
+ for i:=0;i+1<len(days);i++{
+  today,next:=days[i].Stressed[scenario],days[i+1].Stressed[scenario]
+  before,after:=today.Formula,next.Formula
+  if arm=="unconditional"{before,after=today.Control,next.Control}
+  if before.Residual<=0 || before.ResidualTicker=="" || before.MarkedNetRub==nil || after.DividendNetRub!=nil {continue}
+  key:=labDividendReview{Ticker:before.ResidualTicker,LastPurchase:days[i].Day}
+  if labUnlistedDays[key] { warnings=append(warnings,key) }
+ }
+ return warnings
+}

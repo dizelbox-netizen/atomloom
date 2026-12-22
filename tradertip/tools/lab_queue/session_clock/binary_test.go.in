@@ -1,0 +1,27 @@
+package strategyformula
+
+import (
+	"math"
+	"testing"
+)
+
+func TestBinaryCountEncodings(t *testing.T) {
+	one := &node{op: "number", number: 1}
+	for _, c := range []struct {
+		yes, no float64
+		ok      bool
+	}{
+		{1, 0, true}, {0, 1, true}, {0, 0, false}, {1, 1, false}, {0, .999999999999, false},
+		{math.Copysign(0, -1), 1, false}, {-1, 1, false}, {1, math.SmallestNonzeroFloat64, false},
+	} {
+		flag := &node{op: "call", name: "when", args: []*node{one, {op: "number", number: c.yes}, {op: "number", number: c.no}}}
+		lag := &node{op: "call", name: "lag", call: rollingCall, args: []*node{flag, one}}
+		if countsEvents(flag) != c.ok || countsEvents(lag) != c.ok {
+			t.Fatalf("%+v", c)
+		}
+		flag.args[2].op = "field"
+		if countsEvents(lag) {
+			t.Fatal("nonconstant arm")
+		}
+	}
+}

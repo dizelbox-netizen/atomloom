@@ -12,13 +12,34 @@ fi
 # --wait 300 оставляет циклы на связи и даёт исполнителям пять минут
 # закончить уже взятую работу. Пауза не меняет настройки агента и не
 # влияет на выбор проверяющего. Мёртвый процесс новых задач не задержит.
+# Explicit opt-in to refresh the server's launchd scheduling policy.
+# Only stop.sh can do this, under the service lock after the idle check.
+stop_args=(--if-idle)
+if [ "${1:-}" = --refresh-launchd ]; then
+  if [ "$managed" != true ]; then
+    echo "[restart] служба launchd не установлена"
+    exit 1
+  fi
+  stop_args+=(--refresh-launchd)
+  shift
+fi
 wait_s=0
 if [ "$#" -ne 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != "--wait" ] || ! [[ "$2" =~ ^[1-9][0-9]{0,3}$ ]]; then
-    echo "Использование: bash scripts/restart-once.sh [--wait секунды]"
+    echo "Использование: bash scripts/restart-once.sh [--refresh-launchd] [--wait секунды]"
     exit 2
   fi
   wait_s="$2"
+fi
+# Refresh the private host from the same local library as Studio. Finish the
+# build before pausing the queue, and keep the running server on build failure.
+check_host=0
+if [ -f state/atomloom/managed-host ] && [ -z "${ASSISTANT_ATOMLOOM+x}" ] &&
+   [ -z "${ASSISTANT_ATOMLOOM_SOCKET+x}" ] &&
+   [ -f "${ATOMLOOM_LIB:-$HOME/go/src/github.com/dizelbox-netizen/atomloom}/go.mod" ] &&
+   command -v go >/dev/null; then
+  bash scripts/build-atomloom.sh --if-changed
+  check_host=1
 fi
 if [ "$wait_s" -gt 0 ]; then
   mkdir -p state/runtime
@@ -41,7 +62,15 @@ if [ "$wait_s" -gt 0 ]; then
   echo "[restart] жду завершения текущих задач, до ${wait_s} с"
 fi
 while true; do
-  if bash scripts/stop.sh --if-idle; then break; else status=$?; fi
+  if ASSISTANT_CHECK_HOST="$check_host" bash scripts/stop.sh "${stop_args[@]}"; then break; else status=$?; fi
+  # Sources can change while another worker owns a lease. Compile outside
+  # service.lock, then recheck idle state before switching the service.
+  if [ "$status" -eq 76 ] && [ "$check_host" -eq 1 ] && [ "$wait_s" -gt 0 ] &&
+     [ "$(date +%s)" -lt "$deadline" ]; then
+    bash scripts/build-atomloom.sh --if-changed
+    if [ "$(date +%s)" -ge "$deadline" ]; then exit 75; fi
+    continue
+  fi
   if [ "$status" -ne 75 ] || [ "$wait_s" -eq 0 ] || [ "$(date +%s)" -ge "$deadline" ]; then
     exit "$status"
   fi

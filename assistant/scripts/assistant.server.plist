@@ -4,6 +4,10 @@
 <dict>
   <key>Label</key>
   <string>o3.assistant.server</string>
+  <!-- The local web UI waits for this HTTP server. There are no XPC
+       transactions for launchd's Adaptive mode to detect. -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>

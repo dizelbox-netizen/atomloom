@@ -7,7 +7,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 
-from server import economic_evaluator, goals, opportunity_finder, results, store
+from server import economic_evaluator, goal_search, goals, opportunity_finder, results, store
 
 
 def settings(raw) -> dict | None:
@@ -53,7 +53,23 @@ def brief(doc: dict, choice: dict) -> str:
                f"Цель по чистой прибыли за месяц, ₽: {doc['program'].get('monthly_profit') or 'не задана'}.",
                "Не трать реальные деньги, не заключай договоры, не публикуй и не связывайся с людьми. "
                "Никаких реальных сделок, внешних обязательств и включения нового кода в рабочий контур. "
-               "Используй разрешённые источники и изолированные локальные тесты."]
+               "Используй разрешённые источники и изолированные локальные тесты.",
+               "Варианты из отчётов — гипотезы, а не разрешения. Не меняй критерии и лимиты. "
+               "Сам выбери выполнимый вариант, проверь его и опиши, что исключено. Если данных нет, "
+               "проверь другой источник, собери локальный инструмент или испытай альтернативу. "
+               "Не проси согласовать выбор между рабочими гипотезами.",
+               "Если измерение невозможно только из-за нехватки данных или инструмента, "
+               "в release blocked укажи handoff.research_blocker (missing_data или missing_tool), "
+               "что уже проверил и какой независимый путь ещё есть. Программа сможет сменить подход. "
+               "При отсутствии разрешения или необходимости изменить критерии этот признак не ставь.",
+               "В плане задачи называй действия понятными словами. Пути к файлам, команды и адреса "
+               "API оставляй в журнале. После проверки запиши в отчёт вывод и его основание."]
+    if choice.get("action") == "NEW_RESEARCH":
+        context.append("Предыдущее измерение не засчитано. Не повторяй доработку старого отчёта. "
+                       "Проведи новый независимый эксперимент по действующим критериям. "
+                       "Не используй неподтверждённые данные из передачи как доказательства.")
+    if choice.get("research_question"):
+        context.append("Исследовательский вопрос из отчёта: " + choice["research_question"])
     if state.get("roadmap"):
         context.append("Ближайшая сверка: " + json.dumps(state["roadmap"][0], ensure_ascii=False))
     if state.get("reports"):
@@ -204,6 +220,39 @@ def review_fingerprint(task: dict) -> str:
     return fingerprint(pending)
 
 
+REVIEW_REQUIRED = "Нужна независимая проверка текущей версии отчёта и источников"
+STALE_MEASUREMENT = "После доработки отчёта исполнитель не обновил измерение цели."
+
+
+def _verified_report(doc: dict, task: dict, full: dict) -> tuple:
+    """Verify the review first. A stale measurement cannot authorize a retry on a forged review."""
+    pending = doc["run"]["pending"]
+    evaluation = pending["evaluation"]
+    tid = task["id"]
+    meta = full.get("meta") or {}
+    from server import review
+    reviewer = review._agent_base(meta.get("verified_by"))
+    author = review._agent_base(meta.get("saved_by"))
+    rt = store.read_task(meta["review_task_id"]) if meta.get("review_task_id") else None
+    if (tid != evaluation["task_id"]
+            or not reviewer or not author or author == reviewer
+            or not rt or rt.get("status") != "done" or rt.get("review_of") != tid
+            or rt.get("goal_report_hash") != fingerprint(pending) or not review._review_matches(rt, full)
+            or (full.get("result") or {}).get("outcome") != "verified"
+            or meta.get("reviewed_version") != meta.get("version")
+            or meta.get("reviewed_attempt_id") != meta.get("attempt_id")
+            or meta.get("evidence_problems")):
+        raise goals.GoalError(REVIEW_REQUIRED, "review_required")
+    # A rework can reuse the attempt counter and change the author. Its
+    # measurement must have been submitted after the previous review.
+    if ("review_count" in pending and task.get("auto_review_count", 0) > pending["review_count"] + 1):
+        raise goals.GoalError(STALE_MEASUREMENT, "stale_measurement")
+    if (pending["attempt"] != task.get("attempts", 0)
+            or (pending["actor"] != "owner" and review._agent_base(pending["actor"]) != author)):
+        raise goals.GoalError(REVIEW_REQUIRED, "review_required")
+    return meta, reviewer, rt
+
+
 def accept(doc: dict, task: dict) -> None:
     """Принимается только текущая версия с независимой проверкой."""
     run = doc["run"]
@@ -211,23 +260,7 @@ def accept(doc: dict, task: dict) -> None:
     pending = run["pending"]
     evaluation = pending["evaluation"]
     tid = task["id"]
-    full = results.read_result_full(tid) or {}
-    meta = full.get("meta") or {}
-    from server import review
-    reviewer = review._agent_base(meta.get("verified_by"))
-    author = review._agent_base(meta.get("saved_by"))
-    rt = store.read_task(meta["review_task_id"]) if meta.get("review_task_id") else None
-    if (pending["attempt"] != task.get("attempts", 0) or tid != evaluation["task_id"]
-            or not reviewer or not author or author == reviewer
-            or (pending["actor"] != "owner" and review._agent_base(pending["actor"]) != author)
-            or not rt or rt.get("status") != "done" or rt.get("review_of") != tid
-            or rt.get("goal_report_hash") != fingerprint(pending) or not review._review_matches(rt, full)
-            or (full.get("result") or {}).get("outcome") != "verified"
-            or meta.get("reviewed_version") != meta.get("version")
-            or meta.get("reviewed_attempt_id") != meta.get("attempt_id")
-            or meta.get("evidence_problems")):
-        raise goals.GoalError("Нужна независимая проверка текущей версии отчёта и источников",
-                              "review_required")
+    meta, reviewer, rt = _verified_report(doc, task, results.read_result_full(tid) or {})
     goals._validate_evidence(evaluation["evidence_refs"])
     record = dict(task_id=tid, method=state["method"], candidate=state.get("candidate"),
                   hypothesis=evaluation["report"]["hypothesis"],
@@ -243,6 +276,15 @@ def accept(doc: dict, task: dict) -> None:
             (record["candidate"] and record["verdict"] != "inconclusive") or record.get("artifact")):
         record["progress_kind"] = "finding"
     queue, stats = opportunity_finder.rank(records, run.get("adapt_actions", []), models=models)
+    queue = [item for item in queue if goal_search.research_option(item["title"])]
+    stats["pending"] = len(queue)
+    # Only cache collisions with the short free-text lists, not the full archive.
+    free_text = {goal_search._key(option)
+                 for e in [*doc["evaluations"], evaluation]
+                 for report in [e.get("report") or {}]
+                 for option in [*report.get("alternatives", []), goal_search.local_option(report)]}
+    state["managed_options"] = sorted(free_text.intersection(
+        goal_search._key(item["title"]) for row in records for item in row["opportunities"]))
     state["queue"] = queue[:10]
     if len(queue) > 10 and all(i["score"] is not None for i in state["queue"]):
         unpriced = next((i for i in queue if i["score"] is None), None)
@@ -268,11 +310,8 @@ def accept(doc: dict, task: dict) -> None:
                        for row in records[-5:]]
     state["reports"].append(tid)
     state["next_at"] = record["not_before"]
-    # Новые формулировки сами по себе не оправдывают бессрочный расход лимита.
-    if len(records) >= 3 and all(r["verdict"] == "inconclusive" for r in records[-3:]):
-        evaluation["report"]["question"] = (evaluation["report"].get("question") or
-            "Три проверки подряд не дали определённого результата. Какой источник можно добавить "
-            "или какое ограничение уточнить? Последний вывод — " + record["finding"][:240])
+    # Не дописываем вопрос от имени автора в уже проверенный отчёт.
+    # Смену метода при неопределённом результате выбирает планировщик.
     store.atomic_write_text(_record_path(doc, tid), json.dumps(record, ensure_ascii=False))
     run.pop("pending")
     evaluation["passed"] = evaluation["passed"] and record["verdict"] == "supported"
@@ -304,21 +343,87 @@ def due(doc: dict, now: datetime) -> str:
     return max((d for d in dates if datetime.fromisoformat(d) > now), default="")
 
 
-def choose(doc: dict) -> dict:
-    state = doc["run"]["program"]
-    queue = state["queue"]
+def choose(doc: dict, *, recovery: bool = False) -> dict:
+    run = doc["run"]
+    state = run["program"]
+    # A failed or unconfirmed task does not rebuild the ranked queue. Do not
+    # relaunch its candidate while the next independent experiment is chosen.
+    tried = set()
+    for action in reversed(run.get("adapt_actions", [])):
+        if action.get("task_id") in state["reports"][-1:]:
+            break
+        tried.add(goal_search._key(action.get("focus", "")))
+    queue = [item for item in state["queue"] if goal_search.research_option(item["title"])
+             and goal_search._key(item["title"]) not in tried]
+    last = (run.get("last_evaluation") or {}).get("report") or {}
+    question = last.get("question", "")
+    if last.get("question_kind") == "owner" or goal_search.requires_decision(question):
+        question = ""
+    # Only accepted reports feed the planner. A pending report may be stale,
+    # contested or inconsistent with the corrected task result.
+    proposed = goal_search.alternatives(doc) if not queue else []
+    # Older snapshots lack the collision index. Let the next accepted report
+    # rebuild it before using any old alternatives from a structured programme.
+    if state.get("stats", {}).get("explored") and "managed_options" not in state:
+        proposed = []
+    if not queue and proposed:
+        if proposed[0] == goal_search.local_option(last):
+            return dict(action="BUILD_TOOL", method="tool", focus=proposed[0],
+                        from_report=True, research_question="",
+                        rationale="Сначала проверим, можно ли провести эксперимент локально. "
+                                  "Условия допуска останутся прежними.")
+        return dict(action="CHANGE_HYPOTHESIS", method="validation",
+                    focus=proposed[0], from_report=True, research_question=question,
+                    rationale="В принятом отчёте остался вариант, который ещё не проверяли.")
     # Периодический обзор защищает от зацикливания на одной группе вариантов.
     count = len(state["reports"])
-    if not queue or count % 4 == 0:
-        return dict(action="RESEARCH", method="discovery",
-                    focus="Найти новые направления, проверить спрос и сравнить с уже изученными подходами")
+    if not queue or (not recovery and count % 4 == 0):
+        methods = (
+            "Сравнить новые направления с уже проверенными и испытать наиболее перспективное",
+            "Найти независимый источник данных и воспроизвести результат на другой выборке",
+            "Установить причину отсева, проверить доступные инструменты и испытать другой метод",
+            "Сформулировать альтернативную гипотезу и проверить её на контрольном примере",
+        )
+        recent = state.get("recent", [])[-3:]
+        if len(recent) == 3 and all(row["verdict"] == "inconclusive" for row in recent):
+            why = "Три проверки подряд не дали однозначного вывода. Ассистент меняет метод."
+        elif queue:
+            why = "После четырёх проверок ассистент сравнивает направления поиска."
+        else:
+            why = "Готовых вариантов не осталось. Ассистент подберёт и проверит новую гипотезу."
+        start = count % len(methods)
+        focus = next((m for m in methods[start:] + methods[:start] if goal_search._key(m) not in tried),
+                     methods[start])
+        return dict(action="RESEARCH", method="discovery", focus=focus,
+                    research_question=question, rationale=why)
     item = queue[0]
     # У вариантов без оценок должен быть шанс на дешёвую проверку.
     if count % 4 == 3:
         item = next((i for i in queue if i["score"] is None), item)
     return dict(action="BUILD_TOOL" if item["kind"] == "tool" else "CHANGE_HYPOTHESIS",
                 method=item["kind"], focus=item["title"], candidate=item,
+                rationale=item["reason"],
+                research_question=question,
                 importance="high" if (item["score"] or 0) > 0 and item["wins"] else "normal")
+
+
+def decision_required(doc: dict) -> bool:
+    """Keep explicit owner decisions separate from questions a researcher can test."""
+    report = ((doc.get("run") or {}).get("last_evaluation") or {}).get("report") or {}
+    if not report.get("question"):
+        return False
+    if report.get("question_kind") == "owner":
+        return True
+    if report.get("question_kind") == "research":
+        return False
+    # Older executors did not label research questions. Empty queues alone
+    # are not a reason to ask the owner to design the next experiment.
+    if not doc.get("program"):
+        return True
+    if not goal_search.requires_decision(report["question"]) or goal_search.local_option(report):
+        return False
+    choice = choose(doc, recovery=True)
+    return not (choice.get("candidate") or choice.get("from_report"))
 
 
 def priority(doc: dict) -> float:

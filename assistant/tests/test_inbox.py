@@ -1068,3 +1068,44 @@ def test_apply_rules_endpoint_owner_only(client):
     # агент решать за владельца не может
     r2 = client.post(f"/api/inbox/{iid}/apply-rules", headers=_agent_headers())
     assert r2.status_code == 403
+
+
+def test_apply_rules_now_capture_outside_inbox_lock(client, monkeypatch):
+    """capture берёт repo.LOCK, а воркер доставки (_resolve) держит repo.LOCK
+    и берёт inbox._LOCK — вызов capture под inbox._LOCK инвертирует порядок
+    блокировок и даёт дедлок (ревью 21.12, находка 3)."""
+    from server import inbox, inbox_automation
+    iid = inbox.ingest(_letter(external_id="lock@mail"))["item"]["item_id"]
+    # RLock не умеет locked(); подменяем на обычный Lock — детекция честная
+    import threading
+    monkeypatch.setattr(inbox, "_LOCK", threading.Lock())
+    locked_at_capture = []
+    real = inbox_automation.capture
+
+    def spy(item, **kw):
+        locked_at_capture.append(inbox._LOCK.locked())
+        return real(item, **kw)
+
+    monkeypatch.setattr(inbox_automation, "capture", spy)
+    inbox.apply_rules_now(iid)
+    assert locked_at_capture == [False]
+
+
+def test_apply_rules_now_marks_letter_read_for_seen_rules(client, monkeypatch):
+    """seen/seen_archive при принудительном прогоне помечают письмо
+    прочитанным в ящике — тот же пайплайн, что при сборе (ревью 21.12,
+    находка 2)."""
+    from server import email as email_mod, exchange_mail as em, inbox, inbox_rules
+    iid = inbox.ingest(_letter(external_id="seen@mail", account="edudorov@ozon.ru",
+                               sender="noreply@ozon.ru"))["item"]["item_id"]
+    marked = []
+    monkeypatch.setattr(em, "mark_read", lambda a, mid: marked.append(mid)
+                        or dict(marked=True, message_id=mid))
+    monkeypatch.setattr(email_mod, "_accounts", lambda: [dict(
+        id="f25f760f", provider="exchange", login="edudorov@ozon.ru",
+        collect=True, password="p", ews_url=em.OZON_EWS)])
+    inbox_rules.add_rule(dict(source="email", field="sender", op="contains",
+                              value="noreply@ozon.ru", action="seen_archive"))
+    res = inbox.apply_rules_now(iid)
+    assert res["applied"]
+    assert marked == ["seen@mail"]

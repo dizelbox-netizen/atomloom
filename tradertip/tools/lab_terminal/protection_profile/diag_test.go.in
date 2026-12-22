@@ -1,0 +1,193 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+	"tradertip/internal/broker"
+	"tradertip/internal/executionprofile"
+	"tradertip/internal/tune"
+)
+
+// Never let a failure diagnostic be mistaken for an actual parameter profile.
+func assertFailure(t *testing.T, r decisionParameterAuditRecord, stage, mode string) {
+	t.Helper()
+	hash, err := parameterAuditDigest(r)
+	if err != nil || hash != r.Digest {
+		t.Fatal("invalid input digest")
+	}
+	if r.Issue != "parameter_capture_unavailable" || r.Profile != "" || r.ProfileID != "" || r.ProactiveBeforeGzip != "" ||
+		r.CaptureFailure == nil || *r.CaptureFailure != (decisionProfileFailure{Version: 1, Stage: stage, ModeAtInput: mode}) ||
+		validParameterEvidenceSchema(r) {
+		t.Fatal("unexpected failure", stage, mode, r.CaptureFailure)
+	}
+}
+
+func TestProfileLost(t *testing.T) {
+	for _, test := range []struct{ name, stage string }{
+		{"busy", "engine_busy"}, {"model", "model_busy"}, {"field", "field_contract"}, {"tune", "tuning"},
+		{"private", "parameters"}, {"absent", "observer_missing"}, {"nil", "parameters"},
+		{"experience", "experience"}, {"adaptive", "adaptive"}, {"both", "experience"}, {"first", "parameters"},
+		{"rotate", "parameters"}, {"capture", "parameters"}, {"unknown", "parameters"}, {"mutate", "parameters"},
+	} {
+		for _, manual := range []bool{false, true} {
+			t.Run(test.name+"_"+executionControlMode(manual), func(t *testing.T) {
+				root := t.TempDir()
+				dir := filepath.Join(root, "audit")
+				br := &decisionSandboxBroker{}
+				e := recoveryEngine(t, "", br, nil)
+				e.manual = manual
+				e.cfg.Manual = !manual
+				if err := configureDecisionAudit(e, dir, decisionParametersCode(), 4<<20); err != nil {
+					t.Fatal(err)
+				}
+				d := e.decisionAudit
+				original := d.parameters
+				calls := 0
+				before := &cycleInputsObservation{}
+				expectedMode := executionControlMode(manual)
+				d.parameters = func(p tune.ParamProvider) (*executionprofile.Snapshot, error) {
+					calls++
+					switch test.name {
+					case "busy":
+						e.mu.Lock()
+						defer e.mu.Unlock()
+						return original(p)
+					case "model":
+						e.modelMu.Lock()
+						defer e.modelMu.Unlock()
+						return original(p)
+					case "field":
+						return nil, errProfileContract
+					case "tune":
+						return original(&deniedDecisionProfile{})
+					case "nil":
+						return nil, nil
+					case "experience", "adaptive", "both":
+						return original(p)
+					case "mutate":
+						e.mu.Lock()
+						e.manual = !manual
+						e.mu.Unlock()
+					}
+					return nil, errors.New("PRIVATE_PROFILE_MARKER")
+				}
+				switch test.name {
+				case "mutate":
+					expectedMode = executionControlMode(!manual)
+				case "unknown":
+					d.manual = nil
+					expectedMode = "unavailable"
+				case "absent":
+					d.parameters = nil
+				case "experience":
+					before.experienceObservation = "{}"
+				case "adaptive":
+					before.adaptiveObservation = "{}"
+				case "first", "both":
+					before.experienceObservation = "{}"
+					before.adaptiveObservation = "{}"
+				case "rotate":
+					d.enableRotation(dir, time.Now().AddDate(0, 0, -1))
+					next := d.beginCycle(time.Now())
+					if next == d || next.journal.session == d.journal.session {
+						t.Fatal("rotation failed")
+					}
+					dir = filepath.Join(dir, d.rotation.segment)
+					d = next
+				}
+				a := decisionTestArguments()
+				if test.name == "capture" {
+					d.metadata = decisionAuditMetadataFunc(func(string) (broker.InstrumentMetadata, bool) { return broker.InstrumentMetadata{}, false })
+				}
+				lotCalls := 0
+				lot := func(s string) int { lotCalls++; return br.Lot(s) }
+				acts, cycle := d.decide(a, lot, productionDecisionDependencies(a.Config), nil, before)
+				if len(acts) != 1 || !acts[0].IsBuy || acts[0].Shares != 20 || br.buys+br.sells != 0 || lotCalls != 1 ||
+					calls != 1 && test.name != "absent" {
+					t.Fatal("original decision changed", len(acts), lotCalls, calls)
+				}
+				cycle.end()
+				if err := e.closeDecisionAudit(); err != nil {
+					t.Fatal(err)
+				}
+				read := func(name string) []byte {
+					raw, err := os.ReadFile(filepath.Join(dir, name))
+					if err != nil || len(raw) == 0 || bytes.Contains(raw, []byte("PRIVATE_PROFILE_MARKER")) {
+						t.Fatal("missing or private output")
+					}
+					return raw
+				}
+				events, profiles := read("events.jsonl"), read("parameter-profiles.jsonl")
+				records, err := readDecisionAudit(bytes.NewReader(events), 4<<20)
+				if err != nil {
+					t.Fatal("invalid event", err)
+				}
+				var row decisionParameterAuditRecord
+				if decisionStrictJSON(profiles, &row) != nil {
+					t.Fatal("profile encoding")
+				}
+				assertFailure(t, row, test.stage, expectedMode)
+				seen := 0
+				for _, r := range records {
+					if r.Stage != "decision" && r.Stage != "capture_error" {
+						continue
+					}
+					seen++
+					if r.Cycle != row.Cycle || r.Session != row.Session || !r.At.Equal(row.At) || (r.Stage == "capture_error") != (test.name == "capture") {
+						t.Fatal("wrong decision linkage", r.Stage)
+					}
+					if r.Envelope != nil && row.DecisionDigest != r.Envelope.Digest {
+						t.Fatal("wrong decision digest")
+					}
+				}
+				if seen != 1 {
+					t.Fatal("extra decisions")
+				}
+				if _, err := verifyDecisionParameterAudit(events, profiles, decisionParametersCode(), 4<<20); err == nil {
+					t.Fatal("accepted incomplete evidence")
+				}
+			})
+		}
+	}
+}
+
+func TestProfileNoUpgrade(t *testing.T) {
+	_, events, raw := parameterAuditCycleFixture(t, false)
+	if _, err := verifyDecisionParameterAudit(events, raw, decisionParametersCode(), 2<<20); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("captureFailure")) {
+		t.Fatal("changed native record")
+	}
+	for _, kind := range []string{"manual", "unavailable", "auto", "version", "forged", "issue_removed", "empty_stage"} {
+		t.Run(kind, func(t *testing.T) {
+			var row decisionParameterAuditRecord
+			if json.Unmarshal(raw, &row) != nil {
+				t.Fatal("invalid fixture")
+			}
+			row.CaptureFailure = failedDecisionProfile("engine_busy")
+			row.CaptureFailure.ModeAtInput = kind
+			switch kind {
+			case "version":
+				row.CaptureFailure.Version = 2
+			case "issue_removed":
+				row.Profile = ""
+				row.ProfileID = ""
+			case "empty_stage":
+				row.CaptureFailure.Stage = ""
+			}
+			row.Digest, _ = parameterAuditDigest(row)
+			blob, _ := json.Marshal(row)
+			if _, err := verifyDecisionParameterAudit(events, append(blob, '\n'), decisionParametersCode(), 2<<20); err == nil {
+				t.Fatal("accepted forged profile")
+			}
+		})
+	}
+	fmt.Println("profile rejected 7")
+}

@@ -1,0 +1,339 @@
+--- a/engine_lab_formulas.go
++++ b/engine_lab_formulas.go
+@@ -64,6 +64,8 @@
+ }
+ 
+ type labFormulaEntryObservation struct {
++	AvailableBars  int             `json:"availableBars,omitempty"`
++	HistoryBars    int             `json:"historyBars,omitempty"`
+ 	Strategy       string          `json:"strategy"`
+ 	StrategyNumber uint64          `json:"strategyNumber"`
+ 	Revision       string          `json:"revision"`
+@@ -655,6 +657,10 @@
+ 				}
+ 				structureIssue = frame.issue
+ 				if len(frame.bars) == 0 {
++					if frame.waitingForGroup && frame.issue == "" {
++						q.labScan.observeEntry(rule, "waiting_for_bar", "structure_group_pending", time.Time{}, 0)
++						continue
++					}
+ 					q.labScan.observeEntry(rule, "unavailable", "structure_data_missing", time.Time{}, 0)
+ 					continue
+ 				}
+@@ -692,8 +698,16 @@
+ 					reason := "formula_error"
+ 					if errors.Is(err, strategyformula.ErrMissing) {
+ 						reason = "formula_input_missing"
++						if errors.Is(err, strategyformula.ErrShortWindow) {
++							reason = "formula_short_window"
++						}
+ 					}
+ 					q.labScan.observeEntry(rule, "unavailable", reason, closeAt, 0)
++					if reason == "formula_short_window" {
++						entry := &q.labScan.Entries[len(q.labScan.Entries)-1]
++						entry.AvailableBars = len(frame.Feeds["bars"].Rows)
++						entry.HistoryBars = rule.barsLookback
++					}
+ 					continue
+ 				}
+ 				if d.Matched {
+--- a/engine_lab_structure.go
++++ b/engine_lab_structure.go
+@@ -19,6 +19,7 @@
+ )
+ 
+ type labStructureFrame struct {
++	waitingForGroup                bool
+ 	minutes                        []moex.Candle
+ 	bars                           []structurebreak.KnownBar
+ 	opening                        structurebreak.Opening
+@@ -91,6 +92,12 @@
+ 		return frame
+ 	}
+ 	today := structurebreak.StructureMinuteBars(hours, false)
++	// Waiting is only known when a full, reconciled hour has just closed
++	// but the current group of four traded hours is incomplete.
++	if len(hours)%4 != 0 && hours[len(hours)-1].Begin.Add(time.Hour).Equal(cut) &&
++		(len(today) > 0 || !first) {
++		frame.waitingForGroup = true
++	}
+ 	if (len(today) == 0 && !first) || (len(today) > 0 && !today[len(today)-1].End.Add(time.Second).Equal(cut)) {
+ 		return frame
+ 	}
+--- a/web_execution_status.go
++++ b/web_execution_status.go
+@@ -24,6 +24,7 @@
+ }
+ 
+ type localExecutionWindow struct {
++	RiskHoursReason  string               `json:"riskHoursReason,omitempty"`
+ 	NoEntryFirstMin  int                  `json:"noEntryFirstMin"`
+ 	LastEntryMinute  int                  `json:"lastEntryMinute"`
+ 	Open             bool                 `json:"open"`
+@@ -318,8 +319,9 @@
+ 		add("*", "PROACTIVE_BUDGET_BLOCKED")
+ 	}
+ 	venue := schedule.entryDecision(session, ticker, v.At, formula)
+-	if code, _, _ := e.entryRiskForDisplay(v.At, venue); code != "" {
+-		add("*", string(code))
++	riskCode, riskMessage, _ := e.entryRiskForDisplay(v.At, venue)
++	if riskCode != "" {
++		add("*", string(riskCode))
+ 	}
+ 	windowReason := venue.configuredWindowReason(window, v.At)
+ 	if schedule != nil && !venue.EntryAllowed && venue.displayEntryWindowReason(window, v.At) != windowReason {
+@@ -351,6 +353,13 @@
+ 			add(scope, "SESSION_SCHEDULE_CLOSED")
+ 		}
+ 	}
++	if riskCode == risk.EntryMarketClosed {
++		v.EntryWindow.Open = false
++		v.EntryWindow.RiskHoursReason = riskMessage
++		if hours, ok := strings.CutPrefix(riskMessage, "рынок закрыт (вход только в торговые часы МСК "); ok && strings.HasSuffix(hours, ")") {
++			v.EntryWindow.RiskHoursReason = "Риск-контроль разрешает новые входы с " + strings.Replace(strings.TrimSuffix(hours, ")"), "–", " до ", 1) + " МСК"
++		}
++	}
+ 	if windowReason != "" {
+ 		add("*", "ENTRY_WINDOW_CLOSED")
+ 	}
+--- a/webui/assets/cycle_decision.js
++++ b/webui/assets/cycle_decision.js
+@@ -198,6 +198,7 @@
+     if (state.status !== "BLOCKED" || !state.restrictions.length) return "";
+     const details = {
+       ENTRY_WINDOW_CLOSED: state.entryWindow?.configuredReason,
++      RISK_MARKET_CLOSED: state.entryWindow?.riskHoursReason,
+       SESSION_SCHEDULE_CLOSED: state.entryWindow?.scheduleReason,
+       INTRADAY_WINDOW_CLOSED: state.entryWindow?.scheduleReason,
+       PROACTIVE_BUDGET_BLOCKED: state.proactiveBudgetPending ? "дневной бюджет ждёт сверки капитала" : state.proactiveBudgetReason,
+@@ -621,7 +622,9 @@
+       quote_unavailable:"Источник цены недоступен",
+       closed_bar_unavailable:"К сроку расчёта свеча не подтверждена",
+       entry_source_candle_outside_confirmed_session:"Для расчёта нужна полная свеча внутри подтверждённой фазы TQBR",
+-      structure_data_missing:"Не хватает данных о пивотах",
++      structure_data_missing:"Нет подтверждённых данных для проверки разворота",
++      structure_group_pending:"Группа из четырёх торговых часов ещё не закрылась",
++      formula_short_window:"Недостаточно наблюдений для расчёта окна",
+       structure_fill_history_missing:"Не удалось подтвердить историю исполнений",
+       formula_input_missing:"Не хватает данных для формулы",
+       formula_error:"Ошибка расчёта формулы",
+@@ -648,7 +651,9 @@
+         const bar = flowTime(entry.barClose);
+         const nextBar = Date.parse(entry.nextBarClose);
+         const score = sign && Number.isFinite(entry.score) ? "балл " + number.format(entry.score) : "";
+-        const reason = entry.reason === "quote_unavailable" && inputIssue(row.inputsIssue) ||
++        const depth = entry.reason === "formula_short_window" && entry.availableBars > 0 && entry.historyBars > entry.availableBars ?
++          "Подтверждено свечей " + entry.availableBars + " · полное окно стратегии " + entry.historyBars : "";
++        const reason = depth || entry.reason === "quote_unavailable" && inputIssue(row.inputsIssue) ||
+           (Object.hasOwn(reasons,entry.reason) ? reasons[entry.reason] : "");
+         return {...main, strategy:entry.strategy, strategyNumber:entry.strategyNumber, strategyRevision:entry.revision, state,
+           detail:[flowFrame(entry.minutes), entry.mode === "long_short" ? "лонг и шорт" : "лонг",
+@@ -706,7 +711,14 @@
+     }
+     if (totals.placementAttempts > 0) return "В последнем расчёте движок проверял размещение заявок";
+     if (totals.proposed > 0) return "В последнем расчёте подготовлены предложения на подтверждение";
+-    if (actionCount) return "По последнему расчёту есть решения · см. причины ниже";
++    const executions = (completed.symbols || []).flatMap(row =>
++      (row.execution || []).map(item => ({ticker:row.ticker, item})));
++    if (executions.length && executions.every(x => x.item.outcome === "risk_entry_denied")) {
++      const names = [...new Set(executions.map(x => x.ticker))];
++      return "Риск-контроль отклонил вход · " + names.slice(0, 3).join(", ") +
++        (names.length > 3 ? " и ещё " + (names.length - 3) : "") + " · брокеру не отправлено";
++    }
++    if (actionCount) return "Решения по сигналам · нет подтверждения отправки";
+     return "В последнем расчёте движок не сформировал заявки";
+   }
+ 
+@@ -716,7 +728,29 @@
+     const notes = [];
+     if (roster?.selectionUnavailable) notes.push("Не удалось получить список включённых стратегий");
+     if (sums.unavailable > 0) {
+-      notes.push("Не удалось проверить формулы входа · " + number.format(sums.unavailable) + " из " + number.format(sums.assigned));
++      notes.push("Не проверено " + number.format(sums.unavailable) + " из " + number.format(sums.assigned));
++      const categories = new Map();
++      const reasons = new Map([
++        ["formula_input_missing","нет данных"],["formula_short_window","мало наблюдений"],
++        ["structure_data_missing","нет данных для разворота"],["structure_fill_history_missing","нет истории исполнений"],
++        ["closed_bar_unavailable","нет закрытой свечи"],["formula_error","ошибка формулы"],
++        ["quote_unavailable","нет цены"]
++      ]);
++      for (const row of coverage) {
++        for (const entry of row.laboratory.entries || []) {
++          if (entry.state !== "unavailable") continue;
++          const key = [flowFrame(entry.minutes), reasons.get(entry.reason) || "нет причины"].filter(Boolean).join(" · ");
++          if (!categories.has(key)) categories.set(key, new Map());
++          const group = categories.get(key);
++          group.set(row.ticker, (group.get(row.ticker)||0) + 1);
++        }
++      }
++      const groups = [...categories.entries()];
++      for (const [label, byTicker] of groups.slice(0,2)) {
++        const parts = [...byTicker].sort((a,b) => b[1]-a[1]).map(([ticker,n])=>ticker+" ×"+n);
++        notes.push(label+" · "+parts.slice(0,3).join(", ")+(parts.length>3?" и ещё "+(parts.length-3):""));
++      }
++      if (groups.length>2) notes.push("Ещё групп "+(groups.length-2));
+     }
+     if (missingExits.length) notes.push("Не удалось проверить выход по " + missingExits.map(row => row.ticker).join(", "));
+     for (const row of coverage) {
+--- a/webui/assets/execution_overview.js
++++ b/webui/assets/execution_overview.js
+@@ -50,6 +50,7 @@
+           }
+           return state.proactiveBudgetPending ? 'Дневной бюджет ждёт сверки капитала' : state.proactiveBudgetReason || labels[item.code];
+         }
++        if (item.code === 'RISK_MARKET_CLOSED' && state.entryWindow?.riskHoursReason) return state.entryWindow.riskHoursReason;
+         if (item.code === 'ENTRY_WINDOW_CLOSED') return state.entryWindow?.configuredReason || labels[item.code];
+         if (item.code === 'SESSION_SCHEDULE_CLOSED') return state.entryWindow?.scheduleReason || labels[item.code];
+         const label = labels[item.code] || 'Действует ограничение движка';
+--- a/webui/assets/research.js
++++ b/webui/assets/research.js
+@@ -633,7 +633,7 @@
+       }
+       if(d.engineAvailable&&(!d.entryWindow||!Number.isInteger(d.entryWindow.noEntryFirstMin)||!Number.isInteger(d.entryWindow.lastEntryMinute)||
+         typeof d.entryWindow.open!=='boolean'||(!d.entryWindow.open&&!d.restrictions.some(r=>(r.scope==='*'||r.scope===ticker) &&
+-          ['ENTRY_WINDOW_CLOSED','SESSION_SCHEDULE_CLOSED','INTRADAY_WINDOW_CLOSED'].includes(r.code)))))throw new Error('entry window evidence missing');
++          ['ENTRY_WINDOW_CLOSED','SESSION_SCHEDULE_CLOSED','INTRADAY_WINDOW_CLOSED','RISK_MARKET_CLOSED'].includes(r.code)))))throw new Error('entry window evidence missing');
+       const notice=d.status==='UNAVAILABLE'?'Движок не подключён.':d.status==='BLOCKED'?
+         'Ограничений на новые входы — '+number(d.totalRestrictions)+'.':'Локальных запретов не найдено. Для заявки нужна полная предпроверка.';
+       el('executionStatusNotice').textContent=ticker?ticker+' · '+notice:notice;
+@@ -644,7 +644,10 @@
+         const w=d.entryWindow,minute=x=>String(Math.floor(x/60)).padStart(2,'0')+':'+String(x%60).padStart(2,'0');
+         const opening=/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(w.opening||'')?w.opening:'';
+         const cutoff=/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(w.effectiveCutoff||'')?w.effectiveCutoff.replace(/:00$/,''):'';
+-        const windowLabel=w.formulaTiming?
++        const phaseEnd=Date.parse(w.continuousPhase?.until);
++        const phaseLabel=phaseEnd>Date.parse(d.at)?' · фаза торгов до '+new Date(phaseEnd).toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'})+' МСК':'';
++        const windowLabel=!w.open&&w.riskHoursReason?
++          'Риск-контроль закрыл входы'+phaseLabel:w.formulaTiming?
+           (cutoff?'Вход по формуле · торги до '+cutoff+' МСК':'Вход по формуле и расписанию биржи'):
+           cutoff?'входы до '+cutoff+' МСК':w.lastEntryMinute>0&&w.lastEntryMinute<1440?
+           'предел настроек '+minute(w.lastEntryMinute)+' МСК':w.lastEntryMinute===0?'предел в настройках выключен':'ошибка настройки';
+@@ -671,6 +674,7 @@
+         ?d.behaviorProfileHeld:behaviorRows.length;
+       const restrictionDetails={
+         ENTRY_WINDOW_CLOSED:d.entryWindow?.configuredReason,
++        RISK_MARKET_CLOSED:d.entryWindow?.riskHoursReason,
+         SESSION_SCHEDULE_CLOSED:d.entryWindow?.scheduleReason,
+         INTRADAY_WINDOW_CLOSED:d.entryWindow?.scheduleReason,
+         PROACTIVE_BUDGET_BLOCKED:d.proactiveBudgetPending?'Дневной бюджет ждёт сверки капитала.':d.proactiveBudgetReason,
+--- a/webui/auto_tune.html
++++ b/webui/auto_tune.html
+@@ -579,7 +579,7 @@
+ </main>
+ 
+ <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+-<script src="/assets/execution_overview.js?v=1" defer></script>
++<script src="/assets/execution_overview.js?v=2" defer></script>
+ <script src="/assets/auto_tune.js?v=50"></script>
+ </body>
+ </html>
+--- a/webui/custom.css
++++ b/webui/custom.css
+@@ -606,7 +606,15 @@
+ .trading-layout #prepRegion,.trading-layout #map{max-block-size:none;block-size:auto;overflow:visible}
+ .trading-layout #prepRegion .prep-row{scroll-margin-top:1rem}
+ .trading-layout #prepRegion .prep-row td{vertical-align:middle}
+-.trading-layout .account-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto}
++.trading-layout .account-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;font-variant-numeric:tabular-nums}
++.trading-layout .account-strip>span>b,.trading-layout .account-asof{display:block;overflow-wrap:anywhere}
++.trading-layout .account-asof{font-size:.8rem;color:#d2dfed}
++@media(max-width:1099px){
++  .trading-layout .account-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
++  .trading-layout .account-strip .account-details{grid-column:1/-1;margin:0}
++  .trading-layout .account-strip .account-popover{position:static;min-width:0}
++  .trading-layout .account-asof{margin:0}
++}
+ .trading-layout .account-strip>span{white-space:normal!important;min-width:0}
+ .trading-layout #tradeStatus{min-block-size:3lh;overflow-wrap:anywhere}
+ .trading-layout .session-readiness dd{min-block-size:1lh;overflow-wrap:anywhere}
+--- a/webui/index.html
++++ b/webui/index.html
+@@ -7,7 +7,7 @@
+ <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
+ <link rel="preload" href="/assets/bootstrap-icons/fonts/bootstrap-icons.woff2?dd67030699838ea613ee6dbda90effa6" as="font" type="font/woff2" crossorigin>
+ <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
+-<link rel="stylesheet" href="/assets/custom.css?v=59">
++<link rel="stylesheet" href="/assets/custom.css?v=60">
+ <link rel="stylesheet" href="/assets/profit_watch.css">
+ <link rel="stylesheet" href="/assets/terminal.css?v=8">
+ <script>
+@@ -62,11 +62,12 @@
+   <!-- Нижняя полоса: показатели капитала, брокер и депозит (в стиле навигации блога) -->
+   <div class="border-top">
+     <div class="container-xl py-2 account-strip small">
+-      <span class="text-nowrap">Свободный капитал <b class="ms-1 text-white" id="free">—</b></span>
+-      <span class="text-nowrap">Вложено <b class="ms-1 text-white" id="invested">—</b></span>
+-      <span class="text-nowrap">Зарезервировано <b class="ms-1 text-white" id="reserved">—</b></span>
++      <span title="Рыночная стоимость всего счёта по данным брокера, включая открытые позиции">Стоимость счёта <b class="text-white" id="accountEquity">—</b></span>
++      <span title="Свободные деньги для новых заявок">Свободно <b class="text-white" id="free">—</b></span>
++      <span>В позициях <b class="text-white" id="invested">—</b></span>
++      <span>В резерве <b class="text-white" id="reserved">—</b></span>
+       <details class="account-details">
+-        <summary>Счёт и пополнение</summary>
++        <summary>Счёт и пополнение<span class="account-asof" id="accountEquityTime">Нет оценки</span></summary>
+         <div class="account-popover">
+       <span class="fw-semibold text-light text-break">Счёт <span id="accountName" class="text-white">…</span></span>
+       <span class="theme-muted text-break" id="brokerRow" style="display:none;max-width:100%"><span id="brokerText"></span></span>
+@@ -528,7 +529,7 @@
+ <script src="/assets/market_map.js?v=9"></script>
+ <script src="/assets/session_chart.js?v=1"></script>
+ <script src="/assets/terminal.js?v=5"></script>
+-<script src="/assets/cycle_decision.js?v=54"></script>
++<script src="/assets/cycle_decision.js?v=55"></script>
+ <script src="/assets/strategy_trade_links.js?v=3"></script>
+ <script>
+ "use strict";
+@@ -1091,6 +1092,7 @@
+     "Брокер пока не подтвердил баланс и позиции.");
+   $("#brokerRow").style.display="";
+ }
++const accountClock=new Intl.DateTimeFormat("ru-RU",{timeZone:"Europe/Moscow",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+ function acceptPortfolio(p){
+   if(!p || p.live!==true || typeof p.sandbox!=="boolean" || !Number.isFinite(p.deposit) ||
+      !Number.isFinite(p.freeCapital) || p.freeCapital<0 || !Array.isArray(p.positions) || !portfolioFresh(p) ||
+@@ -1105,8 +1107,11 @@
+   renderAdaptiveEntryLimit();
+   renderBrokerControls(p);
+   $("#sandboxDeposit").style.display=p.sandbox ? "" : "none";
+-  $("#free").textContent=fmtMoney(p.freeCapital)+" ₽";
+-  $("#reserved").textContent=Number.isFinite(p.reserved) ? fmtMoney(p.reserved)+" ₽" : "—";
++  const marked=p.valuation==="broker_market";
++  setViewText($("#accountEquity"),marked ? positionAmount.format(p.deposit)+" ₽" : "—");
++  setViewText($("#accountEquityTime"),marked ? "Брокер · "+accountClock.format(Date.parse(p.retrievedAt))+" МСК" : "Нет рыночной оценки");
++  setViewText($("#free"),positionAmount.format(p.freeCapital)+" ₽");
++  setViewText($("#reserved"),Number.isFinite(p.reserved) ? positionAmount.format(p.reserved)+" ₽" : "—");
+ }
+ function clearPortfolio(disconnected=false){
+   portfolio={positions:[]}; portfolioAvailable=false;
+@@ -1114,7 +1119,8 @@
+   renderBrokerControls(disconnected ? {live:false} : null);
+   renderBrokerUnavailable();
+   renderTradingStatus();
+-  $("#free").textContent="—"; $("#reserved").textContent="—";
++  for(const field of ["#accountEquity","#free","#reserved"])setViewText($(field),"—");
++  setViewText($("#accountEquityTime"),"Нет оценки");
+   for(const form of Object.values(buyForms))renderBuySizing(form);
+   renderPositions();
+ }
+--- a/webui/proactive.html
++++ b/webui/proactive.html
+@@ -267,7 +267,7 @@
+ 
+ <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+ <script src="/assets/cycle_decision.js?v=47"></script>
+-<script src="/assets/execution_overview.js?v=1" defer></script>
++<script src="/assets/execution_overview.js?v=2" defer></script>
+ <script>
+ "use strict";
+ const $id = (i) => document.getElementById(i);
+--- a/webui/research.html
++++ b/webui/research.html
+@@ -435,7 +435,7 @@
+ <div id="researchNotice" role="status" class="lab-notice">Загружаем сохранённые результаты…</div>
+ <template id="labDiagnosticsAssets">
+ <script src="/assets/research_questions.js"></script>
+-<script src="/assets/research.js?v=81"></script>
++<script src="/assets/research.js?v=82"></script>
+ <script src="/assets/research_archive.js"></script>
+ <script src="/assets/research_volume.js"></script>
+ <script src="/assets/research_activity.js"></script>

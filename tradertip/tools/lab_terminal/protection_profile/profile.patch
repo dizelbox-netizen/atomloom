@@ -1,0 +1,248 @@
+--- a/execution_config_snapshot.go
++++ b/execution_config_snapshot.go
+@@ -46,5 +46,5 @@
+ func checkConfigContract(typ reflect.Type, roles map[string]configFieldRole) error {
+ 	if typ.Kind() != reflect.Struct || len(roles) != typ.NumField() {
+-		return errors.New("configuration field contract is incomplete")
++		return errProfileContract
+ 	}
+ 	for i := 0; i < typ.NumField(); i++ {
+@@ -227,4 +227,10 @@
+ }
+ 
++// A failed optional profile records only the lock category. The existing
++// diagnostic returned to configuration callers stays unchanged.
++var errProfileContract = errors.New("configuration field contract is incomplete")
++var errProfileEngineBusy = errors.New("configuration busy")
++var errProfileModelBusy = errors.New("configuration busy")
++
+ func (e *Engine) captureConfiguration() (*configurationSnapshot, error) {
+ 	if e == nil {
+@@ -240,9 +246,9 @@
+ 	}
+ 	if !e.mu.TryLock() {
+-		return nil, errors.New("configuration busy")
++		return nil, errProfileEngineBusy
+ 	}
+ 	if !e.modelMu.TryRLock() {
+ 		e.mu.Unlock()
+-		return nil, errors.New("configuration busy")
++		return nil, errProfileModelBusy
+ 	}
+ 	experienceOn := e.modelConfigured
+--- a/decision_audit.go
++++ b/decision_audit.go
+@@ -388,4 +388,5 @@
+ 	rotation     *decisionAuditRotation // only the startup audit holds the segment selector
+ 	snapshotLock sync.Locker
++	manual       *bool // read only under snapshotLock, never used to authorize a trade
+ 	parameters   func(tune.ParamProvider) (*executionprofile.Snapshot, error)
+ 	metadata     interface {
+@@ -432,5 +433,5 @@
+ 		return err
+ 	}
+-	e.decisionAudit = &engineDecisionAudit{journal: j, metadata: metadata, snapshotLock: &e.mu, parameters: e.captureDecisionParameterProfile}
++	e.decisionAudit = &engineDecisionAudit{journal: j, metadata: metadata, snapshotLock: &e.mu, manual: &e.manual, parameters: e.captureDecisionParameterProfile}
+ 	return nil
+ }
+@@ -466,8 +467,5 @@
+ 	// Observe parameters before calling the original decision exactly once.
+ 	// Unavailable evidence changes only audit usability, never trade behavior.
+-	var profile *executionprofile.Snapshot
+-	if d.parameters != nil {
+-		profile, _ = d.parameters(p)
+-	}
++	profile, failure := d.observedParameters(p)
+ 	a.Instruments = map[string]decisionInstrument{}
+ 	for _, q := range a.Quotes {
+@@ -491,9 +489,17 @@
+ 		}
+ 	}
+-	if experienceObservation != "" {
+-		profile, _ = bindOriginalExperienceProfile(profile, experienceObservation)
+-	}
+-	if adaptiveObservation != "" {
+-		profile, _ = bindOriginalAdaptiveProfile(profile, adaptiveObservation)
++	if failure == nil && experienceObservation != "" {
++		var err error
++		profile, err = bindOriginalExperienceProfile(profile, experienceObservation)
++		if err != nil || profile == nil {
++			profile, failure = nil, failedDecisionProfile("experience")
++		}
++	}
++	if failure == nil && adaptiveObservation != "" {
++		var err error
++		profile, err = bindOriginalAdaptiveProfile(profile, adaptiveObservation)
++		if err != nil || profile == nil {
++			profile, failure = nil, failedDecisionProfile("adaptive")
++		}
+ 	}
+ 	var proactiveBefore, proactiveIssue string
+@@ -501,5 +507,5 @@
+ 		proactiveBefore, proactiveIssue = captureDecisionProactiveBefore(deps.Proactive, a.At)
+ 	}
+-	acts, envelope, err := observeDecision(a, d.journal.codeID, lot, deps, p, d.snapshotLock)
++	acts, envelope, err := observeDecisionWithMode(a, d.journal.codeID, lot, deps, p, d.snapshotLock, d.manual, failure)
+ 	stage, outcome := "decision", "captured_not_validated"
+ 	if err != nil {
+@@ -507,5 +513,5 @@
+ 		log.Printf("[decision-audit] цикл %s: неполное свидетельство решения (%v)", c.id, err)
+ 	}
+-	rejectedProactive, _ := d.journal.writeParameterProfileObservedContext(c.id, a.At, profile, envelope, cycleObservation, experienceObservation, adaptiveObservation, proactiveBefore, proactiveIssue, a.Quotes...)
++	rejectedProactive, _ := d.journal.writeParameterProfileObservedContext(c.id, a.At, profile, envelope, cycleObservation, experienceObservation, adaptiveObservation, proactiveBefore, proactiveIssue, failure, a.Quotes...)
+ 	sizingVersion := 0
+ 	if stage == "decision" {
+--- a/decision_audit_rotation.go
++++ b/decision_audit_rotation.go
+@@ -105,5 +105,5 @@
+ 	}
+ 	next := &engineDecisionAudit{journal: journal, metadata: current.metadata,
+-		snapshotLock: current.snapshotLock, parameters: current.parameters}
++		snapshotLock: current.snapshotLock, manual: current.manual, parameters: current.parameters}
+ 	if current.books != nil {
+ 		next.books, err = newCandidateBookSampler(dir, current.books.reader, current.books.allowed, current.books.candidateBookSampling)
+--- a/decision_observe.go
++++ b/decision_observe.go
+@@ -15,8 +15,17 @@
+ // fails. An observation failure invalidates evidence, never changes a trade.
+ func observeDecision(a decisionArguments, codeID string, lot func(string) int, deps decisionDependencies, provider tune.ParamProvider, snapshotLock sync.Locker) ([]Action, *decisionEnvelope, error) {
++	return observeDecisionWithMode(a, codeID, lot, deps, provider, snapshotLock, nil, nil)
++}
++
++// The owner may change execution settings between observation and dispatch.
++// Reuse the original decision-input lock without waiting for a second snapshot.
++func observeDecisionWithMode(a decisionArguments, codeID string, lot func(string) int, deps decisionDependencies, provider tune.ParamProvider, snapshotLock sync.Locker, manual *bool, failure *decisionProfileFailure) ([]Action, *decisionEnvelope, error) {
+ 	var policyErr error
+ 	a.Config, provider, _, policyErr = prepareDecisionProfile(a.Config, provider)
+ 	if snapshotLock != nil {
+ 		snapshotLock.Lock()
++		if failure != nil && manual != nil {
++			failure.ModeAtInput = executionControlMode(*manual)
++		}
+ 	}
+ 	input, captureErr := decisionInputSnapshot(a)
+--- a/decision_parameters_audit.go
++++ b/decision_parameters_audit.go
+@@ -23,4 +23,7 @@
+ 
+ func validParameterEvidenceSchema(row decisionParameterAuditRecord) bool {
++	if row.CaptureFailure != nil {
++		return false
++	} // partial observations are never a valid profile
+ 	if row.AdaptiveObservation != "" {
+ 		if !strings.HasSuffix(row.Schema, adaptiveAuditSuffix) {
+@@ -85,28 +88,64 @@
+ }
+ 
++// Diagnostic only. No arbitrary provider errors or mutable provider data.
++type decisionProfileFailure struct {
++	Version     int    `json:"version"`
++	Stage       string `json:"stage"`
++	ModeAtInput string `json:"modeAtInput"`
++}
++
++func failedDecisionProfile(stage string) *decisionProfileFailure {
++	return &decisionProfileFailure{Version: 1, Stage: stage, ModeAtInput: "unavailable"}
++}
++
++var errProfileTuning = errors.New("consumed parameter snapshot unavailable")
++
++func (d *engineDecisionAudit) observedParameters(p tune.ParamProvider) (*executionprofile.Snapshot, *decisionProfileFailure) {
++	if d.parameters == nil {
++		return nil, failedDecisionProfile("observer_missing")
++	}
++	profile, err := d.parameters(p)
++	if err == nil && profile != nil {
++		return profile, nil
++	}
++	stage := "parameters"
++	switch {
++	case errors.Is(err, errProfileContract):
++		stage = "field_contract"
++	case errors.Is(err, errProfileEngineBusy):
++		stage = "engine_busy"
++	case errors.Is(err, errProfileModelBusy):
++		stage = "model_busy"
++	case errors.Is(err, errProfileTuning):
++		stage = "tuning"
++	}
++	return nil, failedDecisionProfile(stage)
++}
++
+ type decisionParameterAuditRecord struct {
+-	ProactiveBeforeGzip   string    `json:"proactiveBeforeGzip,omitempty"`
+-	ProactiveCaptureIssue string    `json:"proactiveCaptureIssue,omitempty"`
+-	AdaptiveObservation   string    `json:"adaptiveObservation,omitempty"`
+-	ExperienceObservation string    `json:"experienceObservation,omitempty"`
+-	CycleObservation      string    `json:"cycleObservation,omitempty"`
+-	AI2Observations       []string  `json:"ai2Observations,omitempty"`
+-	AI2Snapshots          []string  `json:"ai2Snapshots,omitempty"`
+-	AIObservations        []string  `json:"aiObservations,omitempty"`
+-	AIModels              []string  `json:"aiModels,omitempty"`
+-	ForecastObservations  []string  `json:"forecastObservations,omitempty"`
+-	ForecastParameters    []string  `json:"forecastParameters,omitempty"`
+-	Schema                string    `json:"schema"`
+-	Session               string    `json:"session"`
+-	Cycle                 string    `json:"cycle"`
+-	CodeID                string    `json:"codeID"`
+-	At                    time.Time `json:"at"`
+-	Sequence              uint64    `json:"sequence"`
+-	Previous              string    `json:"previous"`
+-	Digest                string    `json:"digest"`
+-	DecisionDigest        string    `json:"decisionDigest"`
+-	ProfileID             string    `json:"profileID"`
+-	Profile               string    `json:"profile"`
+-	Issue                 string    `json:"issue,omitempty"`
++	CaptureFailure        *decisionProfileFailure `json:"captureFailure,omitempty"`
++	ProactiveBeforeGzip   string                  `json:"proactiveBeforeGzip,omitempty"`
++	ProactiveCaptureIssue string                  `json:"proactiveCaptureIssue,omitempty"`
++	AdaptiveObservation   string                  `json:"adaptiveObservation,omitempty"`
++	ExperienceObservation string                  `json:"experienceObservation,omitempty"`
++	CycleObservation      string                  `json:"cycleObservation,omitempty"`
++	AI2Observations       []string                `json:"ai2Observations,omitempty"`
++	AI2Snapshots          []string                `json:"ai2Snapshots,omitempty"`
++	AIObservations        []string                `json:"aiObservations,omitempty"`
++	AIModels              []string                `json:"aiModels,omitempty"`
++	ForecastObservations  []string                `json:"forecastObservations,omitempty"`
++	ForecastParameters    []string                `json:"forecastParameters,omitempty"`
++	Schema                string                  `json:"schema"`
++	Session               string                  `json:"session"`
++	Cycle                 string                  `json:"cycle"`
++	CodeID                string                  `json:"codeID"`
++	At                    time.Time               `json:"at"`
++	Sequence              uint64                  `json:"sequence"`
++	Previous              string                  `json:"previous"`
++	Digest                string                  `json:"digest"`
++	DecisionDigest        string                  `json:"decisionDigest"`
++	ProfileID             string                  `json:"profileID"`
++	Profile               string                  `json:"profile"`
++	Issue                 string                  `json:"issue,omitempty"`
+ }
+ 
+@@ -142,5 +181,5 @@
+ 		view, ok := p.(*tune.ExecutionSnapshot)
+ 		if !ok {
+-			return nil, fmt.Errorf("consumed parameter snapshot unavailable")
++			return nil, errProfileTuning
+ 		}
+ 		delete(input.Issues, "tuning")
+@@ -161,9 +200,9 @@
+ 
+ func (j *decisionAuditJournal) writeParameterProfileContext(cycle string, at time.Time, profile *executionprofile.Snapshot, envelope *decisionEnvelope, cycleObservation string, quotes ...Quote) error {
+-	_, err := j.writeParameterProfileObservedContext(cycle, at, profile, envelope, cycleObservation, "", "", "", "", quotes...)
++	_, err := j.writeParameterProfileObservedContext(cycle, at, profile, envelope, cycleObservation, "", "", "", "", nil, quotes...)
+ 	return err
+ }
+ 
+-func (j *decisionAuditJournal) writeParameterProfileObservedContext(cycle string, at time.Time, profile *executionprofile.Snapshot, envelope *decisionEnvelope, cycleObservation, experienceObservation, adaptiveObservation, proactiveBefore, proactiveIssue string, quotes ...Quote) (rejectedProactiveEvidence, error) {
++func (j *decisionAuditJournal) writeParameterProfileObservedContext(cycle string, at time.Time, profile *executionprofile.Snapshot, envelope *decisionEnvelope, cycleObservation, experienceObservation, adaptiveObservation, proactiveBefore, proactiveIssue string, failure *decisionProfileFailure, quotes ...Quote) (rejectedProactiveEvidence, error) {
+ 	j.mu.Lock()
+ 	defer j.mu.Unlock()
+@@ -230,4 +269,7 @@
+ 	} else {
+ 		r.Issue = "parameter_capture_unavailable"
++		if failure != nil {
++			r.CaptureFailure = failure
++		}
+ 	}
+ 	encode := func() ([]byte, error) {

@@ -1,0 +1,179 @@
+//go:build go1.25
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"tradertip/internal/filljournal"
+	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
+)
+
+func sampleDeltas(t *testing.T, at, second time.Time) (trades.Trade, []filljournal.Record) {
+	t.Helper()
+	origin := trades.StrategyOrigin{Number: 135, RevisionID: "IDEA-" + strings.Repeat("b", 64)}
+	start := at.Add(-10 * time.Minute)
+	entry, err := trades.SealEntryDecision(trades.EntryDecision{At: start.Add(-time.Second), Ticker: "VKCO", Buy: true,
+		Strategy: "local", ReferencePrice: 100, StrategyOrigin: &origin})
+	if err != nil {
+		t.Fatal("fixture")
+	}
+	c := trades.NewLifecycleCash("VKCO", false, 0, 0)
+	var records []filljournal.Record
+	for i, stamp := range []time.Time{start, second, at.Add(15 * time.Second), at.Add(65 * time.Second)} {
+		size, cumulative, fee := 4, 4, .25
+		if i%2 == 1 {
+			size, cumulative, fee = 6, 10, .50
+		}
+		buy := i < 2
+		order, price := "open", 100.
+		if !buy {
+			order, price = "close", 101
+		}
+		o := &filljournal.OrderEvidence{OrderID: order, Ticker: "VKCO", Buy: buy, RequestedShares: 10, CumulativeShares: cumulative,
+			CumulativeNotional: float64(cumulative) * price, CumulativeCommission: fee}
+		if buy {
+			o.EntryDecision = entry
+		}
+		records = append(records, filljournal.Record{Version: 1, Ticker: "VKCO", Buy: buy, Shares: size, Price: price, Fee: .25,
+			FeeSource: "broker", Reason: "model", At: stamp, Order: o, StrategyAllocations: []filljournal.StrategyAllocation{
+				{StrategyOrigin: origin, EntryDecisionID: entry.ID, Shares: size, Exit: !buy}}})
+		if c.Record(trades.LifecycleCashEvent{Entry: buy, Shares: size, OriginalShares: size, Price: price, Fee: .25, OriginalFee: .25,
+			FeeSource: "broker", At: stamp.Format(time.RFC3339Nano), OrderID: order, RequestedShares: 10, CumulativeShares: cumulative,
+			CumulativeNotional: price * float64(cumulative)}) != nil {
+			t.Fatal("synthetic cash event")
+		}
+	}
+	return trades.Trade{Ticker: "VKCO", Qty: 10, CashFlow: c, EntryDecision: entry, EntryTime: c.FirstAt, ExitTime: c.LastAt,
+		EntryPrice: 100, ExitPrice: 101, PnL: 9, PnLPct: .9, PnLPctBasis: trades.LifecycleNotionalReturn, Commission: 1,
+		CommissionSource: "broker", Reason: "model"}, records
+}
+
+func encodeDeltas(t *testing.T, records []filljournal.Record) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	for _, r := range records {
+		if json.NewEncoder(&b).Encode(r) != nil {
+			t.Fatal("encode fill")
+		}
+	}
+	return b.Bytes()
+}
+func TestLabShareHistory(t *testing.T) {
+	for _, name := range []string{"valid", "missing_prefix", "duplicate", "reordered", "foreign", "not_sell", "wrong_accounting", "wrong_quantity", "fee_missing", "wrong_entry", "fee_total", "same_clock", "truncated", "unassigned", "extra", "unrelated", "short", "wrong_exit", "cash_mismatch", "canceled"} {
+		t.Run(name, func(t *testing.T) {
+			at := scheduleTestDay(12, 3).Add(20 * time.Second)
+			trade, rows := sampleDeltas(t, at, at.Add(-10*time.Second))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			switch name {
+			case "missing_prefix":
+				rows = rows[1:]
+			case "duplicate":
+				rows = append(rows, rows[3])
+			case "reordered":
+				rows[1], rows[2] = rows[2], rows[1]
+			case "foreign":
+				rows[2].StrategyAllocations[0].EntryDecisionID = strings.Repeat("a", 64)
+			case "not_sell":
+				rows[2].StrategyAllocations[0].Exit = false
+			case "wrong_accounting":
+				trade.PnL++
+			case "wrong_quantity":
+				rows[1].Shares++
+			case "fee_missing":
+				rows[0].FeeSource = "estimated"
+			case "wrong_entry":
+				trade.EntryTime = at.Format(time.RFC3339Nano)
+			case "fee_total":
+				rows[1].Order.CumulativeCommission = .7
+			case "same_clock":
+				rows[2].At = rows[1].At
+			case "unassigned":
+				rows[0].StrategyAllocations = nil
+			case "extra", "unrelated":
+				symbol := "VKCO"
+				if name == "unrelated" {
+					symbol = "OZON"
+				}
+				rows = append(rows, filljournal.Record{Version: 1, Ticker: symbol, Buy: true, Shares: 1, Price: 1, FeeSource: "broker", At: at,
+					Order: &filljournal.OrderEvidence{OrderID: "other", Ticker: symbol, Buy: true, RequestedShares: 1, CumulativeShares: 1, CumulativeNotional: 1}})
+			case "short":
+				trade.IsShort = true
+			case "wrong_exit":
+				trade.Reason = "other"
+			case "cash_mismatch":
+				rows[0].Order.OrderID = "other"
+				rows[1].Order.OrderID = "other"
+			case "canceled":
+				cancel()
+			}
+			raw := encodeDeltas(t, rows)
+			if name == "truncated" {
+				raw = raw[:len(raw)-1]
+			}
+			h, err := closedShareHistory(ctx, raw, trade)
+			if name != "valid" && name != "unrelated" {
+				if err == nil || h != nil {
+					t.Fatal("accepted invalid holding")
+				}
+				return
+			}
+			if err != nil || len(h.points) != 4 {
+				t.Fatal("valid holding rejected")
+			}
+			for seconds, qty := range map[int]int{-601: 0, -600: 0, -599: 4, -11: 4, -10: 0, -9: 10, 0: 10, 14: 10, 15: 0, 16: 6, 64: 6, 65: 0, 66: 0} {
+				when := at.Add(time.Duration(seconds) * time.Second)
+				n, ok := h.stable(when, when)
+				if n != qty || ok != (qty > 0) {
+					t.Fatal("wrong quantity at boundary")
+				}
+			}
+			if _, ok := h.stable(at, at.Add(16*time.Second)); ok {
+				t.Fatal("quantity changed mid-check")
+			}
+		})
+	}
+}
+
+func TestLabShareCoverage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := scheduleTestDay(12, 3).Add(20 * time.Second)
+		e, b, src, path := guardFixture(t, at)
+		e.Cycle(context.Background(), src, mandatoryChoiceIndicator{strategy.Hold}, nil, 5, 2, 0, 0)
+		guardRecords(t, e, path)
+		data, err := os.ReadFile(path)
+		if err != nil || b.sells+b.buys+b.cancels != 0 {
+			t.Fatal("expected observation only")
+		}
+		cut := at.Truncate(time.Minute)
+		slot := coverageSlot{"VKCO", 0, at.Add(-10 * time.Minute), cut, cut.Add(time.Minute), 100.1, 100}
+		for _, offset := range []int{-10, 0, 10} {
+			trade, rows := sampleDeltas(t, at, at.Add(time.Duration(offset)*time.Second))
+			a, err := coverageWithFills(context.Background(), encodeDeltas(t, rows), trade, []coverageSlot{slot})
+			if err != nil {
+				t.Fatal("calendar")
+			}
+			if a.expected[coverageIndex("VKCO", cut)].Qty != 4 {
+				t.Fatal("final size backfilled")
+			}
+			err = a.read(bytes.NewReader(data), 8<<20)
+			result, totErr := a.totals()
+			if offset < 0 {
+				if err != nil || totErr != nil || result.Checked != 1 || result.Priced != 1 || result.Evaluated != 1 || result.Fills != nil {
+					t.Fatal("unverified settlement or missing check")
+				}
+			} else if err == nil || totErr == nil {
+				t.Fatal("accepted stale or simultaneous quantity")
+			}
+		}
+	})
+}

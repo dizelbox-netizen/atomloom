@@ -1,0 +1,96 @@
+
+// Check the native checkpoint, execution history and submission log before
+// exposing any aggregate for independent decimal comparison in the driver.
+func (b *stagedBroker) cancellationStep(t *testing.T,e *Engine,store *trades.Store,account transitionAccount,phase string,manual bool,before runtimeChainInputs) {
+    t.Helper()
+    ctx:=context.Background()
+    if e.Manual()!=manual || account.Orders!=2 {t.Fatal("execution mode")}
+    id:=b.sale.Order.ID
+    b.prior=b.sale.Order
+    b.external=phase=="settle" && (b.kind=="behind" || b.kind=="price" || b.kind=="fee" || b.kind=="missing" || b.kind=="listed" || b.kind=="higher")
+    var active *PendingOrder
+    for _,p:=range e.pending {
+        if p.OrderID==id && (p.Status==statusWorking || p.Status==statusPartial) {
+            if active!=nil || p.IsBuy || p.Shares!=5 || p.Ticker!="SBER" {t.Fatal("sale reservation")}
+            active=p
+        }
+    }
+    if phase=="settle" && (active==nil || active.Filled!=2 || b.quantity!=3 || !exactRub(active.FilledNotional,2*b.sale.InitialPrice)) {t.Fatal("partial sale not restored")}
+    err:=e.SyncWorking(ctx)
+    if phase=="settle" {
+        if b.external {
+            if b.listed!=1 {t.Fatal("missing working list")}
+            if err==nil && b.reads==0 {e.refreshWorking(ctx)}
+        } else {
+            if err!=nil {t.Fatal("clean sync error")}
+            err=e.CancelContext(ctx,active.ID)
+            if b.cancels!=1 || b.afterCancel==0 {t.Fatal("cancel path skipped")}
+        }
+    } else {
+        if err!=nil || b.cancels!=0 {t.Fatal("restart sync")}
+        e.refreshWorking(ctx)
+        e.refreshWorking(ctx)
+    }
+    read:=func(path string)[]byte{
+        data,x:=os.ReadFile(path)
+        if x!=nil {t.Fatal("missing native journal")}
+        return data
+    }
+    files:=func()runtimeChainInputs{
+        return runtimeChainInputs{Fills:read(b.path+".fills.jsonl"),Submissions:read(b.path+".submissions.jsonl"),Preflights:read(b.path+".entry-preflights.jsonl")}
+    }
+    f:=files()
+    if !bytes.HasPrefix(f.Fills,before.Fills) || !bytes.Equal(f.Submissions,before.Submissions) || !bytes.Equal(f.Preflights,before.Preflights) {t.Fatal("rewritten or duplicated request")}
+    rows:=readSubmissionEvents(t,b.path)
+    if len(rows)!=4 || rows[2].Request==nil || *rows[2].Request!=b.sale.Request || !rows[3].Done || rows[3].BrokerOrderID!=id {t.Fatal("sale identity")}
+    state,x:=LoadEngineState(b.path)
+    if x!=nil || state==nil || state.FillJournal==nil || int(state.FillJournal.Bytes)!=len(f.Fills) || state.FillJournal.SHA256!=researchstore.Hash(f.Fills) {t.Fatal("checkpoint cursor")}
+    history,x:=readOrderFillJournal(ctx,b.path+".fills.jsonl")
+    if x!=nil || len(history.Orders)!=2 || history.LegacyRecords!=0 {t.Fatal("fill count")}
+    buy:=history.Orders[rows[1].BrokerOrderID]
+    sold:=history.Orders[id]
+    pos:=state.Ledger["SBER"]
+    if !buy.Buy || buy.CumulativeShares!=5 || buy.CumulativeNotional!=500 || buy.CumulativeCommission!=.25 || !buy.FeesConfirmed || buy.EntryDecision==nil || buy.EntryDecision.ID!=account.Decision ||
+        sold.Buy || sold.Ticker!="SBER" || !sold.CoverageComplete || sold.Overfilled || sold.RequestedShares!=5 || sold.CumulativeShares<2 || sold.CumulativeShares>5 || pos.Qty!=5-sold.CumulativeShares ||
+        pos.Qty>0 && (pos.EntryDecision==nil || pos.EntryDecision.ID!=account.Decision || pos.Avg!=100) {t.Fatal("ledger lineage")}
+    pending:=0
+    for _,p:=range state.Pending {
+        if p.Status==statusWorking || p.Status==statusPartial {
+            pending++
+            if p.OrderID!=id || p.Filled!=sold.CumulativeShares || p.Shares!=5 || p.IsBuy || !exactRub(p.FilledNotional,sold.CumulativeNotional) || !exactRub(p.FilledCommission,sold.CumulativeCommission) {t.Fatal("checkpoint pending")}
+        }
+    }
+    if pending>1 || len(b.requests)!=0 || e.Manual()!=manual {t.Fatal("duplicate action")}
+    closed,x:=store.All()
+    if x!=nil || len(closed)>1 || (len(closed)==1)!=(pos.Qty==0) {t.Fatal("phantom closure")}
+    if len(closed)==1 {
+        tr:=closed[0]
+        if tr.Qty!=5 || tr.EntryDecision==nil || tr.EntryDecision.ID!=account.Decision || !exactRub(tr.PnL,b.cash-10000) || !exactRub(tr.Commission,.25+sold.CumulativeCommission) || trades.VerifyLifecycleCash(tr,time.Now())!=nil {t.Fatal("closing sum")}
+    }
+    blocked:=e.checkAccountingUncertainty("SBER")!=nil
+    reduction:=Action{Ticker:"SBER",Shares:1,Price:b.sale.InitialPrice}
+    saleDenied:=e.checkAccountingOrder(reduction)!=nil
+    buyDenied:=e.checkAccountingOrder(Action{Ticker:"OTHER",IsBuy:true,Shares:1,Price:1})!=nil
+    if blocked {
+        if !saleDenied || !buyDenied || e.place(ctx,reduction,nil)==nil || len(b.requests)!=0 || !reflect.DeepEqual(f,files()) {t.Fatal("execution hold bypassed")}
+    }
+    if phase=="again" {
+        // This is an independent, read-only order observation. It can reveal
+        // an unrecorded fee or quantity, but cannot manufacture the difference.
+        r,x:=b.OrderStateContext(ctx,id)
+        if x!=nil || r.FilledShares!=5-b.quantity || r.Commission==nil || *r.Commission!=*b.sale.Order.Commission || !reflect.DeepEqual(f,files()) {t.Fatal("late lookup")}
+    }
+    m:=map[string]any{
+        "rejected":err!=nil,"uncertain":blocked,"saleDenied":saleDenied,"buyDenied":buyDenied,"pending":pending,
+        "confirmedFee":sold.FeesConfirmed,"sold":sold.CumulativeShares,"deltas":sold.RecordedDeltas,
+        "notional":fmt.Sprintf("%.8f",sold.CumulativeNotional),"fee":fmt.Sprintf("%.8f",sold.CumulativeCommission),
+        "brokerSold":5-b.quantity,"cash":fmt.Sprintf("%.8f",b.cash),"brokerFee":fmt.Sprintf("%.8f",*b.sale.Order.Commission),
+        "closes":len(closed),"cancels":b.cancels,"afterCancel":b.afterCancel,"reads":b.reads,"listed":b.listed,
+    }
+    account.Qty,account.Cash,account.Now=b.quantity,b.cash,time.Now()
+    for name,obj:=range map[string]any{"exchange.json":account,"order.json":b.sale,phase+".json":m} {
+        raw,x:=json.Marshal(obj)
+        if x!=nil || os.WriteFile(name,raw,0600)!=nil {t.Fatal("test write")}
+    }
+    fmt.Println("transition",phase)
+}

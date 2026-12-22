@@ -1,0 +1,103 @@
+package formulamarket
+
+import (
+    "context"
+    "net/http"
+    "path/filepath"
+    "testing"
+    "time"
+
+    "github.com/shopspring/decimal"
+    "tradertip/internal/datacenter"
+    "tradertip/internal/labhistory"
+    "tradertip/internal/moex"
+    "tradertip/internal/researchstore"
+    "tradertip/internal/strategyformula"
+)
+
+func writeEmptyIndexDay(t *testing.T, root string, day time.Time) string {
+    t.Helper()
+    date := day.Format(time.DateOnly)
+    client, err := moex.NewUsingHTTPClient(&http.Client{Transport: minuteIndexFixture{}, Timeout:time.Second},datacenter.RetryOpts{Attempts:1},0)
+    if err != nil { t.Fatal(err) }
+    req := moex.CandleCaptureRequest{Binding:researchstore.Hash([]byte("moex-iss-index-imoex-m1-v1:"+date)),
+        Ticker:moex.MoscowExchangeIndex, Market:moex.IndexCaptureMarket, Interval:1, From:day, Through:day.AddDate(0,0,1).Add(-time.Second)}
+    result,err := client.CaptureCandles(context.Background(),filepath.Join(root,"moex-index",req.Ticker,date),req,
+        moex.CandleLimits{MaxRows:20,MaxBytes:1<<16,MaxRequests:5})
+    if err!=nil || !result.Complete { t.Fatal(err) }
+    return result.SnapshotID
+}
+
+func TestFlatIndexDividendGap(t *testing.T) {
+    root,err:=filepath.EvalSymlinks(t.TempDir())
+    if err!=nil { t.Fatal(err) }
+    ctx:=context.Background()
+    start:=time.Date(2026,7,10,0,0,0,0,moscow)
+    pins:=map[string]string{}
+    const fri,sat,sun,mon="2026-07-10","2026-07-11","2026-07-12","2026-07-13"
+    var days []MinutePortfolioDay
+    for i:=0;i<=3;i++{
+        date:=start.AddDate(0,0,i)
+        if i==0 || i==3 {
+            days=append(days,writeMinutePortfolioDay(t,root,date,105))
+            pins[date.Format(time.DateOnly)]=writeMinuteIndexFixture(t,root,date,-1)
+        } else {
+            pins[date.Format(time.DateOnly)]=writeEmptyIndexDay(t,root,date)
+        }
+    }
+    pin,_:=writeMinuteDividendFixture(t,root,sat,"")
+    cal,err:=labhistory.ReadDividendArchive(root,pin)
+    if err!=nil{t.Fatal(err)}
+    policy:=MinutePolicy{CapitalRub:1000, OrderRub:1000,CommissionBP:5,VolumeShare:.5,SessionFrom:600,EntryFrom:602,
+        EntryUntil:606,SessionUntil:610,MaxEntries:1,CarryPositions:true,DividendArchiveSHA256:pin,
+        Index:&MinuteIndex{ObservationModel:labhistory.MinuteIndexCloseModel,IntervalMinutes:2,Snapshots:pins,Unpublished:[]string{sat,sun}}}
+    zero:=decimal.Zero
+    score:=MinuteScore{State:"COMPLETE",NetRub:&zero}
+    prev:=[]MinuteScreenDay{{Day:fri,Stressed:map[string]MinuteScores{}}}
+    for _,scenario:=range minuteScenarios{ prev[0].Stressed[scenario.id]=MinuteScores{Formula:score,Control:score} }
+    trial:=func(change func(*minuteCarryBalance))bool{
+        balances:=newMinuteCarryPairs(1000)
+        bindMinuteDividends(balances,cal)
+        change(&balances[len(balances)-1].control)
+        return flatIndexGap(ctx,root,policy,prev,mon,balances)
+    }
+    clean:=func(*minuteCarryBalance){}
+    if !trial(clean){ t.Fatal("verified empty index holiday not accepted") }
+    for _,alter:=range []func(*minuteCarryBalance){
+        func(b *minuteCarryBalance){b.stopped=true},
+        func(b *minuteCarryBalance){b.account.quantity=1},
+        func(b *minuteCarryBalance){b.account.orderAt=start},
+        func(b *minuteCarryBalance){b.account.dividends.receivable=decimal.NewFromInt(40)},
+        func(b *minuteCarryBalance){b.account.dividends.payable=decimal.NewFromInt(40)},
+        func(b *minuteCarryBalance){b.account.dividends.pending=[]minuteDividendSettlement{{day:mon}}},
+    }{if trial(alter){t.Fatal("unsettled or unknown account accepted")}}
+    saved:=pins[sun]
+    pins[sun]=pins[fri]
+    if trial(clean){t.Fatal("wrong archive pin accepted")}
+    pins[sun]=saved
+    policy.Index.Unpublished=[]string{sat}
+    if trial(clean){t.Fatal("unverified second date accepted")}
+    policy.Index.Unpublished=[]string{sat,sun}
+    rules:=strategyformula.Rules{UniverseFormula:`bars(2,"AAA","BBB")`,EntryFormula:"index.close >= 99999",
+        ExitFormula:"index.close >= 1",FormulaSources:`{"index":{"close":"points"}}`}
+    q:=MinutePortfolioRequest{ArchiveRoot:root,TermsRoot:root,Rules:rules,Policy:policy,Days:days}
+    verify:=func(complete bool){
+        t.Helper()
+        r,err:=q.Replay(ctx)
+        if err!=nil{t.Fatal(err)}
+        if len(r.Days)!=2 || (r.Days[1].Stressed["base"].Formula.State=="COMPLETE")!=complete {
+            t.Fatalf("unexpected coverage, complete=%v, days=%+v",complete,r.Days)
+        }
+        for _,day:=range r.Days{
+            for _,pair:=range day.Stressed{
+                if pair.Formula.DividendNetRub!=nil || pair.Control.DividendNetRub!=nil{ t.Fatal("spurious dividend") }
+            }
+        }
+    }
+    verify(true)
+    q.Policy.CarryBreakBefore=[]string{mon}
+    verify(false)
+    q.Policy.CarryBreakBefore=nil
+    pins[sun]=pins[fri]
+    verify(false)
+}
