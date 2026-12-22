@@ -99,3 +99,19 @@ This is a development checkout. Schema version 1 and exact operation versions
 identify compatible documents. No published module version or stable Go API
 is promised. Pin a reviewed checkout during development. Review changes to
 plans, operation contracts and persistence formats before upgrading.
+
+## Vision & Roadmap
+
+**AtomLoom** is an extensible Go engine that compiles small, typed JSON workflows into reusable, deterministic plans built from atomic, versioned operations. It runs locally with no server, no model and no background worker: operations are registered in Go with declared types and effects, formulas are validated against a JSON schema, and every run is reproducible.
+
+**Why it matters for AI tooling.** Modern AI tools and models are good at deciding *what* to do, but the glue around them — improvised scripts and opaque prompt chains — makes their results hard to trust and reuse. AtomLoom turns that glue into **deterministic scenarios executed dynamically**: an AI agent composes a scenario, and the engine guarantees type-safe, permission-checked, repeatable execution. Decisions stay with the model; the execution floor stays deterministic. That makes AI tools and models measurably more efficient: fewer broken runs, cheaper retries, auditable outcomes.
+
+**Where it goes next:**
+
+- **Bigger catalog, real connectors.** Grow the standard catalog of typed atoms (text, webdata, files) and add connectors to external services: APIs, databases, queues.
+- **Community registry.** A registry of versioned atoms with explicit effect and permission contracts, so AI agents can safely discover and compose capabilities they have never seen.
+- **Offline lab.** Extend `loomlab` to compare candidate formulas offline before anything ships.
+- **Agentic loops.** First-class support for long-running scenarios: the process host already owns timers, events and durable state, so plans survive restarts.
+- **Agent SDK integrations.** Make it trivial for coding agents (including Codex) to generate, validate, explain and run loom formulas as part of everyday maintainer workflows: PR triage, release automation, repository hygiene checks.
+
+As the primary maintainer I would use Codex daily for exactly this loop — designing atoms, writing connectors, reviewing formulas and automating releases — and the program's API credits would go directly into maintainer automation for AtomLoom.
