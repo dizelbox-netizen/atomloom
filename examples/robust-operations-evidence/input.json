@@ -1,0 +1,94 @@
+{
+  "anchors": [
+    {
+      "local": 0,
+      "reference": -3
+    },
+    {
+      "local": 4,
+      "reference": 0
+    }
+  ],
+  "circle": [
+    {
+      "left": 3,
+      "position": 0,
+      "right": 1
+    },
+    {
+      "left": 0,
+      "position": 2,
+      "right": 1
+    },
+    {
+      "left": 0,
+      "position": 9,
+      "right": 1
+    }
+  ],
+  "counter_rows": [
+    {
+      "after": "3",
+      "before": "18446744073709551615"
+    },
+    {
+      "after": "7",
+      "before": "7"
+    }
+  ],
+  "max_increment": "8",
+  "pairs": [
+    {
+      "left": true,
+      "right": true
+    },
+    {
+      "left": null,
+      "right": true
+    },
+    {
+      "left": false,
+      "right": null
+    },
+    {
+      "left": true,
+      "right": false
+    }
+  ],
+  "period": 10,
+  "samples": [
+    {
+      "local": 2,
+      "reference": -1
+    },
+    {
+      "local": 4,
+      "reference": 1
+    }
+  ],
+  "sets": [
+    [
+      0,
+      63
+    ],
+    [
+      63
+    ],
+    [
+      2
+    ],
+    [
+      2,
+      63
+    ],
+    [
+      2
+    ]
+  ],
+  "weights": [
+    0,
+    2,
+    4
+  ],
+  "width": 64
+}

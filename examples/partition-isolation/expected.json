@@ -1,0 +1,41 @@
+{
+  "audit": {
+    "rows": 4,
+    "components": 2,
+    "spanning_components": 1,
+    "affected_rows": 3,
+    "partitions": [
+      {
+        "partition": 1,
+        "rows": 2,
+        "affected_rows": 2
+      },
+      {
+        "partition": 2,
+        "rows": 2,
+        "affected_rows": 1
+      },
+      {
+        "partition": 3,
+        "rows": 0,
+        "affected_rows": 0
+      }
+    ],
+    "witnesses": [
+      {
+        "first_row": 1,
+        "partitions": [
+          {
+            "partition": 1,
+            "first_row": 1
+          },
+          {
+            "partition": 2,
+            "first_row": 3
+          }
+        ]
+      }
+    ],
+    "truncated": false
+  }
+}

@@ -1,0 +1,7 @@
+loom 1;
+formula encode_saved_idx;
+input kind: string;
+input shape: array;
+input values: array;
+let data = file.encode_idx_integer_tensor@1.0.0(kind=$inputs.kind,shape=$inputs.shape,values=$inputs.values);
+output data=$steps.data;

@@ -1,0 +1,8 @@
+loom 1;
+formula keyed-interval-audit;
+input rows: records;
+input key_field: string;
+input key_kind: string;
+input witness_limit: int64;
+let checked = quality.audit_keyed_intervals_int@1.0.0(rows = $inputs.rows, key_field = $inputs.key_field, key_kind = $inputs.key_kind, witness_limit = $inputs.witness_limit);
+output audit = $steps.checked;

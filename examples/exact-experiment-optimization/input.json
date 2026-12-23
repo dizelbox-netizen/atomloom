@@ -1,0 +1,69 @@
+{
+  "factorial_rows": [
+    {
+      "levels": [
+        -1
+      ],
+      "response": 1
+    },
+    {
+      "levels": [
+        1
+      ],
+      "response": 3
+    }
+  ],
+  "blocked_rows": [
+    {
+      "block": 0,
+      "treatment": 0,
+      "response": 1
+    },
+    {
+      "block": 0,
+      "treatment": 1,
+      "response": 3
+    }
+  ],
+  "jackknife_rows": [
+    {
+      "numerator": 1,
+      "denominator": 1
+    },
+    {
+      "numerator": 3,
+      "denominator": 1
+    }
+  ],
+  "residuals_rows": [
+    {
+      "group": 1,
+      "actual": 0,
+      "predicted": 1
+    }
+  ],
+  "transport_supply": [
+    1,
+    1
+  ],
+  "transport_demand": [
+    1,
+    1
+  ],
+  "transport_costs": [
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      100
+    ]
+  ],
+  "machines_durations": [
+    3,
+    2,
+    2
+  ],
+  "machines_machines": 2
+}

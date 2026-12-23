@@ -1,0 +1,131 @@
+{
+  "cli_sha256": "22e2e9ddb3089c754505573e7c43f194866d0c14d278259952c59132bf2dba4e",
+  "plan_hash": "da346f2b6aca7b909404539b50646f396127e6700325177cc950412c029ce8bf",
+  "workspace_sha256": "5cef3394bf31fcf2d003b5d06445a5cc3fcd400eb38333e6e7a39416ec778e9d",
+  "source_sha256": "835d59e904fb4964c36d0e79d415b91a7817a8a703b41242e0c89b886da449f9",
+  "portable_sha256": "b0dbe64a750ec0fedf1a71a291e17920d954e5483fd353abfd8b3695b5730225",
+  "expected_sha256": "da659d4ce96f8a0aac1153e0b03f18700dd029973e45c83c47b77bba241468ce",
+  "transports": [
+    "run-text",
+    "run",
+    "run-workspace_pinned"
+  ],
+  "alternate_workspaces_verified": 2,
+  "plan_conflict_refused": true,
+  "workspace_conflict_refused": true,
+  "synthetic_only": true,
+  "scenarios": [
+    {
+      "name": "calibration_then_holdout",
+      "candidate_count": 9,
+      "feasible_count": 5,
+      "frontier_count": 1,
+      "heldout_evaluated": true,
+      "decision": "recommend_for_review"
+    },
+    {
+      "name": "heldout_shift",
+      "candidate_count": 9,
+      "feasible_count": 5,
+      "frontier_count": 1,
+      "heldout_evaluated": true,
+      "decision": "abstain_holdout"
+    },
+    {
+      "name": "heldout_equal",
+      "candidate_count": 9,
+      "feasible_count": 5,
+      "frontier_count": 1,
+      "heldout_evaluated": true,
+      "decision": "abstain_holdout"
+    },
+    {
+      "name": "holdout_count_floor",
+      "candidate_count": 9,
+      "feasible_count": 5,
+      "frontier_count": 1,
+      "heldout_evaluated": true,
+      "decision": "abstain_holdout"
+    },
+    {
+      "name": "pareto_tradeoff",
+      "candidate_count": 9,
+      "feasible_count": 3,
+      "frontier_count": 3,
+      "heldout_evaluated": false,
+      "decision": "abstain_calibration"
+    },
+    {
+      "name": "calibration_tie_skips_holdout",
+      "candidate_count": 9,
+      "feasible_count": 9,
+      "frontier_count": 3,
+      "heldout_evaluated": false,
+      "decision": "abstain_calibration"
+    },
+    {
+      "name": "no_feasible",
+      "candidate_count": 9,
+      "feasible_count": 0,
+      "frontier_count": 0,
+      "heldout_evaluated": false,
+      "decision": "abstain_calibration"
+    },
+    {
+      "name": "calibration_count_floor",
+      "candidate_count": 9,
+      "feasible_count": 0,
+      "frontier_count": 0,
+      "heldout_evaluated": false,
+      "decision": "abstain_calibration"
+    },
+    {
+      "name": "reverse_grid",
+      "candidate_count": 9,
+      "feasible_count": 5,
+      "frontier_count": 1,
+      "heldout_evaluated": true,
+      "decision": "recommend_for_review"
+    },
+    {
+      "name": "actual_grid_and_sample_caps",
+      "candidate_count": 16,
+      "feasible_count": 1,
+      "frontier_count": 1,
+      "heldout_evaluated": true,
+      "decision": "recommend_for_review"
+    },
+    {
+      "name": "overlap_reject",
+      "expected": "whole_refusal"
+    },
+    {
+      "name": "duplicate_sample_reject",
+      "expected": "whole_refusal"
+    },
+    {
+      "name": "grid_cap_reject",
+      "expected": "whole_refusal"
+    },
+    {
+      "name": "grid_duplicate_axis_reject",
+      "expected": "whole_refusal"
+    },
+    {
+      "name": "negative_bound_reject",
+      "expected": "whole_refusal"
+    },
+    {
+      "name": "sample_cap_reject",
+      "expected": "whole_refusal"
+    },
+    {
+      "name": "selected_holdout_malformed_reject",
+      "expected": "whole_refusal"
+    },
+    {
+      "name": "checked_arithmetic_overflow_reject",
+      "expected": "whole_refusal"
+    }
+  ]
+}

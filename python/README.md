@@ -422,6 +422,39 @@ with an `AsyncEngine`. A supplied plan pin makes Go reject a changed plan
 before executing a step. The pin covers the compiled plan only. Check input
 values and execution permissions separately.
 
+### Inspect authored Loom text directly
+
+For an authored flat or named-bundle `.loom` document the SDK can report the
+same entry wiring without asking the caller to first convert to portable JSON:
+
+```python
+source = """loom 1;
+formula calibration;
+input n: int64;
+let adjusted = integer.add@1.0.0(left=$inputs.n,right=1);
+output result=$steps.adjusted;
+"""
+review = engine.inspect_text(source, {"n": 5})
+print(review["steps"], review["outputs"])
+# Separately and explicitly run the reviewed plan, if desired.
+assert engine.run_text(source, {"n": 5}, expect_plan=review["plan_hash"]) == {"result": 6}
+```
+
+`inspect_text(source, inputs=None, *, expect_plan=None)` does not read a path
+or execute atoms. It uses the native compile then native explain for the exact
+portable document and rejects a differing compiled-plan hash between the two.
+An optional independent lowercase SHA-256 `expect_plan` must match the first
+compilation before explain is requested. When supplied, input JSON is copied
+before compilation and checked by the native engine without a run; values
+are not included in the returned graph. The report and its coverage are
+identical to `inspect_formula`: entry wiring and nested plan pins, not
+complete nested bodies or runtime branch observations. A plan pin does not
+pin input values or certify the source's provenance.
+
+Use `await client.inspect_text(source, inputs, expect_plan=pin)` for the same
+async API. Cancellation between compile and explain prevents the second
+command. Both commands are inspection-only.
+
 ### Optional top-level execution trace
 
 `Engine(binary).run_traced(formula_mapping, inputs)` or
@@ -651,7 +684,7 @@ serve, run, or approve the workspace.
 
 `atomloom.jsonl_stream.read_jsonl_frames(stream, max_records=N)` reads a
 caller-owned blocking binary stream from the separate
-[`run-jsonl` command](../examples/pure-jsonl-stream/README.md). It validates
+[`run-jsonl` command example](../examples/pure-jsonl-stream/check.py). It validates
 and yields one provisional `{"index": ..., "outputs": {...}}` record at a
 time, preserving signed 64-bit integers. Complete iteration requires a single
 terminal count matching the ordered records and then EOF. Only then is the
@@ -665,7 +698,7 @@ treating any provisional records as final. This is not transactional delivery.
 
 For an artifact handoff rather than a live pipe, let the caller run the
 separate `run-jsonl-file` command with a new file in a trusted private
-directory. [The local example](../examples/pure-jsonl-stream/README.md)
+directory. [The local file-publication checker](../examples/pure-jsonl-stream/check_file.py)
 shows the pinned command. Check the CLI's successful exit before opening
 the exact file, then validate every record and require `reader.complete`:
 
@@ -1172,6 +1205,30 @@ file write, automatic import, retry, or provenance check. The returned bytes
 contain the complete formula and sample; keep them private when either is
 private. Sync collection uses the existing POSIX transport.
 
+`Engine.reference_draft_workspace(artifact, fresh, sample, *,
+expect_artifact, expect_fresh, expect_sample, expect_plan)` (also awaitable on
+`AsyncEngine`) calls the stock `reference-draft-workspace` command exactly
+once. Supply independently reviewed SHA-256 pins for the frozen source-bound
+reference artifact, the fresh oracle file, the selected JSON-object editor
+sample, and the expected compiled plan. Unlike ordinary `draft_workspace`,
+this command **executes the bounded pure formula on its fresh verification
+cases** before admitting the editor sample. The sample is type-checked, not
+executed. A failed verification or stale pin returns no Workspace.
+
+The SDK does not separately open these files, rerun the verification, compile
+the returned formula again, save, promote, import or dispatch it. It validates
+the closed Workspace v1 reply, exact sample hash and bounded UTF-8 JSON
+formula (64 KiB reference artifact cap) and input (512 KiB) shapes, preserving the native byte representation. The
+four-field Workspace has no independent plan receipt; plan/source identity
+and the ordered artifact/fresh/sample gates rely on the trusted stock CLI.
+The caller may separately use the compile-only `check_workspace` API after
+explicitly saving the returned bytes. Integrity pins and successful fresh
+cases do not establish authentic provenance or general performance.
+Timeout/cancellation uses the local subprocess transport, with no retry or
+partial Workspace. Sync collection uses POSIX. Keep the returned complete
+formula and sample private as appropriate; see the stock
+[`examples/runtime-procedural-replay`](../examples/runtime-procedural-replay).
+
 `build_app_lock(manifest, *, expect_manifest, pinned_packs=())` on
 `Engine` or `AsyncEngine` returns exact native App Lock bytes. The trusted
 CLI checks the explicitly pinned manifest before compilation and checks
@@ -1244,3 +1301,233 @@ returns no case values, handlers are not dispatched, and it starts no server.
 Agreement on the supplied cases is not evidence of API compatibility or
 handler behavior. The synchronous bounded subprocess collector requires POSIX;
 use a trusted stock executable, as with other local SDK commands.
+
+### Explicit same-store WATCH to Worker admission
+
+Both `Engine` and `AsyncEngine` provide `watch_tick_enqueue_worker` when
+the installed CLI supports `watch --once --enqueue-worker`. This is separate
+from ordinary `watch_tick`: it requires a reviewed pure schedule plan, a
+trusted local compiled Worker JSON document (or portable JSON bundle), its
+reviewed plan hash, and an explicit attempt count (1–16). Supply the original
+initial and configuration paths if used by the schedule. The CLI uses its stock local queue
+configuration (local-a/local-b, 20-second lease, 1-second retry delay); this
+method does not configure a remote pool or change the queue's policy.
+
+```python
+tick = engine.watch_tick_enqueue_worker(
+    state_dir, schedule_path,
+    every_seconds=1800,
+    expect_plan=schedule_plan_sha256,
+    worker_document=compiled_worker_json,
+    expect_worker_plan=worker_plan_sha256,
+    worker_attempts=2,
+    initial=initial_json,
+    config=config_json,
+)
+receipt = tick["record"].get("worker")
+if receipt is not None:
+    identity = engine.queue_match_job(
+        state_dir, receipt["job"],
+        expect_plan=receipt["plan_sha256"], expect_task=receipt["task_sha256"],
+    )
+```
+
+Async callers use `await` on the corresponding methods. Each explicit call
+attempts at most one due slot. A successful slot and its local queue admission
+are committed by the native CLI in one Store transaction; a failed slot has
+an `error` and no new Worker receipt. A `ran: false` receipt describes the
+unchanged previous committed admission, not a fresh job or a live queue
+status. The pure schedule's result must be the validated Worker input object.
+
+The SDK checks the closed response shape, deterministic admission job ID,
+expected Worker plan pin and task-pin format. It preserves the native state
+and result bounds: the initial object may be independently bounded at 128 KiB
+for failed-first slots; a successful or preserved state/result pair shares that
+same budget. The native schedule binding
+pins its plan, period, supplied configuration/initial contents, and Worker
+document, plan and attempt policy. This is not an independent attestation
+that the Worker computed a correct result. The method never starts a daemon,
+claims a job, contacts a remote Worker, or runs the queued Worker. To execute
+a trusted job, the owner explicitly invokes `atomloom queue-run`; use
+`queue_result_pinned` with the persisted pins to read a completed result.
+
+A timeout, cancellation or lost reply may occur after a commit. The SDK does
+not retry automatically. Repeat an explicit identical tick to inspect/recover
+the same committed slot if it is still current; if another slot is already
+due this may commit a later slot. Use the admission pins to check the actual
+queue state, and do not equate admission with completion or external effects.
+
+### Explicit bounded foreground WATCH + Worker service (POSIX only)
+
+`watch_worker_service` on both `Engine` and `AsyncEngine` invokes the
+trusted stock native CLI **once**, using a dedicated owner-private Store.
+It supplies absolute local paths (including the initial and config JSON
+files and compiled Worker JSON document), both reviewed lowercase
+SHA-256 plan pins, integer interval seconds, Worker attempts (1–16),
+fixed node (`local-a` or `local-b`), and absolute attempted-slot target
+(1–32). The SDK does not pre-open or create those user-selected paths;
+native code verifies the route and durable binding.
+
+```python
+report = engine.watch_worker_service(
+    "/absolute/private-service", "/absolute/schedule.loom",
+    every_seconds=2, initial="/absolute/initial.json",
+    config="/absolute/config.json",
+    expect_plan=schedule_plan_sha256,
+    worker_document="/absolute/worker.loom.json",
+    expect_worker_plan=worker_plan_sha256,
+    worker_attempts=2, node="local-a", max_slots=2,
+    wall_timeout_seconds=60,
+)
+```
+
+The caller-selected finite wall timeout must be positive and at most
+300 seconds; it is separate from the ordinary engine timeout. Async
+callers also retain the existing semaphore/queue timeout. The returned
+`WatchWorkerServiceReport` is a closed terminal counts object only,
+including failed schedule slots and terminal rejected/canceled Workers.
+The SDK checks exact integer counts and sums, not individual job
+provenance, output values, external outcomes or remote health. Use
+explicit pinned result reads for individual known jobs.
+
+The owned-process transport requires the host's SIGCHLD disposition to
+be default and refuses any other disposition before spawning. The caller
+must not install auto-reaping (including SA_NOCLDWAIT), reap these
+children outside the SDK, or change that signal disposition during an
+active service call; if the host cannot provide this ownership contract,
+do not use this method. The SDK does not modify global signal settings.
+
+The command owns a new local POSIX process group; on timeout, interruption
+or task cancellation, cleanup sends group TERM, allows 1.25 seconds of
+grace, then sends group KILL if necessary before reaping the direct
+process. Async cancellation (including repeated cancellation) waits for
+its bounded collector cleanup; it does not release its engine slot
+early. This grace and OS process reaping are additional to the requested
+wall timeout. No implicit retry, background daemon, remote service or
+automatic resume is started. Cancellation, timeout, native error or
+lost reply can occur after a durable admission or claim committed; none
+means rollback or absence of work. If needed, the owner explicitly calls
+the same binding again with sufficient wall timeout for lease recovery;
+a completed target is replayed by native without another attempt.
+
+### Reuse an explicitly pinned pure local app process (POSIX)
+
+For repeated calls to **one or two JSON POST methods** of an unchanged reviewed
+local app, opt in to `PureAppSession`. This is a synchronous, private stdio
+connection using the existing bounded MCP profile, not a daemon or HTTP port.
+The separate CLI flag `--pure-tool NAME POST PATH PLAN_SHA256` checks the
+entire reachable native plan for purity and zero declared capabilities before
+reading any client frames. The native flag also supports a pinned JSON GET method; the Python profile deliberately allows POST only. Do not mix it with legacy `--tool` flags. Existing
+`Engine`, `AsyncEngine`, and legacy MCP entry points are unchanged.
+
+```python
+from atomloom import PureAppMethod, PureAppSession
+
+with PureAppSession(
+    "/absolute/path/to/atomloom",
+    "/absolute/path/to/app.json",
+    "/absolute/path/to/app.lock.json",
+    expect_binary=trusted_build_sha256,
+    expect_manifest=reviewed_manifest_sha256,
+    expect_lock=reviewed_lock_sha256,
+    methods=[PureAppMethod("calculate", "/api/run", reviewed_plan_sha256, "int64")],
+    timeout=10, max_calls=32,
+) as session:
+    # No formula is run by construction or the initialization/roster handshake.
+    first = session.call("calculate", first_input)
+    second = session.call("calculate", second_input)
+```
+
+Pins must come from a trusted, independently reviewed build and app. The SDK
+checks the explicit binary file, canonical lock bytes and expected manifest
+identity. Supply the separately reviewed output kind (the lock records the output name, not its kind). The discovered schemas must match locked input kinds and the reviewed output kind; each reply must match its validated native output schema, including guarded objects/records, and both JSON copies. Native startup checks the exact lock again, rebuilds and compares
+the manifest and all its plan/route identities, and then serves the selected
+pure methods from that in-memory application. No alternate path, pack loading,
+automatic recompile, network listener, or retry is provided. Use only trusted
+caller-controlled immutable local paths (including their parent directories)
+through startup: a preflight SHA is not an atomic guarantee against changing
+a path before the OS executes it. A peer on the private pipes is the trusted
+child, not a separately authenticated remote service.
+
+A session is single-use and confined to its creating thread. Use the context
+manager so close is explicit. There is only one outstanding call. The native
+frame limit is 256 KiB; the client allows at most 252 calls after three
+initialization frames, and rejects non-int64 numbers, duplicate JSON fields,
+malformed Unicode and mismatched structured/text results. A well-formed native
+tool refusal raises `EngineError` without retrying and the session can still be
+used; transport/protocol failures, deadline or interruption retire the process
+and cannot trigger a replacement or replay. After any ambiguous failure, a
+caller must explicitly create a new session and decide whether to submit a new
+call. A pure computation that timed out is not proof it never ran.
+
+The timeout bounds the initial pipe handshake and each call, separately;
+caller-controlled local-file hashing and OS process startup/reaping are not
+hard real-time bounded. Closing first sends EOF, then at most 0.5 seconds to
+wait, then terminate with at most 0.5 seconds before kill and OS reap. The
+trusted native direct child has no helper/worker processes. POSIX with default
+SIGCHLD disposition is required; the caller must not externally reap the
+child or change that disposition while the session owns it. This opt-in mode
+does not alter global signals or other SDK transports.
+
+This avoids repeated CLI startup and compilation for suitable repeated pure
+workloads; it does not imply a fixed speedup, universal async/remote support,
+or exactly-once effects.
+
+For asyncio callers, `AsyncPureAppSession` exposes the same pinned profile via
+`async with` and `await session.call(name, inputs)`. The dedicated single owner
+thread invokes the same sync transport and decoder; no process or worker is
+started by construction. Use it only on one event loop, with one outstanding
+operation. Concurrent call/close attempts are refused rather than queued.
+Do not mutate input objects or caller-controlled paths during an operation.
+The event loop must remain alive until the async context is closed.
+
+Cancellation of startup or a call permanently retires the session, even if
+a valid reply was ready at cancellation. The owner thread checks cancellation
+between bounded local hash reads and at most 50 ms between pipe polls, then
+closes/reaps its own process. The async task propagates cancellation only after
+terminal cleanup, including when canceled repeatedly. Local file/OS I/O and
+kernel reaping are not hard real-time bounded. No retry, replay, or replacement
+process is created. A tool-level refusal remains distinct from cancellation.
+Call `await session.aclose()` or exit the context; after cancellation, close is
+idempotent on the owning loop. The synchronous session and one-shot AsyncEngine
+remain unchanged.
+
+### Compile-only Lab literal candidates
+
+The synchronous and asynchronous clients expose the same bounded typed report:
+
+```python
+from hashlib import sha256
+from pathlib import Path
+from atomloom import Engine
+
+goal = Path("goal.json")
+report = Engine("/path/to/atomloom").literal_chain_candidates(
+    goal, expect_goal=sha256(goal.read_bytes()).hexdigest())
+for candidate in report.candidates:
+    print(candidate.id, candidate.operations, candidate.plan_sha256)
+    # An explicit caller action may export candidate.formula_json unchanged.
+```
+
+For a two-input typed expression-tree goal use `literal_expression_candidates`; on
+`AsyncEngine` await the same method. Both accept optional `expect_catalog` to
+pin the native catalog digest. The native example goals are in
+[examples/literal-chain-lab](../examples/literal-chain-lab/) and
+[examples/literal-expression-lab](../examples/literal-expression-lab/).
+The SDK verifies the exact bounded goal file and its pin, strict closed native
+receipt, goal/catalog metadata, bounds, operation list and raw UTF-8 formula
+SHA-256. A candidate's native plan SHA-256 is a claimed compiler identity
+from the trusted CLI, not an independent Python compiler; use the native
+`contract` command over the exact formula bytes to recheck it.
+The immutable `LiteralCandidateReport` contains catalog and goal SHA-256,
+search-state count and up to eight immutable `LiteralCandidate` objects. Each
+has exact formula JSON bytes, formula and plan SHA-256, ordinal ID, and
+operation sequence. The bytes are never reserialized, so signed 64-bit
+literals remain exact. Generation compiles only: it does not execute cases,
+score, select, promote, publish, deploy or change any editor. Review and
+evaluate candidates separately before a caller explicitly chooses one.
+
+The opt-in `test_literal_candidates_sdk.py` native test compares both SDK
+clients with stock CLI reports and independently checks each exact compiled
+formula's plan hash using `contract`. Supply `ATOMLOOM_LITERAL_TEST_BIN`,
+`ATOMLOOM_LITERAL_TEST_BIN_SHA` and `ATOMLOOM_LITERAL_TEST_EXAMPLES` to run it.

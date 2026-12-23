@@ -1,0 +1,108 @@
+{
+  "weights": [
+    {
+      "numerator": "-1",
+      "denominator": "2"
+    },
+    {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    {
+      "numerator": "1",
+      "denominator": "2"
+    }
+  ],
+  "reciprocal": [
+    {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    {
+      "numerator": "-1",
+      "denominator": "4"
+    },
+    {
+      "numerator": "1",
+      "denominator": "8"
+    },
+    {
+      "numerator": "-1",
+      "denominator": "16"
+    }
+  ],
+  "reversion": [
+    {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    {
+      "numerator": "-1",
+      "denominator": "1"
+    },
+    {
+      "numerator": "2",
+      "denominator": "1"
+    }
+  ],
+  "cochran": {
+    "blocks": 2,
+    "treatments": 3,
+    "degrees_freedom": 2,
+    "statistic": {
+      "numerator": "3",
+      "denominator": "1"
+    },
+    "success_counts": [
+      0,
+      2,
+      1
+    ]
+  },
+  "friedman": {
+    "blocks": 2,
+    "treatments": 3,
+    "degrees_freedom": 2,
+    "statistic": {
+      "numerator": "3",
+      "denominator": "1"
+    },
+    "rank_sums": [
+      {
+        "numerator": "5",
+        "denominator": "2"
+      },
+      {
+        "numerator": "11",
+        "denominator": "2"
+      },
+      {
+        "numerator": "4",
+        "denominator": "1"
+      }
+    ],
+    "tie_correction": {
+      "numerator": "3",
+      "denominator": "4"
+    }
+  },
+  "cmh": {
+    "score": {
+      "numerator": "-1",
+      "denominator": "5"
+    },
+    "variance": {
+      "numerator": "14",
+      "denominator": "25"
+    },
+    "informative_strata": 1,
+    "statistic": {
+      "numerator": "1",
+      "denominator": "14"
+    }
+  }
+}

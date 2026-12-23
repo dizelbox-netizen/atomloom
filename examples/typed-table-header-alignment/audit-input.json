@@ -1,0 +1,34 @@
+{
+  "headers": [
+    "product_code",
+    "active",
+    "sku",
+    "unrecognized"
+  ],
+  "columns": [
+    {
+      "name": "id",
+      "kind": "string",
+      "aliases": [
+        "sku",
+        "product_code"
+      ]
+    },
+    {
+      "name": "quantity",
+      "kind": "int64",
+      "aliases": [
+        "qty",
+        "number"
+      ]
+    },
+    {
+      "name": "ready",
+      "kind": "bool",
+      "aliases": [
+        "active",
+        "enabled"
+      ]
+    }
+  ]
+}

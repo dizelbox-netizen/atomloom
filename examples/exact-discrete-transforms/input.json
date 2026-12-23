@@ -1,0 +1,45 @@
+{
+  "subset_values": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "subset_inverse": false,
+  "divisor_values": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "divisor_inverse": false,
+  "chebyshev_coefficients": [
+    0,
+    0,
+    1
+  ],
+  "smith_matrix": [
+    [
+      2,
+      0
+    ],
+    [
+      0,
+      3
+    ]
+  ],
+  "modular_matrix": [
+    [
+      2
+    ]
+  ],
+  "modular_rhs": [
+    1
+  ],
+  "modular_prime": 5,
+  "differences_samples": [
+    1,
+    4,
+    9
+  ]
+}

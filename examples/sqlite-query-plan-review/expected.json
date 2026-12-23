@@ -1,0 +1,59 @@
+{
+  "baseline": [
+    {
+      "id": 3,
+      "parent": 0,
+      "notused": 216,
+      "detail": "SCAN inventory",
+      "depth": 0,
+      "kind": "scan"
+    },
+    {
+      "id": 12,
+      "parent": 0,
+      "notused": 0,
+      "detail": "USE TEMP B-TREE FOR ORDER BY",
+      "depth": 0,
+      "kind": "temp_btree"
+    }
+  ],
+  "candidate": [
+    {
+      "id": 3,
+      "parent": 0,
+      "notused": 56,
+      "detail": "SEARCH inventory USING COVERING INDEX region_score_idx (region=?)",
+      "depth": 0,
+      "kind": "search"
+    }
+  ],
+  "changed_labels": [
+    {
+      "row": {
+        "kind": "scan",
+        "detail": "SCAN inventory"
+      },
+      "before": 1,
+      "after": 0,
+      "delta": -1
+    },
+    {
+      "row": {
+        "kind": "temp_btree",
+        "detail": "USE TEMP B-TREE FOR ORDER BY"
+      },
+      "before": 1,
+      "after": 0,
+      "delta": -1
+    },
+    {
+      "row": {
+        "kind": "search",
+        "detail": "SEARCH inventory USING COVERING INDEX region_score_idx (region=?)"
+      },
+      "before": 0,
+      "after": 1,
+      "delta": 1
+    }
+  ]
+}

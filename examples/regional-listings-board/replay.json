@@ -1,0 +1,255 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "method": "GET",
+      "target": "/",
+      "status": 200,
+      "format": "html",
+      "input": null,
+      "expected": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Учебный район · Учебный снимок, без загрузки фото</title><style>body{font:16px system-ui;margin:2em}table{border-collapse:collapse}th,td{border:1px solid #999;padding:.45em;text-align:left}th{background:#eee}td{white-space:pre-wrap}</style><h1>Учебный район · Учебный снимок, без загрузки фото</h1><table><thead><tr><th scope=\"col\">ID</th><th scope=\"col\">Объявление</th><th scope=\"col\">Статус</th><th scope=\"col\">Цена (валюта и мин. ед.)</th><th scope=\"col\">Событие снимка</th><th scope=\"col\">Фото</th></tr></thead><tbody><tr><td>01</td><td>Учебный дом 01</td><td>active</td><td>{&#34;currency&#34;:&#34;RUB&#34;,&#34;minor&#34;:101}</td><td>—</td><td>Фото не загружено</td></tr><tr><td>02</td><td>Синтетика &lt;пример&gt; &amp; &#34;кавычки&#34;</td><td>active</td><td>{&#34;currency&#34;:&#34;RUB&#34;,&#34;minor&#34;:9007199254740993}</td><td>—</td><td>Фото не загружено</td></tr><tr><td>03</td><td>Учебный дом 03</td><td>missing</td><td>{&#34;currency&#34;:&#34;RUB&#34;,&#34;minor&#34;:303}</td><td>—</td><td>Фото не загружено</td></tr><tr><td>04</td><td>Учебный дом 04</td><td>sold_confirmed</td><td>{&#34;currency&#34;:&#34;RUB&#34;,&#34;minor&#34;:404}</td><td>—</td><td>Фото не загружено</td></tr><tr><td>01</td><td>—</td><td>—</td><td>—</td><td>new</td><td>—</td></tr><tr><td>02</td><td>—</td><td>—</td><td>—</td><td>changed</td><td>—</td></tr><tr><td>03</td><td>—</td><td>—</td><td>—</td><td>missing</td><td>—</td></tr><tr><td>04</td><td>—</td><td>—</td><td>—</td><td>sold_confirmed</td><td>—</td></tr></tbody></table></html>"
+    },
+    {
+      "method": "POST",
+      "target": "/report",
+      "status": 200,
+      "format": "html",
+      "input": {
+        "state": {
+          "source": "synthetic",
+          "scope": "Учебный район",
+          "captured_at": 200,
+          "listings": [
+            {
+              "external_id": "01",
+              "title": "Учебный дом 01",
+              "price": {
+                "currency": "RUB",
+                "minor": 101
+              },
+              "status": "active",
+              "first_seen": 200,
+              "last_seen": 200,
+              "price_history": [
+                {
+                  "at": 200,
+                  "price": {
+                    "currency": "RUB",
+                    "minor": 101
+                  }
+                }
+              ]
+            },
+            {
+              "external_id": "02",
+              "title": "Синтетика <пример> & \"кавычки\"",
+              "price": {
+                "currency": "RUB",
+                "minor": 9007199254740993
+              },
+              "status": "active",
+              "first_seen": 100,
+              "last_seen": 200,
+              "price_history": [
+                {
+                  "at": 100,
+                  "price": {
+                    "currency": "RUB",
+                    "minor": 9007199254740992
+                  }
+                },
+                {
+                  "at": 200,
+                  "price": {
+                    "currency": "RUB",
+                    "minor": 9007199254740993
+                  }
+                }
+              ]
+            },
+            {
+              "external_id": "03",
+              "title": "Учебный дом 03",
+              "price": {
+                "currency": "RUB",
+                "minor": 303
+              },
+              "status": "missing",
+              "first_seen": 100,
+              "last_seen": 100,
+              "price_history": [
+                {
+                  "at": 100,
+                  "price": {
+                    "currency": "RUB",
+                    "minor": 303
+                  }
+                }
+              ]
+            },
+            {
+              "external_id": "04",
+              "title": "Учебный дом 04",
+              "price": {
+                "currency": "RUB",
+                "minor": 404
+              },
+              "status": "sold_confirmed",
+              "first_seen": 100,
+              "last_seen": 200,
+              "price_history": [
+                {
+                  "at": 100,
+                  "price": {
+                    "currency": "RUB",
+                    "minor": 404
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "events": [
+          {
+            "external_id": "01",
+            "kind": "new"
+          },
+          {
+            "external_id": "02",
+            "kind": "changed"
+          },
+          {
+            "external_id": "03",
+            "kind": "missing"
+          },
+          {
+            "external_id": "04",
+            "kind": "sold_confirmed"
+          }
+        ]
+      },
+      "expected": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Учебный район · Учебный снимок, без загрузки фото</title><style>body{font:16px system-ui;margin:2em}table{border-collapse:collapse}th,td{border:1px solid #999;padding:.45em;text-align:left}th{background:#eee}td{white-space:pre-wrap}</style><h1>Учебный район · Учебный снимок, без загрузки фото</h1><table><thead><tr><th scope=\"col\">ID</th><th scope=\"col\">Объявление</th><th scope=\"col\">Статус</th><th scope=\"col\">Цена (валюта и мин. ед.)</th><th scope=\"col\">Событие снимка</th><th scope=\"col\">Фото</th></tr></thead><tbody><tr><td>01</td><td>Учебный дом 01</td><td>active</td><td>{&#34;currency&#34;:&#34;RUB&#34;,&#34;minor&#34;:101}</td><td>—</td><td>Фото не загружено</td></tr><tr><td>02</td><td>Синтетика &lt;пример&gt; &amp; &#34;кавычки&#34;</td><td>active</td><td>{&#34;currency&#34;:&#34;RUB&#34;,&#34;minor&#34;:9007199254740993}</td><td>—</td><td>Фото не загружено</td></tr><tr><td>03</td><td>Учебный дом 03</td><td>missing</td><td>{&#34;currency&#34;:&#34;RUB&#34;,&#34;minor&#34;:303}</td><td>—</td><td>Фото не загружено</td></tr><tr><td>04</td><td>Учебный дом 04</td><td>sold_confirmed</td><td>{&#34;currency&#34;:&#34;RUB&#34;,&#34;minor&#34;:404}</td><td>—</td><td>Фото не загружено</td></tr><tr><td>01</td><td>—</td><td>—</td><td>—</td><td>new</td><td>—</td></tr><tr><td>02</td><td>—</td><td>—</td><td>—</td><td>changed</td><td>—</td></tr><tr><td>03</td><td>—</td><td>—</td><td>—</td><td>missing</td><td>—</td></tr><tr><td>04</td><td>—</td><td>—</td><td>—</td><td>sold_confirmed</td><td>—</td></tr></tbody></table></html>"
+    },
+    {
+      "method": "GET",
+      "target": "/api/listings",
+      "status": 200,
+      "format": "json",
+      "input": null,
+      "expected": {
+        "state": {
+          "source": "synthetic",
+          "scope": "Учебный район",
+          "captured_at": 200,
+          "listings": [
+            {
+              "external_id": "01",
+              "title": "Учебный дом 01",
+              "price": {
+                "currency": "RUB",
+                "minor": 101
+              },
+              "status": "active",
+              "first_seen": 200,
+              "last_seen": 200,
+              "price_history": [
+                {
+                  "at": 200,
+                  "price": {
+                    "currency": "RUB",
+                    "minor": 101
+                  }
+                }
+              ]
+            },
+            {
+              "external_id": "02",
+              "title": "Синтетика <пример> & \"кавычки\"",
+              "price": {
+                "currency": "RUB",
+                "minor": 9007199254740993
+              },
+              "status": "active",
+              "first_seen": 100,
+              "last_seen": 200,
+              "price_history": [
+                {
+                  "at": 100,
+                  "price": {
+                    "currency": "RUB",
+                    "minor": 9007199254740992
+                  }
+                },
+                {
+                  "at": 200,
+                  "price": {
+                    "currency": "RUB",
+                    "minor": 9007199254740993
+                  }
+                }
+              ]
+            },
+            {
+              "external_id": "03",
+              "title": "Учебный дом 03",
+              "price": {
+                "currency": "RUB",
+                "minor": 303
+              },
+              "status": "missing",
+              "first_seen": 100,
+              "last_seen": 100,
+              "price_history": [
+                {
+                  "at": 100,
+                  "price": {
+                    "currency": "RUB",
+                    "minor": 303
+                  }
+                }
+              ]
+            },
+            {
+              "external_id": "04",
+              "title": "Учебный дом 04",
+              "price": {
+                "currency": "RUB",
+                "minor": 404
+              },
+              "status": "sold_confirmed",
+              "first_seen": 100,
+              "last_seen": 200,
+              "price_history": [
+                {
+                  "at": 100,
+                  "price": {
+                    "currency": "RUB",
+                    "minor": 404
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "events": [
+          {
+            "external_id": "01",
+            "kind": "new"
+          },
+          {
+            "external_id": "02",
+            "kind": "changed"
+          },
+          {
+            "external_id": "03",
+            "kind": "missing"
+          },
+          {
+            "external_id": "04",
+            "kind": "sold_confirmed"
+          }
+        ]
+      }
+    }
+  ]
+}

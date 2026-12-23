@@ -1,0 +1,8 @@
+loom 1;
+formula json-leaf-inventory;
+input report_text: string;
+let report = json.decode@1.0.0(text = $inputs.report_text);
+let leaves = json.leaf_paths@1.0.0(document = $steps.report);
+let strings = records.where_equal@1.0.0(rows = $steps.leaves, field = "kind", equals = "string");
+output leaves = $steps.leaves;
+output text_fields = $steps.strings;

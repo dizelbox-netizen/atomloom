@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "dataset": "saved_timestamps",
+  "revision": "v1",
+  "split": "holdout",
+  "cases": [
+    {
+      "id": "hold_a",
+      "group": "family_hold_a",
+      "as_of_unix": 100,
+      "input": {
+        "record": {
+          "observed_at": "2025-01-05T03:00:00+01:00",
+          "reported_at": "2025-01-05T01:00:20+01:00"
+        },
+        "baseline": "2025-01-05T01:00:00+01:00"
+      },
+      "expected": {
+        "result": 7200
+      }
+    },
+    {
+      "id": "hold_b",
+      "group": "family_hold_b",
+      "as_of_unix": 101,
+      "input": {
+        "record": {
+          "observed_at": "2025-01-06T01:00:00Z",
+          "reported_at": "2025-01-06T03:00:00Z"
+        },
+        "baseline": "2025-01-06T04:00:00+02:00"
+      },
+      "expected": {
+        "result": -3600
+      }
+    }
+  ]
+}

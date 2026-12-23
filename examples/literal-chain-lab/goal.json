@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "input": "object",
+  "output": "int64",
+  "allow": [
+    "object.get_string@1.0.0",
+    "object.get_int64@1.0.0",
+    "integer.parse_decimal@1.0.0"
+  ],
+  "literals": [
+    {
+      "kind": "string",
+      "value": "reading"
+    },
+    {
+      "kind": "string",
+      "value": "other"
+    }
+  ],
+  "max_depth": 2,
+  "max_states": 64,
+  "max_candidates": 8
+}

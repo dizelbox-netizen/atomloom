@@ -1,0 +1,85 @@
+{
+  "balance": {
+    "balance": {
+      "denominator": "10",
+      "numerator": "9"
+    },
+    "nonzero_workers": 2,
+    "workers": 2
+  },
+  "censored": {
+    "known_over": 2,
+    "known_within": 1,
+    "maximum_within": 2,
+    "minimum_within": 1,
+    "unknown": 1
+  },
+  "cohort_report": [
+    {
+      "age": 0,
+      "known_active": 2,
+      "known_inactive": 0,
+      "maximum_active": 2,
+      "observed": 2,
+      "unknown": 0
+    },
+    {
+      "age": 1,
+      "known_active": 1,
+      "known_inactive": 1,
+      "maximum_active": 1,
+      "observed": 2,
+      "unknown": 0
+    },
+    {
+      "age": 2,
+      "known_active": 1,
+      "known_inactive": 0,
+      "maximum_active": 2,
+      "observed": 1,
+      "unknown": 1
+    }
+  ],
+  "priority": [
+    {
+      "dispatch_ordinal": 0,
+      "finish_decimal": "9223372036854775809",
+      "input_ordinal": 0,
+      "start_decimal": "9223372036854775806",
+      "wait_ticks_decimal": "0"
+    },
+    {
+      "dispatch_ordinal": 1,
+      "finish_decimal": "9223372036854775810",
+      "input_ordinal": 2,
+      "start_decimal": "9223372036854775809",
+      "wait_ticks_decimal": "2"
+    },
+    {
+      "dispatch_ordinal": 2,
+      "finish_decimal": "9223372036854775812",
+      "input_ordinal": 1,
+      "start_decimal": "9223372036854775810",
+      "wait_ticks_decimal": "3"
+    }
+  ],
+  "refinement": [
+    {
+      "coarse_ordinal": 0,
+      "count_matches": false,
+      "fine_count_decimal": "18446744073709551614",
+      "fine_end": 2,
+      "fine_minus_coarse_decimal": "18446744073709551607",
+      "fine_start": 0
+    }
+  ],
+  "violation": {
+    "found": true,
+    "range": {
+      "end": 2,
+      "failed_decimal": "3",
+      "start": 0,
+      "total_decimal": "8"
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "dataset": "saved_timestamps",
+  "revision": "v1",
+  "split": "validation",
+  "cases": [
+    {
+      "id": "eq_a",
+      "group": "family_eq_a",
+      "as_of_unix": 10,
+      "input": {
+        "record": {
+          "observed_at": "2025-01-01T00:00:00Z",
+          "reported_at": "2025-01-01T00:00:00Z"
+        },
+        "baseline": "2025-01-01T00:00:00Z"
+      },
+      "expected": {
+        "result": 0
+      }
+    },
+    {
+      "id": "eq_b",
+      "group": "family_eq_b",
+      "as_of_unix": 20,
+      "input": {
+        "record": {
+          "observed_at": "2025-01-02T00:00:00Z",
+          "reported_at": "2025-01-02T00:00:00Z"
+        },
+        "baseline": "2025-01-02T00:00:00Z"
+      },
+      "expected": {
+        "result": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "name": "exact_correlation_decisions",
+  "inputs": {
+    "permutation_rows": "records",
+    "partial_rows": "records",
+    "loo_rows": "records",
+    "concordance_ratings": "array",
+    "labels_emission_costs": "array",
+    "labels_transition_costs": "array",
+    "labels_initial_costs": "array",
+    "labels_terminal_costs": "array",
+    "regret_costs": "array"
+  },
+  "steps": [
+    {
+      "id": "permutation",
+      "use": "metrics.pearson_permutation_exact_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.permutation_rows"
+        }
+      }
+    },
+    {
+      "id": "partial",
+      "use": "metrics.partial_pearson_squared_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.partial_rows"
+        }
+      }
+    },
+    {
+      "id": "loo",
+      "use": "metrics.leave_one_out_linear_prediction_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.loo_rows"
+        }
+      }
+    },
+    {
+      "id": "concordance",
+      "use": "metrics.kendall_concordance_int@1.0.0",
+      "with": {
+        "ratings": {
+          "ref": "inputs.concordance_ratings"
+        }
+      }
+    },
+    {
+      "id": "labels",
+      "use": "optimization.minimum_cost_sequence_labeling_int@1.0.0",
+      "with": {
+        "emission_costs": {
+          "ref": "inputs.labels_emission_costs"
+        },
+        "transition_costs": {
+          "ref": "inputs.labels_transition_costs"
+        },
+        "initial_costs": {
+          "ref": "inputs.labels_initial_costs"
+        },
+        "terminal_costs": {
+          "ref": "inputs.labels_terminal_costs"
+        }
+      }
+    },
+    {
+      "id": "regret",
+      "use": "optimization.minimax_regret_choice_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.regret_costs"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "permutation": {
+      "ref": "steps.permutation"
+    },
+    "partial": {
+      "ref": "steps.partial"
+    },
+    "loo": {
+      "ref": "steps.loo"
+    },
+    "concordance": {
+      "ref": "steps.concordance"
+    },
+    "labels": {
+      "ref": "steps.labels"
+    },
+    "regret": {
+      "ref": "steps.regret"
+    }
+  }
+}

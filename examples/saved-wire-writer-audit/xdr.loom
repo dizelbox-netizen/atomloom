@@ -1,0 +1,6 @@
+loom 1;
+formula encode_saved_xdr;
+input schema: records;
+input values: object;
+let data = file.encode_xdr_record@1.0.0(schema=$inputs.schema,values=$inputs.values);
+output data=$steps.data;

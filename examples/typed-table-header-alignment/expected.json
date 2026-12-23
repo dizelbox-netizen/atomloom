@@ -1,0 +1,77 @@
+{
+  "rows": [
+    {
+      "id": "0007",
+      "quantity": -9223372036854775808,
+      "ready": true
+    },
+    {
+      "id": "A2",
+      "quantity": 0,
+      "ready": false
+    },
+    {
+      "id": "0009",
+      "quantity": 9223372036854775807,
+      "ready": false
+    },
+    {
+      "id": "0010",
+      "quantity": 1,
+      "ready": true
+    }
+  ],
+  "csv": "\"id\",\"quantity\",\"ready\"\n\"0007\",\"-9223372036854775808\",\"true\"\n\"A2\",\"0\",\"false\"\n\"0009\",\"9223372036854775807\",\"false\"\n\"0010\",\"1\",\"true\"\n",
+  "left_alignment": {
+    "ok": true,
+    "missing": [],
+    "unexpected": [],
+    "ambiguous": [],
+    "mapping": {
+      "id": "sku",
+      "quantity": "qty",
+      "ready": "active"
+    },
+    "source_schema": {
+      "sku": "string",
+      "qty": "int64",
+      "active": "bool"
+    },
+    "target_columns": [
+      "id",
+      "quantity",
+      "ready"
+    ],
+    "target_schema": {
+      "id": "string",
+      "quantity": "int64",
+      "ready": "bool"
+    }
+  },
+  "right_alignment": {
+    "ok": true,
+    "missing": [],
+    "unexpected": [],
+    "ambiguous": [],
+    "mapping": {
+      "id": "product_code",
+      "quantity": "number",
+      "ready": "enabled"
+    },
+    "source_schema": {
+      "product_code": "string",
+      "number": "int64",
+      "enabled": "bool"
+    },
+    "target_columns": [
+      "id",
+      "quantity",
+      "ready"
+    ],
+    "target_schema": {
+      "id": "string",
+      "quantity": "int64",
+      "ready": "bool"
+    }
+  }
+}

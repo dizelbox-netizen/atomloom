@@ -1,0 +1,127 @@
+{
+  "steps": [
+    {
+      "cost": 3,
+      "failure_weight": 0
+    },
+    {
+      "cost": 4,
+      "failure_weight": 2
+    },
+    {
+      "cost": 1,
+      "failure_weight": 1
+    },
+    {
+      "cost": 6,
+      "failure_weight": 1
+    }
+  ],
+  "checkpoints": 1,
+  "signatures": [
+    [
+      false,
+      false,
+      false
+    ],
+    [
+      false,
+      true,
+      false
+    ],
+    [
+      true,
+      false,
+      false
+    ],
+    [
+      true,
+      false,
+      true
+    ]
+  ],
+  "points": [
+    {
+      "tick": -5,
+      "value": -2
+    },
+    {
+      "tick": -1,
+      "value": 0
+    },
+    {
+      "tick": 1,
+      "value": 2
+    },
+    {
+      "tick": 5,
+      "value": 3
+    }
+  ],
+  "parents": [
+    -1,
+    0,
+    1,
+    2,
+    2,
+    3
+  ],
+  "count": 2,
+  "operations": [
+    {
+      "stage": 0,
+      "reads": [
+        1,
+        2
+      ],
+      "writes": [
+        2,
+        4
+      ]
+    },
+    {
+      "stage": 0,
+      "reads": [
+        4
+      ],
+      "writes": [
+        1,
+        2
+      ]
+    },
+    {
+      "stage": 1,
+      "reads": [
+        4
+      ],
+      "writes": [
+        2
+      ]
+    },
+    {
+      "stage": 0,
+      "reads": [
+        5
+      ],
+      "writes": []
+    }
+  ],
+  "actions": [
+    {
+      "consume": 8,
+      "produce": 3
+    },
+    {
+      "consume": 5,
+      "produce": 7
+    },
+    {
+      "consume": 2,
+      "produce": 5
+    },
+    {
+      "consume": 7,
+      "produce": 1
+    }
+  ]
+}

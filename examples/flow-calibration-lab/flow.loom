@@ -1,0 +1,211 @@
+loom bundle 1;
+
+# A synthetic bench calibration: pressure ticks → predicted flow in ml/min.
+# Each model is a declared integer slope and offset, not a fitted black box.
+def bench.grid@1.0.0 {
+  loom 1;
+  formula bounded_grid;
+  input start: int64;
+  input step: int64;
+  input count: int64;
+  let positive = logic.greater@1.0.0(a=$inputs.count,b=0);
+  let oversized = logic.greater@1.0.0(a=$inputs.count,b=4);
+  let limited = logic.not@1.0.0(a=$steps.oversized);
+  let zero_step = logic.equal_int64@1.0.0(a=$inputs.step,b=0);
+  let stride_valid = logic.not@1.0.0(a=$steps.zero_step);
+  let size_valid = logic.and@1.0.0(a=$steps.positive,b=$steps.limited);
+  let valid = logic.and@1.0.0(a=$steps.size_valid,b=$steps.stride_valid);
+  assert grid when $steps.valid then integer.series_records@1.0.0(start=$inputs.start,step=$inputs.step,count=$inputs.count);
+  output items = $steps.grid;
+}
+
+def bench.predict@1.0.0 {
+  loom 1;
+  formula predict_flow;
+  input item: object;
+  input slope: int64;
+  input offset: int64;
+  let id = object.get_string@1.0.0(object=$inputs.item,field="id");
+  let pressure = object.get_int64@1.0.0(object=$inputs.item,field="pressure_tick");
+  let measured = object.get_int64@1.0.0(object=$inputs.item,field="flow_ml_min");
+  let scaled = integer.multiply@1.0.0(left=$inputs.slope,right=$steps.pressure);
+  let predicted = integer.add@1.0.0(left=$steps.scaled,right=$inputs.offset);
+  output id = $steps.id;
+  output pressure_tick = $steps.pressure;
+  output measured = $steps.measured;
+  output predicted = $steps.predicted;
+}
+
+def bench.score@1.0.0 {
+  loom 1;
+  formula score_flow;
+  input slope: int64;
+  input offset: int64;
+  input rows: records;
+  input tolerance: int64;
+  map evaluations workers 1 batch 4 then bench.predict@1.0.0(items=$inputs.rows,slope=$inputs.slope,offset=$inputs.offset);
+  let pairs = records.collect_pointer_objects@1.0.0(rows=$steps.evaluations,pointer="/value",skip_null=false);
+  let errors = metrics.paired_error_int@1.0.0(rows=$steps.pairs,actual="measured",expected="predicted",tolerance=$inputs.tolerance);
+  let count = object.get_int64@1.0.0(object=$steps.errors,field="count");
+  let within = object.get_int64@1.0.0(object=$steps.errors,field="within");
+  let total_abs = object.get_int64@1.0.0(object=$steps.errors,field="sum_abs_error");
+  let worst = object.get_int64@1.0.0(object=$steps.errors,field="max_abs_error");
+  let bias = object.get_int64@1.0.0(object=$steps.errors,field="sum_error");
+  output slope = $inputs.slope;
+  output offset = $inputs.offset;
+  output count = $steps.count;
+  output within = $steps.within;
+  output sum_abs_error = $steps.total_abs;
+  output max_abs_error = $steps.worst;
+  output sum_error = $steps.bias;
+  output predictions = $steps.pairs;
+}
+
+def bench.score_offset@1.0.0 {
+  loom 1;
+  formula score_offset;
+  input item: object;
+  input slope: int64;
+  input rows: records;
+  input tolerance: int64;
+  let offset = object.get_int64@1.0.0(object=$inputs.item,field="value");
+  let score = bench.score@1.0.0(slope=$inputs.slope,offset=$steps.offset,rows=$inputs.rows,tolerance=$inputs.tolerance);
+  output candidate = $steps.score;
+}
+
+def bench.score_slope@1.0.0 {
+  loom 1;
+  formula score_slope;
+  input item: object;
+  input offsets: records;
+  input rows: records;
+  input tolerance: int64;
+  let slope = object.get_int64@1.0.0(object=$inputs.item,field="value");
+  map offsets_scored workers 1 batch 3 then bench.score_offset@1.0.0(items=$inputs.offsets,slope=$steps.slope,rows=$inputs.rows,tolerance=$inputs.tolerance);
+  let options = records.collect_pointer_objects@1.0.0(rows=$steps.offsets_scored,pointer="/value/candidate",skip_null=false);
+  output options = $steps.options;
+}
+
+# Both branch definitions have the same interface. Only the chosen branch
+# runs. No held-out scoring happens if the calibration frontier is ambiguous.
+def bench.evaluate_unique@1.0.0 {
+  loom 1;
+  formula evaluate_unique;
+  input frontier: records;
+  input holdout: records;
+  input incumbent_slope: int64;
+  input incumbent_offset: int64;
+  input tolerance: int64;
+  input min_count: int64;
+  input max_error: int64;
+  # The caller guarantees the frozen frontier contains exactly one row.
+  let slope = records.max_int@1.0.0(rows=$inputs.frontier,field="slope");
+  let offset = records.max_int@1.0.0(rows=$inputs.frontier,field="offset");
+  let candidate = bench.score@1.0.0(slope=$steps.slope,offset=$steps.offset,rows=$inputs.holdout,tolerance=$inputs.tolerance);
+  let incumbent = bench.score@1.0.0(slope=$inputs.incumbent_slope,offset=$inputs.incumbent_offset,rows=$inputs.holdout,tolerance=$inputs.tolerance);
+  let c_count = object.get_int64@1.0.0(object=$steps.candidate,field="count");
+  let c_total = object.get_int64@1.0.0(object=$steps.candidate,field="sum_abs_error");
+  let c_worst = object.get_int64@1.0.0(object=$steps.candidate,field="max_abs_error");
+  let b_total = object.get_int64@1.0.0(object=$steps.incumbent,field="sum_abs_error");
+  let too_few = logic.less@1.0.0(a=$steps.c_count,b=$inputs.min_count);
+  let count_pass = logic.not@1.0.0(a=$steps.too_few);
+  let excessive = logic.greater@1.0.0(a=$steps.c_worst,b=$inputs.max_error);
+  let bound_pass = logic.not@1.0.0(a=$steps.excessive);
+  let better = logic.less@1.0.0(a=$steps.c_total,b=$steps.b_total);
+  let bounds = logic.and@1.0.0(a=$steps.count_pass,b=$steps.bound_pass);
+  let pass = logic.and@1.0.0(a=$steps.bounds,b=$steps.better);
+  let decision = logic.choose_string@1.0.0(condition=$steps.pass,yes="recommend_for_review",no="abstain_holdout");
+  output decision = $steps.decision;
+  output evaluated = true;
+  output count_pass = $steps.count_pass;
+  output max_error_pass = $steps.bound_pass;
+  output strict_improvement = $steps.better;
+  output candidate = $steps.candidate;
+  output incumbent = $steps.incumbent;
+}
+
+def bench.skip_holdout@1.0.0 {
+  loom 1;
+  formula skip_holdout;
+  input frontier: records;
+  input holdout: records;
+  input incumbent_slope: int64;
+  input incumbent_offset: int64;
+  input tolerance: int64;
+  input min_count: int64;
+  input max_error: int64;
+  output decision = "abstain_calibration";
+  output evaluated = false;
+  output count_pass = false;
+  output max_error_pass = false;
+  output strict_improvement = false;
+  output candidate = {};
+  output incumbent = {};
+}
+
+entry {
+  loom 1;
+  formula flow_calibration_lab;
+  input slope_start: int64;
+  input slope_step: int64;
+  input slope_count: int64;
+  input offset_start: int64;
+  input offset_step: int64;
+  input offset_count: int64;
+  input calibration: records;
+  input holdout: records;
+  input tolerance: int64;
+  input calibration_min_count: int64;
+  input calibration_max_error: int64;
+  input holdout_min_count: int64;
+  input holdout_max_error: int64;
+  input incumbent_slope: int64;
+  input incumbent_offset: int64;
+  # Admission checks: pairwise disjoint sample IDs are necessary, not proof
+  # that the supplied measurements were independently acquired in reality.
+  let calibration = records.unique_by@1.0.0(rows=$inputs.calibration,key="id",policy="error");
+  let held = records.unique_by@1.0.0(rows=$inputs.holdout,key="id",policy="error");
+  let overlap = records.join_semi@1.0.0(left=$steps.calibration,right=$steps.held,left_keys=["id"],right_keys=["id"]);
+  let overlap_count = records.count@1.0.0(rows=$steps.overlap);
+  let disjoint = logic.equal_int64@1.0.0(a=$steps.overlap_count,b=0);
+  let positive_cal = logic.greater@1.0.0(a=$inputs.calibration_min_count,b=0);
+  let positive_hold = logic.greater@1.0.0(a=$inputs.holdout_min_count,b=0);
+  let counts_valid = logic.and@1.0.0(a=$steps.positive_cal,b=$steps.positive_hold);
+  let cal_negative = logic.less@1.0.0(a=$inputs.calibration_max_error,b=0);
+  let hold_negative = logic.less@1.0.0(a=$inputs.holdout_max_error,b=0);
+  let either_negative = logic.or@1.0.0(a=$steps.cal_negative,b=$steps.hold_negative);
+  let errors_valid = logic.not@1.0.0(a=$steps.either_negative);
+  let valid = logic.and@1.0.0(a=$steps.counts_valid,b=$steps.errors_valid);
+  let train_size = records.count@1.0.0(rows=$steps.calibration);
+  let holdout_size = records.count@1.0.0(rows=$steps.held);
+  let big_train = logic.greater@1.0.0(a=$steps.train_size,b=8);
+  let big_holdout = logic.greater@1.0.0(a=$steps.holdout_size,b=8);
+  let either_large = logic.or@1.0.0(a=$steps.big_train,b=$steps.big_holdout);
+  let sizes_ok = logic.not@1.0.0(a=$steps.either_large);
+  let tolerance_invalid = logic.less@1.0.0(a=$inputs.tolerance,b=0);
+  let tolerance_valid = logic.not@1.0.0(a=$steps.tolerance_invalid);
+  let valid_inputs = logic.and@1.0.0(a=$steps.valid,b=$steps.disjoint);
+  let bounded = logic.and@1.0.0(a=$steps.sizes_ok,b=$steps.tolerance_valid);
+  let admit = logic.and@1.0.0(a=$steps.valid_inputs,b=$steps.bounded);
+  assert slope_plan when $steps.admit then bench.grid@1.0.0(start=$inputs.slope_start,step=$inputs.slope_step,count=$inputs.slope_count);
+  let offset_plan = bench.grid@1.0.0(start=$inputs.offset_start,step=$inputs.offset_step,count=$inputs.offset_count);
+  let slope_grid = object.get_records@1.0.0(object=$steps.slope_plan,field="items");
+  let offset_grid = object.get_records@1.0.0(object=$steps.offset_plan,field="items");
+  map slopes_scored workers 1 batch 3 then bench.score_slope@1.0.0(items=$steps.slope_grid,offsets=$steps.offset_grid,rows=$steps.calibration,tolerance=$inputs.tolerance);
+  let grouped = records.collect_pointer_objects@1.0.0(rows=$steps.slopes_scored,pointer="/value",skip_null=false);
+  let expanded = records.expand_array_field@1.0.0(rows=$steps.grouped,field="options",item_field="option",index_field="offset_index");
+  let candidates = records.collect_pointer_objects@1.0.0(rows=$steps.expanded,pointer="/option",skip_null=false);
+  let enough = records.where_int_range@1.0.0(rows=$steps.candidates,field="count",lower=$inputs.calibration_min_count,upper=9223372036854775807);
+  let feasible = records.where_int_range@1.0.0(rows=$steps.enough,field="max_abs_error",lower=0,upper=$inputs.calibration_max_error);
+  let frontier = records.pareto_frontier_int@1.0.0(rows=$steps.feasible,objectives={"sum_abs_error":"min","max_abs_error":"min"});
+  let frontier_count = records.count@1.0.0(rows=$steps.frontier);
+  let unique = logic.equal_int64@1.0.0(a=$steps.frontier_count,b=1);
+  if holdout_result when $steps.unique then bench.evaluate_unique@1.0.0 else bench.skip_holdout@1.0.0(frontier=$steps.frontier,holdout=$steps.held,incumbent_slope=$inputs.incumbent_slope,incumbent_offset=$inputs.incumbent_offset,tolerance=$inputs.tolerance,min_count=$inputs.holdout_min_count,max_error=$inputs.holdout_max_error);
+  output slope_grid = $steps.slope_grid;
+  output offset_grid = $steps.offset_grid;
+  output calibration_candidates = $steps.candidates;
+  output feasible = $steps.feasible;
+  output frontier = $steps.frontier;
+  output frontier_count = $steps.frontier_count;
+  output holdout = $steps.holdout_result;
+}

@@ -1,0 +1,7 @@
+loom 1;
+formula saved_xbm;
+input text:string;
+let decoded=image.decode_xbm_bitmap@1.0.0(text=$inputs.text);
+let encoded=image.encode_xbm_bitmap@1.0.0(image=$steps.decoded);
+output image=$steps.decoded;
+output text=$steps.encoded;

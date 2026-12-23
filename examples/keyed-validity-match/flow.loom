@@ -1,0 +1,7 @@
+loom 1;
+formula keyed_validity_match;
+input events: records;
+input intervals: records;
+input key_kinds: array;
+let matches = records.match_keyed_validity_int@1.0.0(events=$inputs.events, intervals=$inputs.intervals, key_kinds=$inputs.key_kinds);
+output matches=$steps.matches;

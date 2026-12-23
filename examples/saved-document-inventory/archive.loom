@@ -1,0 +1,7 @@
+loom 1;
+formula review_saved_archive;
+input data: string;
+let manifest = archive.ar_member_manifest@1.0.0(data=$inputs.data);
+let duplicates = archive.group_identical_content@1.0.0(manifest=$steps.manifest);
+output manifest=$steps.manifest;
+output duplicates=$steps.duplicates;

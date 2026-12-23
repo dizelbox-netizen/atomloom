@@ -1,0 +1,5 @@
+loom 1;
+formula saved_ris;
+input text:string;
+let decoded=file.decode_ris_records@1.0.0(text=$inputs.text);
+output records=$steps.decoded;

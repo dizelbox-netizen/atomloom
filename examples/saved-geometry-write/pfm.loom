@@ -1,0 +1,7 @@
+loom 1;
+formula saved_pfm;
+input image:object;
+let encoded=image.encode_pfm_samples@1.0.0(image=$inputs.image);
+let decoded=image.decode_pfm_samples@1.0.0(data=$steps.encoded);
+output bytes_base64=$steps.encoded;
+output image=$steps.decoded;

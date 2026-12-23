@@ -1,0 +1,86 @@
+loom 1;
+formula temporal-split-audit;
+input rows: records;
+input witness_limit: int64;
+
+let total = records.count@1.0.0(rows = $inputs.rows);
+let train_rows = records.where_equal@1.0.0(rows = $inputs.rows, field = "partition", equals = "train");
+let train_count = records.count@1.0.0(rows = $steps.train_rows);
+let calibration_rows = records.where_equal@1.0.0(rows = $inputs.rows, field = "partition", equals = "calibration");
+let calibration_count = records.count@1.0.0(rows = $steps.calibration_rows);
+let holdout_rows = records.where_equal@1.0.0(rows = $inputs.rows, field = "partition", equals = "holdout");
+let holdout_count = records.count@1.0.0(rows = $steps.holdout_rows);
+let train_calibration_count = integer.add@1.0.0(left = $steps.train_count, right = $steps.calibration_count);
+let recognized_count = integer.add@1.0.0(left = $steps.train_calibration_count, right = $steps.holdout_count);
+let known_roles = logic.equal_int64@1.0.0(a = $steps.recognized_count, b = $steps.total);
+let train_nonempty = logic.greater@1.0.0(a = $steps.train_count, b = 0);
+let calibration_nonempty = logic.greater@1.0.0(a = $steps.calibration_count, b = 0);
+let holdout_nonempty = logic.greater@1.0.0(a = $steps.holdout_count, b = 0);
+let train_calibration_nonempty = logic.and@1.0.0(a = $steps.train_nonempty, b = $steps.calibration_nonempty);
+let all_nonempty = logic.and@1.0.0(a = $steps.train_calibration_nonempty, b = $steps.holdout_nonempty);
+let valid_roles = logic.and@1.0.0(a = $steps.known_roles, b = $steps.all_nonempty);
+assert checked_rows when $steps.valid_roles then records.concat@1.0.0(rows = $inputs.rows, more = []);
+
+let as_of = quality.audit_int_relations@1.0.0(rows = $steps.checked_rows, rules = [{"op":"le","fields":["end","observed"]},{"op":"le","fields":["observed","available"]},{"op":"le","fields":["available","decision"]}], witness_limit = $inputs.witness_limit);
+let as_of_failures = object.get_int64@1.0.0(object = $steps.as_of, field = "failed_checks");
+let as_of_ok = logic.equal_int64@1.0.0(a = $steps.as_of_failures, b = 0);
+
+let train_checked = records.where_equal@1.0.0(rows = $steps.checked_rows, field = "partition", equals = "train");
+let train_interval_fields = records.project@1.0.0(rows = $steps.train_checked, columns = ["id","start","end"]);
+let train_intervals = records.sort_by@1.0.0(rows = $steps.train_interval_fields, key = "start");
+let calibration_checked = records.where_equal@1.0.0(rows = $steps.checked_rows, field = "partition", equals = "calibration");
+let calibration_interval_fields = records.project@1.0.0(rows = $steps.calibration_checked, columns = ["id","start","end"]);
+let calibration_intervals = records.sort_by@1.0.0(rows = $steps.calibration_interval_fields, key = "start");
+let holdout_checked = records.where_equal@1.0.0(rows = $steps.checked_rows, field = "partition", equals = "holdout");
+let holdout_interval_fields = records.project@1.0.0(rows = $steps.holdout_checked, columns = ["id","start","end"]);
+let holdout_intervals = records.sort_by@1.0.0(rows = $steps.holdout_interval_fields, key = "start");
+
+let train_calibration_overlaps = time.pair_all_interval_overlaps@1.0.0(left = $steps.train_intervals, right = $steps.calibration_intervals);
+let train_calibration_duplicate_rows = records.join_semi@1.0.0(left = $steps.train_intervals, right = $steps.calibration_intervals, left_keys = ["id"], right_keys = ["id"]);
+let train_calibration_duplicate_ids = records.project@1.0.0(rows = $steps.train_calibration_duplicate_rows, columns = ["id"]);
+let train_calibration_overlap_count = records.count@1.0.0(rows = $steps.train_calibration_overlaps);
+let train_calibration_duplicate_count = records.count@1.0.0(rows = $steps.train_calibration_duplicate_ids);
+
+let train_holdout_overlaps = time.pair_all_interval_overlaps@1.0.0(left = $steps.train_intervals, right = $steps.holdout_intervals);
+let train_holdout_duplicate_rows = records.join_semi@1.0.0(left = $steps.train_intervals, right = $steps.holdout_intervals, left_keys = ["id"], right_keys = ["id"]);
+let train_holdout_duplicate_ids = records.project@1.0.0(rows = $steps.train_holdout_duplicate_rows, columns = ["id"]);
+let train_holdout_overlap_count = records.count@1.0.0(rows = $steps.train_holdout_overlaps);
+let train_holdout_duplicate_count = records.count@1.0.0(rows = $steps.train_holdout_duplicate_ids);
+
+let calibration_holdout_overlaps = time.pair_all_interval_overlaps@1.0.0(left = $steps.calibration_intervals, right = $steps.holdout_intervals);
+let calibration_holdout_duplicate_rows = records.join_semi@1.0.0(left = $steps.calibration_intervals, right = $steps.holdout_intervals, left_keys = ["id"], right_keys = ["id"]);
+let calibration_holdout_duplicate_ids = records.project@1.0.0(rows = $steps.calibration_holdout_duplicate_rows, columns = ["id"]);
+let calibration_holdout_overlap_count = records.count@1.0.0(rows = $steps.calibration_holdout_overlaps);
+let calibration_holdout_duplicate_count = records.count@1.0.0(rows = $steps.calibration_holdout_duplicate_ids);
+let pair_issue_total_1 = integer.add@1.0.0(left = $steps.train_calibration_overlap_count, right = $steps.train_calibration_duplicate_count);
+let pair_issue_total_2 = integer.add@1.0.0(left = $steps.pair_issue_total_1, right = $steps.train_holdout_overlap_count);
+let pair_issue_total_3 = integer.add@1.0.0(left = $steps.pair_issue_total_2, right = $steps.train_holdout_duplicate_count);
+let pair_issue_total_4 = integer.add@1.0.0(left = $steps.pair_issue_total_3, right = $steps.calibration_holdout_overlap_count);
+let pair_issue_total_5 = integer.add@1.0.0(left = $steps.pair_issue_total_4, right = $steps.calibration_holdout_duplicate_count);
+let pairs_ok = logic.equal_int64@1.0.0(a = $steps.pair_issue_total_5, b = 0);
+
+let train_latest_decision = records.max_int@1.0.0(rows = $steps.train_checked, field = "decision");
+let calibration_latest_decision = records.max_int@1.0.0(rows = $steps.calibration_checked, field = "decision");
+let calibration_earliest_start = records.min_int@1.0.0(rows = $steps.calibration_intervals, field = "start");
+let holdout_earliest_start = records.min_int@1.0.0(rows = $steps.holdout_intervals, field = "start");
+let train_after_calibration_start = logic.greater@1.0.0(a = $steps.train_latest_decision, b = $steps.calibration_earliest_start);
+let calibration_after_holdout_start = logic.greater@1.0.0(a = $steps.calibration_latest_decision, b = $steps.holdout_earliest_start);
+let train_before_calibration = logic.not@1.0.0(a = $steps.train_after_calibration_start);
+let calibration_before_holdout = logic.not@1.0.0(a = $steps.calibration_after_holdout_start);
+let chronology_ok = logic.and@1.0.0(a = $steps.train_before_calibration, b = $steps.calibration_before_holdout);
+let asof_and_pair_ok = logic.and@1.0.0(a = $steps.as_of_ok, b = $steps.pairs_ok);
+let eligible_for_review = logic.and@1.0.0(a = $steps.asof_and_pair_ok, b = $steps.chronology_ok);
+
+output eligible_for_review = $steps.eligible_for_review;
+output as_of = $steps.as_of;
+output train_count = $steps.train_count;
+output calibration_count = $steps.calibration_count;
+output holdout_count = $steps.holdout_count;
+output train_calibration_overlaps = $steps.train_calibration_overlaps;
+output train_calibration_duplicate_ids = $steps.train_calibration_duplicate_ids;
+output train_holdout_overlaps = $steps.train_holdout_overlaps;
+output train_holdout_duplicate_ids = $steps.train_holdout_duplicate_ids;
+output calibration_holdout_overlaps = $steps.calibration_holdout_overlaps;
+output calibration_holdout_duplicate_ids = $steps.calibration_holdout_duplicate_ids;
+output train_before_calibration = $steps.train_before_calibration;
+output calibration_before_holdout = $steps.calibration_before_holdout;

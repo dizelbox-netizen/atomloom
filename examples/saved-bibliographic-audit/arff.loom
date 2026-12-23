@@ -1,0 +1,5 @@
+loom 1;
+formula saved_arff;
+input text:string;
+let decoded=file.decode_arff_dense_records@1.0.0(text=$inputs.text);
+output dataset=$steps.decoded;

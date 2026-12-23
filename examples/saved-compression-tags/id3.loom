@@ -1,0 +1,7 @@
+loom 1;
+formula saved_id3;
+input bytes_base64:string;
+let decoded=file.decode_id3v1_tag@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=file.encode_id3v1_tag@1.0.0(tag=$steps.decoded);
+output tag=$steps.decoded;
+output bytes_base64=$steps.encoded;

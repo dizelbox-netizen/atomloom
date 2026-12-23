@@ -1,0 +1,5 @@
+loom 1;
+formula review_saved_wire;
+input data: string;
+let fields = file.decode_protobuf_wire@1.0.0(data=$inputs.data);
+output fields=$steps.fields;

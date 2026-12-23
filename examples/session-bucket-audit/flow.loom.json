@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "name": "session-bucket-audit",
+  "inputs": {
+    "origin": "int64",
+    "start": "int64",
+    "end": "int64",
+    "step": "int64",
+    "width": "int64",
+    "session_start": "int64",
+    "session_end": "int64",
+    "session": "string",
+    "calendar_date": "string",
+    "trade_date": "string",
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "checked",
+      "use": "quality.audit_session_buckets_int@1.0.0",
+      "with": {
+        "origin": {
+          "ref": "inputs.origin"
+        },
+        "start": {
+          "ref": "inputs.start"
+        },
+        "end": {
+          "ref": "inputs.end"
+        },
+        "step": {
+          "ref": "inputs.step"
+        },
+        "width": {
+          "ref": "inputs.width"
+        },
+        "session_start": {
+          "ref": "inputs.session_start"
+        },
+        "session_end": {
+          "ref": "inputs.session_end"
+        },
+        "session": {
+          "ref": "inputs.session"
+        },
+        "calendar_date": {
+          "ref": "inputs.calendar_date"
+        },
+        "trade_date": {
+          "ref": "inputs.trade_date"
+        },
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "audit": {
+      "ref": "steps.checked"
+    }
+  }
+}

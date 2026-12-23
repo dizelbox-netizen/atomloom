@@ -1,0 +1,6 @@
+loom 1;
+formula sequence_frontier;
+input state: object;
+input seen: array;
+let updated = records.advance_sequence_frontier_int@1.0.0(state=$inputs.state,seen=$inputs.seen);
+output updated=$steps.updated;

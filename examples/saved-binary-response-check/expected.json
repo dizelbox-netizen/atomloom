@@ -1,0 +1,11 @@
+{
+  "actual": {
+    "bytes": 6,
+    "sha256": "c76438482b7665360a8b56b29b5c9c9610a9a4e0e86b2bb9422f33140f7c179d",
+    "sha256_base64": "x2Q4SCt2ZTYKi1aym1yclhCppODoayu5Qi8zFA98F50="
+  },
+  "canonical_content_digest": "sha-256=:x2Q4SCt2ZTYKi1aym1yclhCppODoayu5Qi8zFA98F50=:",
+  "length_matches": true,
+  "digest_matches": true,
+  "matches": true
+}

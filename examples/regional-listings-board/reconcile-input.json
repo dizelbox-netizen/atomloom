@@ -1,0 +1,78 @@
+{
+  "previous": {
+    "source": "synthetic",
+    "scope": "Учебный район",
+    "captured_at": null,
+    "listings": []
+  },
+  "earlier": {
+    "source": "synthetic",
+    "scope": "Учебный район",
+    "captured_at": 100,
+    "complete": true,
+    "listings": [
+      {
+        "external_id": "02",
+        "title": "Синтетика <пример> & \"кавычки\"",
+        "price": {
+          "currency": "RUB",
+          "minor": 9007199254740992
+        },
+        "status": "active"
+      },
+      {
+        "external_id": "03",
+        "title": "Учебный дом 03",
+        "price": {
+          "currency": "RUB",
+          "minor": 303
+        },
+        "status": "active"
+      },
+      {
+        "external_id": "04",
+        "title": "Учебный дом 04",
+        "price": {
+          "currency": "RUB",
+          "minor": 404
+        },
+        "status": "active"
+      }
+    ]
+  },
+  "later": {
+    "source": "synthetic",
+    "scope": "Учебный район",
+    "captured_at": 200,
+    "complete": true,
+    "listings": [
+      {
+        "external_id": "01",
+        "title": "Учебный дом 01",
+        "price": {
+          "currency": "RUB",
+          "minor": 101
+        },
+        "status": "active"
+      },
+      {
+        "external_id": "02",
+        "title": "Синтетика <пример> & \"кавычки\"",
+        "price": {
+          "currency": "RUB",
+          "minor": 9007199254740993
+        },
+        "status": "active"
+      },
+      {
+        "external_id": "04",
+        "title": "Учебный дом 04",
+        "price": {
+          "currency": "RUB",
+          "minor": 404
+        },
+        "status": "sold_confirmed"
+      }
+    ]
+  }
+}

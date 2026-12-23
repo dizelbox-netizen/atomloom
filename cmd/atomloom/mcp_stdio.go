@@ -16,8 +16,13 @@ func mcpStdioApp(ctx context.Context, s al.Snapshot, args []string, in io.Reader
 	}
 	type selection struct{ name, method, path, pin, output string }
 	selected := make([]selection, 0, 2)
+	pure := args[6] == "--pure-tool"
+	flag := "--tool"
+	if pure {
+		flag = "--pure-tool"
+	}
 	for i := 6; i < len(args); i += 5 {
-		if args[i] != "--tool" || !protocol.MCPToolName(args[i+1]) || !appLockPath(args[i+3]) || !formulaPin(args[i+4]) {
+		if args[i] != flag || !protocol.MCPToolName(args[i+1]) || !appLockPath(args[i+3]) || !formulaPin(args[i+4]) {
 			return al.Reject(al.Invalid)
 		}
 		selected = append(selected, selection{name: args[i+1], method: args[i+2], path: args[i+3], pin: args[i+4]})
@@ -67,7 +72,7 @@ func mcpStdioApp(ctx context.Context, s al.Snapshot, args []string, in io.Reader
 	contract := app.Contract()
 	tools := make([]protocol.MCPTool, 0, len(selected))
 	for _, tool := range selected {
-		if pair {
+		if pure || pair {
 			if e := app.CheckPureJSONRoute(ctx, tool.method, tool.path, tool.pin); e != nil {
 				return al.Reject(al.CodeOf(e))
 			}

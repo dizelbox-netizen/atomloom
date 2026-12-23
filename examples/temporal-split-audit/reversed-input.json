@@ -1,0 +1,32 @@
+{
+  "rows": [
+    {
+      "partition": "train",
+      "id": "t",
+      "start": 20,
+      "end": 25,
+      "observed": 25,
+      "available": 25,
+      "decision": 25
+    },
+    {
+      "partition": "calibration",
+      "id": "c",
+      "start": 0,
+      "end": 5,
+      "observed": 5,
+      "available": 5,
+      "decision": 5
+    },
+    {
+      "partition": "holdout",
+      "id": "h",
+      "start": 10,
+      "end": 15,
+      "observed": 15,
+      "available": 15,
+      "decision": 15
+    }
+  ],
+  "witness_limit": 8
+}

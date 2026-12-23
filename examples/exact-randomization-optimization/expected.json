@@ -1,0 +1,62 @@
+{
+  "mann": {
+    "u_left": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "extreme_labelings": 2,
+    "labelings": 6,
+    "p_value": {
+      "numerator": "1",
+      "denominator": "3"
+    }
+  },
+  "distance": {
+    "distance": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "extreme_labelings": 2,
+    "labelings": 6,
+    "p_value": {
+      "numerator": "1",
+      "denominator": "3"
+    }
+  },
+  "difference": {
+    "mean_difference": {
+      "numerator": "-2",
+      "denominator": "1"
+    },
+    "extreme_labelings": 2,
+    "labelings": 6,
+    "p_value": {
+      "numerator": "1",
+      "denominator": "3"
+    }
+  },
+  "runs": {
+    "runs": 4,
+    "zeros": 2,
+    "ones": 2,
+    "extreme_labelings": "6",
+    "labelings": "6",
+    "p_value": {
+      "numerator": "1",
+      "denominator": "1"
+    }
+  },
+  "assignment": {
+    "cost": "2",
+    "columns": [
+      1,
+      0
+    ]
+  },
+  "independent": {
+    "weight": "6",
+    "ordinals": [
+      1
+    ]
+  }
+}

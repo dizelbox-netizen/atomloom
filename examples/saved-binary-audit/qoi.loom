@@ -1,0 +1,5 @@
+loom 1;
+formula review_saved_qoi;
+input data: string;
+let pixels = image.decode_qoi_rgba@1.0.0(data=$inputs.data);
+output pixels=$steps.pixels;

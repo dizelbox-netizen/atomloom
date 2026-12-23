@@ -1,0 +1,162 @@
+{
+  "mcc": {
+    "direction": 1,
+    "mcc_squared": {
+      "numerator": "1",
+      "denominator": "1"
+    }
+  },
+  "kappa": {
+    "observed_disagreement": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "expected_disagreement": {
+      "numerator": "3",
+      "denominator": "2"
+    },
+    "kappa": {
+      "numerator": "2",
+      "denominator": "3"
+    }
+  },
+  "icc": {
+    "subject_count": 2,
+    "rater_count": 2,
+    "ms_subject": {
+      "numerator": "4",
+      "denominator": "1"
+    },
+    "ms_rater": {
+      "numerator": "4",
+      "denominator": "1"
+    },
+    "ms_error": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "icc": {
+      "numerator": "1",
+      "denominator": "2"
+    }
+  },
+  "alpha": {
+    "used_units": 2,
+    "used_ratings": 4,
+    "observed_disagreement": {
+      "numerator": "4",
+      "denominator": "1"
+    },
+    "expected_disagreement": {
+      "numerator": "8",
+      "denominator": "3"
+    },
+    "alpha": {
+      "numerator": "-1",
+      "denominator": "2"
+    }
+  },
+  "logrank": {
+    "observed_1": 1,
+    "expected_1": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "observed_minus_expected_1": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "variance": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "chi_squared": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "rows": [
+      {
+        "time": 1,
+        "risk_0": 1,
+        "risk_1": 1,
+        "events_0": 0,
+        "events_1": 1,
+        "censored_0": 0,
+        "censored_1": 0,
+        "expected_1": {
+          "numerator": "1",
+          "denominator": "2"
+        },
+        "variance": {
+          "numerator": "1",
+          "denominator": "4"
+        }
+      },
+      {
+        "time": 2,
+        "risk_0": 1,
+        "risk_1": 0,
+        "events_0": 1,
+        "events_1": 0,
+        "censored_0": 0,
+        "censored_1": 0,
+        "expected_1": {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        "variance": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "incidence": [
+    {
+      "time": 1,
+      "risk": 3,
+      "events": [
+        1,
+        0
+      ],
+      "censored": 0,
+      "survival": {
+        "numerator": "2",
+        "denominator": "3"
+      },
+      "incidence": [
+        {
+          "numerator": "1",
+          "denominator": "3"
+        },
+        {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      ]
+    },
+    {
+      "time": 2,
+      "risk": 2,
+      "events": [
+        0,
+        1
+      ],
+      "censored": 1,
+      "survival": {
+        "numerator": "1",
+        "denominator": "3"
+      },
+      "incidence": [
+        {
+          "numerator": "1",
+          "denominator": "3"
+        },
+        {
+          "numerator": "1",
+          "denominator": "3"
+        }
+      ]
+    }
+  ]
+}

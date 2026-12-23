@@ -1,0 +1,5 @@
+loom 1;
+formula inspect_saved_pfm;
+input data: string;
+let result = image.decode_pfm_samples@1.0.0(data=$inputs.data);
+output result=$steps.result;

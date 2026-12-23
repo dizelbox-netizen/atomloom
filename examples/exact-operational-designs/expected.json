@@ -1,0 +1,99 @@
+{
+  "restart": {
+    "cost_decimal": "8",
+    "after_step_ordinals": [
+      1
+    ]
+  },
+  "probe": {
+    "distinguishable": true,
+    "worst_depth": 2,
+    "nodes": [
+      {
+        "ordinal": 0,
+        "candidate": null,
+        "probe": 0,
+        "false_child": 1,
+        "true_child": 4
+      },
+      {
+        "ordinal": 1,
+        "candidate": null,
+        "probe": 1,
+        "false_child": 2,
+        "true_child": 3
+      },
+      {
+        "ordinal": 2,
+        "candidate": 0,
+        "probe": null,
+        "false_child": null,
+        "true_child": null
+      },
+      {
+        "ordinal": 3,
+        "candidate": 1,
+        "probe": null,
+        "false_child": null,
+        "true_child": null
+      },
+      {
+        "ordinal": 4,
+        "candidate": null,
+        "probe": 2,
+        "false_child": 5,
+        "true_child": 6
+      },
+      {
+        "ordinal": 5,
+        "candidate": 2,
+        "probe": null,
+        "false_child": null,
+        "true_child": null
+      },
+      {
+        "ordinal": 6,
+        "candidate": 3,
+        "probe": null,
+        "false_child": null,
+        "true_child": null
+      }
+    ]
+  },
+  "convexity": [
+    {
+      "middle_ordinal": 1,
+      "sign": 1,
+      "cross_decimal": "4"
+    },
+    {
+      "middle_ordinal": 2,
+      "sign": -1,
+      "cross_decimal": "-6"
+    }
+  ],
+  "centers": {
+    "radius": 2,
+    "centers": [
+      0,
+      2
+    ]
+  },
+  "conflicts": [
+    {
+      "left": 0,
+      "right": 1,
+      "conflicts": 3,
+      "both_write": 1
+    }
+  ],
+  "stock": {
+    "minimum_decimal": "7",
+    "order": [
+      2,
+      1,
+      0,
+      3
+    ]
+  }
+}

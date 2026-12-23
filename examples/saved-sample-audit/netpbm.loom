@@ -1,0 +1,5 @@
+loom 1;
+formula review_saved_samples;
+input data: string;
+let image = image.decode_netpbm_raw_samples@1.0.0(data=$inputs.data);
+output image=$steps.image;

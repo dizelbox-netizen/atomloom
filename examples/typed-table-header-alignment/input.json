@@ -1,0 +1,30 @@
+{
+  "left_csv": "sku,qty,active\n0007,-9223372036854775808,true\nA2,0,false\n",
+  "right_csv": "enabled,number,product_code\nfalse,9223372036854775807,0009\ntrue,1,0010\n",
+  "columns": [
+    {
+      "name": "id",
+      "kind": "string",
+      "aliases": [
+        "sku",
+        "product_code"
+      ]
+    },
+    {
+      "name": "quantity",
+      "kind": "int64",
+      "aliases": [
+        "qty",
+        "number"
+      ]
+    },
+    {
+      "name": "ready",
+      "kind": "bool",
+      "aliases": [
+        "active",
+        "enabled"
+      ]
+    }
+  ]
+}

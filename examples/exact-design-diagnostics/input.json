@@ -1,0 +1,88 @@
+{
+  "cases": [
+    {
+      "actual": 1,
+      "ensemble": [
+        1,
+        2
+      ]
+    },
+    {
+      "actual": 3,
+      "ensemble": [
+        1,
+        2
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "stage_a": 3,
+      "stage_b": 1
+    },
+    {
+      "stage_a": 1,
+      "stage_b": 4
+    },
+    {
+      "stage_a": 2,
+      "stage_b": 2
+    }
+  ],
+  "levels_basis_points": [
+    1000,
+    5000,
+    9000
+  ],
+  "quantile_rows": [
+    {
+      "values": [
+        9223372036854775807,
+        -9223372036854775808,
+        0
+      ]
+    },
+    {
+      "values": [
+        0,
+        0,
+        1
+      ]
+    }
+  ],
+  "runs": [
+    [
+      0,
+      0,
+      1,
+      1
+    ],
+    [
+      1,
+      1,
+      0,
+      1
+    ]
+  ],
+  "scaling_rows": [
+    {
+      "elapsed_ticks": 6,
+      "workers": 3
+    },
+    {
+      "elapsed_ticks": 3,
+      "workers": 3
+    }
+  ],
+  "schedule": [
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "serial_ticks": 12
+}

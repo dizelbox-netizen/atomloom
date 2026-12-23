@@ -1,0 +1,24 @@
+{
+  "baseline": [
+    {
+      "id": 3,
+      "parent": 0,
+      "notused": 216,
+      "detail": "SCAN inventory"
+    },
+    {
+      "id": 12,
+      "parent": 0,
+      "notused": 0,
+      "detail": "USE TEMP B-TREE FOR ORDER BY"
+    }
+  ],
+  "candidate": [
+    {
+      "id": 3,
+      "parent": 0,
+      "notused": 56,
+      "detail": "SEARCH inventory USING COVERING INDEX region_score_idx (region=?)"
+    }
+  ]
+}

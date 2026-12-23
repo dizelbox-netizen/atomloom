@@ -1,0 +1,119 @@
+{
+  "before": [
+    {
+      "id": "0:0:0",
+      "table": 0,
+      "row": 0,
+      "column": 0,
+      "paragraphs": [
+        "0007"
+      ],
+      "text": "0007"
+    },
+    {
+      "id": "0:0:1",
+      "table": 0,
+      "row": 0,
+      "column": 1,
+      "paragraphs": [
+        ""
+      ],
+      "text": ""
+    },
+    {
+      "id": "0:1:0",
+      "table": 0,
+      "row": 1,
+      "column": 0,
+      "paragraphs": [
+        " Отчёт & \tготов\nстрока",
+        "",
+        "old"
+      ],
+      "text": " Отчёт & \tготов\nстрока\n\nold"
+    },
+    {
+      "id": "0:1:1",
+      "table": 0,
+      "row": 1,
+      "column": 1,
+      "paragraphs": [
+        "stable"
+      ],
+      "text": "stable"
+    }
+  ],
+  "after": [
+    {
+      "id": "0:0:0",
+      "table": 0,
+      "row": 0,
+      "column": 0,
+      "paragraphs": [
+        "0007"
+      ],
+      "text": "0007"
+    },
+    {
+      "id": "0:0:1",
+      "table": 0,
+      "row": 0,
+      "column": 1,
+      "paragraphs": [
+        ""
+      ],
+      "text": ""
+    },
+    {
+      "id": "0:1:0",
+      "table": 0,
+      "row": 1,
+      "column": 0,
+      "paragraphs": [
+        " Отчёт & \tготов\nстрока",
+        "",
+        "new"
+      ],
+      "text": " Отчёт & \tготов\nстрока\n\nnew"
+    },
+    {
+      "id": "0:1:1",
+      "table": 0,
+      "row": 1,
+      "column": 1,
+      "paragraphs": [
+        "stable"
+      ],
+      "text": "stable"
+    }
+  ],
+  "changes": [
+    {
+      "id": "0:1:0",
+      "before": {
+        "id": "0:1:0",
+        "table": 0,
+        "row": 1,
+        "column": 0,
+        "paragraphs": [
+          " Отчёт & \tготов\nстрока",
+          "",
+          "old"
+        ],
+        "text": " Отчёт & \tготов\nстрока\n\nold"
+      },
+      "after": {
+        "id": "0:1:0",
+        "table": 0,
+        "row": 1,
+        "column": 0,
+        "paragraphs": [
+          " Отчёт & \tготов\nстрока",
+          "",
+          "new"
+        ],
+        "text": " Отчёт & \tготов\nстрока\n\nnew"
+      }
+    }
+  ]
+}

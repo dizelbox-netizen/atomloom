@@ -57,6 +57,63 @@ compatibility with arbitrary DOCX files.
 keeps blank and multiline paragraphs intact, reports exact textual
 changes, and does not compare page layout or formatting metadata.
 
+## Read direct rectangular text tables from a supported DOCX
+
+`wordml.direct_body_table_cells@1.0.0(text: string)` takes already
+supplied UTF-8 WordprocessingML document XML (normally the exact
+`word/document.xml` member), not a file pathname or whole archive.
+It returns records in direct-body table, row, cell order:
+`{id, table, row, column, paragraphs, text}`. Table/row/column are
+zero-based int64 positions; `id` is the unambiguous positional string
+`table:row:column`. It is not a semantic or persistent identity.
+Paragraphs are exact strings using the same narrow plain paragraph
+grammar and metadata rules as the direct-body paragraph atom; text
+joins them with LF. An empty paragraph is preserved as an empty string;
+a cell must contain at least one direct paragraph. No synthetic blank
+cells are inserted. Direct ordinary body paragraphs are validated
+but are not returned as table cells. The paragraph-only atom still
+rejects tables.
+
+The supported table profile is a direct `tbl` containing nonempty
+`tr` rows of direct `tc` cells. Rows must have the same positive
+cell count. An optional nonempty `tblGrid` contains positive canonical
+unsigned decimal 32-bit `gridCol` widths, and its count must match
+every row; without it the first row determines width. Optional
+`tblPr`, `trPr`, `tcPr` are narrow ordered text-free properties.
+The only allowed table/cell width children are `tblW`/`tcW` with
+`type=dxa` and positive canonical 32-bit width, or `type=auto`
+and width zero. This metadata is only checked, never rendered.
+
+Merged or nested tables, ragged rows, omitted cells/grid offsets,
+unsupported properties, fields, drawing, revisions, foreign elements,
+structural XML/decoder errors, duplicate attributes and unsupported body
+content fail the entire result. In this XML 1.0 table profile, reserved namespace
+bindings are checked explicitly: the xml prefix can only bind its reserved
+XML URI; that URI cannot bind other prefixes or the default; the xmlns
+prefix/URI cannot be rebound, and prefixed declaration values cannot be
+empty. The literal URI `xmlns` is also refused because the XML tokenizer
+uses that literal as a namespace declaration marker and a foreign
+attribute could otherwise be mistaken for a declaration. Valid prefix
+aliases and default namespace clearing are supported.
+The optional initial XML declaration uses the Go standard decoder's
+lexical handling; not all malformed declaration pseudo-attributes are
+detected. No relationships or external XML entities are resolved. This
+is not a complete XML conformance/namespace/schema validator, OpenXML
+validator or renderer.
+
+Limits: 256 KiB XML, 32,768 parsed tokens, depth 16, 2,048 paragraphs
+(including validated non-table paragraphs), 64 tables, 64 columns,
+2,048 cells, 16 KiB per paragraph and LF-joined cell text, and 512 KiB
+serialized cell records (including duplicated text/paragraph values).
+Cancellation or errors return no partial results.
+
+The [DOCX table reconciliation example](../examples/docx-table-reconciliation)
+uses two already supplied fictional DOCX ZIPs, reads their exact
+document XML with archive atoms, decodes supported cells and compares
+by positional ID. It preserves leading-zero text, blanks and multiline
+cells. Row reorder or insertion can alter multiple ordinal comparisons;
+no move-aware identity, formatting or visual equivalence is inferred.
+
 ## Read direct paragraphs from a supported ODT
 
 The [local ODT example](../examples/direct-odt-paragraphs/README.md)
@@ -73,3 +130,38 @@ claim move-aware alignment, visual equivalence, or preservation of
 formatting. Its optional writer check exports the same original text
 to both formats, then deliberately changes one paragraph in the ODT
 and checks the reported mismatch.
+
+### Verify and compare actual ZIP member contents
+
+`archive.zip_content_manifest@1.0.0` accepts canonical padded Base64 ZIP
+bytes and returns a path-sorted records manifest with `path`, `kind`,
+`bytes`, and `sha256`. For every supported regular Store or Deflate member,
+it streams decompressed bytes under strict size limits, recomputes CRC32
+and verifies actual length even when declared values are zero, and computes
+lowercase SHA-256 of the actual raw bytes, not Base64. Empty directory entries
+are accepted only in a narrow Store/zero compressed bytes/zero uncompressed
+bytes/zero CRC profile and have a null digest. The existing strict path and
+duplicate validation applies; entries declared unsupported, encrypted or
+links in the central directory fail closed without extraction.
+
+The 1 MiB archive, 1,024 member and 256 KiB member bounds are joined by a
+4 MiB cumulative uncompressed content cap checked against declared sizes before
+decompression and actual streamed sizes. The manifest output cap is 512 KiB.
+Cancellation, corrupt selected bytes, malformed input under this reader
+profile and oversized archives return no partial manifest. The logical
+central-directory view selected by Go's `archive/zip` reader is authoritative
+here. The shared reader checks local record existence and byte bounds but
+does not compare duplicated local and central header names, method, flags,
+CRC or sizes. Unreferenced/trailing bytes and arbitrary metadata are not
+validated by this manifest. A synthetic regression with contradictory
+local headers deliberately shows that hashes and sizes refer only to the
+central-selected member bytes. This is not validation of the whole ZIP
+serialization, proof of authenticity, or approval to extract with another
+reader.
+
+[ZIP content reconciliation](../examples/zip-content-reconciliation)
+compares two such logical manifests with the existing snapshot-diff formula
+atom, alongside a separately labeled metadata-only comparison. A fictional
+equal-length/equal-CRC32 changed member illustrates why actual SHA-256 is
+useful; compression and entry-order changes without content changes do not
+alter the logical manifest.

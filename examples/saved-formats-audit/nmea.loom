@@ -1,0 +1,5 @@
+loom 1;
+formula inspect_saved_nmea;
+input text: string;
+let sentences = file.decode_nmea_sentences@1.0.0(text=$inputs.text);
+output sentences=$steps.sentences;

@@ -51,17 +51,12 @@ and state. These commands run in `examples/browser-action`.
 ```sh
 atomloom browser-plan api-formula.json --input api-input.json
 atomloom run-browser api-formula.json --input api-input.json --replay api-replay.json
-python3 -IB api-smoke.py /absolute/path/to/atomloom
 ```
 
-In the local Chrome exercise the DOM says “Done” even when the backend
-refuses the update. The runner reports `attempted` in both cases. Only
-the API confirmation changes `verified`. A third case loses the verification
-read to HTTP 503. The CLI exits with a nonzero status, writes no stdout
-and includes `delivery` and `recheck` in the JSON error on stderr. The next
-process reuses the original operation and store to confirm the update
-without a second submission. The local test binding is restricted to one
-ephemeral fixture. The standard example driver has no submission binding.
+For the read-after-action contract and negative cases, the native Go tests
+in `webdata/browser_api_test.go` use a controlled HTTP fixture and a test
+browser driver. They are not Chromium evidence for a server-side update.
+The standalone reference driver does not submit service requests.
 
 ## Run against a real, disposable local page
 
@@ -69,18 +64,21 @@ The [smoke test](../examples/browser-action/smoke.py) starts a loopback
 server on a free port. It runs the built CLI in separate processes with a
 private ledger. Each process opens its own Chrome profile. The first sees
 the counter change to one. On the same operation ID, the second sees the
-original page and reports a failed check. The crash test stops the CLI
-after a real DOM change and before the driver acknowledges the call. It
-then checks the page with the original operation and counts driver calls.
+original page and reports a failed check without a second click. Lost
+acknowledgment and recheck without re-dispatch are covered by the native
+`TestBrowserLostAcknowledgment` injected-driver test, not a real Chrome
+crash.
 
-From the repository root, use a Python installation with Playwright and a
-locally installed Chrome. The live CLI requires the native file store on
-macOS, Linux or FreeBSD.
+From the repository root, the first command runs fake protocol tests with
+no browser or network. The second requires preinstalled Playwright and
+system Chromium, a working Chromium sandbox, and a separately verified
+disposable runner that confines egress to the owned fixture and cleans up
+all child processes. The live CLI requires the native file store on
+macOS, Linux or FreeBSD. Browser interception is not a network sandbox.
 
 ```sh
 python3 -IB examples/browser_driver/test_driver.py -v
-python3 -IB examples/browser-action/smoke.py /absolute/path/to/atomloom
-python3 -IB examples/browser-action/crash.py /absolute/path/to/atomloom
+python3 -IB examples/browser-action/smoke.py /absolute/path/to/atomloom --isolated-runner
 ```
 
 The command used by the tests has this shape. The operator reviews the
@@ -98,8 +96,10 @@ runs as ordinary Python code with the caller's OS permissions. Its path
 and the interpreter come from the CLI operator. No field in the document
 selects a program. The supplied CLI and
 [example driver](../examples/browser_driver/README.md) allow only a local
-HTTP fixture at `127.0.0.1` with an explicit port and path. They do not
-connect to a signed-in browser.
+HTTP fixture at `127.0.0.1` with an explicit port and the exact `/item` path.
+The driver fetches the fixture bytes once and renders them in a new
+private Chromium context. It does not attach to a signed-in browser,
+follow redirects, offer arbitrary navigation or submit a server action.
 
 ## Host contract
 

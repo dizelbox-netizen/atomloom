@@ -1,0 +1,92 @@
+{
+  "did_rows": [
+    {
+      "group": 0,
+      "post": 0,
+      "outcome": 1
+    },
+    {
+      "group": 0,
+      "post": 1,
+      "outcome": 2
+    },
+    {
+      "group": 1,
+      "post": 0,
+      "outcome": 1
+    },
+    {
+      "group": 1,
+      "post": 1,
+      "outcome": 3
+    }
+  ],
+  "smd_left": [
+    0,
+    2
+  ],
+  "smd_right": [
+    2,
+    4
+  ],
+  "ipw_rows": [
+    {
+      "treated": false,
+      "outcome": 1,
+      "propensity_numerator": 1,
+      "propensity_denominator": 2
+    },
+    {
+      "treated": true,
+      "outcome": 3,
+      "propensity_numerator": 1,
+      "propensity_denominator": 2
+    }
+  ],
+  "synthetic_targets": [
+    1,
+    4
+  ],
+  "synthetic_donors": [
+    [
+      0,
+      2
+    ],
+    [
+      2,
+      4
+    ]
+  ],
+  "synthetic_pre_count": 1,
+  "synthetic_grid_total": 2,
+  "discontinuity_rows": [
+    {
+      "running": -2,
+      "outcome": 0
+    },
+    {
+      "running": -1,
+      "outcome": 1
+    },
+    {
+      "running": 0,
+      "outcome": 4
+    },
+    {
+      "running": 1,
+      "outcome": 5
+    }
+  ],
+  "discontinuity_threshold": 0,
+  "discontinuity_bandwidth": 2,
+  "cluster_rows": [
+    {
+      "cluster": 0,
+      "outcome": 1
+    },
+    {
+      "cluster": 1,
+      "outcome": 3
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "before": [
+    {
+      "path": "changed.bin",
+      "kind": "file",
+      "bytes": 8,
+      "sha256": "e313435f554271faac726e4ee5d9ceb36732411fa72a8e7654697ebbc5cf294a"
+    },
+    {
+      "path": "empty.bin",
+      "kind": "file",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "keep.txt",
+      "kind": "file",
+      "bytes": 13,
+      "sha256": "e8513fe1b488c76bff3d00d4898e4dde33fe52fc841cfda21fee053f684ff4de"
+    },
+    {
+      "path": "removed.bin",
+      "kind": "file",
+      "bytes": 2,
+      "sha256": "d94e7f1e9bb1f8a9b90996ba12c461b84956f0e7f230145cc594c2f80b067aa0"
+    },
+    {
+      "path": "report/",
+      "kind": "directory",
+      "bytes": 0,
+      "sha256": null
+    }
+  ],
+  "after": [
+    {
+      "path": "changed.bin",
+      "kind": "file",
+      "bytes": 8,
+      "sha256": "e313435f554271faac726e4ee5d9ceb36732411fa72a8e7654697ebbc5cf294a"
+    },
+    {
+      "path": "empty.bin",
+      "kind": "file",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "keep.txt",
+      "kind": "file",
+      "bytes": 13,
+      "sha256": "e8513fe1b488c76bff3d00d4898e4dde33fe52fc841cfda21fee053f684ff4de"
+    },
+    {
+      "path": "removed.bin",
+      "kind": "file",
+      "bytes": 2,
+      "sha256": "d94e7f1e9bb1f8a9b90996ba12c461b84956f0e7f230145cc594c2f80b067aa0"
+    },
+    {
+      "path": "report/",
+      "kind": "directory",
+      "bytes": 0,
+      "sha256": null
+    }
+  ],
+  "changes": [],
+  "declared_metadata_changes": []
+}

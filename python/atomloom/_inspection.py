@@ -49,6 +49,31 @@ def inspection_payload(formula: Mapping[str, Any], inputs: Mapping[str, Any] | N
     return payload
 
 
+def text_inspection_inputs(inputs: Mapping[str, Any] | None, expect_plan: str | None) -> dict[str, Any] | None:
+    """Freeze optional caller JSON at the start of a two-stage text inspection."""
+    if expect_plan is not None and (not isinstance(expect_plan, str) or not _SHA256.fullmatch(expect_plan)):
+        raise EngineError("invalid_input")
+    if inputs is None:
+        return None
+    if not isinstance(inputs, Mapping):
+        raise EngineError("invalid_input")
+    try:
+        raw = json.dumps(dict(inputs), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        if len(raw) > 4 << 20:
+            raise EngineError("limit")
+        frozen = _decode_strict_json(raw)
+    except (ValueError, TypeError, UnicodeError, RecursionError) as exc:
+        raise EngineError("invalid_input") from exc
+    return frozen
+
+
+def text_inspection_report(report: FormulaInspection, compiled_plan: str) -> FormulaInspection:
+    """Do not silently return a graph for a different compiled plan."""
+    if report["plan_hash"] != compiled_plan:
+        raise EngineError("invalid_engine_response")
+    return report
+
+
 def _require(condition: bool) -> None:
     if not condition:
         raise EngineError("invalid_engine_response")

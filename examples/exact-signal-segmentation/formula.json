@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "name": "exact_signal_segmentation",
+  "inputs": {
+    "walsh_samples": "array",
+    "haar_samples": "array",
+    "allan_samples": "array",
+    "allan_block_size": "int64",
+    "templates_samples": "array",
+    "templates_template_size": "int64",
+    "templates_tolerance": "int64",
+    "patterns_samples": "array",
+    "patterns_window": "int64",
+    "segments_samples": "array",
+    "segments_segment_count": "int64"
+  },
+  "steps": [
+    {
+      "id": "walsh",
+      "use": "math.walsh_hadamard_transform_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.walsh_samples"
+        }
+      }
+    },
+    {
+      "id": "haar",
+      "use": "metrics.haar_multiscale_energy_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.haar_samples"
+        }
+      }
+    },
+    {
+      "id": "allan",
+      "use": "metrics.overlapping_allan_variance_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.allan_samples"
+        },
+        "block_size": {
+          "ref": "inputs.allan_block_size"
+        }
+      }
+    },
+    {
+      "id": "templates",
+      "use": "metrics.sample_template_match_counts_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.templates_samples"
+        },
+        "template_size": {
+          "ref": "inputs.templates_template_size"
+        },
+        "tolerance": {
+          "ref": "inputs.templates_tolerance"
+        }
+      }
+    },
+    {
+      "id": "patterns",
+      "use": "metrics.ordinal_pattern_distribution_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.patterns_samples"
+        },
+        "window": {
+          "ref": "inputs.patterns_window"
+        }
+      }
+    },
+    {
+      "id": "segments",
+      "use": "optimization.segment_least_absolute_deviation_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.segments_samples"
+        },
+        "segment_count": {
+          "ref": "inputs.segments_segment_count"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "walsh": {
+      "ref": "steps.walsh"
+    },
+    "haar": {
+      "ref": "steps.haar"
+    },
+    "allan": {
+      "ref": "steps.allan"
+    },
+    "templates": {
+      "ref": "steps.templates"
+    },
+    "patterns": {
+      "ref": "steps.patterns"
+    },
+    "segments": {
+      "ref": "steps.segments"
+    }
+  }
+}

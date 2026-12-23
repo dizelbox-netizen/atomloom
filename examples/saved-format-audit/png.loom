@@ -1,0 +1,7 @@
+loom 1;
+formula review_saved_png;
+input data: string;
+let chunks = image.inspect_png_chunks@1.0.0(data=$inputs.data);
+let count = records.count@1.0.0(rows=$steps.chunks);
+output chunks=$steps.chunks;
+output count=$steps.count;

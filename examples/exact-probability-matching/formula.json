@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "name": "exact_probability_matching",
+  "inputs": {
+    "multinomial_rows": "records",
+    "beta_binomial_alpha": "int64",
+    "beta_binomial_beta": "int64",
+    "beta_binomial_trials": "int64",
+    "expected_hit_transition_weights": "array",
+    "expected_hit_targets": "array",
+    "stationary_transition_weights": "array",
+    "matching_left_count": "int64",
+    "matching_right_count": "int64",
+    "matching_edges": "records",
+    "dominating_weights": "array"
+  },
+  "steps": [
+    {
+      "id": "multinomial",
+      "use": "probability.multinomial_count_probability_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.multinomial_rows"
+        }
+      }
+    },
+    {
+      "id": "beta_binomial",
+      "use": "probability.beta_binomial_pmf_int@1.0.0",
+      "with": {
+        "alpha": {
+          "ref": "inputs.beta_binomial_alpha"
+        },
+        "beta": {
+          "ref": "inputs.beta_binomial_beta"
+        },
+        "trials": {
+          "ref": "inputs.beta_binomial_trials"
+        }
+      }
+    },
+    {
+      "id": "expected_hit",
+      "use": "probability.markov_expected_first_hit_int@1.0.0",
+      "with": {
+        "transition_weights": {
+          "ref": "inputs.expected_hit_transition_weights"
+        },
+        "targets": {
+          "ref": "inputs.expected_hit_targets"
+        }
+      }
+    },
+    {
+      "id": "stationary",
+      "use": "probability.markov_stationary_irreducible_int@1.0.0",
+      "with": {
+        "transition_weights": {
+          "ref": "inputs.stationary_transition_weights"
+        }
+      }
+    },
+    {
+      "id": "matching",
+      "use": "optimization.maximum_bipartite_matching_int@1.0.0",
+      "with": {
+        "left_count": {
+          "ref": "inputs.matching_left_count"
+        },
+        "right_count": {
+          "ref": "inputs.matching_right_count"
+        },
+        "edges": {
+          "ref": "inputs.matching_edges"
+        }
+      }
+    },
+    {
+      "id": "dominating",
+      "use": "optimization.minimum_weight_dominating_path_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.dominating_weights"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "multinomial": {
+      "ref": "steps.multinomial"
+    },
+    "beta_binomial": {
+      "ref": "steps.beta_binomial"
+    },
+    "expected_hit": {
+      "ref": "steps.expected_hit"
+    },
+    "stationary": {
+      "ref": "steps.stationary"
+    },
+    "matching": {
+      "ref": "steps.matching"
+    },
+    "dominating": {
+      "ref": "steps.dominating"
+    }
+  }
+}

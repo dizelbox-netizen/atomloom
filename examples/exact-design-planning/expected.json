@@ -1,0 +1,104 @@
+{
+  "cover": [
+    {
+      "levels": [
+        0,
+        0
+      ]
+    },
+    {
+      "levels": [
+        0,
+        1
+      ]
+    },
+    {
+      "levels": [
+        1,
+        0
+      ]
+    },
+    {
+      "levels": [
+        1,
+        1
+      ]
+    }
+  ],
+  "audit": {
+    "required": 4,
+    "covered": 4,
+    "complete": true,
+    "pairs": [
+      {
+        "left_factor": 0,
+        "right_factor": 1,
+        "required": 4,
+        "covered": 4,
+        "missing": []
+      }
+    ]
+  },
+  "optimal": {
+    "determinant": "9",
+    "ordinals": [
+      0,
+      2
+    ],
+    "full_rank": true
+  },
+  "crossings": {
+    "violating_rows": 1,
+    "violating_pairs": 2,
+    "severity": "3",
+    "max_pair_severity": "2",
+    "rows": [
+      {
+        "ordinal": 0,
+        "violating_pairs": 2,
+        "severity": "3"
+      }
+    ]
+  },
+  "sum_distribution": [
+    {
+      "value": "0",
+      "probability": {
+        "numerator": "1",
+        "denominator": "4"
+      }
+    },
+    {
+      "value": "1",
+      "probability": {
+        "numerator": "1",
+        "denominator": "2"
+      }
+    },
+    {
+      "value": "2",
+      "probability": {
+        "numerator": "1",
+        "denominator": "4"
+      }
+    }
+  ],
+  "inventory": {
+    "feasible": true,
+    "cost": "2",
+    "periods": [
+      {
+        "ordinal": 0,
+        "start_stock": 0,
+        "purchase": 2,
+        "end_stock": 1
+      },
+      {
+        "ordinal": 1,
+        "start_stock": 1,
+        "purchase": 0,
+        "end_stock": 0
+      }
+    ]
+  }
+}

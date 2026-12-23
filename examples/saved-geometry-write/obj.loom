@@ -1,0 +1,7 @@
+loom 1;
+formula saved_obj;
+input mesh:object;
+let encoded=file.encode_obj_mesh@1.0.0(mesh=$inputs.mesh);
+let decoded=file.decode_obj_mesh@1.0.0(text=$steps.encoded);
+output text=$steps.encoded;
+output mesh=$steps.decoded;

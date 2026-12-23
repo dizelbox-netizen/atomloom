@@ -1,0 +1,5 @@
+loom 1;
+formula save_ris;
+input records:records;
+let encoded=file.encode_ris_records@1.0.0(records=$inputs.records);
+output text=$steps.encoded;

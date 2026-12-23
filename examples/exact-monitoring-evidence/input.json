@@ -1,0 +1,70 @@
+{
+  "buckets": [
+    {
+      "count": 3,
+      "lower": -2,
+      "upper": -1
+    },
+    {
+      "count": 4,
+      "lower": 0,
+      "upper": 10
+    }
+  ],
+  "capacity": 5,
+  "initial": 3,
+  "partitions": [
+    {
+      "failed": 1,
+      "total": 2
+    },
+    {
+      "failed": 1,
+      "total": 6
+    }
+  ],
+  "refill_per_tick": 9223372036854775807,
+  "reported_failed": 2,
+  "reported_total": 9,
+  "schedule": [
+    {
+      "at": -9223372036854775808,
+      "cost": 2
+    },
+    {
+      "at": -9223372036854775808,
+      "cost": 2
+    },
+    {
+      "at": 9223372036854775807,
+      "cost": 4
+    }
+  ],
+  "snapshots": [
+    {
+      "after": 3,
+      "before": 2,
+      "upper": 0
+    },
+    {
+      "after": 8,
+      "before": 4,
+      "upper": 10
+    }
+  ],
+  "start": -9223372036854775808,
+  "stock": [
+    {
+      "arrivals": 9223372036854775807,
+      "closing": 9223372036854775807,
+      "departures": 1,
+      "opening": 9223372036854775807
+    }
+  ],
+  "threshold": 4,
+  "ticks": [
+    -9223372036854775808,
+    -9223372036854775808,
+    9223372036854775807
+  ]
+}

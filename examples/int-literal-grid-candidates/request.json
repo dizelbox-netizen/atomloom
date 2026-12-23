@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "incumbent_plan": "efed804e702017d1666d4a2902708e60b1f0769cab561a7688922a9e0d8b06ad",
+  "contract": {
+    "description": "Fictional affine measurement adjustment, exact integer units",
+    "inputs": {
+      "signal": "int64",
+      "correction": "int64"
+    },
+    "outputs": {
+      "result": "int64"
+    },
+    "allow": [
+      "integer.multiply@1.0.0",
+      "integer.add@1.0.0"
+    ]
+  },
+  "axes": [
+    {
+      "step": "shifted",
+      "port": "right",
+      "values": [
+        1,
+        -1
+      ]
+    },
+    {
+      "step": "scaled",
+      "port": "right",
+      "values": [
+        3,
+        2
+      ]
+    }
+  ],
+  "max_candidates": 4
+}

@@ -1,0 +1,5 @@
+loom 1;
+formula review_saved_resp;
+input data: string;
+let message = file.decode_resp2_value@1.0.0(data=$inputs.data);
+output message=$steps.message;

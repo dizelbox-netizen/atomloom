@@ -1,0 +1,2 @@
+# Exact operational feasibility
+Six editable pure Loom steps on synthetic grids, assignments and availability scenarios. Run python3 check.py /path/to/trusted/atomloom. The checker exhaustively enumerates small rectangles, DAG path-cover edge subsets and slot assignments independently, then tests both native DSL forms including a feasible/infeasible constraints distinction. No live services or policies.

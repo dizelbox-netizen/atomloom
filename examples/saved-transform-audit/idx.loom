@@ -1,0 +1,5 @@
+loom 1;
+formula review_saved_idx;
+input data: string;
+let tensor = file.decode_idx_integer_tensor@1.0.0(data=$inputs.data);
+output tensor=$steps.tensor;

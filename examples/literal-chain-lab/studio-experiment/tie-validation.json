@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "dataset": "saved_readings",
+  "revision": "v1",
+  "split": "validation",
+  "cases": [
+    {
+      "id": "equal_a",
+      "group": "family_equal_a",
+      "as_of_unix": 10,
+      "input": {
+        "value": {
+          "reading": "10",
+          "other": "10"
+        }
+      },
+      "expected": {
+        "result": 10
+      }
+    },
+    {
+      "id": "equal_b",
+      "group": "family_equal_b",
+      "as_of_unix": 20,
+      "input": {
+        "value": {
+          "reading": "0",
+          "other": "0"
+        }
+      },
+      "expected": {
+        "result": 0
+      }
+    }
+  ]
+}

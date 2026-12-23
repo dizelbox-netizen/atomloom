@@ -1,0 +1,36 @@
+{
+  "composition_outer": [
+    1,
+    2,
+    3
+  ],
+  "composition_inner": [
+    2,
+    1
+  ],
+  "resultant_left": [
+    -2,
+    1
+  ],
+  "resultant_right": [
+    -3,
+    1
+  ],
+  "deflation_coefficients": [
+    4,
+    -4,
+    1
+  ],
+  "deflation_root": 2,
+  "square_root_value": 10,
+  "square_root_degree": 2,
+  "continued_numerator": -7,
+  "continued_denominator": 3,
+  "lattice_count_a": 2,
+  "lattice_count_b": 3,
+  "lattice_count_c": 6,
+  "lattice_count_x_min": 0,
+  "lattice_count_x_max": 6,
+  "lattice_count_y_min": 0,
+  "lattice_count_y_max": 6
+}

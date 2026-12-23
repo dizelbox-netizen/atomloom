@@ -1,0 +1,73 @@
+{
+  "accesses": [
+    "A",
+    "B",
+    "C",
+    "A",
+    "B",
+    "C"
+  ],
+  "cache_capacity": 2,
+  "events": [
+    {
+      "id": "jobA",
+      "kind": "acquire",
+      "units": 2
+    },
+    {
+      "id": "jobB",
+      "kind": "acquire",
+      "units": 3
+    },
+    {
+      "id": "jobA",
+      "kind": "release"
+    },
+    {
+      "id": "jobC",
+      "kind": "acquire",
+      "units": 3
+    }
+  ],
+  "lease_capacity": 3,
+  "minimum_side": 1,
+  "negatives": 6,
+  "points": [
+    {
+      "false_negative": 0,
+      "false_positive": 6,
+      "threshold": -2
+    },
+    {
+      "false_negative": 2,
+      "false_positive": 2,
+      "threshold": 0
+    },
+    {
+      "false_negative": 3,
+      "false_positive": 0,
+      "threshold": 2
+    }
+  ],
+  "positives": 4,
+  "samples": [
+    0,
+    0,
+    5,
+    5
+  ],
+  "strata": [
+    {
+      "after_success": 4,
+      "after_total": 4,
+      "before_success": 1,
+      "before_total": 2
+    },
+    {
+      "after_success": 0,
+      "after_total": 1,
+      "before_success": 2,
+      "before_total": 2
+    }
+  ]
+}

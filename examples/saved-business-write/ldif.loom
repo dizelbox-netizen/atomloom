@@ -1,0 +1,7 @@
+loom 1;
+formula write_ldif;
+input records:records;
+let encoded=file.encode_ldif_records@1.0.0(records=$inputs.records);
+let decoded=file.decode_ldif_records@1.0.0(text=$steps.encoded);
+output text=$steps.encoded;
+output records=$steps.decoded;

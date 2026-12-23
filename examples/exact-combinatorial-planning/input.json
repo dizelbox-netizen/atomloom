@@ -1,0 +1,61 @@
+{
+  "partitions_n": 5,
+  "partitions_max_part": 5,
+  "partitions_distinct": false,
+  "rank_sequence": [
+    2,
+    1,
+    1
+  ],
+  "unrank_multiset": [
+    1,
+    2,
+    1
+  ],
+  "unrank_rank": "2",
+  "congruence_a": 4,
+  "congruence_b": 2,
+  "congruence_modulus": 6,
+  "cover_weights": [
+    1,
+    2,
+    1
+  ],
+  "cover_edges": [
+    {
+      "a": 0,
+      "b": 1
+    },
+    {
+      "a": 1,
+      "b": 2
+    }
+  ],
+  "budget_groups": [
+    {
+      "options": [
+        {
+          "cost": 0,
+          "value": 1
+        },
+        {
+          "cost": 1,
+          "value": 5
+        }
+      ]
+    },
+    {
+      "options": [
+        {
+          "cost": 1,
+          "value": 2
+        },
+        {
+          "cost": 2,
+          "value": 6
+        }
+      ]
+    }
+  ],
+  "budget_budget": 2
+}

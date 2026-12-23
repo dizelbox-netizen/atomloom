@@ -180,6 +180,31 @@ complete editable example without executing it. Click **Сравнить сво�
 engine decodes them, and the result is aggregate only. Neither formula is
 saved, promoted, or applied to a registry.
 
+## Resume a saved exact-match Lab experiment
+
+After a unique validation winner, save the frozen experiment artifact and
+record its displayed SHA-256 separately. In a later Studio session open
+**Конструктор → Продолжить сохранённый эксперимент Lab**. Select the original
+artifact JSON (up to 384 KiB) and enter that previously recorded digest.
+**Проверить закреплённый план без запуска** checks the digest, artifact shape
+and native plan compilation without rerunning validation, selecting another
+candidate, reading a holdout file, or changing the editor. The saved
+winner, plan digest and committed holdout digest appear after success.
+
+Only then select the separate holdout JSON (up to 256 KiB) and explicitly
+choose **Проверить только закреплённый вариант**. The native verifier checks
+the pinned artifact/plan/holdout and split constraints again, then scores
+only the frozen winner; the result reports matched, unmatched and failed
+cases. A mismatch, cancel or stale request cannot unlock a different plan.
+Closing the panel or navigating away clears the local state. The original
+artifact can be reopened without reconstructing the candidate generator.
+
+This is the existing exact-match experiment artifact format, not the scored
+profile or a general result archive. A digest binds exact bytes, not data
+origin, real-world independence or authorization. No automatic execution,
+candidate promotion, or publication occurs. Keep artifacts and holdout files
+private if they contain private information.
+
 ## Start a formula in the interface
 
 Open **Create a typed formula**, enter a name, add one to sixteen named typed
@@ -550,10 +575,40 @@ those subformulas. Use **Check sample types** to separately check the sample.
 | When you need… | Choose | What it actually does |
 | --- | --- | --- |
 | Final outputs | **Preview** | One bounded pure run; shows the declared outputs. |
-| Progress while running | **Preview with live progress** | One run; streams completed top-level steps, not intermediate values or nested calls. The completion list can be truncated. Wait for the final result before using the output. |
+| Progress while running | **Preview with live progress** | One pure run; streams completed top-level steps and opt-in observed intervals of actual `parallel` branches. No intermediate values. Both metadata streams may truncate independently. Wait for the final result before using output. |
 | Counters without values | **Measure pure run** | One separate run; reports logical step charges, native calls, cache hits and charged output bytes, not elapsed time or memory. |
 | Values for debugging | **Запустить и показать значения шагов** | One run of a flat pure formula, with at most 64 steps, 4 KiB per value and 32 KiB of intermediate values total. It is not the live progress mode. |
 | Actual inputs and output of one step | **Запустить и посмотреть шаг** | Runs the entire eligible formula once. At most 64 entry steps; shows the selected native step's arguments and result, each capped at 4 KiB. A supported pure authored bundle may call sibling subformulas, but the selected step must be native and entry control blocks are outside this profile. |
+
+### Actual parallel branch evidence
+
+The live Preview requests `parallel_trace: "branches_v1"` on the existing
+`/api/preview-stream` endpoint. It still runs the submitted pure formula
+exactly once. The server emits an opaque run identity, compiled groups and
+their expected named branches, then start/end events from the worker
+actually chosen by the execution pool. A nested/repeated group has its own
+ordinal and, when nested inside a parallel branch, its parent's group and
+branch. The visible path uses only compiled step IDs, not input identifiers,
+runtime digests, arguments or results.
+
+The start/end times share one real monotonic origin and measure branch
+invocation wall time, not CPU occupancy, scheduling predictions, provider
+request timings or arrival time of HTTP messages. Top-level logical
+completion events retain their old meaning. Separate bounded nonblocking
+branch metadata (up to 256 events and 32 KiB of encoded messages) is
+truncated independently of normal output; lost metadata is explicitly marked. A complete
+successful same-run trace lets Studio compare half-open intervals: touching
+endpoints are not overlap. Truncation, invalid identities, missing ends,
+failure, cancellation or an abandoned/replaced request never imply zero
+overlap. The model covers the explicit `parallel` operator (including
+nested instances), not inferred concurrency of independent top-level
+steps, MAP workers or external actions. Non-opt-in stream clients keep
+their original wire format.
+
+The native test holds two actual pure handlers on channels until both
+have entered, then checks overlapping intervals. A workers=1 control
+returns the same values sequentially. No timing is inferred from static
+dependency links or a second execution.
 
 These limits are separate:
 
@@ -831,3 +886,82 @@ Studio verifies the exact text bundle and the compiled entry plan. The
 values shown are from the chosen entry call only, not an internal step
 with the same name. Nested calls and loop occurrences cannot be selected,
 and this mode does not accept a portable JSON bundle.
+
+## Prepare a bounded scheduled Worker service
+
+In **Конструктор → Редактор блоков и дополнительные инструменты →
+Подготовить расписание + Worker**, select two previously saved Workspace
+files and enter their exact file SHA-256 values and independently reviewed
+plan pins. Each original byte sequence reaches only the local Studio
+authoring endpoint as canonical Base64 (also used for the input JSON),
+is rehashed by the Go server, and is checked for valid UTF-8 and paired
+Unicode escapes before interpretation. Valid supplementary characters,
+literal U+FFFD and escaped backslashes remain unchanged. Both sample
+contracts are type-checked without executing samples; the separate
+initial/config JSON objects, not the samples, become service bindings.
+
+The explicit preparation button verifies both pure plans and the
+native schedule/Worker route in memory. It displays the typed inputs and
+outputs, exact plan and package pins and immutable service settings.
+It never opens a state directory or starts a Worker. An edit, change of
+selected files, cancellation or navigation invalidates the download.
+The actual object emitted by a schedule slot must match the Worker input
+ports; that dynamic payload is checked only at admission during a real run.
+The private canonical JSON package preserves exact signed integers,
+contains no launch paths and omits the Workspace samples. Do not put
+credentials or secrets in formula literals or the configured data. The plan and
+package pins are identity checks, not authorization or provenance.
+
+After downloading, use the displayed inert check and separate manual
+CLI launch commands with a private dedicated directory you choose.
+The CLI independently verifies package bytes, canonical form, settings
+and native pure plans before opening that directory. For the exact
+[example and acceptance checker](../examples/studio-worker-service-package/),
+see the [foreground service contract](scheduled-jobs.md#bounded-foreground-scheduled-worker-service).
+This is not a Studio process launcher, persistent service dashboard or
+live Preview: no automatic launch, stop, or remote execution is implied.
+
+
+### Save one completed preview with its formula and data
+
+Use ordinary **Preview** with the completed-step trace enabled. On a complete
+bounded response, **Скачать архив предпросмотра** downloads a local JSON record
+only when explicitly clicked. The server must confirm the entire compiled plan
+is pure and requires no capabilities, including unexecuted branches. It contains the exact authored formula, exact
+input and output JSON **as strings**, their UTF-8 SHA-256 hashes, the returned
+compiled plan hash and observed top-level logical step completions in order.
+JSON strings avoid rounding signed 64-bit integers in a browser. The trace
+includes cached logical completions and is not a branch or timing trace.
+
+The export is unavailable for Inspect, live streaming, special Kirov routes,
+staged files, incomplete or malformed traces, edits, navigation or canceled
+requests. Text is limited to 768 KiB before encoding and the complete archive
+to 1 MiB. No result is rerun, uploaded or automatically stored by this action.
+This is a local observation, not a signed provenance receipt, environment lock,
+or proof that a future replay will produce the same results. The archive
+contains the entire submitted data and returned values; keep it private when
+those contain private information.
+
+
+### Reopen an editable formula from a preview archive
+
+In **Перенести формулу вместе со входами**, choose the exact JSON downloaded by
+Studio's preview-evidence export. Click **Сверить архив и текущий план**.
+The browser validates the closed canonical v1 archive, its three embedded
+UTF-8 SHA-256 pins, literal signed-integer JSON and complete top-level step
+inventory. It then sends only the archived formula for a compile-only Inspect,
+requiring the exact plan hash and matching step identifiers/types. The
+sample and historical result stay local. The old result is separately labeled
+as archived; it never becomes the result of the current editor.
+The stricter JSON scan also limits input/output depth to 48 and nodes to
+10,000 each; unsupported large archived structures may still be read
+externally as JSON but cannot be reopened through this profile.
+
+After successful review, explicitly choose **Открыть формулу и входы из архива**
+and confirm replacement if needed. The raw source and input strings are
+restored without parsing their integer values into browser numbers. An edit,
+navigation, changed file, closure or cancellation invalidates a pending review.
+Inspect and Preview are separate actions. The archive is supplied by the
+operator and could be forged with recomputed checksums: these checks show
+internal consistency and current plan compatibility only, not authenticity,
+proof of previous execution, sample type validation or successful replay.

@@ -1,0 +1,6 @@
+loom 1;
+formula source_field_resolution;
+input rows: records;
+input rules: records;
+let resolved = records.resolve_fields_by_source@1.0.0(rows=$inputs.rows,rules=$inputs.rules);
+output resolved=$steps.resolved;

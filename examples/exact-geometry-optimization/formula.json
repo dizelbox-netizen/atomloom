@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "name": "exact_geometry_optimization",
+  "inputs": {
+    "lattice_points": "records",
+    "clip_a": "object",
+    "clip_b": "object",
+    "clip_rectangle": "object",
+    "overlap_left": "records",
+    "overlap_right": "records",
+    "bezier_points": "records",
+    "bezier_numerator": "int64",
+    "bezier_denominator": "int64",
+    "huffman_weights": "array",
+    "subarray_samples": "array",
+    "subarray_min_length": "int64",
+    "subarray_max_length": "int64"
+  },
+  "steps": [
+    {
+      "id": "lattice",
+      "use": "math.planar_polygon_lattice_counts_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.lattice_points"
+        }
+      }
+    },
+    {
+      "id": "clip",
+      "use": "math.planar_clip_segment_rectangle_int@1.0.0",
+      "with": {
+        "a": {
+          "ref": "inputs.clip_a"
+        },
+        "b": {
+          "ref": "inputs.clip_b"
+        },
+        "rectangle": {
+          "ref": "inputs.clip_rectangle"
+        }
+      }
+    },
+    {
+      "id": "overlap",
+      "use": "math.planar_convex_intersection_area_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.overlap_left"
+        },
+        "right": {
+          "ref": "inputs.overlap_right"
+        }
+      }
+    },
+    {
+      "id": "bezier",
+      "use": "math.bezier_evaluate_rational_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.bezier_points"
+        },
+        "numerator": {
+          "ref": "inputs.bezier_numerator"
+        },
+        "denominator": {
+          "ref": "inputs.bezier_denominator"
+        }
+      }
+    },
+    {
+      "id": "huffman",
+      "use": "optimization.huffman_code_lengths_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.huffman_weights"
+        }
+      }
+    },
+    {
+      "id": "subarray",
+      "use": "optimization.maximum_bounded_subarray_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.subarray_samples"
+        },
+        "min_length": {
+          "ref": "inputs.subarray_min_length"
+        },
+        "max_length": {
+          "ref": "inputs.subarray_max_length"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "lattice": {
+      "ref": "steps.lattice"
+    },
+    "clip": {
+      "ref": "steps.clip"
+    },
+    "overlap": {
+      "ref": "steps.overlap"
+    },
+    "bezier": {
+      "ref": "steps.bezier"
+    },
+    "huffman": {
+      "ref": "steps.huffman"
+    },
+    "subarray": {
+      "ref": "steps.subarray"
+    }
+  }
+}

@@ -353,6 +353,7 @@ type executionOptions struct {
 	previewDetail     *PreviewStepDetail
 	previewDetailPath string
 	previewIF         *[]PreviewIFBranch
+	parallelTrace     *previewParallelTrace
 	journal           *BranchJournal
 }
 
@@ -677,9 +678,19 @@ func (r *execution) execute(ctx context.Context, x block, path, topID string, in
 		names := slices.Sorted(maps.Keys(x.targets))
 		out := Inputs{}
 		var mu sync.Mutex
+		group := 0
+		if trace := r.parallelTrace; trace != nil {
+			group = trace.groupEvent(ctx, names)
+		}
 		e := r.pool(ctx, len(names), c.Workers, 0, func(ctx context.Context, j int) error {
 			k := names[j]
+			if trace := r.parallelTrace; trace != nil {
+				ctx = trace.branchStart(ctx, group, k)
+			}
 			v, e := r.call(ctx, x.targets[k], path+"."+k, in)
+			if trace := r.parallelTrace; trace != nil {
+				trace.branchEnd(group, k, e)
+			}
 			mu.Lock()
 			out[k] = v
 			mu.Unlock()

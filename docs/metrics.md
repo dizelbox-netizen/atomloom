@@ -279,3 +279,200 @@ signed integers. Empty rows keep the full zero matrix. This atom
 reports supplied comparisons, not holdout validity, predictions
 for new data or a model recommendation. See the
 [saved jq export example](../examples/saved-classification-audit).
+
+## Paired classification transitions
+
+`metrics.paired_classification_transitions` compares predictions for the same labeled cases, in one closed table. It separates both correct, baseline only, candidate only, and both wrong, with a separate count of different wrong predictions. Per-class counts follow the declared class order, including classes with no cases. Capped witnesses are 0-based input ordinals, not case identifiers. This does not choose a model or test statistical significance. See `examples/paired-classification-transitions`.
+
+### Exact paired sign probability
+
+`metrics.paired_sign_test_int@1.0.0` accepts at most 1,024 matched rows,
+each containing exactly `left` and `right` as signed int64 values. It counts
+`right_greater` (right > left), `right_less` (right < left), `ties`,
+`row_count` and `non_tied`. A comparison never subtracts values, so the
+signed endpoints are valid even when their difference would overflow.
+
+For n non-tied rows and m = min(right_greater, right_less), the
+`two_sided_probability` is exactly min(1, 2 × sum(C(n,k), k=0..m) / 2^n).
+The result is a reduced rational object with decimal-string `numerator` and
+`denominator`; it is null when n=0 (empty input or all ties). Computation
+is integer-only, with no floating approximation. Malformed rows are rejected
+and oversized input is rejected without returning partial counts.
+
+This tail probability is conditional on a null model of independent fair
+signs after excluding ties. The operation does not test that assumption,
+infer independence from matched IDs, estimate effect size, account for
+repeated trials or dependence, interpret statistical significance, or select
+a winner. Larger right values need not be better. Use a research design that
+justifies the model and matching; do not treat the numeric result alone as a
+decision or estimate of future performance. The editable example
+`examples/paired-sign-test` illustrates unique case IDs and exact sign counts.
+
+## Compare saved binary probability forecasts
+
+`metrics.binary_probability_calibration_int@1.0.0` accepts **1–8,192**
+supplied rows with exactly `score: int64` and `actual: bool`. The explicit
+positive int64 `scale` maps scores in the closed interval `[0,scale]` to
+probabilities; neither a rank score nor a string is silently converted. The
+positive int64 `bins` selects 1–128 equally spaced cells.
+
+The returned object has `count`, `scale`, `brier`, and `bins`. Brier is
+the sample mean of squared probability errors,
+`sum((score/scale - actual)^2) / count`, with false=0 and true=1.
+Every ratio is reduced to exact decimal strings `{numerator,denominator}`
+with a strictly positive denominator; decimal strings preserve integers
+beyond JavaScript's exact numeric range. No floating point is used.
+
+Every bin appears in index order, including empty bins. Bin i covers
+`[i/bins, (i+1)/bins)`, except the final bin includes probability 1. Each
+record has `index`, `count`, `positive_count`, `predicted_sum` (raw scaled
+score sum as decimal text), `mean_predicted_probability` (sum of scores
+divided by scale and count), and `observed_positive_fraction` (positives
+divided by count). These last two values are null for empty bins;
+a defined zero is exactly `{"numerator":"0","denominator":"1"}`. All supplied
+rows count independently, including duplicate rows. The output is bounded
+to 64 KiB of JSON; invalid input, limits or cancellation return no result.
+
+The existing binary score AUC and curve describe ordering, not calibrated
+probability estimates. The [editable example](../examples/probability-calibration-review/)
+uses four explicit atoms to compare two saved fictional score tables; both
+have AUC 1/1, but Brier scores 1/25 and 4/25. These describe the supplied
+observations only, not a calibration fit, model selection, statistical
+significance, sample provenance, independence, holdout validity, future
+reliability, or financial return.
+
+## Select a subset under one additive integer budget
+
+`optimization.knapsack_01_int@1.0.0(rows: records, capacity: int64)`
+is an exact 0/1 knapsack optimizer for a small, discrete, caller-supplied
+budget. Rows have only `id: string`, `cost: int64`, and `value: int64`.
+Each UTF-8 ID is nonempty, at most 128 bytes, has no control characters,
+and is unique by exact string equality (no normalization). Cost and value
+are nonnegative; a cost greater than capacity is valid but unselectable.
+The atom accepts 0–128 items and capacities 0–8,192. All units are supplied
+by the caller.
+
+The selection maximizes the sum of values subject to total cost no greater
+than capacity; each row is selectable once. On equal maximum value, it
+minimizes total cost; if still tied, it excludes the largest input ordinal
+where the two subsets differ (equivalently, the minimum unsigned ordinal
+bit mask). This gives a deterministic choice even with repeated numerical
+values. A positive-value zero-cost item can be selected once. A zero-value
+item is omitted by the tie rules.
+
+The result is `{capacity,total_cost,remaining_capacity,total_value,selected}`.
+Capacity/cost values are exact int64, while `total_value` is nonnegative
+decimal text because a sum of up to 128 signed maximum integers can exceed
+int64. Each selected record has `ordinal` (zero-based), `id`, `cost`, and
+`value`, in input order. Unselected records are not emitted. Empty input
+returns an empty selection with value "0".
+
+The bounded dynamic program keeps the best objective for each exact
+spent cost, comparing exclusion with inclusion from the **previous**
+row at spent minus item cost. An equal objective at the same spent
+cost retains exclusion; by induction this minimizes the largest
+differing ordinal. A final ascending cost scan finds the least spent
+among optimal objectives. Two fixed-width objective rows and a bounded
+decision bit matrix allow reconstruction without exponential enumeration.
+The 128×8,193 state cap bounds time and memory. No floating point,
+overflow, or approximate optimization is used. A 64 KiB serialized
+output cap, context cancellation or validation failure returns no
+partial result.
+
+The [Lab budget example](../examples/lab-budget-selection/) uses
+five fictional independent experiments with additive cost and value.
+Taking the individually highest value first (A), plus the remaining
+affordable D, yields 17 without the free experiment; including E yields
+18. The exact optimum is B+C=18 without E, or B+C+E=19 at cost 10.
+The formula only chooses a subset of supplied records and counts it.
+It does not execute any experiment, verify estimated costs/values, model
+dependencies, account for interactions, select a model, spend money,
+or guarantee financial return.
+
+### Compare empirical distributions
+
+`metrics.compare_empirical_int@1.0.0(left, right)` accepts two nonempty
+arrays of exact signed int64 ticks (at most 8,192 each). It computes the
+largest absolute gap between inclusive, right-continuous empirical CDFs,
+the first tick in ascending order attaining that gap (null if the gap is
+zero), and exact Wasserstein-1 distance in the original tick units. It
+reports `left_count`, `right_count`, `max_cdf_gap`, `first_max_tick`, and
+`wasserstein_1`. Each ratio is a reduced decimal-string
+`{numerator, denominator}` with a positive denominator. Duplicate samples
+retain their multiplicity; permutations do not change the result. Wide
+distances are not narrowed to int64.
+
+`metrics.categorical_total_variation@1.0.0(left, right)` accepts two
+nonempty arrays of exact literal UTF-8 category strings (at most 8,192
+each, nonempty categories of at most 128 bytes, 4,096 distinct categories
+across both sides). It conservatively refuses U+FFFD, which the JSON
+decoder can also produce from an unpaired surrogate. No normalization,
+case folding or inference is performed. It returns `left_count`,
+`right_count`, `total_variation` (half the sum of absolute empirical
+relative-frequency differences), and `categories`, one row per category
+ordered by UTF-8 byte order with exact `left_count`, `right_count`, and
+signed `right_minus_left` relative frequency. All ratios use reduced
+decimal strings. It refuses output above 1 MiB, including JSON escaping.
+
+Both pure atoms reject malformed, empty, over-limit or canceled inputs
+without a partial result. These describe only the supplied observations,
+not a significance test, p-value, forecast, leakage check, balance
+guarantee, or threshold for intervention. See the
+[editable synthetic comparison](../examples/compare-empirical-distributions/README.md).
+
+
+### Adjust supplied p-values
+
+`metrics.adjust_p_values@1.0.0(rows)` accepts 1–2,048 closed records
+with exactly `numerator` and `denominator` canonical unsigned decimal
+strings (each at most 320 digits, no signs or leading zeros except zero).
+Denominators must be positive and values must lie in [0,1]. Unreduced
+fractions are accepted; the result is reduced exactly. This includes
+the full denominator of the bounded paired sign-test atom.
+
+The output preserves the original zero-based `ordinal` and returns
+`p`, `holm`, and `benjamini_hochberg` as reduced exact rational
+decimal-string objects. For ascending p-values, Holm takes the running
+maximum of capped (m − i + 1) p_i at one-based rank i; Benjamini–Hochberg
+takes the suffix minimum of capped m p_i / i. Equal p-values receive
+equal adjustments, irrespective of tie ordering. Zero and one are
+supported. A 1 MiB compact JSON result limit is enforced; malformed,
+over-limit, and canceled inputs produce no partial result.
+
+These are mathematical adjustments of the supplied family only. The
+caller remains responsible for defining the appropriate family, the
+validity of the input p-values, and the dependence assumptions of the
+chosen method (in particular the BH false-discovery-rate guarantee
+requires appropriate independence or positive-dependence assumptions).
+No significance threshold, selection rule, prediction or profit
+guarantee is implied. See [the editable synthetic example](../examples/p-value-adjustment/README.md).
+
+### Explicit paired resample effects
+
+`metrics.paired_resample_effect_int@1.0.0(rows, draws)` accepts 1–1,024
+closed records containing exactly signed int64 `left` and `right`,
+plus 1–256 caller-supplied index arrays. Each draw has exactly as many
+indices as there are paired rows; each index is an exact zero-based
+integer in range. Repeated indices are allowed, and duplicate replicate
+lists are retained in caller order. The total number of supplied
+indices must not exceed 65,536. All rows and indices are checked before
+any summary is produced.
+
+The result has an `original` summary and a `replicates` array with a
+zero-based `ordinal` and a `summary` per draw. A summary contains
+`count`, `right_greater`, `equal`, `right_less`, `mean_delta` and
+`median_delta`. Deltas are right minus left, using widened exact integer
+arithmetic even across opposite int64 extremes. Median is the middle
+delta for odd count or the exact midpoint of the two middle deltas for
+even count. Mean and median are reduced signed decimal-string rational
+objects with positive denominators. Direction labels indicate only the
+sign of the difference, not the desirability of an outcome. Each draw
+selects entire pairs, never independent left/right samples.
+
+Malformed, over-limit, or canceled inputs return no partial result;
+compact JSON output is limited to 1 MiB. This deterministic primitive
+does not generate random samples, validate bootstrap assumptions,
+provide confidence intervals or significance, or establish predictive
+performance/profit. The caller is responsible for sampling design,
+dependence, observation and label chronology, and interpretation. See
+[the synthetic explicit-index example](../examples/paired-resample-effect/README.md).

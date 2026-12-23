@@ -1,0 +1,17 @@
+loom 1;
+formula event-tick-reconciliation;
+input expected: array;
+input observed: array;
+input early: int64;
+input late: int64;
+let matching = time.match_event_ticks_int@1.0.0(expected=$inputs.expected, observed=$inputs.observed, early=$inputs.early, late=$inputs.late);
+let pairs = object.get_records@1.0.0(object=$steps.matching, field="pairs");
+let missing = object.get_records@1.0.0(object=$steps.matching, field="unmatched_expected");
+let extra = object.get_records@1.0.0(object=$steps.matching, field="unmatched_observed");
+let matched_count = records.count@1.0.0(rows=$steps.pairs);
+let missing_count = records.count@1.0.0(rows=$steps.missing);
+let extra_count = records.count@1.0.0(rows=$steps.extra);
+output matching = $steps.matching;
+output matched_count = $steps.matched_count;
+output unmatched_expected_count = $steps.missing_count;
+output unmatched_observed_count = $steps.extra_count;

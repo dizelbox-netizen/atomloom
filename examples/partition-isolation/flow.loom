@@ -1,0 +1,7 @@
+loom 1;
+formula partition-isolation;
+input partitions: array;
+input rows: records;
+input witness_limit: int64;
+let checked = quality.audit_partition_isolation@1.0.0(partitions = $inputs.partitions, rows = $inputs.rows, witness_limit = $inputs.witness_limit);
+output audit = $steps.checked;

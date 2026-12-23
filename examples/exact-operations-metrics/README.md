@@ -1,0 +1,2 @@
+# Exact operations measurements
+Six visible Loom steps transform synthetic aggregates/observations. To verify both authored and compiled portable forms, run python3 check.py /path/to/trusted/atomloom. The independent expected values use elementary arithmetic: allowance 1.5, two errors burn 4/3 of it; Apdex (2 + 2/2)/5 = 3/5; the half-open weighted span tiles contribute 2 idle ticks, 5 ticks at one job/two units, 1 tick at one job/three units, and 1 tick at two jobs/five units. No telemetry fetch, live commands, clock, policy enforcement, SLA claim or automatic decision.

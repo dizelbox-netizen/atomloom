@@ -1,0 +1,8 @@
+loom 1;
+formula table-header-audit;
+input headers: array;
+input columns: records;
+
+let alignment = table.align_headers@1.0.0(headers = $inputs.headers, columns = $inputs.columns);
+
+output alignment = $steps.alignment;

@@ -370,3 +370,397 @@ take no value. The `order` list uses `{field,direction}` with
 inserted into SQL text. An offset needs an explicit ordering; choose
 a unique sort key for stable pagination. Authorization and database
 costs belong to the host even for a prepared read.
+
+## Keyed interval audit
+
+`quality.audit_keyed_intervals_int` audits saved half-open integer spans per exact typed key. Touching spans form one component without an overlap. An overlap hit counts a later sorted row once against the prior interval with the furthest end, not every overlapping pair. Gaps are internal to each key; no endpoint subtraction or gap duration is inferred. Counts include invalid rows separately. Witnesses are capped and identify only 1-based source rows and first-seen valid group ordinals, not keys or endpoint values. See `examples/keyed-interval-audit`.
+
+### Fixed-clock session completeness
+
+`quality.audit_session_buckets_int@1.0.0` checks a regular observation grid
+against one explicitly selected continuous session. All input and output
+timestamps are signed int64 in the same caller-defined units. The half-open
+`[start,end)` must be aligned to the `origin` and positive `width`;
+`width` must be divisible by positive `step`. Session bounds
+`[session_start,session_end)` are independent, nonempty and may be unaligned.
+The caller specifies a nonempty session label (at most 128 UTF-8 bytes)
+and distinct calendar and exchange trade-date fields (both ISO YYYY-MM-DD).
+Each row contains exactly `time`, `session`, `calendar_date`, `trade_date`.
+The timestamp represents the start of one observed grid slot. Supply a single
+stream with verified date and session metadata; the atom never consults a calendar.
+
+The output includes every requested full bucket in ascending time order,
+even if nothing was observed: `start`, `end`, `expected`, `observed`,
+`matched`, `missing`, `mismatched`, `inside_session`, `complete`.
+Matching requires all three labels to match. A bucket is complete only
+when it lies wholly within the supplied session bounds and every expected
+slot has exactly one matching observation. Duplicates reject the invocation
+with conflict, malformed/off-grid/out-of-range input rejects as invalid,
+and limits reject without a partial result (16,384 slots and rows, 4,096
+buckets). The atom does not verify price data or establish trading validity.
+See `examples/session-bucket-audit`.
+
+### Temporal split leakage preflight
+
+The transparent [temporal split audit](../examples/temporal-split-audit)
+composes existing pure operations instead of adding a new extractor or
+opaque research atom. From one typed records input it checks three declared
+chronological partitions, compares all three cross-partition pairs for exact
+identifier reuse and half-open dependency-window overlap, and reports failures
+of `end <= observed <= available <= decision`. Earlier decisions must also
+precede or touch the next partition's first dependency window. The formula's
+boolean output is eligibility for further review under this conservative
+declared-data policy, not proof that the source metadata is correct or that
+the research is unbiased. The included offline CLI checker verifies identical
+text/JSON execution against synthetic positive, negative and refusal cases.
+
+### Align explicitly declared table headers
+
+`table.align_headers@1.0.0` takes `headers:array` and an ordered
+`columns:records` declaration of `{name,kind,aliases}` for string, int64
+or Boolean columns. The canonical name is also an accepted literal spelling.
+All columns are required. Alias ownership is unique across the entire
+declaration, including implicit names. Duplicate headers or malformed
+declarations reject rather than choose a value. Exact case and whitespace
+are significant; empty, wholly whitespace, control-bearing or replacement-
+rune (U+FFFD) names are invalid. Refusing the latter avoids accepting a
+potentially lossy prior decoded spelling. The bounds are 128 source headers and canonical columns, 128 bytes
+per name and 16 explicit aliases per target.
+
+A valid declaration can still reveal missing targets, unexpected headers
+or simultaneous synonyms. The report makes these distinct and provides
+no executable `mapping` or `source_schema` (both null) if any finding
+exists. Only a clean mapping may feed strict typed decoding. It retains
+the declared canonical schema and column order even in a diagnostic report.
+The [two-source CSV formula](../examples/typed-table-header-alignment)
+uses the existing CSV inspector, typed decoder, record projection,
+concatenation and typed export around this atom. It preserves string IDs
+and exact integers, not implied spreadsheet types or business identity.
+No files are written and no data is silently discarded or inferred.
+
+
+### Saved SQLite query-plan descriptions
+
+`sql.sqlite_query_plan_projection@1.0.0` takes supplied `records` from
+one explicitly supported four-column SQLite `EXPLAIN QUERY PLAN` profile:
+exact `id,parent,notused,detail` fields. Node IDs must be positive distinct
+int64s, parent is a nonnegative int64 (zero denotes a root), the auxiliary
+`notused` value is an opaque signed int64, and detail is nonempty UTF-8 text
+without NUL. It validates the supplied acyclic parent forest, accepts children
+before their parents, computes root-relative depth (root 0) and preserves
+input order and all four original field values. Added `kind` is solely an
+exact case-sensitive prefix label (`SCAN `, `SEARCH `,
+`USE TEMP B-TREE `, or `other`). Empty input returns an empty capture,
+not evidence that a plan exists. Bounds: 1,024 rows, 2,048 detail bytes,
+maximum depth 64 and 1 MiB serialized output. Malformed, conflicting,
+oversized or canceled input returns no partial projection.
+
+The [saved SQLite query-plan comparison](../examples/sqlite-query-plan-review)
+projects two captures and compares the multiset of literal `kind,detail`
+rows via existing record atoms, deliberately excluding planner-assigned IDs
+only in that comparison. A separately executed test harness obtains real
+synthetic plans from an in-memory SQLite database before and after a local
+index creation. This does not evaluate a query's runtime, prove actual
+table/index access, authenticate plan text, compare hierarchy/order as
+semantic identity, or give security/performance/migration advice. SQLite
+versions can change this diagnostic format. The atom never opens a database,
+executes SQL, writes files, or connects to another service.
+
+## Reproducible group bucket assignment
+
+`records.assign_group_buckets@1.0.0` takes `rows:records`, a literal
+top-level string `field`, nonempty caller `namespace:string`, and
+`bucket_count:int64` from 2 to 128. Each supplied row must have a
+nonempty string identity at that field; no coercion or Unicode
+normalization. Field and group strings are capped at 128 UTF-8 bytes,
+namespace at 256. Invalid UTF-8 and U+FFFD are refused in these identity
+strings because the generic JSON decoder can replace malformed escapes
+with that character. Other row fields do not affect assignment.
+
+Hash the bytes `atomloom/records/group-buckets/v1` followed by one NUL,
+then namespace and group, each prefixed by its unsigned four-byte
+big-endian UTF-8 byte length. Interpret the full SHA-256 digest as an
+unsigned big-endian integer and take its remainder modulo bucket count.
+The result is a sorted (UTF-8 byte lexicographic order) array of unique
+`{group,bucket,count}` records; bucket indexes are zero-based. Empty rows
+produce an empty array. Exact duplicate group strings always receive
+the same bucket given identical namespace and count. Reordering or
+adding rows does not change existing bucket assignments; counts can change.
+Up to 8,192 rows and 4,096 distinct groups, at most 1 MiB of serialized
+output; invalid inputs, limits or cancellation produce no partial result.
+
+The [two-step example](../examples/reproducible-group-buckets/) joins
+the mapping back to the original observations. This supports transparent
+grouped research cohorts or processing batches; it does not guarantee
+balance, randomness, a changed assignment under another namespace,
+independent observations, absence of look-ahead/leakage, or validity of
+the resulting experiment. The group definition and choice of cohort
+remain explicit caller decisions.
+
+## Purge complete samples with overlapping holdout windows
+
+`records.purge_overlapping_windows_int@1.0.0(candidates: records, holdout: records)`
+accepts at most 2,048 records in each array. Every record must have
+exact signed int64 `start` and `end` with `start < end`; extra fields
+are allowed. Intervals are half-open on the same caller-chosen tick
+axis. A candidate intersects a holdout precisely when
+`candidate.start < holdout.end && holdout.start < candidate.end`.
+No subtraction or endpoint extension is used; touching boundaries do
+not overlap and signed extrema are valid.
+
+The output is `{kept,excluded}`. Kept records are originals; excluded
+records have `row` (the original candidate), `candidate_ordinal`,
+`first_holdout_ordinal` (zero-based positions in the supplied arrays),
+and exact `overlap_count`. The first holdout is first in original
+input order, not earliest start time. Duplicate holdouts count as
+separate overlaps; duplicate candidates remain distinct. Each output
+array preserves candidate input order, with extra candidate fields
+unchanged as decoded JSON values (including exact int64 and nested values), not
+raw source bytes, key ordering, lexical spellings or malformed Unicode escape
+representations. Empty input arrays are allowed. Malformed windows, output
+above 1 MiB, limits or cancellation refuse without a partial result.
+Pairwise scanning is bounded by 2,048 × 2,048 comparisons and checks
+cancellation inside the scan.
+
+Unlike geometric interval subtraction, this operation discards an entire
+candidate sample with any overlap. The [three-step example](../examples/purge-holdout-windows/)
+uses saved fictional windows. Callers must define all relevant information
+windows, embargo and group policies separately. The operation does not
+establish truthful timestamps, independence, leakage-free evaluation,
+future performance or any financial return.
+
+### Resolve fields by declared source priority
+
+`records.resolve_fields_by_source@1.0.0(rows, rules)` reconciles supplied
+scalar observations under explicit, per-field source preference rules.
+Every input row is a closed object with `key` (string), `source`
+(string), and `values` (object). Each (key,source) pair may occur once.
+Every rule is a closed object with `field`, `kind` (string, int64,
+or bool), `sources` (a nonempty ordered list of unique source labels,
+most preferred first), and `null_policy` (skip or prefer). Fields are
+unique across rules. Unknown source labels, unknown fields, a field
+supplied by a source not permitted for that field, and non-null values
+of the wrong exact type are rejected. Null is allowed under either policy.
+
+For every distinct key, return a row with `key` and `fields`, containing
+one cell per rule. Keys and fields are sorted by literal UTF-8 byte order,
+independent of input ordering; source priority order remains as supplied.
+Each cell reports `field`, `state` (missing, null, or value),
+`source` (selected label or null), `value` (selected scalar or null),
+`eligible_count` and `disagrees`. Missing fields are never candidates.
+Under skip, explicit null is not a candidate; under prefer, null is a
+candidate with its declared source priority, not priority over all
+other labels. Select the first eligible candidate and report whether
+any other eligible candidate differs by exact scalar equality, including
+null where applicable. False, zero and empty string are present values.
+A missing cell has null source/value, zero count, and no disagreement.
+
+Limits are 4,096 rows, 1–64 rules, 1–16 labels per rule, and at most
+32,768 key×rule-source cells (distinct keys times the sum of source
+counts in all rules). Keys are nonempty ≤256 UTF-8 bytes, field names
+and source labels are nonempty ≤128 bytes, string values ≤4,096 bytes.
+Literal matching uses no normalization/case folding; U+FFFD is
+conservatively refused in all such strings because the core JSON
+decoder can produce it for a malformed surrogate. The atom refuses
+compact JSON output beyond 1 MiB, malformed inputs, duplicate keys per
+source, duplicate rules/labels, or cancellation without partial results.
+Valid empty rows yield an empty records array.
+
+The report records only what the supplied priority rules select. It
+does not establish source truth, freshness, identity, causality, or
+permission to modify a registry. It does not collect data or mutate
+inputs. See [the editable synthetic example](../examples/source-field-resolution/README.md).
+
+### Advance a supplied sequence frontier
+
+`records.advance_sequence_frontier_int@1.0.0(state, seen)` reconciles
+an explicit caller-supplied sequence coverage state with a later batch.
+The closed state object comprises signed int64 `first`, `last`
+(inclusive fixed domain, first ≤ last), `next` (signed int64 first
+not-yet-observed tick in the domain or null for an exhausted domain),
+and `pending` (array of closed `{first,last}` signed inclusive ranges).
+Treat all domain ticks strictly before next as already observed; a null
+next means all domain ticks are already observed and pending must be
+empty. Pending ranges must be strictly beyond next, within the domain,
+nonempty, sorted and neither overlapping nor adjacent. No missing
+field or extra record key is allowed.
+
+The `seen` array contains exact signed int64 ticks inside the fixed
+domain, possibly repeated and out of order; empty is valid. Count each
+first previously unseen tick once in `new_unique`, and all remaining
+observations (old prefix, old pending, or duplicate of a newly seen
+tick in this batch) in `already_seen`. Merge new observations with
+pending ranges, consolidate overlapping/adjacent ranges, and advance
+next only through contiguous coverage starting at the previous next.
+Return `{state,new_unique,already_seen}` with canonical new state;
+replaying the same batch leaves state unchanged and classifies every
+observation as already seen. Exact signed adjacency and comparisons
+use guarded arithmetic without enumerating previously supplied ranges.
+
+Limits are 1,024 input pending ranges, 4,096 batch ticks (hence at most
+5,120 pre-compaction ranges), 1,024 resulting pending ranges, and
+1 MiB compact JSON output. Over-limit, malformed or canceled inputs
+return no partial result. This atom only calculates coverage relative
+to a caller-asserted prior state; it cannot verify historical
+observations, source completeness, producer identity, live delivery,
+or transactional/persistent commit. It does not acknowledge a source
+or write a checkpoint. See [the synthetic incremental example](../examples/sequence-frontier/README.md).
+
+### Ordered batch and lineage diagnostics
+
+The following pure operations accept only supplied observations. They do
+not contact sources, infer freshness, acknowledge processing, or mutate
+state. All result ordinals are zero-based. Record arrays are at most
+4,096 rows unless otherwise noted, compact JSON result cap 1 MiB;
+malformed, oversized, conflicting input or cancellation refuses output.
+
+- `records.audit_arrival_order_int(ticks)`: up to 2,048 exact signed int64
+  ticks in arrival order; counts all earlier>later inversion pairs, equal
+  pairs, later ticks strictly below the prior high-water tick, and first
+  inversion (scan by later ordinal, then earlier ordinal) or null.
+  Does not infer whether a gap or reorder was caused by the source.
+- `records.audit_append_prefix(before,after)`: structural equality of
+  ordered records, combined input compact JSON cap 1 MiB. Reports counts,
+  common prefix length, state unchanged/appended/truncated/mutated, number
+  appended only if full old prefix remains, and first changed or missing
+  old ordinal (null if no old prefix lost). No inferred append-only proof
+  beyond these two supplied arrays.
+- `records.audit_idempotent_batch(baseline,batch)`: closed rows with
+  nonempty literal string id ≤256 bytes and payload (any decoded JSON).
+  Baseline ids must be unique. Combined input compact JSON cap 1 MiB.
+  For each batch ordinal, compare to baseline or first new occurrence:
+  new, replayed (structural equal payload), conflicting (different).
+  A conflict never replaces the comparison value. Return counts and
+  ordinal statuses only; no actual deduplication, write or acknowledgement.
+- `records.audit_revision_forks_int(rows)`: closed key (nonempty literal
+  UTF-8 string ≤256 bytes), signed int64 version, previous (signed int64
+  or null). Unique key/version pair required. Original ordinal output
+  state root (null), nonincreasing (previous >= version), missing_predecessor
+  (smaller predecessor absent under same key), or linked. Only valid
+  linked edges count toward successor_count/fork (>1); linked rows
+  include predecessor_ordinal, otherwise null. This is supplied lineage,
+  not proof of completeness or causation.
+- `records.partition_value_runs(rows,field,kind)`: contiguous runs of
+  identical exact scalar field (string/int64/bool), with absent and null
+  distinguished. Field name nonempty ≤128 bytes, string value ≤4,096
+  bytes, empty string valid. Returns first/end half-open ordinal bounds,
+  count, state missing/null/value and value. Other row fields are ignored.
+  Literal identifier/value strings in these contracts reject U+FFFD
+  conservatively because malformed surrogate escapes can decode to it.
+
+
+### Saved event/state reconciliation
+
+These pure operations process supplied records; none confirms event
+provenance, historical availability, actual delivery, authorization,
+external state or freshness. All records described below are closed
+objects, names/labels are nonempty literal UTF-8 strings ≤256 bytes
+(reject U+FFFD conservatively), ordinals zero-based. Each input record
+array or tick array is limited to 4,096, compact output to 1 MiB.
+No partial result on malformed, over-limit/conflicting input or cancellation.
+
+- `records.audit_event_watermarks_int(ticks,allowed_lateness)`: signed
+  int64 ticks in arrival order and nonnegative int64 allowed lateness.
+  Per ordinal output prior_highwater (null initially), highwater (maximum
+  observed tick through this row), lag = max(0, prior highwater − tick)
+  as exact wide decimal string, state first/on_time/late (strictly above
+  allowed lateness is late). No producer or live stream watermark implied.
+- `records.match_lifecycle_ids_int(starts,ends)`: each side contains
+  unique id and signed int64 at. Output per id sorted literal UTF-8,
+  states start_only/end_only/reversed/matched, start_ordinal/end_ordinal
+  null when absent, duration exact wide nonnegative decimal string only
+  for matched (end at ≥ start at). No inferred lifecycle for orphan rows.
+- `records.audit_group_cardinality(rows,rules)`: observed rows contain key;
+  nonempty unique declared rules contain key, int64 min/max with
+  0 ≤ min ≤ max. Sorted union of keys reports count, declared bounds
+  (null if unknown), state below/above/within/unknown_group. Declared
+  but missing groups have count zero. Duplicate observation rows count.
+- `records.reconcile_group_totals_int(left,right)`: closed key/value,
+  value exact signed int64. Sorted union of keys reports left/right counts
+  and exact wide signed decimal-string totals (null absent), delta right
+  minus left only when both sides supplied, state equal/different/left_only/
+  right_only. A present sum of zero is not absence. Duplicate rows count;
+  no monetary/unit consistency or correctness is inferred.
+- `records.audit_state_chain_int(rows)`: key, signed int64 at, before,
+  after. Sort by tick within each key; duplicate key/tick refuses even
+  identical records. Output in original order with ordinal,
+  predecessor_ordinal (null if first), and state first/continuous/
+  discontinuous (previous after equals current before exactly). No
+  inferred initial state, policy or causal validity.
+
+
+### Manifest, causal, queue and budget audits
+
+Pure calculations on caller-provided data. No live delivery, source
+provenance, causal inference, actual queue mutation, scheduling, payment
+or budget enforcement. Each input collection ≤4,096, compact output
+≤1 MiB, malformed/oversized/conflicting/canceled input refuses without
+a partial result. All ordinals zero-based, literal identifiers nonempty
+valid UTF-8 ≤256 bytes (U+FFFD conservatively rejected).
+
+- `records.audit_ordered_manifest(expected,observed)`: expected unique
+  ordered identifier array, observed may repeat. Count matched_unique,
+  unexpected_observations (all unknown observations), repeated_observations
+  (all repeats, including unknown, so flags may overlap), and inversion
+  pairs of first observed known identifiers relative to expected order.
+  Missing IDs listed in expected order; issues contain original ordinal
+  and unexpected/repeated booleans for flagged observations.
+- `records.audit_causal_links_int(events,links)`: unique event id/at
+  (signed int64) and unique directed from/to links with nonnegative
+  int64 min ≤ max delay; self links rejected. Per link original ordinal,
+  delay exact signed wide decimal string or null if endpoint absent,
+  state within/below/above/from_missing/to_missing/both_missing.
+  Only checks supplied endpoint delay, not proof of causality or DAG.
+- `records.audit_fifo_queue(initial,events)`: initial unique pending IDs
+  and events {id,op} with enqueue/dequeue. Replay valid operations in
+  caller order, repeated active ID enqueue, unknown dequeue, or dequeue
+  behind head are flagged without changing the modeled queue. Completed
+  IDs may be enqueued again. Return per-event ordinal, state accepted/
+  duplicate_enqueue/unknown_dequeue/out_of_order, head_before (null if
+  empty), pending_count, and final ordered pending IDs. This is a local
+  hypothetical replay only.
+- `records.plan_capacity_batches_int(costs,capacity,max_count)`: ordered
+  exact nonnegative int64 costs each ≤ positive int64 capacity,
+  1 ≤ max_count ≤4,096. Greedily extend each contiguous batch as far as
+  both constraints permit; no reorder or item splitting. Output first/end
+  half-open ordinal, count, total int64. No external scheduling or optimal
+  packing claim beyond this fixed order and greedy maximal prefixes.
+- `records.audit_cumulative_budget_int(initial,minimum,maximum,movements)`:
+  exact signed int64 initial and bounds minimum≤maximum; signed int64
+  movements in supplied order. Return initial_state, rows (ordinal,
+  exact wide balance as signed decimal string, state within/below/above),
+  final_balance, and violations (count of movements ending outside bounds,
+  initial excluded). Bounds inclusive. No payment/financial action.
+
+
+### Snapshot revisions, cutoff and ancestry
+
+Pure audits over caller-provided records, ≤4,096 per collection, compact
+result ≤1 MiB, original ordinals zero-based, literal nonempty string keys
+≤256 UTF-8 bytes with U+FFFD conservatively refused. Closed record
+schemas, exact signed int64 versions/times; malformed, over-limit,
+conflicting or canceled input refuses without partial result.
+
+- `records.audit_snapshot_revisions_int(before,after)`: each closed
+  key/version/payload record, key unique per side, payload any decoded
+  JSON; 1 MiB combined compact input cap. Sorted union of keys returns
+  before_version/after_version (null absent), payload_changed (exact
+  structural comparison, null if either absent), and state added,
+  removed, forward, regression, unchanged, same_version_conflict.
+  Forward/regression compare version regardless of payload. These are
+  observed snapshot differences, not proof of sale, truth or freshness.
+- `records.audit_bitemporal_cutoff_int(rows)`: closed observed,
+  available, decision fields. Output ordinal/state, priority:
+  invalid_chronology if available < observed, future_observation if
+  observed > decision, not_available if available > decision, else
+  eligible (inclusive equality). Checks reported timestamps only,
+  no independent availability or leakage prevention guarantee.
+- `records.trace_revision_ancestry_int(rows,key,head)`: closed
+  key/version/previous (previous exact signed int64 or null), unique
+  key/version globally. Trace the selected supplied key/head through
+  explicitly listed predecessors, strictly decreasing versions only.
+  Result path contains original ordinal/version, state root (null
+  predecessor), missing_head, missing_predecessor, nonincreasing.
+  stop_version null at root, otherwise missing or nonincreasing version.
+  Other forks are not chosen or resolved; absence of listed ancestry
+  is not evidence of actual deletion or incomplete provider history.

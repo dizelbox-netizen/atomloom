@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "name": "exact_randomization_optimization",
+  "inputs": {
+    "mann_left": "array",
+    "mann_right": "array",
+    "distance_left": "array",
+    "distance_right": "array",
+    "difference_left": "array",
+    "difference_right": "array",
+    "runs_samples": "array",
+    "assignment_costs": "array",
+    "independent_weights": "array"
+  },
+  "steps": [
+    {
+      "id": "mann",
+      "use": "metrics.mann_whitney_exact_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.mann_left"
+        },
+        "right": {
+          "ref": "inputs.mann_right"
+        }
+      }
+    },
+    {
+      "id": "distance",
+      "use": "metrics.ks_two_sample_exact_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.distance_left"
+        },
+        "right": {
+          "ref": "inputs.distance_right"
+        }
+      }
+    },
+    {
+      "id": "difference",
+      "use": "metrics.permutation_mean_difference_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.difference_left"
+        },
+        "right": {
+          "ref": "inputs.difference_right"
+        }
+      }
+    },
+    {
+      "id": "runs",
+      "use": "metrics.binary_runs_test_exact_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.runs_samples"
+        }
+      }
+    },
+    {
+      "id": "assignment",
+      "use": "optimization.minimum_cost_assignment_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.assignment_costs"
+        }
+      }
+    },
+    {
+      "id": "independent",
+      "use": "optimization.maximum_weight_independent_path_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.independent_weights"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "mann": {
+      "ref": "steps.mann"
+    },
+    "distance": {
+      "ref": "steps.distance"
+    },
+    "difference": {
+      "ref": "steps.difference"
+    },
+    "runs": {
+      "ref": "steps.runs"
+    },
+    "assignment": {
+      "ref": "steps.assignment"
+    },
+    "independent": {
+      "ref": "steps.independent"
+    }
+  }
+}

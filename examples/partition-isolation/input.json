@@ -1,0 +1,50 @@
+{
+  "partitions": [
+    "train",
+    "holdout",
+    "future"
+  ],
+  "rows": [
+    {
+      "partition": "train",
+      "identities": [
+        {
+          "namespace": "a",
+          "key": "x"
+        }
+      ]
+    },
+    {
+      "partition": "train",
+      "identities": [
+        {
+          "namespace": "a",
+          "key": "x"
+        },
+        {
+          "namespace": "a",
+          "key": "y"
+        }
+      ]
+    },
+    {
+      "partition": "holdout",
+      "identities": [
+        {
+          "namespace": "a",
+          "key": "y"
+        }
+      ]
+    },
+    {
+      "partition": "holdout",
+      "identities": [
+        {
+          "namespace": "b",
+          "key": "x"
+        }
+      ]
+    }
+  ],
+  "witness_limit": 1
+}

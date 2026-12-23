@@ -1,0 +1,56 @@
+{
+  "rows": [
+    {
+      "resource": "demo-bench",
+      "start": 10,
+      "end": 14
+    },
+    {
+      "resource": "demo-rig",
+      "start": 0,
+      "end": 2
+    },
+    {
+      "resource": "demo-bench",
+      "start": 0,
+      "end": 4
+    },
+    {
+      "resource": "demo-bench",
+      "start": 4,
+      "end": 6
+    },
+    {
+      "resource": "demo-bench",
+      "start": 2,
+      "end": 3
+    },
+    {
+      "resource": "demo-rig",
+      "start": 2,
+      "end": 4
+    },
+    {
+      "start": 0,
+      "end": 1
+    },
+    {
+      "resource": "demo-bench",
+      "start": 7,
+      "end": null
+    },
+    {
+      "resource": "demo-rig",
+      "start": 4,
+      "end": 4
+    },
+    {
+      "resource": "demo-rig",
+      "start": 7,
+      "end": 3
+    }
+  ],
+  "key_field": "resource",
+  "key_kind": "string",
+  "witness_limit": 6
+}

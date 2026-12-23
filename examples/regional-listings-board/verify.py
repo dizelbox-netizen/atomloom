@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tempfile
 
+if not __debug__:
+    raise SystemExit("optimized Python is not supported")
+
 root = Path(__file__).resolve().parent
 cli = Path(sys.argv[1]).resolve(strict=True)
 
@@ -21,8 +24,8 @@ def run(*args):
 
 
 for name, pin in {
-    "reconcile-input.json": "eff2fe512f2f0b7ca68313d35aa4397dd2aa622e0e8235b6664043a4730a2116",
-    "stored-result.json": "7d452334d082eb26e86bc04aba2f5ae8ea41aa0540cf77995622f47b949aa3a6",
+    "reconcile-input.json": "7fc896c576f5164855ad241dfc4df24fb761f57bddd59c4b40c0dadae7eb1f99",
+    "stored-result.json": "0a27b82255783c7f1f974c854708d9a45a589a22b33fc8aaa798851cb420588a",
 }.items():
     assert sha256((root / name).read_bytes()).hexdigest() == pin
 
@@ -36,14 +39,16 @@ assert [(e["external_id"], e["kind"]) for e in stored["events"]] == [
     ("01", "new"), ("02", "changed"), ("03", "missing"), ("04", "sold_confirmed"),
 ]
 manifest, lock, suite = (root / name for name in ["app.json", "app.lock.json", "replay.json"])
-preset = load("app.json")["operations"]["demo.listings.preset@1.0.0"]["steps"][0]["with"]
-assert {k: v["value"] for k, v in preset.items()} == stored
+preset = load("app.json")["operations"]["demo.listings.saved@1.0.0"]["steps"][0]["with"]
+assert preset["object"]["value"]["saved"] == stored
 cases = load("replay.json")["cases"]
 assert cases[1]["input"] == stored
-assert all(c["expected"] == (root / "expected.html").read_text() for c in cases)
+assert len(cases) == 3 and cases[2]["expected"] == stored
+assert all(c["expected"] == (root / "expected.html").read_text(encoding="utf-8") for c in cases[:2])
+assert "Синтетика &lt;пример&gt; &amp; &#34;кавычки&#34;" in cases[0]["expected"]
 assert run("verify-app-lock", manifest, "--lock", lock) == {"status": "unchanged", "changed": []}
 report = run("replay-app", manifest, suite, "--lock", lock)
-assert report == {"passed": True, "cases": 2, "mismatches": []}, report
+assert report == {"passed": True, "cases": 3, "mismatches": []}, report
 with tempfile.TemporaryDirectory(prefix="atomloom-listings-board-") as d:
     modified = Path(d) / "app.json"
     original = manifest.read_bytes()
@@ -56,4 +61,4 @@ with tempfile.TemporaryDirectory(prefix="atomloom-listings-board-") as d:
     )
     assert rejected.returncode != 0 and not rejected.stdout
     assert json.loads(rejected.stderr)["code"] == "conflict", rejected.stderr
-print("Synthetic listings board: pinned reconciliation, exact RUB, 2/2 locked replay, same-size drift refused.")
+print("Synthetic listings board: pinned reconciliation, exact RUB, 3/3 locked replay, same-size drift refused.")

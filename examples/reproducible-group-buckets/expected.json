@@ -1,0 +1,81 @@
+{
+  "assigned": [
+    {
+      "left": {
+        "reading": 1,
+        "subject": "patient-A"
+      },
+      "right": {
+        "bucket": 3,
+        "count": 2,
+        "group": "patient-A"
+      }
+    },
+    {
+      "left": {
+        "reading": 2,
+        "subject": "patient-B"
+      },
+      "right": {
+        "bucket": 4,
+        "count": 1,
+        "group": "patient-B"
+      }
+    },
+    {
+      "left": {
+        "reading": 3,
+        "subject": "patient-A"
+      },
+      "right": {
+        "bucket": 3,
+        "count": 2,
+        "group": "patient-A"
+      }
+    },
+    {
+      "left": {
+        "reading": 4,
+        "subject": "patient-C"
+      },
+      "right": {
+        "bucket": 1,
+        "count": 1,
+        "group": "patient-C"
+      }
+    },
+    {
+      "left": {
+        "reading": 5,
+        "subject": "β"
+      },
+      "right": {
+        "bucket": 2,
+        "count": 1,
+        "group": "β"
+      }
+    }
+  ],
+  "assignments": [
+    {
+      "bucket": 3,
+      "count": 2,
+      "group": "patient-A"
+    },
+    {
+      "bucket": 4,
+      "count": 1,
+      "group": "patient-B"
+    },
+    {
+      "bucket": 1,
+      "count": 1,
+      "group": "patient-C"
+    },
+    {
+      "bucket": 2,
+      "count": 1,
+      "group": "β"
+    }
+  ]
+}

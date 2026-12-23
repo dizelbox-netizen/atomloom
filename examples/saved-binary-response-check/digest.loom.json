@@ -1,0 +1,1 @@
+{"schema":1,"name":"raw-binary-digest","inputs":{"data":"string"},"steps":[{"id":"actual","use":"digest.sha256_base64@1.0.0","with":{"data":{"ref":"inputs.data"}}}],"outputs":{"actual":{"ref":"steps.actual"}}}

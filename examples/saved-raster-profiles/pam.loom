@@ -1,0 +1,7 @@
+loom 1;
+formula saved_pam;
+input bytes_base64:string;
+let decoded=image.decode_pam_raw_samples@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=image.encode_pam_raw_samples@1.0.0(image=$steps.decoded);
+output image=$steps.decoded;
+output bytes_base64=$steps.encoded;

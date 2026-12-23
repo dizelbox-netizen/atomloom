@@ -1,0 +1,88 @@
+{
+  "walsh": [
+    "10",
+    "-2",
+    "-4",
+    "0"
+  ],
+  "haar": {
+    "total_energy": "30",
+    "dc_energy": {
+      "numerator": "25",
+      "denominator": "1"
+    },
+    "levels": [
+      {
+        "block_size": 2,
+        "energy": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      },
+      {
+        "block_size": 4,
+        "energy": {
+          "numerator": "4",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "allan": {
+    "pair_count": 2,
+    "variance": {
+      "numerator": "5",
+      "denominator": "4"
+    }
+  },
+  "templates": {
+    "candidate_pairs": 3,
+    "template_matches": 3,
+    "extended_matches": 1,
+    "conditional_fraction": {
+      "numerator": "1",
+      "denominator": "3"
+    }
+  },
+  "patterns": [
+    {
+      "pattern": [
+        0,
+        1
+      ],
+      "count": 2,
+      "fraction": {
+        "numerator": "2",
+        "denominator": "3"
+      }
+    },
+    {
+      "pattern": [
+        1,
+        0
+      ],
+      "count": 1,
+      "fraction": {
+        "numerator": "1",
+        "denominator": "3"
+      }
+    }
+  ],
+  "segments": {
+    "cost": "1",
+    "segments": [
+      {
+        "start": 0,
+        "end": 2,
+        "median": 1,
+        "cost": "1"
+      },
+      {
+        "start": 2,
+        "end": 3,
+        "median": 5,
+        "cost": "0"
+      }
+    ]
+  }
+}

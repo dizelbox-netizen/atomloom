@@ -1,0 +1,59 @@
+{
+  "cover": {
+    "feasible": true,
+    "cost_decimal": "5",
+    "selected": [
+      0,
+      1
+    ]
+  },
+  "stable": [
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 0
+    },
+    {
+      "left": 2,
+      "right": null
+    }
+  ],
+  "fuel": {
+    "reachable": true,
+    "selected": [
+      1,
+      2
+    ]
+  },
+  "trace": [
+    {
+      "ordinal": 0,
+      "inclusive_decimal": "7",
+      "exclusive_decimal": "4"
+    },
+    {
+      "ordinal": 1,
+      "inclusive_decimal": "3",
+      "exclusive_decimal": "3"
+    }
+  ],
+  "assignment": {
+    "feasible": true,
+    "maximum": 6,
+    "assignment": [
+      1,
+      0
+    ]
+  },
+  "pruning": {
+    "weight_decimal": "5",
+    "selected": [
+      0,
+      1,
+      3
+    ]
+  }
+}

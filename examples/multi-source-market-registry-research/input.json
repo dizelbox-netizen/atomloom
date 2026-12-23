@@ -1,0 +1,161 @@
+{
+  "observations": [
+    {
+      "id": "h1",
+      "source": "north",
+      "at": 10,
+      "cohort": "village",
+      "price_minor": 100
+    },
+    {
+      "id": "h1",
+      "source": "south",
+      "at": 10,
+      "cohort": "village",
+      "price_minor": 110
+    },
+    {
+      "id": "h2",
+      "source": "north",
+      "at": 10,
+      "cohort": "village",
+      "price_minor": 120
+    },
+    {
+      "id": "h3",
+      "source": "north",
+      "at": 10,
+      "cohort": "village",
+      "price_minor": 140
+    },
+    {
+      "id": "h4",
+      "source": "north",
+      "at": 10,
+      "cohort": "village",
+      "price_minor": 160
+    },
+    {
+      "id": "h5",
+      "source": "south",
+      "at": 10,
+      "cohort": "village",
+      "price_minor": 180
+    },
+    {
+      "id": "h6",
+      "source": "south",
+      "at": 10,
+      "cohort": "other",
+      "price_minor": 200
+    },
+    {
+      "id": "h7",
+      "source": "north",
+      "at": 10,
+      "cohort": "detached",
+      "price_minor": 210
+    },
+    {
+      "id": "h8",
+      "source": "south",
+      "at": 10,
+      "cohort": "other",
+      "price_minor": 220
+    },
+    {
+      "id": "h9",
+      "source": "north",
+      "at": 10,
+      "cohort": "other",
+      "price_minor": 230
+    },
+    {
+      "id": "h1",
+      "source": "north",
+      "at": 20,
+      "cohort": "village",
+      "price_minor": 500
+    },
+    {
+      "id": "h1",
+      "source": "south",
+      "at": 20,
+      "cohort": "village",
+      "price_minor": 105
+    },
+    {
+      "id": "h2",
+      "source": "north",
+      "at": 20,
+      "cohort": "village",
+      "price_minor": 100
+    },
+    {
+      "id": "h3",
+      "source": "north",
+      "at": 20,
+      "cohort": "village",
+      "price_minor": 140
+    },
+    {
+      "id": "h4",
+      "source": "north",
+      "at": 20,
+      "cohort": "village",
+      "price_minor": 160
+    },
+    {
+      "id": "h5",
+      "source": "south",
+      "at": 20,
+      "cohort": "village",
+      "price_minor": 180
+    },
+    {
+      "id": "h6",
+      "source": "south",
+      "at": 20,
+      "cohort": "other",
+      "price_minor": 200
+    },
+    {
+      "id": "h10",
+      "source": "north",
+      "at": 20,
+      "cohort": "village",
+      "price_minor": 125
+    },
+    {
+      "id": "h11",
+      "source": "south",
+      "at": 20,
+      "cohort": "remote",
+      "price_minor": 99
+    }
+  ],
+  "removals": [
+    {
+      "id": "h7",
+      "source": "north",
+      "at": 20,
+      "evidence": "synthetic explicit source removal"
+    }
+  ],
+  "sources": [
+    "north",
+    "south"
+  ],
+  "coverage": [
+    {
+      "scope": "north",
+      "complete": true
+    },
+    {
+      "scope": "south",
+      "complete": false
+    }
+  ],
+  "before_at": 10,
+  "current_at": 20
+}

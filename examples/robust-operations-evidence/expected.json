@@ -1,0 +1,84 @@
+{
+  "clock": [
+    {
+      "expected_reference": {
+        "denominator": "2",
+        "numerator": "-3"
+      },
+      "observed_minus_expected": {
+        "denominator": "2",
+        "numerator": "1"
+      },
+      "ordinal": 0
+    },
+    {
+      "expected_reference": {
+        "denominator": "1",
+        "numerator": "0"
+      },
+      "observed_minus_expected": {
+        "denominator": "1",
+        "numerator": "1"
+      },
+      "ordinal": 1
+    }
+  ],
+  "contrast": {
+    "complete_pairs": 2,
+    "maximum_difference": {
+      "denominator": "4",
+      "numerator": "1"
+    },
+    "minimum_difference": {
+      "denominator": "4",
+      "numerator": "-1"
+    },
+    "pairs": 4
+  },
+  "failure_sets": [
+    {
+      "input_ordinal": 1,
+      "members": [
+        63
+      ]
+    },
+    {
+      "input_ordinal": 2,
+      "members": [
+        2
+      ]
+    }
+  ],
+  "support": {
+    "effective_size": {
+      "denominator": "5",
+      "numerator": "9"
+    },
+    "largest_weight_share": {
+      "denominator": "3",
+      "numerator": "2"
+    },
+    "nonzero": 2,
+    "weight_total_decimal": "6"
+  },
+  "transport": {
+    "mass_decimal": "3",
+    "mean_distance": {
+      "denominator": "1",
+      "numerator": "1"
+    },
+    "transport_cost_decimal": "3"
+  },
+  "wrap": [
+    {
+      "delta_decimal": "4",
+      "ordinal": 0,
+      "wrapped": true
+    },
+    {
+      "delta_decimal": "0",
+      "ordinal": 1,
+      "wrapped": false
+    }
+  ]
+}

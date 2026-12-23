@@ -1,0 +1,7 @@
+loom 1;
+formula saved_warc;
+input bytes_base64:string;
+let parsed=file.decode_warc_records@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=file.encode_warc_records@1.0.0(records=$steps.parsed);
+output records=$steps.parsed;
+output bytes_base64=$steps.encoded;

@@ -1,0 +1,54 @@
+{
+  "files": {
+    "allocated_handles": 283,
+    "maximum_handles": 9223372036854775807,
+    "unused_allocated_handles": 0
+  },
+  "limits": [
+    {
+      "hard": null,
+      "limit": "Max open files",
+      "ordinal": 0,
+      "soft": 1024,
+      "unit": "files"
+    },
+    {
+      "hard": 0,
+      "limit": "Max nice priority",
+      "ordinal": 1,
+      "soft": 0,
+      "unit": ""
+    }
+  ],
+  "memory": {
+    "Private_Dirty_bytes": 0,
+    "Pss_bytes": 2048,
+    "Rss_bytes": 3072
+  },
+  "pids": {
+    "current_tasks": 17,
+    "max_events": 1,
+    "maximum_tasks": null
+  },
+  "scheduler": {
+    "runqueue_wait_nanoseconds": 91,
+    "runtime_nanoseconds": 9223372036854775807,
+    "timeslices": 9
+  },
+  "storage": [
+    {
+      "available_kib": 16,
+      "capacity_percent": 75,
+      "ordinal": 0,
+      "total_kib": 64,
+      "used_kib": 48
+    },
+    {
+      "available_kib": 0,
+      "capacity_percent": 100,
+      "ordinal": 1,
+      "total_kib": 99,
+      "used_kib": 91
+    }
+  ]
+}

@@ -51,8 +51,9 @@ func TestAppContractCompareStockCLI(t *testing.T) {
 	binary := filepath.Join(root, "atomloom")
 	ctx, stop := context.WithTimeout(t.Context(), 90*time.Second)
 	defer stop()
-	build := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-o", binary, ".")
-	build.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	build := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-p=1", "-buildvcs=false", "-mod=readonly", "-o", binary, ".")
+	build.Env = append(os.Environ(), "GOENV=off", "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local",
+		"GOFLAGS=", "GOAUTH=off", "GOPRIVATE=", "GONOPROXY=none", "GONOSUMDB=none", "GOVCS=*:off", "GOMAXPROCS=2")
 	if raw, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build stock CLI: %v: %s", err, raw)
 	}

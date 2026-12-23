@@ -1,0 +1,49 @@
+{
+  "eligible_for_review": false,
+  "as_of": {
+    "row_count": 6,
+    "rule_count": 3,
+    "checked": 18,
+    "failed_rows": 1,
+    "failed_checks": 1,
+    "truncated": false,
+    "issues": [
+      {
+        "row": 3,
+        "rule": 3,
+        "status": "false_relation"
+      }
+    ]
+  },
+  "train_count": 2,
+  "calibration_count": 2,
+  "holdout_count": 2,
+  "train_calibration_overlaps": [
+    {
+      "left_id": "train-edge",
+      "right_id": "shared",
+      "start": 8,
+      "end": 10,
+      "duration": 2
+    }
+  ],
+  "train_calibration_duplicate_ids": [
+    {
+      "id": "shared"
+    }
+  ],
+  "train_holdout_overlaps": [],
+  "train_holdout_duplicate_ids": [],
+  "calibration_holdout_overlaps": [
+    {
+      "left_id": "cal-edge",
+      "right_id": "holdout-overlap",
+      "start": 14,
+      "end": 16,
+      "duration": 2
+    }
+  ],
+  "calibration_holdout_duplicate_ids": [],
+  "train_before_calibration": false,
+  "calibration_before_holdout": false
+}

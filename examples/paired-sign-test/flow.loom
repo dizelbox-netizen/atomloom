@@ -1,0 +1,7 @@
+loom 1;
+formula paired-sign-test;
+input cases: records;
+let unique = records.unique_by@1.0.0(rows = $inputs.cases, key = "case_id", policy = "error");
+let paired = records.project@1.0.0(rows = $steps.unique, columns = ["left", "right"]);
+let signs = metrics.paired_sign_test_int@1.0.0(rows = $steps.paired);
+output report = $steps.signs;

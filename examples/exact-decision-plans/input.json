@@ -1,0 +1,129 @@
+{
+  "dimensions": [
+    10,
+    30,
+    5,
+    60
+  ],
+  "node_count": 4,
+  "source": 0,
+  "target": 3,
+  "capacity_arcs": [
+    {
+      "from": 0,
+      "to": 3,
+      "capacity": 3
+    },
+    {
+      "from": 0,
+      "to": 2,
+      "capacity": 9
+    },
+    {
+      "from": 2,
+      "to": 3,
+      "capacity": 7
+    },
+    {
+      "from": 0,
+      "to": 1,
+      "capacity": 7
+    },
+    {
+      "from": 1,
+      "to": 3,
+      "capacity": 7
+    },
+    {
+      "from": 3,
+      "to": 0,
+      "capacity": 9
+    }
+  ],
+  "cost_arcs": [
+    {
+      "from": 1,
+      "to": 2,
+      "cost": -4
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "cost": -4
+    },
+    {
+      "from": 0,
+      "to": 1,
+      "cost": 2
+    },
+    {
+      "from": 0,
+      "to": 2,
+      "cost": 5
+    },
+    {
+      "from": 1,
+      "to": 3,
+      "cost": 1
+    },
+    {
+      "from": 2,
+      "to": 3,
+      "cost": 2
+    }
+  ],
+  "windows": [
+    {
+      "earliest": 1,
+      "latest": 3
+    },
+    {
+      "earliest": 3,
+      "latest": 5
+    },
+    {
+      "earliest": 2,
+      "latest": 2
+    }
+  ],
+  "candidate_count": 3,
+  "ballots": [
+    [
+      0,
+      1,
+      2
+    ],
+    [
+      1,
+      2,
+      0
+    ],
+    [
+      2,
+      0,
+      1
+    ],
+    [
+      0,
+      2,
+      1
+    ]
+  ],
+  "costs": [
+    [
+      null,
+      1,
+      5
+    ],
+    [
+      6,
+      null,
+      2
+    ],
+    [
+      null,
+      3,
+      null
+    ]
+  ]
+}

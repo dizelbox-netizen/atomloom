@@ -1,0 +1,14 @@
+loom 1;
+formula probability-calibration-review;
+input baseline: records;
+input candidate: records;
+input scale: int64;
+input bins: int64;
+let baseline_calibration = metrics.binary_probability_calibration_int@1.0.0(rows=$inputs.baseline, scale=$inputs.scale, bins=$inputs.bins);
+let baseline_auc = metrics.binary_score_auc_int@1.0.0(rows=$inputs.baseline);
+let candidate_calibration = metrics.binary_probability_calibration_int@1.0.0(rows=$inputs.candidate, scale=$inputs.scale, bins=$inputs.bins);
+let candidate_auc = metrics.binary_score_auc_int@1.0.0(rows=$inputs.candidate);
+output baseline_calibration = $steps.baseline_calibration;
+output baseline_auc = $steps.baseline_auc;
+output candidate_calibration = $steps.candidate_calibration;
+output candidate_auc = $steps.candidate_auc;

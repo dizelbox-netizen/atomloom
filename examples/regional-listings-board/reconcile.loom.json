@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "name": "synthetic_regional_listings",
+  "inputs": {
+    "previous": "object",
+    "earlier": "object",
+    "later": "object"
+  },
+  "steps": [
+    {
+      "id": "first",
+      "use": "property.reconcile_scan@1.0.0",
+      "with": {
+        "previous": {
+          "ref": "inputs.previous"
+        },
+        "scan": {
+          "ref": "inputs.earlier"
+        }
+      }
+    },
+    {
+      "id": "first_state",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.first"
+        },
+        "field": {
+          "value": "state"
+        }
+      }
+    },
+    {
+      "id": "result",
+      "use": "property.reconcile_scan@1.0.0",
+      "with": {
+        "previous": {
+          "ref": "steps.first_state"
+        },
+        "scan": {
+          "ref": "inputs.later"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "result": {
+      "ref": "steps.result"
+    }
+  }
+}

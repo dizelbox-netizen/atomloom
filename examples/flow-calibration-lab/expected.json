@@ -1,0 +1,621 @@
+{
+  "slope_grid": [
+    {
+      "id": "0",
+      "index": 0,
+      "value": 2
+    },
+    {
+      "id": "1",
+      "index": 1,
+      "value": 3
+    },
+    {
+      "id": "2",
+      "index": 2,
+      "value": 4
+    }
+  ],
+  "offset_grid": [
+    {
+      "id": "0",
+      "index": 0,
+      "value": 0
+    },
+    {
+      "id": "1",
+      "index": 1,
+      "value": 1
+    },
+    {
+      "id": "2",
+      "index": 2,
+      "value": 2
+    }
+  ],
+  "calibration_candidates": [
+    {
+      "slope": 2,
+      "offset": 0,
+      "count": 4,
+      "within": 0,
+      "sum_abs_error": 17,
+      "max_abs_error": 6,
+      "sum_error": 17,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 2
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 4
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 6
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 8
+        }
+      ]
+    },
+    {
+      "slope": 2,
+      "offset": 1,
+      "count": 4,
+      "within": 0,
+      "sum_abs_error": 13,
+      "max_abs_error": 5,
+      "sum_error": 13,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 3
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 5
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 7
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 9
+        }
+      ]
+    },
+    {
+      "slope": 2,
+      "offset": 2,
+      "count": 4,
+      "within": 2,
+      "sum_abs_error": 9,
+      "max_abs_error": 4,
+      "sum_error": 9,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 4
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 6
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 8
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 10
+        }
+      ]
+    },
+    {
+      "slope": 3,
+      "offset": 0,
+      "count": 4,
+      "within": 1,
+      "sum_abs_error": 7,
+      "max_abs_error": 2,
+      "sum_error": 7,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 3
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 6
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 9
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 12
+        }
+      ]
+    },
+    {
+      "slope": 3,
+      "offset": 1,
+      "count": 4,
+      "within": 4,
+      "sum_abs_error": 3,
+      "max_abs_error": 1,
+      "sum_error": 3,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 4
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 7
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 10
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 13
+        }
+      ]
+    },
+    {
+      "slope": 3,
+      "offset": 2,
+      "count": 4,
+      "within": 4,
+      "sum_abs_error": 1,
+      "max_abs_error": 1,
+      "sum_error": -1,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 5
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 8
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 11
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 14
+        }
+      ]
+    },
+    {
+      "slope": 4,
+      "offset": 0,
+      "count": 4,
+      "within": 3,
+      "sum_abs_error": 5,
+      "max_abs_error": 2,
+      "sum_error": -3,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 4
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 8
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 12
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 16
+        }
+      ]
+    },
+    {
+      "slope": 4,
+      "offset": 1,
+      "count": 4,
+      "within": 1,
+      "sum_abs_error": 7,
+      "max_abs_error": 3,
+      "sum_error": -7,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 5
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 9
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 13
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 17
+        }
+      ]
+    },
+    {
+      "slope": 4,
+      "offset": 2,
+      "count": 4,
+      "within": 1,
+      "sum_abs_error": 11,
+      "max_abs_error": 4,
+      "sum_error": -11,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 6
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 10
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 14
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 18
+        }
+      ]
+    }
+  ],
+  "feasible": [
+    {
+      "slope": 3,
+      "offset": 0,
+      "count": 4,
+      "within": 1,
+      "sum_abs_error": 7,
+      "max_abs_error": 2,
+      "sum_error": 7,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 3
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 6
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 9
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 12
+        }
+      ]
+    },
+    {
+      "slope": 3,
+      "offset": 1,
+      "count": 4,
+      "within": 4,
+      "sum_abs_error": 3,
+      "max_abs_error": 1,
+      "sum_error": 3,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 4
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 7
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 10
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 13
+        }
+      ]
+    },
+    {
+      "slope": 3,
+      "offset": 2,
+      "count": 4,
+      "within": 4,
+      "sum_abs_error": 1,
+      "max_abs_error": 1,
+      "sum_error": -1,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 5
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 8
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 11
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 14
+        }
+      ]
+    },
+    {
+      "slope": 4,
+      "offset": 0,
+      "count": 4,
+      "within": 3,
+      "sum_abs_error": 5,
+      "max_abs_error": 2,
+      "sum_error": -3,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 4
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 8
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 12
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 16
+        }
+      ]
+    },
+    {
+      "slope": 4,
+      "offset": 1,
+      "count": 4,
+      "within": 1,
+      "sum_abs_error": 7,
+      "max_abs_error": 3,
+      "sum_error": -7,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 5
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 9
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 13
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 17
+        }
+      ]
+    }
+  ],
+  "frontier": [
+    {
+      "slope": 3,
+      "offset": 2,
+      "count": 4,
+      "within": 4,
+      "sum_abs_error": 1,
+      "max_abs_error": 1,
+      "sum_error": -1,
+      "predictions": [
+        {
+          "id": "cal-1",
+          "pressure_tick": 1,
+          "measured": 5,
+          "predicted": 5
+        },
+        {
+          "id": "cal-2",
+          "pressure_tick": 2,
+          "measured": 7,
+          "predicted": 8
+        },
+        {
+          "id": "cal-3",
+          "pressure_tick": 3,
+          "measured": 11,
+          "predicted": 11
+        },
+        {
+          "id": "cal-4",
+          "pressure_tick": 4,
+          "measured": 14,
+          "predicted": 14
+        }
+      ]
+    }
+  ],
+  "frontier_count": 1,
+  "holdout": {
+    "decision": "recommend_for_review",
+    "evaluated": true,
+    "count_pass": true,
+    "max_error_pass": true,
+    "strict_improvement": true,
+    "candidate": {
+      "slope": 3,
+      "offset": 2,
+      "count": 2,
+      "within": 2,
+      "sum_abs_error": 0,
+      "max_abs_error": 0,
+      "sum_error": 0,
+      "predictions": [
+        {
+          "id": "test-1",
+          "pressure_tick": 5,
+          "measured": 17,
+          "predicted": 17
+        },
+        {
+          "id": "test-2",
+          "pressure_tick": 6,
+          "measured": 20,
+          "predicted": 20
+        }
+      ]
+    },
+    "incumbent": {
+      "slope": 2,
+      "offset": 2,
+      "count": 2,
+      "within": 0,
+      "sum_abs_error": 11,
+      "max_abs_error": 6,
+      "sum_error": 11,
+      "predictions": [
+        {
+          "id": "test-1",
+          "pressure_tick": 5,
+          "measured": 17,
+          "predicted": 12
+        },
+        {
+          "id": "test-2",
+          "pressure_tick": 6,
+          "measured": 20,
+          "predicted": 14
+        }
+      ]
+    }
+  }
+}

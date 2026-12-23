@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "name": "number_theory",
+  "inputs": {
+    "composition_outer": "array",
+    "composition_inner": "array",
+    "resultant_left": "array",
+    "resultant_right": "array",
+    "deflation_coefficients": "array",
+    "deflation_root": "int64",
+    "square_root_value": "int64",
+    "square_root_degree": "int64",
+    "continued_numerator": "int64",
+    "continued_denominator": "int64",
+    "lattice_count_a": "int64",
+    "lattice_count_b": "int64",
+    "lattice_count_c": "int64",
+    "lattice_count_x_min": "int64",
+    "lattice_count_x_max": "int64",
+    "lattice_count_y_min": "int64",
+    "lattice_count_y_max": "int64"
+  },
+  "steps": [
+    {
+      "id": "composition",
+      "use": "math.polynomial_compose_int@1.0.0",
+      "with": {
+        "outer": {
+          "ref": "inputs.composition_outer"
+        },
+        "inner": {
+          "ref": "inputs.composition_inner"
+        }
+      }
+    },
+    {
+      "id": "resultant",
+      "use": "math.polynomial_resultant_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.resultant_left"
+        },
+        "right": {
+          "ref": "inputs.resultant_right"
+        }
+      }
+    },
+    {
+      "id": "deflation",
+      "use": "math.polynomial_deflate_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.deflation_coefficients"
+        },
+        "root": {
+          "ref": "inputs.deflation_root"
+        }
+      }
+    },
+    {
+      "id": "square_root",
+      "use": "math.integer_nth_root_int@1.0.0",
+      "with": {
+        "value": {
+          "ref": "inputs.square_root_value"
+        },
+        "degree": {
+          "ref": "inputs.square_root_degree"
+        }
+      }
+    },
+    {
+      "id": "continued",
+      "use": "math.rational_continued_fraction_int@1.0.0",
+      "with": {
+        "numerator": {
+          "ref": "inputs.continued_numerator"
+        },
+        "denominator": {
+          "ref": "inputs.continued_denominator"
+        }
+      }
+    },
+    {
+      "id": "lattice_count",
+      "use": "math.bounded_diophantine_count_int@1.0.0",
+      "with": {
+        "a": {
+          "ref": "inputs.lattice_count_a"
+        },
+        "b": {
+          "ref": "inputs.lattice_count_b"
+        },
+        "c": {
+          "ref": "inputs.lattice_count_c"
+        },
+        "x_min": {
+          "ref": "inputs.lattice_count_x_min"
+        },
+        "x_max": {
+          "ref": "inputs.lattice_count_x_max"
+        },
+        "y_min": {
+          "ref": "inputs.lattice_count_y_min"
+        },
+        "y_max": {
+          "ref": "inputs.lattice_count_y_max"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "composition": {
+      "ref": "steps.composition"
+    },
+    "resultant": {
+      "ref": "steps.resultant"
+    },
+    "deflation": {
+      "ref": "steps.deflation"
+    },
+    "square_root": {
+      "ref": "steps.square_root"
+    },
+    "continued": {
+      "ref": "steps.continued"
+    },
+    "lattice_count": {
+      "ref": "steps.lattice_count"
+    }
+  }
+}

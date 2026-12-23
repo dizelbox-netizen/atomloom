@@ -1,0 +1,111 @@
+{
+  "crossover": {
+    "ab_count": 2,
+    "ab_mean_change": {
+      "denominator": "1",
+      "numerator": "4"
+    },
+    "b_minus_a": {
+      "denominator": "1",
+      "numerator": "3"
+    },
+    "ba_count": 1,
+    "ba_mean_change": {
+      "denominator": "1",
+      "numerator": "-2"
+    },
+    "period_2_minus_1": {
+      "denominator": "1",
+      "numerator": "1"
+    }
+  },
+  "exposure": {
+    "boundary_size": 3,
+    "boundary_slots": 2,
+    "boundary_target": 1,
+    "cutoff_score": 5,
+    "maximum_target": 2,
+    "minimum_target": 1,
+    "strictly_above_target": 1,
+    "uniform_tie_expected_target": {
+      "denominator": "3",
+      "numerator": "5"
+    }
+  },
+  "marginals": {
+    "intersection_max_basis_points": 6000,
+    "intersection_min_basis_points": 3000,
+    "union_max_basis_points": 10000,
+    "union_min_basis_points": 9000
+  },
+  "objective": {
+    "maximizing_corner": [
+      4,
+      -1,
+      1
+    ],
+    "maximum_decimal": "14",
+    "minimizing_corner": [
+      -2,
+      5,
+      1
+    ],
+    "minimum_decimal": "-16"
+  },
+  "padding": [
+    {
+      "allocated_slots_decimal": "16",
+      "ordinal": 0,
+      "padded_width_decimal": "8",
+      "padding_slots_decimal": "9",
+      "payload_slots_decimal": "7",
+      "utilization": {
+        "denominator": "16",
+        "numerator": "7"
+      }
+    },
+    {
+      "allocated_slots_decimal": "0",
+      "ordinal": 1,
+      "padded_width_decimal": "0",
+      "padding_slots_decimal": "0",
+      "payload_slots_decimal": "0",
+      "utilization": null
+    }
+  ],
+  "queue": [
+    {
+      "average_occupancy": {
+        "denominator": "4",
+        "numerator": "9"
+      },
+      "completed_mean_sojourn": {
+        "denominator": "1",
+        "numerator": "4"
+      },
+      "completion_rate": {
+        "denominator": "2",
+        "numerator": "1"
+      },
+      "ledger_area_decimal": "9",
+      "matches": true,
+      "observed_minus_ledger_decimal": "0",
+      "ordinal": 0
+    },
+    {
+      "average_occupancy": {
+        "denominator": "1",
+        "numerator": "0"
+      },
+      "completed_mean_sojourn": null,
+      "completion_rate": {
+        "denominator": "1",
+        "numerator": "0"
+      },
+      "ledger_area_decimal": "2",
+      "matches": false,
+      "observed_minus_ledger_decimal": "-2",
+      "ordinal": 1
+    }
+  ]
+}

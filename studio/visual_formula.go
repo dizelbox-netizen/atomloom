@@ -19,7 +19,7 @@ type visualAtom struct {
 }
 
 type visualStatement struct {
-	LocalVersions []string              `json:"local_versions,omitempty"`
+	LocalVersions  []string              `json:"local_versions,omitempty"`
 	OutputRef      string                `json:"output_ref,omitempty"`
 	TransformItems *visualTransformItems `json:"transform_items,omitempty"`
 	Scan           *visualScanBindings   `json:"scan,omitempty"`
@@ -101,6 +101,24 @@ func (wb *local) visualFormula(w http.ResponseWriter, m al.Inputs, action string
 			return
 		}
 		extra = 1
+	}
+	compactNamed := false
+	if v, present := m["compact_named"]; present {
+		if enabled, ok := v.(bool); !ok || !enabled || action != "visual_describe" || !textdsl.IsBundle([]byte(source)) || m["profile"] != nil {
+			respondError(w, 400, al.Reject(al.Invalid))
+			return
+		}
+		compactNamed = true
+		extra++
+	}
+	compactFlat := false
+	if v, present := m["compact_flat"]; present {
+		if enabled, ok := v.(bool); !ok || !enabled || action != "visual_describe" || textdsl.IsBundle([]byte(source)) || compactNamed || m["profile"] != nil || section != "" {
+			respondError(w, 400, al.Reject(al.Invalid))
+			return
+		}
+		compactFlat = true
+		extra++
 	}
 	compiler := al.Compiler{Atoms: wb.snapshot}
 	hasKirovProfile := false
@@ -191,6 +209,10 @@ func (wb *local) visualFormula(w http.ResponseWriter, m al.Inputs, action string
 			return
 		}
 		pureFlat := !hasKirovProfile && !textdsl.IsBundle([]byte(outerSource)) && plan.RequirePure() == nil
+		if compactFlat && !pureFlat {
+			respondError(w, 400, al.Reject(al.Invalid))
+			return
+		}
 		scanNodes := map[string]al.Node{}
 		if !hasKirovProfile {
 			for _, n := range plan.Explain().Nodes {
@@ -256,9 +278,19 @@ func (wb *local) visualFormula(w http.ResponseWriter, m al.Inputs, action string
 			rows = append(rows, row)
 		}
 		atoms := make([]visualAtom, 0)
-		for _, s := range compiler.Atoms.Catalog() {
-			if authorPure(s) || (hasKirovProfile && (s.Key() == "source.http_read_html@1.0.0" || s.Key() == "state.replace_bound_json@1.0.0" || s.Key() == "state.read_bound_json@1.0.0")) {
-				atoms = append(atoms, visualAtom{authorAtom{s.Key(), s.Inputs, s.Output}, stockAtomContract(wb.snapshot, s)})
+		if compactNamed || compactFlat {
+			seen := map[string]bool{}
+			for _, row := range rows {
+				if spec, ok := wb.snapshot.Lookup(row.Operation); ok && authorPure(spec) && !seen[row.Operation] && !slices.Contains(sectionKeys, row.Operation) {
+					atoms = append(atoms, visualAtom{authorAtom{spec.Key(), spec.Inputs, spec.Output}, stockAtomContract(wb.snapshot, spec)})
+					seen[row.Operation] = true
+				}
+			}
+		} else {
+			for _, s := range compiler.Atoms.Catalog() {
+				if authorPure(s) || (hasKirovProfile && (s.Key() == "source.http_read_html@1.0.0" || s.Key() == "state.replace_bound_json@1.0.0" || s.Key() == "state.read_bound_json@1.0.0")) {
+					atoms = append(atoms, visualAtom{authorAtom{s.Key(), s.Inputs, s.Output}, stockAtomContract(wb.snapshot, s)})
+				}
 			}
 		}
 		for _, key := range sectionKeys {
@@ -267,6 +299,13 @@ func (wb *local) visualFormula(w http.ResponseWriter, m al.Inputs, action string
 			}
 		}
 		reply := al.Inputs{"statements": rows, "atoms": atoms, "graph": graph, "sections": sectionKeys, "section": section, "hash": plan.Hash(), "rename_steps": pureFlat}
+		if compactNamed {
+			reply["compact_named"] = true
+		}
+		if compactFlat {
+			reply["compact_flat"] = true
+			reply["sections"] = []string{}
+		}
 		if !hasKirovProfile && section == "" && textdsl.IsBundle([]byte(outerSource)) &&
 			slices.ContainsFunc(doc.Steps, isTransformStep) {
 			if _, entry, e := pureRewireBundlePlans(bundle, baseCompiler, ""); e == nil && entry.Hash() == plan.Hash() {
@@ -371,6 +410,7 @@ func (wb *local) visualFormula(w http.ResponseWriter, m al.Inputs, action string
 				delete(reply, "definition_draft")
 			} else {
 				attachNamedStepRename(reply, bundle, outerSource, span, baseCompiler)
+				attachNamedScalarPorts(reply, bundle, outerSource, span, baseCompiler)
 				attachUnusedDefinitionRemoval(reply, bundle, outerSource, section, baseCompiler)
 				if _, eligible := reply["unused_definition_span"]; eligible {
 					attachUnusedInputSpans(reply, outerSource, span)

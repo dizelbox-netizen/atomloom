@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "dataset": "fictional_calibration",
+  "revision": "v1",
+  "validation_sha256": "75cddcea559d0d5c49eff3656f10172bab15c2fe18d06008a6898456ef4e6a33",
+  "holdout_sha256": "fc4f2c7b32a774d0f4cde0ef951392d022020faec1564277eaae5b4c3f954e41",
+  "cutoff_unix": 100,
+  "min_correct": 2,
+  "contract": {
+    "description": "Fictional affine measurement adjustment, exact integer units",
+    "inputs": {
+      "signal": "int64",
+      "correction": "int64"
+    },
+    "outputs": {
+      "result": "int64"
+    },
+    "allow": [
+      "integer.multiply@1.0.0",
+      "integer.add@1.0.0"
+    ]
+  }
+}

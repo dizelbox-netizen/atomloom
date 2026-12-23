@@ -1,0 +1,7 @@
+loom 1;
+formula encode_saved_pixels;
+input rgba_base64: string;
+input width: int64;
+input height: int64;
+let data = image.encode_qoi_rgba@1.0.0(rgba_base64=$inputs.rgba_base64,width=$inputs.width,height=$inputs.height);
+output data=$steps.data;

@@ -1,0 +1,134 @@
+loom bundle 1;
+def local.handoff_is_return@1.0.0 {
+  loom 1;
+  formula handoff_is_return;
+  input item:object;
+  let first = json.pointer_get@1.0.0(document=$inputs.item,pointer="/rows/0/team");
+  let last = json.pointer_get@1.0.0(document=$inputs.item,pointer="/rows/2/team");
+  let from = object.get_string@1.0.0(object=$steps.first,field="value");
+  let back = object.get_string@1.0.0(object=$steps.last,field="value");
+  let matches = logic.equal_string@1.0.0(a=$steps.from,b=$steps.back);
+  output keep=$steps.matches;
+}
+def local.handoff_measure@1.0.0 {
+  loom 1;
+  formula handoff_measure;
+  input rows:records;
+  let events = records.count@1.0.0(rows=$inputs.rows);
+  let teams = records.project@1.0.0(rows=$inputs.rows,columns=["team"]);
+  let compressed = records.compress_equal_runs@1.0.0(rows=$steps.teams);
+  let route = records.project_pointers@1.0.0(rows=$steps.compressed,columns={"team":"/row/team","event_count":"/count"},missing="error");
+  let edges = records.enumerate_row_windows@1.0.0(rows=$steps.route,width=2,stride=1);
+  let triples = records.enumerate_row_windows@1.0.0(rows=$steps.route,width=3,stride=1);
+  filter return_windows then local.handoff_is_return@1.0.0(items=$steps.triples);
+  let backtracks = records.project_pointers@1.0.0(rows=$steps.return_windows,columns={"start_run":"/first","from":"/rows/0/team","via":"/rows/1/team","back":"/rows/2/team"},missing="error");
+  let transfers = records.count@1.0.0(rows=$steps.edges);
+  let eligible_return_windows = records.count@1.0.0(rows=$steps.triples);
+  let immediate_returns = records.count@1.0.0(rows=$steps.backtracks);
+  output observed_events=$steps.events;
+  output route=$steps.route;
+  output transfers=$steps.transfers;
+  output eligible_return_windows=$steps.eligible_return_windows;
+  output immediate_returns=$steps.immediate_returns;
+  output return_windows=$steps.backtracks;
+}
+def local.handoff_not_observed@1.0.0 {
+  loom 1;
+  formula handoff_not_observed;
+  input rows:records; input resolved:records;
+  let absent = object.set_string@1.0.0(object={},field="status",value="not_observed");
+  output first_resolution=$steps.absent;
+}
+def local.handoff_observed@1.0.0 {
+  loom 1;
+  formula handoff_observed;
+  input rows:records; input resolved:records;
+  let first = records.min_int@1.0.0(rows=$inputs.resolved,field="rank");
+  let prefix = records.where_int_range@1.0.0(rows=$inputs.rows,field="rank",lower=1,upper=$steps.first);
+  let counts = local.handoff_measure@1.0.0(rows=$steps.prefix);
+  let n = records.count@1.0.0(rows=$inputs.rows);
+  let prior_count = records.count@1.0.0(rows=$steps.prefix);
+  let negate_prefix = integer.multiply@1.0.0(left=$steps.prior_count,right=-1);
+  let subsequent = integer.add@1.0.0(left=$steps.n,right=$steps.negate_prefix);
+  let first_later = integer.add@1.0.0(left=$steps.first,right=1);
+  let later_events = records.where_int_range@1.0.0(rows=$inputs.rows,field="rank",lower=$steps.first_later,upper=9223372036854775807);
+  let later_queued = records.where_equal@1.0.0(rows=$steps.later_events,field="phase",equals="queued");
+  let queued_count = records.count@1.0.0(rows=$steps.later_queued);
+  let counts_with_queue = object.set_int64@1.0.0(object=$steps.counts,field="later_queued_events",value=$steps.queued_count);
+  let ranked = object.set_int64@1.0.0(object=$steps.counts_with_queue,field="resolution_rank",value=$steps.first);
+  let later = object.set_int64@1.0.0(object=$steps.ranked,field="later_observed_events",value=$steps.subsequent);
+  let status = object.set_string@1.0.0(object=$steps.later,field="status",value="observed");
+  output first_resolution=$steps.status;
+}
+def local.handoff_order_ambiguous@1.0.0 {
+  loom 1;
+  formula handoff_order_ambiguous;
+  input rows:records; input order_basis:string;
+  let n = records.count@1.0.0(rows=$inputs.rows);
+  let row_value = object.set_int64@1.0.0(object={"status":"ambiguous_equal_tick","through_last_event":null,"through_first_resolution":null},field="observed_events",value=$steps.n);
+  output summary=$steps.row_value;
+}
+def local.handoff_order_admitted@1.0.0 {
+  loom 1;
+  formula handoff_order_admitted;
+  input rows:records; input order_basis:string;
+  let ordering = records.dense_rank_by@1.0.0(rows=$inputs.rows,order=[{"field":"tick","kind":"int64","direction":"asc","nulls":"error"},{"field":"source_ordinal","kind":"int64","direction":"asc","nulls":"error"}]);
+  let events = records.project_pointers@1.0.0(rows=$steps.ordering,columns={"rank":"/rank","team":"/row/team","phase":"/row/phase"},missing="error");
+  let resolved = records.where_equal@1.0.0(rows=$steps.events,field="phase",equals="resolved");
+  let resolved_n = records.count@1.0.0(rows=$steps.resolved);
+  let present = logic.greater@1.0.0(a=$steps.resolved_n,b=0);
+  if resolution when $steps.present then local.handoff_observed@1.0.0 else local.handoff_not_observed@1.0.0(rows=$steps.events,resolved=$steps.resolved);
+  let prefix = object.get_object@1.0.0(object=$steps.resolution,field="first_resolution");
+  let totals = local.handoff_measure@1.0.0(rows=$steps.events);
+  let complete = object.set_object@1.0.0(object={"status":"measured"},field="through_last_event",value=$steps.totals);
+  let ranked = object.set_object@1.0.0(object=$steps.complete,field="through_first_resolution",value=$steps.prefix);
+  let titled = object.set_string@1.0.0(object=$steps.ranked,field="order_basis",value=$inputs.order_basis);
+  output summary=$steps.titled;
+}
+def local.handoff_case@1.0.0 {
+  loom 1;
+  formula handoff_case;
+  input item:object; input trust_source_ties:bool;
+  let key = object.get_array@1.0.0(object=$inputs.item,field="key");
+  let events = object.get_records@1.0.0(object=$inputs.item,field="rows");
+  let source_ordinals = records.unique_by@1.0.0(rows=$steps.events,key="source_ordinal",policy="error");
+  let count = records.count@1.0.0(rows=$steps.source_ordinals);
+  let ticks = records.count_distinct@1.0.0(rows=$steps.source_ordinals,field="tick");
+  let unambiguous = logic.equal_int64@1.0.0(a=$steps.count,b=$steps.ticks);
+  let admitted = logic.or@1.0.0(a=$steps.unambiguous,b=$inputs.trust_source_ties);
+  let basis = logic.choose_object@1.0.0(condition=$steps.unambiguous,yes={"text":"tick"},no={"text":"tick_then_trusted_source_ordinal"});
+  let order_basis = object.get_string@1.0.0(object=$steps.basis,field="text");
+  if result when $steps.admitted then local.handoff_order_admitted@1.0.0 else local.handoff_order_ambiguous@1.0.0(rows=$steps.source_ordinals,order_basis=$steps.order_basis);
+  let summary = object.get_object@1.0.0(object=$steps.result,field="summary");
+  let labelled = object.set_array@1.0.0(object=$steps.summary,field="case_key",value=$steps.key);
+  output result=$steps.labelled;
+}
+entry {
+  loom 1;
+  formula incident_handoff_lab;
+  input events:records;
+  input trust_source_ties:bool;
+  let n = records.count@1.0.0(rows=$inputs.events);
+  let bounded = logic.less@1.0.0(a=$steps.n,b=129);
+  assert pack when $steps.bounded then json.encode_records@1.0.0(value=$inputs.events);
+  let issues = json.validate_structure@1.0.0(text=$steps.pack,schema={"type":"array","items":{"type":"object","allow_extra":false,"required":["case","tick","source_ordinal","team","phase"],"fields":{"case":{"type":"string"},"tick":{"type":"int64"},"source_ordinal":{"type":"int64"},"team":{"type":"string"},"phase":{"type":"string"}}}});
+  let issue_count = records.count@1.0.0(rows=$steps.issues);
+  let valid = logic.equal_int64@1.0.0(a=$steps.issue_count,b=0);
+  assert cases_named when $steps.valid then records.where_pointer_regex@1.0.0(rows=$inputs.events,pointer="/case",pattern="^[A-Za-z0-9_.-]{1,32}$");
+  let teams_named = records.where_pointer_regex@1.0.0(rows=$steps.cases_named,pointer="/team",pattern="^[A-Za-z0-9_.-]{1,32}$");
+  let phases = records.where_pointer_regex@1.0.0(rows=$steps.teams_named,pointer="/phase",pattern="^(active|queued|resolved|other)$");
+  let source_bounded = records.where_int_range@1.0.0(rows=$steps.phases,field="source_ordinal",lower=0,upper=9223372036854775807);
+  let kept = records.count@1.0.0(rows=$steps.source_bounded);
+  let exact = logic.equal_int64@1.0.0(a=$steps.n,b=$steps.kept);
+  assert groups when $steps.exact then records.partition_by@1.0.0(rows=$steps.source_bounded,keys=[{"field":"case","kind":"string"}]);
+  transform cases then local.handoff_case@1.0.0(items=$steps.groups,trust_source_ties=$inputs.trust_source_ties);
+  let measured = records.where_equal@1.0.0(rows=$steps.cases,field="status",equals="measured");
+  let cases_seen = records.count@1.0.0(rows=$steps.cases);
+  let cases_measured = records.count@1.0.0(rows=$steps.measured);
+  let negate_measured = integer.multiply@1.0.0(left=$steps.cases_measured,right=-1);
+  let cases_order_ambiguous = integer.add@1.0.0(left=$steps.cases_seen,right=$steps.negate_measured);
+  output cases=$steps.cases;
+  output cases_seen=$steps.cases_seen;
+  output cases_measured=$steps.cases_measured;
+  output cases_order_ambiguous=$steps.cases_order_ambiguous;
+}

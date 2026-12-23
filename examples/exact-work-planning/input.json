@@ -1,0 +1,58 @@
+{
+  "weighted": [
+    {
+      "duration": 3,
+      "due": 3,
+      "weight": 1
+    },
+    {
+      "duration": 1,
+      "due": 1,
+      "weight": 3
+    },
+    {
+      "duration": 2,
+      "due": 4,
+      "weight": 2
+    }
+  ],
+  "released": [
+    {
+      "release": -2,
+      "deadline": 4,
+      "duration": 4
+    },
+    {
+      "release": 0,
+      "deadline": 1,
+      "duration": 1
+    }
+  ],
+  "order": [
+    2,
+    0,
+    3,
+    1
+  ],
+  "references": [
+    1,
+    -1,
+    1,
+    1,
+    2,
+    -1
+  ],
+  "demands": [
+    1,
+    9,
+    9,
+    0
+  ],
+  "budget": 8,
+  "weights": [
+    3,
+    1,
+    5,
+    2
+  ]
+}

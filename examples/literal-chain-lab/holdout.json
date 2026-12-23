@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "dataset": "saved_readings",
+  "revision": "v1",
+  "split": "holdout",
+  "cases": [
+    {
+      "id": "h1",
+      "group": "lab_c",
+      "as_of_unix": 100,
+      "input": {
+        "value": {
+          "reading": "-9223372036854775808",
+          "other": "3"
+        }
+      },
+      "expected": {
+        "result": -9223372036854775808
+      }
+    },
+    {
+      "id": "h2",
+      "group": "lab_d",
+      "as_of_unix": 101,
+      "input": {
+        "value": {
+          "reading": "0",
+          "other": "-2"
+        }
+      },
+      "expected": {
+        "result": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"transform_values":[1,2,3,4],"prime":17,"root":4,"binomial_values":[1,2,3],"elements":5,"rows":[{"alpha":2,"count":1},{"alpha":1,"count":2}],"observations":[{"time":1,"event":true},{"time":1,"event":false},{"time":2,"event":true}],"scored_observations":[{"time":1,"event":true,"score":4},{"time":2,"event":false,"score":2},{"time":3,"event":true,"score":4}]}

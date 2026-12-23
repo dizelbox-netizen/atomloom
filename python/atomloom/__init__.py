@@ -1475,6 +1475,22 @@ def _text_source(source: str) -> str:
     return source
 
 
+def _text_run_inputs(inputs: Mapping[str, Any], expect_plan: str | None) -> dict[str, Any]:
+    if not isinstance(inputs, Mapping) or (expect_plan is not None and
+            (not isinstance(expect_plan, str) or not _SHA256.fullmatch(expect_plan))):
+        raise EngineError("invalid_input")
+    try:
+        values = dict(inputs)
+        raw = json.dumps(values, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        values = None
+    if values is None:
+        raise EngineError("invalid_input")
+    if len(raw) > 4 << 20:
+        raise EngineError("limit")
+    return values
+
+
 def _compiled_text_report(response: Any) -> CompiledTextFormula:
     if (
         not isinstance(response, dict)
@@ -1651,6 +1667,25 @@ class Engine:
         """Compile in-memory .loom source, without executing or accessing data."""
         return _compiled_text_report(self._pure_protocol("compile_text", {"source": _text_source(source)}))
 
+    def contract_text(self, source: str) -> dict[str, Any]:
+        """Inspect authored Loom text without running it or opening a path."""
+        return (self.compile_text(source))["contract"]
+
+    def run_text(
+        self, source: str, inputs: Mapping[str, Any], *, expect_plan: str | None = None,
+    ) -> dict[str, Any]:
+        """Run authored Loom text as a pure plan, pinning the native compilation."""
+        data = _text_run_inputs(inputs, expect_plan)
+        compiled = self.compile_text(source)
+        pin = compiled["plan_hash"]
+        if expect_plan is not None and expect_plan != pin:
+            raise EngineError("invalid_version")
+        reply = self._pure_protocol("run", {"formula": compiled["formula"], "inputs": data, "expect_plan": pin})
+        if (reply.keys() != {"protocol", "request_id", "state", "plan_hash", "outputs"} or
+                reply["plan_hash"] != pin or not isinstance(reply["outputs"], dict)):
+            raise EngineError("invalid_engine_response")
+        return reply["outputs"]
+
     def render_text(self, formula: Mapping[str, Any]) -> RenderedTextFormula:
         """Restore editable .loom from JSON without evaluating the formula."""
         if not isinstance(formula, Mapping):
@@ -1684,6 +1719,18 @@ class Engine:
         """Compile and report the entry graph, checking optional inputs without execution."""
         payload = inspection_payload(formula, inputs)
         return inspection_report(payload, self._pure_protocol("explain", payload))
+
+    def inspect_text(
+        self, source: str, inputs: Mapping[str, Any] | None = None, *, expect_plan: str | None = None,
+    ) -> FormulaInspection:
+        """Compile Loom source and report its entry wiring; optionally validate inputs without a run."""
+        frozen = text_inspection_inputs(inputs, expect_plan)
+        compiled = self.compile_text(source)
+        pin = compiled["plan_hash"]
+        if expect_plan is not None and expect_plan != pin:
+            raise EngineError("invalid_version")
+        report = self.inspect_formula(compiled["formula"], frozen)
+        return text_inspection_report(report, pin)
 
     def run_traced(
         self, formula: Mapping[str, Any], inputs: Mapping[str, Any], *, expect_plan: str | None = None,
@@ -2078,6 +2125,53 @@ class Engine:
         """Explicitly run at most one due slot of a pinned pure local schedule."""
         args = _watch_args("--once", store, formula, every_seconds, expect_plan, initial, config)
         return _watch_tick_report(self._call(args, strict_json=True), every_seconds)
+
+    def watch_tick_enqueue_worker(
+        self, store: str | os.PathLike[str], formula: str | os.PathLike[str], *,
+        every_seconds: int, expect_plan: str, worker_document: str | os.PathLike[str],
+        expect_worker_plan: str, worker_attempts: int,
+        initial: str | os.PathLike[str] | None = None, config: str | os.PathLike[str] | None = None,
+    ) -> WatchQueuedTick:
+        """Explicitly commit at most one due pure slot and its local Worker admission."""
+        from ._watch_queued import (
+            WATCH_QUEUED_REPLY_LIMIT, watch_queued_args, watch_queued_error, watch_queued_report,
+        )
+
+        args = watch_queued_args(store, formula, every_seconds, expect_plan, worker_document,
+                                 expect_worker_plan, worker_attempts, initial, config)
+        try:
+            reply = self._call(args, strict_json=True, stdout_limit=WATCH_QUEUED_REPLY_LIMIT)
+        except EngineError as exc:
+            raise watch_queued_error(exc) from None
+        return watch_queued_report(reply, every_seconds, expect_worker_plan)
+
+    def watch_worker_service_status(
+        self, store: str | os.PathLike[str], package: str | os.PathLike[str], *,
+        expect_package: str,
+    ) -> WorkerServiceSnapshot:
+        """Read one explicitly pinned committed local snapshot without starting or changing the service."""
+        from ._worker_service_snapshot import run_snapshot, snapshot_args
+
+        return run_snapshot(self.binary, snapshot_args(store, package, expect_package),
+                            self.timeout, expect_package)
+
+    def watch_worker_service(
+        self, store: str | os.PathLike[str], formula: str | os.PathLike[str], *,
+        every_seconds: int, initial: str | os.PathLike[str], config: str | os.PathLike[str],
+        expect_plan: str, worker_document: str | os.PathLike[str], expect_worker_plan: str,
+        worker_attempts: int, node: str, max_slots: int, wall_timeout_seconds: float,
+    ) -> WatchWorkerServiceReport:
+        """Explicitly run one bounded owner-private native service; no auto-retry.
+
+        A timeout can leave durable admissions/claims. Only the caller can
+        reopen with the identical binding. The report is terminal counts.
+        """
+        from ._watch_worker_service import service_args, run_service
+
+        args, timeout = service_args(store, formula, every_seconds, initial, config,
+                                     expect_plan, worker_document, expect_worker_plan,
+                                     worker_attempts, node, max_slots, wall_timeout_seconds)
+        return run_service(self.binary, args, timeout, max_slots)
 
     def event_arm(self, store: str | os.PathLike[str], run_id: str, formula: str | os.PathLike[str],
                   *, source: str, kind: str, not_before: str, deadline: str, expect_plan: str) -> EventStatus:
@@ -2510,6 +2604,46 @@ class Engine:
         args = draft_workspace_args(formula, inputs, expect_file, expect_plan, expect_inputs)
         raw = read_process(self.binary, args, self.timeout, stdout_limit=DRAFT_WORKSPACE_LIMIT)
         return draft_workspace_artifact(raw, expect_file, expect_inputs)
+
+    def reference_draft_workspace(
+        self, artifact: str | os.PathLike[str], fresh: str | os.PathLike[str],
+        sample: str | os.PathLike[str], *, expect_artifact: str, expect_fresh: str,
+        expect_sample: str, expect_plan: str,
+    ) -> bytes:
+        """Verify pinned fresh pure cases, then return exact editable Workspace bytes."""
+        from ._bounded_cli import read_process
+        from ._reference_draft_workspace import (
+            DRAFT_WORKSPACE_LIMIT, reference_workspace_args, reference_workspace_artifact,
+        )
+
+        args = reference_workspace_args(artifact, fresh, sample, expect_artifact, expect_fresh,
+                                        expect_sample, expect_plan)
+        raw = read_process(self.binary, args, self.timeout, stdout_limit=DRAFT_WORKSPACE_LIMIT)
+        return reference_workspace_artifact(raw, expect_sample)
+
+    def literal_chain_candidates(
+        self, goal: str | os.PathLike[str], *, expect_goal: str,
+        expect_catalog: str | None = None,
+    ) -> LiteralCandidateReport:
+        """Compile a bounded unscored literal chain family, never execute it."""
+        from ._bounded_cli import read_process
+        from ._literal_candidates import LITERAL_REPLY_LIMIT, literal_candidate_args, literal_candidate_report
+
+        args, request = literal_candidate_args("chain", goal, expect_goal, expect_catalog)
+        raw = read_process(self.binary, args, self.timeout, stdout_limit=LITERAL_REPLY_LIMIT)
+        return literal_candidate_report(raw, "chain", request, expect_goal, expect_catalog)
+
+    def literal_expression_candidates(
+        self, goal: str | os.PathLike[str], *, expect_goal: str,
+        expect_catalog: str | None = None,
+    ) -> LiteralCandidateReport:
+        """Compile a bounded unscored literal expression family, never execute it."""
+        from ._bounded_cli import read_process
+        from ._literal_candidates import LITERAL_REPLY_LIMIT, literal_candidate_args, literal_candidate_report
+
+        args, request = literal_candidate_args("expression", goal, expect_goal, expect_catalog)
+        raw = read_process(self.binary, args, self.timeout, stdout_limit=LITERAL_REPLY_LIMIT)
+        return literal_candidate_report(raw, "expression", request, expect_goal, expect_catalog)
 
     def draft_int_literal_grid(
         self, request: str | os.PathLike[str], incumbent: str | os.PathLike[str],
@@ -2995,7 +3129,7 @@ class Engine:
 from ._http_replay import HTTPActionReceipt, HTTPReplayInput, replay_files
 from ._browser_replay import BrowserInput, browser_files
 from ._action_sequence import sequence_files
-from ._inspection import FormulaInspection, InspectedStep, PortSource, inspection_payload, inspection_report
+from ._inspection import FormulaInspection, InspectedStep, PortSource, inspection_payload, inspection_report, text_inspection_inputs, text_inspection_report
 from ._output_draft import OutputDraft
 from ._definition_draft import DefinitionDraft
 from ._definition_contract import NamedDefinitionContract, NamedFormulaContract
@@ -3013,6 +3147,9 @@ from ._checkpoint_pinned_result import CheckpointPinnedResult
 from ._checkpoint_task import CheckpointTaskResult, CheckpointTaskStatus
 from ._queue_pinned_result import QueuePinnedResult
 from ._watch_result import WatchResult, WatchResultValue
+from ._watch_queued import WatchQueuedRecord, WatchQueuedTick, WatchWorkerReceipt
+
+__all__.extend(["WatchQueuedRecord", "WatchQueuedTick", "WatchWorkerReceipt"])
 from ._validation_behavior import (ValidationBehaviorCandidate, ValidationBehaviorPlan,
                                    ValidationBehaviorReport, ValidationBehaviorWitness)
 from ._queue_control import (
@@ -3086,3 +3223,22 @@ __all__.append("IntLiteralGridDraft")
 from ._app_admission import AppAdmissionOutcome, AppAdmissionReport
 
 __all__.extend(["AppAdmissionOutcome", "AppAdmissionReport"])
+
+from ._watch_worker_service import WatchWorkerServiceReport
+
+__all__.append("WatchWorkerServiceReport")
+
+from ._pure_app_session import PureAppMethod, PureAppSession
+
+__all__.extend(["PureAppMethod", "PureAppSession"])
+
+from ._async_pure_app_session import AsyncPureAppSession
+
+__all__.append("AsyncPureAppSession")
+
+from ._literal_candidates import LiteralCandidate, LiteralCandidateReport
+__all__.extend(["LiteralCandidate", "LiteralCandidateReport"])
+
+from ._worker_service_snapshot import WorkerServiceSnapshot
+
+__all__.append("WorkerServiceSnapshot")

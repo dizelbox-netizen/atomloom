@@ -1,0 +1,32 @@
+{
+  "alignment": {
+    "ok": false,
+    "missing": [
+      "quantity"
+    ],
+    "unexpected": [
+      "unrecognized"
+    ],
+    "ambiguous": [
+      {
+        "target": "id",
+        "headers": [
+          "product_code",
+          "sku"
+        ]
+      }
+    ],
+    "mapping": null,
+    "source_schema": null,
+    "target_columns": [
+      "id",
+      "quantity",
+      "ready"
+    ],
+    "target_schema": {
+      "id": "string",
+      "quantity": "int64",
+      "ready": "bool"
+    }
+  }
+}

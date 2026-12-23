@@ -1,0 +1,7 @@
+loom 1;
+formula review_saved_tar;
+input data: string;
+let manifest = archive.tar_content_manifest@1.0.0(data=$inputs.data);
+let count = records.count@1.0.0(rows=$steps.manifest);
+output manifest=$steps.manifest;
+output count=$steps.count;

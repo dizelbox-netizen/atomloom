@@ -1,0 +1,46 @@
+{
+  "candidates": [
+    {
+      "end": 0,
+      "id": "early",
+      "start": -9223372036854775808
+    },
+    {
+      "end": 5,
+      "id": "edge",
+      "start": 0
+    },
+    {
+      "end": 12,
+      "id": "overlap",
+      "start": 5
+    },
+    {
+      "end": 9223372036854775807,
+      "id": "late",
+      "start": 12
+    },
+    {
+      "end": 12,
+      "id": "overlap",
+      "start": 5
+    }
+  ],
+  "holdout": [
+    {
+      "end": 12,
+      "id": "later",
+      "start": 9
+    },
+    {
+      "end": 8,
+      "id": "first",
+      "start": 5
+    },
+    {
+      "end": 12,
+      "id": "duplicate",
+      "start": 9
+    }
+  ]
+}

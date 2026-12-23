@@ -1,0 +1,96 @@
+{
+  "alignment": 4,
+  "batches": [
+    {
+      "lengths": [
+        2,
+        5
+      ]
+    },
+    {
+      "lengths": [
+        0
+      ]
+    }
+  ],
+  "k": 3,
+  "marginal_basis_points": [
+    8000,
+    6000,
+    9000
+  ],
+  "period_rows": [
+    {
+      "period_1": 0,
+      "period_2": 5,
+      "sequence": "AB"
+    },
+    {
+      "period_1": 5,
+      "period_2": 3,
+      "sequence": "BA"
+    },
+    {
+      "period_1": 100,
+      "period_2": 103,
+      "sequence": "AB"
+    }
+  ],
+  "terms": [
+    {
+      "coefficient": 3,
+      "lower": -2,
+      "upper": 4
+    },
+    {
+      "coefficient": -2,
+      "lower": -1,
+      "upper": 5
+    },
+    {
+      "coefficient": 0,
+      "lower": 1,
+      "upper": 2
+    }
+  ],
+  "top_rows": [
+    {
+      "score": 10,
+      "target": true
+    },
+    {
+      "score": 5,
+      "target": false
+    },
+    {
+      "score": 5,
+      "target": true
+    },
+    {
+      "score": 5,
+      "target": false
+    },
+    {
+      "score": 3,
+      "target": true
+    }
+  ],
+  "windows": [
+    {
+      "completed": 2,
+      "completed_before_window": 3,
+      "completed_full_sojourn": 8,
+      "duration": 4,
+      "observed_area": 9,
+      "unfinished_in_window": 4
+    },
+    {
+      "completed": 0,
+      "completed_before_window": 0,
+      "completed_full_sojourn": 0,
+      "duration": 5,
+      "observed_area": 0,
+      "unfinished_in_window": 2
+    }
+  ]
+}

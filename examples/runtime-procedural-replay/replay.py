@@ -150,8 +150,9 @@ def run(binary: Path, work: Path) -> dict[str, Any]:
     # Fixed independent reviewer fixture, not selected from ranking output.
     review = json.loads((ROOT / "review.json").read_bytes())
     reviewed_formula = json.loads((ROOT / "reviewed-formula.json").read_bytes())
-    require(set(review) == {"plan_sha256", "fixture_variant"}
-            and isinstance(review["plan_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", review["plan_sha256"])
+    require(set(review) == {"plan_sha256", "fixture_variant", "fresh_sha256", "workspace_sample_sha256"}
+            and all(isinstance(review[key], str) and re.fullmatch(r"[0-9a-f]{64}", review[key])
+                    for key in ("plan_sha256", "fresh_sha256", "workspace_sample_sha256"))
             and review["fixture_variant"] in VARIANTS, "missing explicit fixture review")
     engine = Engine(binary)
     require(engine.validate(reviewed_formula) == {"valid": True, "hash": review["plan_sha256"]},
@@ -209,8 +210,17 @@ def run(binary: Path, work: Path) -> dict[str, Any]:
     require(len(selected) == 3 and len({row["family"] for row in selected}) == 3, "wrong chosen group")
     traces = write_json(work, "reviewed-traces.json", selected)
     checks = write_json(work, "calibration.json", calibration)
+    # Bind precisely the successful selected source inputs, not the failed
+    # or unsupported variant. This is declared source provenance, not proof
+    # of execution in a generic artifact; the runner observed these calls.
+    selected_ids = {trace["case_id"] for trace in selected}
+    bound_source = write_json(work, "bound-source.json", [
+        {key: row[key] for key in ("case_id", "family", "input", "expected")}
+        for row in source if row["case_id"] in selected_ids
+    ])
     artifact = work / "pinned-reference.json"
-    frozen = native(binary, "freeze-reference-draft", contract, traces, checks, "--out", artifact)
+    frozen = native(binary, "freeze-reference-draft", contract, traces, checks,
+                    "--out", artifact, "--source-cases", bound_source)
     pin = hashlib.sha256(artifact.read_bytes()).hexdigest()
     require(frozen == {"status": "frozen_draft", "sha256": pin, "checks": len(calibration)},
             "checked freeze did not match artifact pin")
@@ -220,9 +230,23 @@ def run(binary: Path, work: Path) -> dict[str, Any]:
     # The fresh file is not opened by this runner until after the freeze.
     fresh = read_case_file("fresh.json")
     enforce_disjoint(source, calibration, fresh)
-    result = native(binary, "verify-reference-draft", artifact, pin, ROOT / "fresh.json")
-    require(result == {"status": "draft", "sha256": pin, "plan_hash": review["plan_sha256"], "cases": len(fresh)},
-            "pinned draft failed fresh oracle")
+    # One handoff admits the exact source-bound artifact and plan, checks
+    # the separately pinned fresh oracle, then validates the separately
+    # pinned editor sample without executing it.
+    workspace = native(binary, "reference-draft-workspace", artifact, pin,
+                       ROOT / "fresh.json", review["fresh_sha256"],
+                       ROOT / "workspace-sample.json", review["workspace_sample_sha256"],
+                       "--expect-plan", review["plan_sha256"])
+    require(set(workspace) == {"format", "version", "formula", "inputs"}
+            and workspace["format"] == "atomloom.studio.workspace" and workspace["version"] == 1
+            and json.loads(workspace["formula"]) == reviewed_formula
+            and workspace["inputs"] == (ROOT / "workspace-sample.json").read_text(),
+            "verified workspace did not preserve the reviewed plan and typed sample")
+    workspace_path = write_json(work, "verified-workspace.json", workspace)
+    workspace_pin = hashlib.sha256(workspace_path.read_bytes()).hexdigest()
+    workspace_contract = native(binary, "check-workspace", workspace_path, "--expect-workspace", workspace_pin)
+    require(workspace_contract["plan_hash"] == review["plan_sha256"],
+            "workspace compile-only import changed the reviewed plan")
     candidate_document = candidate["document"]
     for row in fresh:
         result = engine.run(candidate_document, row["input"])
@@ -231,12 +255,16 @@ def run(binary: Path, work: Path) -> dict[str, Any]:
     wrong = [dict(row) for row in fresh]
     original = wrong[0]["expected"]["adjusted"]
     wrong[0]["expected"] = {"adjusted": dict(original, minor=original["minor"] - 1)}
-    native(binary, "verify-reference-draft", artifact, pin, write_json(work, "wrong-fresh.json", wrong),
-           rejection="invalid_input")
+    wrong_path = write_json(work, "wrong-fresh.json", wrong)
+    native(binary, "reference-draft-workspace", artifact, pin, wrong_path,
+           hashlib.sha256(wrong_path.read_bytes()).hexdigest(),
+           ROOT / "workspace-sample.json", review["workspace_sample_sha256"],
+           "--expect-plan", review["plan_sha256"], rejection="invalid_input")
     return {"status": "reviewed_local_draft", "completed_native_paths": len(source),
             "failed_business_outcomes_omitted": failed_outcome, "insufficient_support_groups": len(other),
             "reviewed_source_families": len(selected), "calibration_cases": len(calibration),
-            "independent_fresh_cases": len(fresh), "wrong_fresh_rejected": True, "plan_sha256": review["plan_sha256"]}
+            "independent_fresh_cases": len(fresh), "wrong_fresh_rejected": True,
+            "workspace_checked_without_sample_execution": True, "plan_sha256": review["plan_sha256"]}
 
 
 def main() -> int:

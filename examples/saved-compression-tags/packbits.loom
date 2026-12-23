@@ -1,0 +1,8 @@
+loom 1;
+formula saved_packbits;
+input bytes_base64:string;
+input expected_size:int64;
+let decoded=encoding.packbits_decode_bytes@1.0.0(bytes_base64=$inputs.bytes_base64,expected_size=$inputs.expected_size);
+let encoded=encoding.packbits_encode_bytes@1.0.0(bytes_base64=$steps.decoded);
+output raw_base64=$steps.decoded;
+output bytes_base64=$steps.encoded;

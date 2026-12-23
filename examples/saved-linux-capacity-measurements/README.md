@@ -1,0 +1,2 @@
+# Saved Linux capacity measurements
+The complete Loom formula shows six independent parsers of representative synthetic saved inputs; no live commands, kernel reads, state changes, filesystem IDs or process inspection. Run python3 check.py /path/to/trusted/atomloom to compare both authored and compiled portable forms with the independent hand golden. This example does not decide whether capacity is adequate.

@@ -1,0 +1,1 @@
+{"folds":[{"fold":0,"train_end":3,"train_start":0,"validation_end":7,"validation_start":5},{"fold":1,"train_end":5,"train_start":2,"validation_end":9,"validation_start":7},{"fold":2,"train_end":7,"train_start":4,"validation_end":11,"validation_start":9}]}

@@ -1,0 +1,7 @@
+loom 1;
+formula saved_sparse_matrix;
+input text:string;
+let parsed=file.decode_matrix_market_integer_coordinates@1.0.0(text=$inputs.text);
+let normalized=file.encode_matrix_market_integer_coordinates@1.0.0(matrix=$steps.parsed);
+output matrix=$steps.parsed;
+output text=$steps.normalized;

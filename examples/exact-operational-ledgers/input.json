@@ -1,0 +1,106 @@
+{
+  "assignment": [
+    0,
+    1,
+    2
+  ],
+  "costs": [
+    [
+      9,
+      1,
+      7
+    ],
+    [
+      2,
+      8,
+      7
+    ],
+    [
+      6,
+      6,
+      3
+    ]
+  ],
+  "due_jobs": [
+    {
+      "due": 4,
+      "duration": 4
+    },
+    {
+      "due": 3,
+      "duration": 2
+    },
+    {
+      "due": 4,
+      "duration": 2
+    },
+    {
+      "due": 10,
+      "duration": 1
+    }
+  ],
+  "edges": [
+    {
+      "flow": 9223372036854775807,
+      "from": 0,
+      "to": 1
+    },
+    {
+      "flow": 9223372036854775807,
+      "from": 0,
+      "to": 2
+    },
+    {
+      "flow": 1,
+      "from": 1,
+      "to": 2
+    }
+  ],
+  "expected_net_out": [
+    9223372036854775807,
+    -9223372036854775807,
+    0
+  ],
+  "feature_count": 2,
+  "latencies": [
+    [
+      0,
+      12,
+      4
+    ],
+    [
+      2,
+      0,
+      3
+    ],
+    [
+      9,
+      5,
+      0
+    ]
+  ],
+  "rules": [
+    {
+      "mask": 1,
+      "value": 0
+    },
+    {
+      "mask": 2,
+      "value": 0
+    }
+  ],
+  "weighted_jobs": [
+    {
+      "duration": 2,
+      "weight": 1
+    },
+    {
+      "duration": 5,
+      "weight": 6
+    },
+    {
+      "duration": 1,
+      "weight": 0
+    }
+  ]
+}

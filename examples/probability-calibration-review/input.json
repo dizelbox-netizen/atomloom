@@ -1,0 +1,24 @@
+{
+  "baseline": [
+    {
+      "score": 20,
+      "actual": false
+    },
+    {
+      "score": 80,
+      "actual": true
+    }
+  ],
+  "candidate": [
+    {
+      "score": 40,
+      "actual": false
+    },
+    {
+      "score": 60,
+      "actual": true
+    }
+  ],
+  "scale": 100,
+  "bins": 4
+}

@@ -1,0 +1,1 @@
+{"schema":1,"name":"saved-content-type-decode","inputs":{"values":"array"},"steps":[{"id":"declared","use":"http.decode_content_type@1.0.0","with":{"values":{"ref":"inputs.values"}}}],"outputs":{"declared":{"ref":"steps.declared"}}}

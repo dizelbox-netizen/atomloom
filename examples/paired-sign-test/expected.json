@@ -1,0 +1,13 @@
+{
+  "report": {
+    "row_count": 12,
+    "right_greater": 8,
+    "right_less": 2,
+    "ties": 2,
+    "non_tied": 10,
+    "two_sided_probability": {
+      "numerator": "7",
+      "denominator": "64"
+    }
+  }
+}

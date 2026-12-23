@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "name": "exact_combinatorial_planning",
+  "inputs": {
+    "partitions_n": "int64",
+    "partitions_max_part": "int64",
+    "partitions_distinct": "bool",
+    "rank_sequence": "array",
+    "unrank_multiset": "array",
+    "unrank_rank": "string",
+    "congruence_a": "int64",
+    "congruence_b": "int64",
+    "congruence_modulus": "int64",
+    "cover_weights": "array",
+    "cover_edges": "records",
+    "budget_groups": "records",
+    "budget_budget": "int64"
+  },
+  "steps": [
+    {
+      "id": "partitions",
+      "use": "math.integer_partition_count_int@1.0.0",
+      "with": {
+        "n": {
+          "ref": "inputs.partitions_n"
+        },
+        "max_part": {
+          "ref": "inputs.partitions_max_part"
+        },
+        "distinct": {
+          "ref": "inputs.partitions_distinct"
+        }
+      }
+    },
+    {
+      "id": "rank",
+      "use": "math.multiset_permutation_rank_int@1.0.0",
+      "with": {
+        "sequence": {
+          "ref": "inputs.rank_sequence"
+        }
+      }
+    },
+    {
+      "id": "unrank",
+      "use": "math.multiset_permutation_unrank_int@1.0.0",
+      "with": {
+        "multiset": {
+          "ref": "inputs.unrank_multiset"
+        },
+        "rank": {
+          "ref": "inputs.unrank_rank"
+        }
+      }
+    },
+    {
+      "id": "congruence",
+      "use": "math.linear_congruence_int@1.0.0",
+      "with": {
+        "a": {
+          "ref": "inputs.congruence_a"
+        },
+        "b": {
+          "ref": "inputs.congruence_b"
+        },
+        "modulus": {
+          "ref": "inputs.congruence_modulus"
+        }
+      }
+    },
+    {
+      "id": "cover",
+      "use": "optimization.minimum_weight_vertex_cover_tree_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.cover_weights"
+        },
+        "edges": {
+          "ref": "inputs.cover_edges"
+        }
+      }
+    },
+    {
+      "id": "budget",
+      "use": "optimization.multiple_choice_budget_int@1.0.0",
+      "with": {
+        "groups": {
+          "ref": "inputs.budget_groups"
+        },
+        "budget": {
+          "ref": "inputs.budget_budget"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "partitions": {
+      "ref": "steps.partitions"
+    },
+    "rank": {
+      "ref": "steps.rank"
+    },
+    "unrank": {
+      "ref": "steps.unrank"
+    },
+    "congruence": {
+      "ref": "steps.congruence"
+    },
+    "cover": {
+      "ref": "steps.cover"
+    },
+    "budget": {
+      "ref": "steps.budget"
+    }
+  }
+}

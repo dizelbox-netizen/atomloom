@@ -1,0 +1,55 @@
+{
+  "audit": {
+    "counts": {
+      "total": 5,
+      "both_correct": 1,
+      "baseline_only_correct": 1,
+      "candidate_only_correct": 1,
+      "both_wrong": 2,
+      "both_wrong_changed": 1
+    },
+    "per_class": [
+      {
+        "class": "accept",
+        "total": 2,
+        "both_correct": 1,
+        "baseline_only_correct": 1,
+        "candidate_only_correct": 0,
+        "both_wrong": 0,
+        "both_wrong_changed": 0
+      },
+      {
+        "class": "review",
+        "total": 2,
+        "both_correct": 0,
+        "baseline_only_correct": 0,
+        "candidate_only_correct": 1,
+        "both_wrong": 1,
+        "both_wrong_changed": 0
+      },
+      {
+        "class": "reject",
+        "total": 1,
+        "both_correct": 0,
+        "baseline_only_correct": 0,
+        "candidate_only_correct": 0,
+        "both_wrong": 1,
+        "both_wrong_changed": 1
+      },
+      {
+        "class": "abstain",
+        "total": 0,
+        "both_correct": 0,
+        "baseline_only_correct": 0,
+        "candidate_only_correct": 0,
+        "both_wrong": 0,
+        "both_wrong_changed": 0
+      }
+    ],
+    "witness_ordinals": [
+      1,
+      2,
+      3
+    ]
+  }
+}

@@ -74,6 +74,9 @@ func command(ctx context.Context, args []string) (any, error) {
 	if len(args) > 0 && (args[0] == "freeze-reference-draft" || args[0] == "verify-reference-draft") {
 		return referenceFreezeCommand(ctx, s, args)
 	}
+	if len(args) > 0 && args[0] == "reference-draft-workspace" {
+		return referenceDraftWorkspaceCommand(ctx, s, args)
+	}
 	if len(args) > 0 && (args[0] == "record-regression" || args[0] == "match-regression") {
 		return regressionRecordCommand(ctx, s, args)
 	}
@@ -85,6 +88,9 @@ func command(ctx context.Context, args []string) (any, error) {
 	}
 	if len(args) > 0 && args[0] == "import-arazzo" {
 		return importArazzoCommand(ctx, s, args)
+	}
+	if len(args) > 0 && args[0] == "int-literal-grid-candidates" {
+		return intGridCandidatesCommand(ctx, s, args)
 	}
 	if len(args) > 0 && args[0] == "draft-int-literal-grid" {
 		return draftIntLiteralGridCommand(ctx, s, args)
@@ -100,6 +106,9 @@ func command(ctx context.Context, args []string) (any, error) {
 	}
 	if len(args) > 0 && (args[0] == "freeze-draft-shortlist" || args[0] == "confirm-frozen-draft-shortlist") {
 		return freezeConfirmShortlistCommand(ctx, s, args)
+	}
+	if len(args) > 0 && args[0] == "replay-frozen-draft-windows" {
+		return replayFrozenDraftWindowsCommand(ctx, s, args)
 	}
 	if len(args) > 0 && args[0] == "confirm-draft-shortlist" {
 		return confirmDraftShortlistCommand(ctx, s, args)
@@ -203,6 +212,12 @@ func command(ctx context.Context, args []string) (any, error) {
 	if len(args) > 0 && (args[0] == "synthesize-guarded-pair" || args[0] == "verify-guarded-pair") {
 		return guardedPairCommand(ctx, s, args)
 	}
+	if len(args) > 0 && args[0] == "literal-expression-candidates" {
+		return literalExpressionCandidatesCommand(ctx, s, args)
+	}
+	if len(args) > 0 && args[0] == "literal-chain-candidates" {
+		return literalChainCandidatesCommand(ctx, s, args)
+	}
 	if len(args) > 0 && (args[0] == "synthesize-expression" || args[0] == "verify-expression" || args[0] == "verify-expression-receipt") {
 		return expressionCommand(ctx, s, args)
 	}
@@ -226,6 +241,8 @@ func command(ctx context.Context, args []string) (any, error) {
 			return listingRecipeCommand(ctx, s, args)
 		case "property-report":
 			return propertyReportCommand(ctx, s, args)
+		case "property-capacity":
+			return propertyCapacityCommand(ctx, args)
 		case "property-import", "property-status":
 			return propertyRegistryCommand(ctx, s, args)
 		case "review-availability-intent":
@@ -447,6 +464,18 @@ func execute(ctx context.Context, args []string, out, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "studio" {
 		if err := studioCommand(ctx, args, out); err != nil {
+			return encodeFailure(stderr, err)
+		}
+		return 0
+	}
+	if len(args) > 0 && (args[0] == "watch-worker-service-check" || args[0] == "watch-worker-service-package" || args[0] == "watch-worker-service-status") {
+		if err := workerServicePackageCommand(ctx, args, out); err != nil {
+			return encodeFailure(stderr, err)
+		}
+		return 0
+	}
+	if len(args) > 0 && args[0] == "watch-worker-service" {
+		if err := watchWorkerService(ctx, args, out); err != nil {
 			return encodeFailure(stderr, err)
 		}
 		return 0

@@ -1,0 +1,130 @@
+{
+  "bounds": {
+    "maximum_rate": {
+      "denominator": "8",
+      "numerator": "5"
+    },
+    "minimum_rate": {
+      "denominator": "8",
+      "numerator": "3"
+    },
+    "missing_target_weight_decimal": "1",
+    "target_weight_decimal": "4"
+  },
+  "consensus": {
+    "deletions": [
+      {
+        "changed": true,
+        "omitted_ordinal": 0,
+        "tied": true,
+        "winner": null
+      },
+      {
+        "changed": true,
+        "omitted_ordinal": 1,
+        "tied": true,
+        "winner": null
+      },
+      {
+        "changed": false,
+        "omitted_ordinal": 2,
+        "tied": false,
+        "winner": 2
+      },
+      {
+        "changed": false,
+        "omitted_ordinal": 3,
+        "tied": false,
+        "winner": 2
+      }
+    ],
+    "tied": false,
+    "winner": 2
+  },
+  "influence": {
+    "baseline_mean": {
+      "denominator": "1",
+      "numerator": "4"
+    },
+    "deletions": [
+      {
+        "mean": {
+          "denominator": "1",
+          "numerator": "6"
+        },
+        "minus_baseline": {
+          "denominator": "1",
+          "numerator": "2"
+        },
+        "ordinal": 0,
+        "remainder_weight_decimal": "2"
+      },
+      {
+        "mean": {
+          "denominator": "1",
+          "numerator": "0"
+        },
+        "minus_baseline": {
+          "denominator": "1",
+          "numerator": "-4"
+        },
+        "ordinal": 1,
+        "remainder_weight_decimal": "1"
+      }
+    ]
+  },
+  "margins": {
+    "columns": [
+      {
+        "actual_decimal": "9223372036854775807",
+        "actual_minus_declared_decimal": "0",
+        "ordinal": 0
+      },
+      {
+        "actual_decimal": "9223372036854775807",
+        "actual_minus_declared_decimal": "0",
+        "ordinal": 1
+      }
+    ],
+    "matches": false,
+    "rows": [
+      {
+        "actual_decimal": "18446744073709551614",
+        "actual_minus_declared_decimal": "9223372036854775807",
+        "ordinal": 0
+      },
+      {
+        "actual_decimal": "0",
+        "actual_minus_declared_decimal": "0",
+        "ordinal": 1
+      }
+    ]
+  },
+  "median": {
+    "maximum_median": {
+      "denominator": "1",
+      "numerator": "4"
+    },
+    "minimum_median": {
+      "denominator": "1",
+      "numerator": "1"
+    },
+    "pairs": 2
+  },
+  "sse": {
+    "between_sse": {
+      "denominator": "1",
+      "numerator": "6"
+    },
+    "group_count": 2,
+    "observations": 3,
+    "total_sse": {
+      "denominator": "1",
+      "numerator": "8"
+    },
+    "within_sse": {
+      "denominator": "1",
+      "numerator": "2"
+    }
+  }
+}

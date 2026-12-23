@@ -1,0 +1,15 @@
+loom 1;
+formula session-bucket-audit;
+input origin: int64;
+input start: int64;
+input end: int64;
+input step: int64;
+input width: int64;
+input session_start: int64;
+input session_end: int64;
+input session: string;
+input calendar_date: string;
+input trade_date: string;
+input rows: records;
+let checked = quality.audit_session_buckets_int@1.0.0(origin = $inputs.origin, start = $inputs.start, end = $inputs.end, step = $inputs.step, width = $inputs.width, session_start = $inputs.session_start, session_end = $inputs.session_end, session = $inputs.session, calendar_date = $inputs.calendar_date, trade_date = $inputs.trade_date, rows = $inputs.rows);
+output audit = $steps.checked;

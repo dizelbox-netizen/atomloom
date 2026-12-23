@@ -1,0 +1,11 @@
+# Saved byte transforms
+Pure v1 in-memory atoms. Byte strings are canonical padded standard Base64, not UTF-8 text. Decoded input and output byte cap 128 KiB. Results are caller-requested payloads: unlike audit atoms these do not redact bytes. No file access, execution, network, format identification or integrity claim. Invalid shape, out-of-range fields, caps and cancellation reject without partial output.
+
+- `binary.apply_saved_byte_splices(data:string,edits:records) -> string`: up to 512 closed `{start:int,end:int,data:string}` rows, zero-based half-open original coordinates, strictly increasing starts and nonoverlap. Empty range inserts, empty replacement deletes, untouched bytes remain. Same-start edits reject rather than invent ordering. Input replacements individually capped, constructed result capped.
+- `binary.slice_saved_byte_ranges(data:string,ranges:records) -> records`: up to 512 closed `{start:int,end:int}` ranges; returns ordered `{start,end,data}`, preserving duplicates, overlaps and zero-length ranges. Total selected bytes capped, including duplicates.
+- `binary.encode_fixed_integer_words(values:array,width:int,signed:bool,endian:string) -> string`: up to 512 canonical decimal strings, width 1/2/4/8 bytes, little or big endian, exact unsigned or signed two's-complement range. Values use the same decimal representation as the corresponding decoder; negatives are refused for unsigned words.
+- `binary.encode_uvarint_stream(values:array) -> string`: same row cap as the corresponding decoder (512), canonical uint64 decimal strings, shortest unsigned base-128 little-endian varints, no framing or signed zig-zag.
+- `binary.pack_set_bit_ordinals(byte_count:int,positions:array) -> string`: explicit length 0–131072 bytes, at most 8192 distinct integer positions, order independent. Position 0 means byte 0 least significant bit; all unspecified bits zero.
+- `binary.unpack_set_bit_ordinals(data:string) -> array`: ascending integer positions with the same bit order, at most 8192 results; length is not inferred from positions and may need independent retention.
+
+Independent test examples: Python standard Base64 of `b"aXYd!"`, `struct.pack("<hh",-32768,258)`, manual base-128 groups `00 7F 80 01 AC 02`, and bit masks `81 02` for 0,7,9.

@@ -1,0 +1,77 @@
+{
+  "cells": [
+    {
+      "column": 0,
+      "count": 9223372036854775807,
+      "row": 0
+    },
+    {
+      "column": 1,
+      "count": 9223372036854775807,
+      "row": 0
+    }
+  ],
+  "column_totals": [
+    9223372036854775807,
+    9223372036854775807
+  ],
+  "influence": [
+    {
+      "value": 0,
+      "weight": 1
+    },
+    {
+      "value": 6,
+      "weight": 2
+    }
+  ],
+  "pairs": [
+    {
+      "left_lower": 0,
+      "left_upper": 2,
+      "right_lower": 0,
+      "right_upper": 3
+    },
+    {
+      "left_lower": 2,
+      "left_upper": 2,
+      "right_lower": 6,
+      "right_upper": 7
+    }
+  ],
+  "replicates": [
+    {
+      "samples": [
+        0,
+        2
+      ]
+    },
+    {
+      "samples": [
+        4
+      ]
+    }
+  ],
+  "row_totals": [
+    9223372036854775807,
+    0
+  ],
+  "strata": [
+    {
+      "success": 1,
+      "target_weight": 3,
+      "total": 2
+    },
+    {
+      "success": null,
+      "target_weight": 1,
+      "total": null
+    }
+  ],
+  "votes": [
+    2,
+    2,
+    3,
+    null
+  ]
+}

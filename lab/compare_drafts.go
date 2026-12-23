@@ -161,6 +161,11 @@ func (g draftGate) compareWithCounters(ctx context.Context, s al.Snapshot, incum
 }
 
 func compareDraftCases(ctx context.Context, left, right *al.Plan, cases []Scenario, measured *MeasuredDraftComparison, details *draftDetails) (DraftComparison, error) {
+	return compareDraftCasesWithCrossCounts(ctx, left, right, cases, measured, details, nil)
+}
+
+func compareDraftCasesWithCrossCounts(ctx context.Context, left, right *al.Plan, cases []Scenario,
+	measured *MeasuredDraftComparison, details *draftDetails, cross *HistoricalCrossCounts) (DraftComparison, error) {
 	fail := func(code al.Code) (DraftComparison, error) { return DraftComparison{}, al.Reject(code) }
 	report := DraftComparison{Status: "draft_comparison", Cases: len(cases), Incumbent: draftComparisonSide(left), Candidate: draftComparisonSide(right)}
 	for index, ex := range cases {
@@ -184,6 +189,18 @@ func compareDraftCases(ctx context.Context, left, right *al.Plan, cases []Scenar
 			addCounters(&measured.Candidate, candidateCounters)
 		}
 		oldOK, newOK := report.Incumbent.add(before, ex.Expected, b), report.Candidate.add(after, ex.Expected, a)
+		if cross != nil {
+			class := func(correct bool, code al.Code) int {
+				if code != "" {
+					return 2
+				}
+				if correct {
+					return 0
+				}
+				return 1
+			}
+			cross[class(oldOK, b)][class(newOK, a)]++
+		}
 		if details != nil && (!oldOK || !newOK) {
 			if err := details.add(index, ex.Expected, before, after, b, a, oldOK, newOK); err != nil {
 				return fail(al.CodeOf(err))

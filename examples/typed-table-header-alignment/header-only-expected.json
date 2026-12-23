@@ -1,0 +1,56 @@
+{
+  "rows": [],
+  "csv": "\"id\",\"quantity\",\"ready\"\n",
+  "left_alignment": {
+    "ok": true,
+    "missing": [],
+    "unexpected": [],
+    "ambiguous": [],
+    "mapping": {
+      "id": "sku",
+      "quantity": "qty",
+      "ready": "active"
+    },
+    "source_schema": {
+      "sku": "string",
+      "qty": "int64",
+      "active": "bool"
+    },
+    "target_columns": [
+      "id",
+      "quantity",
+      "ready"
+    ],
+    "target_schema": {
+      "id": "string",
+      "quantity": "int64",
+      "ready": "bool"
+    }
+  },
+  "right_alignment": {
+    "ok": true,
+    "missing": [],
+    "unexpected": [],
+    "ambiguous": [],
+    "mapping": {
+      "id": "product_code",
+      "quantity": "number",
+      "ready": "enabled"
+    },
+    "source_schema": {
+      "product_code": "string",
+      "number": "int64",
+      "enabled": "bool"
+    },
+    "target_columns": [
+      "id",
+      "quantity",
+      "ready"
+    ],
+    "target_schema": {
+      "id": "string",
+      "quantity": "int64",
+      "ready": "bool"
+    }
+  }
+}

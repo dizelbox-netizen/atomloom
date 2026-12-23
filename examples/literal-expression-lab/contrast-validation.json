@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "dataset": "saved_timestamps",
+  "revision": "v1",
+  "split": "validation",
+  "cases": [
+    {
+      "id": "eq_a",
+      "group": "family_eq_a",
+      "as_of_unix": 10,
+      "input": {
+        "record": {
+          "observed_at": "2025-01-01T00:00:00Z",
+          "reported_at": "2025-01-01T00:00:00Z"
+        },
+        "baseline": "2025-01-01T00:00:00Z"
+      },
+      "expected": {
+        "result": 0
+      }
+    },
+    {
+      "id": "eq_b",
+      "group": "family_eq_b",
+      "as_of_unix": 20,
+      "input": {
+        "record": {
+          "observed_at": "2025-01-02T00:00:00Z",
+          "reported_at": "2025-01-02T00:00:00Z"
+        },
+        "baseline": "2025-01-02T00:00:00Z"
+      },
+      "expected": {
+        "result": 0
+      }
+    },
+    {
+      "id": "contrast_a",
+      "group": "family_contrast_a",
+      "as_of_unix": 30,
+      "input": {
+        "record": {
+          "observed_at": "2025-01-03T00:00:10Z",
+          "reported_at": "2025-01-03T00:00:02Z"
+        },
+        "baseline": "2025-01-03T00:00:00Z"
+      },
+      "expected": {
+        "result": 10
+      }
+    },
+    {
+      "id": "contrast_b",
+      "group": "family_contrast_b",
+      "as_of_unix": 40,
+      "input": {
+        "record": {
+          "observed_at": "2025-01-04T00:59:45Z",
+          "reported_at": "2025-01-04T01:00:07Z"
+        },
+        "baseline": "2025-01-04T01:00:00Z"
+      },
+      "expected": {
+        "result": -15
+      }
+    }
+  ]
+}

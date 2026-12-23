@@ -1,0 +1,7 @@
+loom 1;
+formula saved_ico;
+input bytes_base64:string;
+let decoded=image.decode_ico_rgba32@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=image.encode_ico_rgba32@1.0.0(image=$steps.decoded);
+output image=$steps.decoded;
+output bytes_base64=$steps.encoded;

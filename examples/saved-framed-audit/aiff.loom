@@ -1,0 +1,7 @@
+loom 1;
+formula saved_aiff;
+input bytes_base64:string;
+let decoded=file.decode_aiff_pcm16_samples@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=file.encode_aiff_pcm16_samples@1.0.0(audio=$steps.decoded);
+output audio=$steps.decoded;
+output bytes_base64=$steps.encoded;

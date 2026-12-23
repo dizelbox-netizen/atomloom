@@ -1,0 +1,165 @@
+{
+  "aliases": {
+    "aliases": [
+      {
+        "left_column": 0,
+        "relation": "same",
+        "right_column": 1
+      },
+      {
+        "left_column": 0,
+        "relation": "opposite",
+        "right_column": 2
+      },
+      {
+        "left_column": 1,
+        "relation": "opposite",
+        "right_column": 2
+      }
+    ],
+    "columns": 4,
+    "constant_columns": [
+      {
+        "column": 3,
+        "value": 1
+      }
+    ],
+    "runs": 2
+  },
+  "crossings": [
+    {
+      "crossings": [
+        {
+          "drop_decimal": "18446744073709551615",
+          "left_level": 1000,
+          "right_level": 5000
+        }
+      ],
+      "max_adjacent_drop_decimal": "18446744073709551615",
+      "ordinal": 0
+    },
+    {
+      "crossings": [],
+      "max_adjacent_drop_decimal": null,
+      "ordinal": 1
+    }
+  ],
+  "latin": {
+    "balanced": false,
+    "columns": [
+      {
+        "duplicated": [
+          {
+            "count": 2,
+            "treatment": 0
+          }
+        ],
+        "missing": [
+          1
+        ],
+        "ordinal": 0
+      },
+      {
+        "duplicated": [
+          {
+            "count": 2,
+            "treatment": 1
+          }
+        ],
+        "missing": [
+          0
+        ],
+        "ordinal": 1
+      }
+    ],
+    "order": 2,
+    "rows": []
+  },
+  "rank_hist": {
+    "cases": 2,
+    "ensemble_size": 2,
+    "histogram": [
+      {
+        "mass": {
+          "denominator": "2",
+          "numerator": "1"
+        },
+        "rank": 0
+      },
+      {
+        "mass": {
+          "denominator": "2",
+          "numerator": "1"
+        },
+        "rank": 1
+      },
+      {
+        "mass": {
+          "denominator": "1",
+          "numerator": "1"
+        },
+        "rank": 2
+      }
+    ]
+  },
+  "scaling": [
+    {
+      "efficiency": {
+        "denominator": "3",
+        "numerator": "2"
+      },
+      "implied_serial_fraction": {
+        "denominator": "4",
+        "numerator": "1"
+      },
+      "ordinal": 0,
+      "speedup": {
+        "denominator": "1",
+        "numerator": "2"
+      },
+      "within_simple_model": true
+    },
+    {
+      "efficiency": {
+        "denominator": "3",
+        "numerator": "4"
+      },
+      "implied_serial_fraction": {
+        "denominator": "8",
+        "numerator": "-1"
+      },
+      "ordinal": 1,
+      "speedup": {
+        "denominator": "1",
+        "numerator": "4"
+      },
+      "within_simple_model": false
+    }
+  ],
+  "shop": {
+    "jobs": [
+      {
+        "a_finish_decimal": "1",
+        "a_start_decimal": "0",
+        "b_finish_decimal": "5",
+        "b_start_decimal": "1",
+        "job_ordinal": 1
+      },
+      {
+        "a_finish_decimal": "3",
+        "a_start_decimal": "1",
+        "b_finish_decimal": "7",
+        "b_start_decimal": "5",
+        "job_ordinal": 2
+      },
+      {
+        "a_finish_decimal": "6",
+        "a_start_decimal": "3",
+        "b_finish_decimal": "8",
+        "b_start_decimal": "7",
+        "job_ordinal": 0
+      }
+    ],
+    "makespan_decimal": "8"
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "bounds": [
+    {
+      "lower": -2,
+      "upper": 1
+    },
+    {
+      "lower": 3,
+      "upper": null
+    }
+  ],
+  "initial": 0,
+  "loads": [
+    0,
+    2,
+    2,
+    4
+  ],
+  "observations": [
+    {
+      "outcome": "cause_b",
+      "tick": 2
+    },
+    {
+      "outcome": "censored",
+      "tick": 0
+    },
+    {
+      "outcome": "cause_a",
+      "tick": 3
+    },
+    {
+      "outcome": "cause_a",
+      "tick": 0
+    }
+  ],
+  "queue_rows": [
+    {
+      "arrivals": 9223372036854775807,
+      "service_capacity": 0
+    },
+    {
+      "arrivals": 9223372036854775807,
+      "service_capacity": 9223372036854775807
+    },
+    {
+      "arrivals": 0,
+      "service_capacity": 9223372036854775807
+    }
+  ],
+  "service": [
+    3,
+    1,
+    3
+  ],
+  "transit_rows": [
+    {
+      "receiver_tick": 9223372036854775807,
+      "sender_tick": -9223372036854775808
+    },
+    {
+      "receiver_tick": -9223372036854775808,
+      "sender_tick": 9223372036854775807
+    }
+  ]
+}

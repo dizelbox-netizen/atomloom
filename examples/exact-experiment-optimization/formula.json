@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "name": "exact_experiment_optimization",
+  "inputs": {
+    "factorial_rows": "records",
+    "blocked_rows": "records",
+    "jackknife_rows": "records",
+    "residuals_rows": "records",
+    "transport_supply": "array",
+    "transport_demand": "array",
+    "transport_costs": "array",
+    "machines_durations": "array",
+    "machines_machines": "int64"
+  },
+  "steps": [
+    {
+      "id": "factorial",
+      "use": "metrics.factorial_two_level_effects_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.factorial_rows"
+        }
+      }
+    },
+    {
+      "id": "blocked",
+      "use": "metrics.blocked_treatment_effect_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.blocked_rows"
+        }
+      }
+    },
+    {
+      "id": "jackknife",
+      "use": "metrics.jackknife_ratio_of_sums_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.jackknife_rows"
+        }
+      }
+    },
+    {
+      "id": "residuals",
+      "use": "metrics.grouped_residual_decomposition_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.residuals_rows"
+        }
+      }
+    },
+    {
+      "id": "transport",
+      "use": "optimization.minimum_cost_transport_int@1.0.0",
+      "with": {
+        "supply": {
+          "ref": "inputs.transport_supply"
+        },
+        "demand": {
+          "ref": "inputs.transport_demand"
+        },
+        "costs": {
+          "ref": "inputs.transport_costs"
+        }
+      }
+    },
+    {
+      "id": "machines",
+      "use": "optimization.minimum_identical_machine_makespan_int@1.0.0",
+      "with": {
+        "durations": {
+          "ref": "inputs.machines_durations"
+        },
+        "machines": {
+          "ref": "inputs.machines_machines"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "factorial": {
+      "ref": "steps.factorial"
+    },
+    "blocked": {
+      "ref": "steps.blocked"
+    },
+    "jackknife": {
+      "ref": "steps.jackknife"
+    },
+    "residuals": {
+      "ref": "steps.residuals"
+    },
+    "transport": {
+      "ref": "steps.transport"
+    },
+    "machines": {
+      "ref": "steps.machines"
+    }
+  }
+}

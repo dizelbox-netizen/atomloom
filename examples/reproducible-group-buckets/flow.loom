@@ -1,0 +1,9 @@
+loom 1;
+formula reproducible_group_buckets;
+input rows: records;
+input namespace: string;
+input bucket_count: int64;
+let assignments = records.assign_group_buckets@1.0.0(rows=$inputs.rows,field="subject",namespace=$inputs.namespace,bucket_count=$inputs.bucket_count);
+let assigned = records.join_left@1.0.0(left=$inputs.rows,left_keys=["subject"],right=$steps.assignments,right_keys=["group"]);
+output assignments=$steps.assignments;
+output assigned=$steps.assigned;

@@ -1,0 +1,8 @@
+{
+  "cpu": "usage_usec 9223372036854775807\nuser_usec 1\nsystem_usec 2",
+  "disks": "8 1 demo 1 0 2 0 3 0 4 0 5 6 7",
+  "memory": "anon 4\nfile 9\npgfault 2",
+  "network": "Inter-| Receive | Transmit\n face | bytes packets errs drop fifo frame compressed multicast | bytes packets errs drop fifo colls carrier compressed\ndemo: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16",
+  "pages": "1 2 3 4 0 5 0",
+  "uptime": "1.02 2.03"
+}

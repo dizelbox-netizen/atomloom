@@ -19,6 +19,13 @@ GO=/path/to/go PYTHON=/path/to/python3.11 sh scripts/smoke-python-sdk.sh
   with an empty registry, registers its own typed, pure and versioned trim
   operation, compiles a formula and checks two distinct outputs, including
   the empty string. No consumer-specific code is added to AtomLoom.
+  A second authored `.loom` formula composes the consumer atom with stock
+  `text.concat@1.0.0`. Its authored and portable plans must have identical
+  hashes and exact results; duplicate registration cannot shadow a handler.
+  Stock rejects the consumer operation, and the consumer's snapshot rejects
+  the wrong version and denies a Read plan at its explicit pure gate.
+  Compile and admission must dispatch nothing. These are trusted in-process
+  Go handlers, not a dynamic Studio loader or plugin sandbox.
 - **Python:** Build a fresh Go CLI, build a wheel from staged SDK sources
   and install it non-editably in a fresh virtual environment without an
   index. From outside the checkout, confirm the imported SDK is under

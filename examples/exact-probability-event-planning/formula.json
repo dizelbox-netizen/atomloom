@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "name": "exact_probability_event_planning",
+  "inputs": {
+    "occupancy_boxes": "int64",
+    "occupancy_draws": "int64",
+    "first_success_trials": "records",
+    "reliability_nodes": "records",
+    "budget_groups": "records",
+    "budget_budget": "int64",
+    "transitions_samples": "array",
+    "transitions_state_count": "int64",
+    "transitions_lag": "int64",
+    "histogram_left": "array",
+    "histogram_right": "array",
+    "histogram_boundaries": "array"
+  },
+  "steps": [
+    {
+      "id": "occupancy",
+      "use": "probability.uniform_occupancy_pmf_int@1.0.0",
+      "with": {
+        "boxes": {
+          "ref": "inputs.occupancy_boxes"
+        },
+        "draws": {
+          "ref": "inputs.occupancy_draws"
+        }
+      }
+    },
+    {
+      "id": "first_success",
+      "use": "probability.first_success_pmf_int@1.0.0",
+      "with": {
+        "trials": {
+          "ref": "inputs.first_success_trials"
+        }
+      }
+    },
+    {
+      "id": "reliability",
+      "use": "probability.independent_system_reliability_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.reliability_nodes"
+        }
+      }
+    },
+    {
+      "id": "budget",
+      "use": "optimization.maximum_series_reliability_budget_int@1.0.0",
+      "with": {
+        "groups": {
+          "ref": "inputs.budget_groups"
+        },
+        "budget": {
+          "ref": "inputs.budget_budget"
+        }
+      }
+    },
+    {
+      "id": "transitions",
+      "use": "metrics.lagged_state_transition_matrix_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.transitions_samples"
+        },
+        "state_count": {
+          "ref": "inputs.transitions_state_count"
+        },
+        "lag": {
+          "ref": "inputs.transitions_lag"
+        }
+      }
+    },
+    {
+      "id": "histogram",
+      "use": "metrics.cross_event_lag_histogram_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.histogram_left"
+        },
+        "right": {
+          "ref": "inputs.histogram_right"
+        },
+        "boundaries": {
+          "ref": "inputs.histogram_boundaries"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "occupancy": {
+      "ref": "steps.occupancy"
+    },
+    "first_success": {
+      "ref": "steps.first_success"
+    },
+    "reliability": {
+      "ref": "steps.reliability"
+    },
+    "budget": {
+      "ref": "steps.budget"
+    },
+    "transitions": {
+      "ref": "steps.transitions"
+    },
+    "histogram": {
+      "ref": "steps.histogram"
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "walsh_samples": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "haar_samples": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "allan_samples": [
+    0,
+    1,
+    3
+  ],
+  "allan_block_size": 1,
+  "templates_samples": [
+    1,
+    1,
+    1,
+    2
+  ],
+  "templates_template_size": 1,
+  "templates_tolerance": 0,
+  "patterns_samples": [
+    2,
+    2,
+    1,
+    3
+  ],
+  "patterns_window": 2,
+  "segments_samples": [
+    1,
+    2,
+    5
+  ],
+  "segments_segment_count": 2
+}

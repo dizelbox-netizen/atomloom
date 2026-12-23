@@ -1,0 +1,5 @@
+loom 1;
+formula saved-content-type-decode;
+input values: array;
+let declared = http.decode_content_type@1.0.0(values = $inputs.values);
+output declared = $steps.declared;

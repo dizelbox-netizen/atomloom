@@ -1,4 +1,5 @@
 """Check CLI, real Chrome, a fresh process, and the original guarded operation."""
+import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -70,12 +71,29 @@ def run(binary, tmp, port):
     assert Page.gets == 2
 
 
-if __name__ == "__main__":
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("atomloom", type=Path)
+    parser.add_argument("--isolated-runner", action="store_true",
+                        help="Confirm an owned egress-isolated runner; this flag does not establish isolation.")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Do not disable the smoke checks with -O.")
+    if not args.isolated_runner:
+        parser.error("Use an independently verified owned runner with network and process isolation.")
+    if not args.atomloom.is_absolute() or not args.atomloom.is_file():
+        parser.error("Provide the absolute path to a trusted AtomLoom executable.")
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Page) as http:
-        thread = threading.Thread(target=http.serve_forever)
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
         thread.start()
         try:
-            run(str(Path(sys.argv[1]).resolve()), Path(folder), http.server_port)
+            run(str(args.atomloom.resolve()), Path(folder), http.server_port)
         finally:
             http.shutdown()
-            thread.join()
+            thread.join(timeout=2)
+            if thread.is_alive():
+                raise RuntimeError("Fixture listener did not stop.")
+
+
+if __name__ == "__main__":
+    main()

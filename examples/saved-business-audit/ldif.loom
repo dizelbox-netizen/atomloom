@@ -1,0 +1,5 @@
+loom 1;
+formula inspect_saved_ldif;
+input text: string;
+let entries = file.decode_ldif_records@1.0.0(text=$inputs.text);
+output entries=$steps.entries;

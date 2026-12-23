@@ -1,0 +1,7 @@
+# Inventory a saved multipart form body
+
+`http.inventory_saved_form_parts@1.0.0` accepts one saved multipart/form-data Content-Type field in `content_type_values` and canonical standard Base64 in `body_base64`. The only outer parameter is a 1–70 byte boundary using ASCII letters, digits or boundary punctuation, without spaces. Strict CRLF delimiters and closing CRLF are required. No preamble, epilogue or delimiter padding. Boundary-like bytes without an exact delimiter suffix remain payload. An initial closing delimiter is an empty inventory.
+
+Each part needs one Content-Disposition: form-data with one nonempty printable ASCII name (no controls, including quoted tabs) and optional filename; ordinary tokens and quoted strings only, no extended parameters. At most one part Content-Type is allowed, never multipart. No duplicate or other headers, folding, transfer decoding or content encoding. In original order (including repeated names) the rows contain the parsed literal `name`, `kind` (file iff filename is present, including an empty filename), and observed raw `body_bytes` excluding the delimiter CRLF. No filename, values or payloads are returned, and no filesystem write, fetch, submission or provenance check occurs.
+
+Bounds: 256 KiB decoded bytes, 64 parts, header blocks up to 4 KiB, 255-byte names and the shared Content-Type parser caps. Any rejection returns no partial inventory.

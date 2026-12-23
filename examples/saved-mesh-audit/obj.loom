@@ -1,0 +1,5 @@
+loom 1;
+formula review_saved_mesh;
+input text: string;
+let mesh = file.decode_obj_mesh@1.0.0(text=$inputs.text);
+output mesh=$steps.mesh;

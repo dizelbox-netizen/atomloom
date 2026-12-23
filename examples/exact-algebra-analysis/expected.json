@@ -1,0 +1,98 @@
+{
+  "roots": 2,
+  "integral": {
+    "numerator": "1",
+    "denominator": "2"
+  },
+  "characteristic": [
+    "3",
+    "-4",
+    "1"
+  ],
+  "nullspace": {
+    "rank": 1,
+    "free_columns": [
+      1,
+      2
+    ],
+    "basis": [
+      [
+        {
+          "numerator": "-2",
+          "denominator": "1"
+        },
+        {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      ],
+      [
+        {
+          "numerator": "-3",
+          "denominator": "1"
+        },
+        {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      ]
+    ]
+  },
+  "ldlt": {
+    "positive_definite": true,
+    "first_nonpositive_pivot": null,
+    "lower": [
+      [
+        {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      ],
+      [
+        {
+          "numerator": "1",
+          "denominator": "2"
+        },
+        {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      ]
+    ],
+    "diagonal": [
+      {
+        "numerator": "2",
+        "denominator": "1"
+      },
+      {
+        "numerator": "3",
+        "denominator": "2"
+      }
+    ]
+  },
+  "least_squares": {
+    "full_rank": true,
+    "coefficients": [
+      {
+        "numerator": "2",
+        "denominator": "1"
+      }
+    ],
+    "squared_error": {
+      "numerator": "2",
+      "denominator": "1"
+    }
+  }
+}

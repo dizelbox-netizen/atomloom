@@ -1,0 +1,133 @@
+{
+  "embargo_end": 23,
+  "admitted_cases": [
+    {
+      "case": "h1",
+      "start": 23,
+      "end": 24,
+      "feature_available": 24,
+      "decision": 25,
+      "label_available": 26
+    },
+    {
+      "case": "h2",
+      "start": 27,
+      "end": 28,
+      "feature_available": 28,
+      "decision": 29,
+      "label_available": 30
+    },
+    {
+      "case": "h3",
+      "start": 34,
+      "end": 35,
+      "feature_available": 35,
+      "decision": 36,
+      "label_available": 39
+    }
+  ],
+  "excluded_cases": [
+    {
+      "case": "earlier",
+      "start": 22,
+      "end": 23,
+      "feature_available": 23,
+      "decision": 24,
+      "label_available": 25
+    }
+  ],
+  "retained_count": 3,
+  "matrix": [
+    {
+      "left_variant": "baseline",
+      "right_variant": "stable",
+      "wins": 1,
+      "losses": 1,
+      "ties": 1,
+      "missing": 0
+    }
+  ],
+  "regret": [
+    {
+      "case": "h1",
+      "variant": "baseline",
+      "best": 62,
+      "score": 60,
+      "regret": "2"
+    },
+    {
+      "case": "h1",
+      "variant": "stable",
+      "best": 62,
+      "score": 62,
+      "regret": "0"
+    },
+    {
+      "case": "h2",
+      "variant": "baseline",
+      "best": 50,
+      "score": 50,
+      "regret": "0"
+    },
+    {
+      "case": "h2",
+      "variant": "stable",
+      "best": 50,
+      "score": 47,
+      "regret": "3"
+    },
+    {
+      "case": "h3",
+      "variant": "baseline",
+      "best": 40,
+      "score": 40,
+      "regret": "0"
+    },
+    {
+      "case": "h3",
+      "variant": "stable",
+      "best": 40,
+      "score": 40,
+      "regret": "0"
+    }
+  ],
+  "paired": [
+    {
+      "case": "h1",
+      "left": 60,
+      "right": 62
+    },
+    {
+      "case": "h2",
+      "left": 50,
+      "right": 47
+    },
+    {
+      "case": "h3",
+      "left": 40,
+      "right": 40
+    }
+  ],
+  "signs": {
+    "row_count": 3,
+    "right_greater": 1,
+    "right_less": 1,
+    "ties": 1,
+    "non_tied": 2,
+    "two_sided_probability": {
+      "numerator": "1",
+      "denominator": "1"
+    }
+  },
+  "swap": {
+    "nonzero": 2,
+    "zeros": 1,
+    "observed_sum": "-1",
+    "assignments": 4,
+    "extreme_assignments": 4,
+    "two_sided_p": {
+      "numerator": "1",
+      "denominator": "1"
+    }
+  }
+}

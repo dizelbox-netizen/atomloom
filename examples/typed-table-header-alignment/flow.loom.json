@@ -1,0 +1,286 @@
+{
+  "schema": 1,
+  "name": "typed-table-header-alignment",
+  "inputs": {
+    "left_csv": "string",
+    "right_csv": "string",
+    "columns": "records"
+  },
+  "steps": [
+    {
+      "id": "left_meta",
+      "use": "csv.inspect@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.left_csv"
+        }
+      }
+    },
+    {
+      "id": "left_headers",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.left_meta"
+        },
+        "field": {
+          "value": "columns"
+        }
+      }
+    },
+    {
+      "id": "left_alignment",
+      "use": "table.align_headers@1.0.0",
+      "with": {
+        "headers": {
+          "ref": "steps.left_headers"
+        },
+        "columns": {
+          "ref": "inputs.columns"
+        }
+      }
+    },
+    {
+      "id": "left_ok",
+      "use": "object.get_bool@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.left_alignment"
+        },
+        "field": {
+          "value": "ok"
+        }
+      }
+    },
+    {
+      "id": "left_schema",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.left_alignment"
+        },
+        "field": {
+          "value": "source_schema"
+        },
+        "when": {
+          "ref": "steps.left_ok"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "left_mapping",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.left_alignment"
+        },
+        "field": {
+          "value": "mapping"
+        },
+        "when": {
+          "ref": "steps.left_ok"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "left_decoded",
+      "use": "csv.decode_typed@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.left_csv"
+        },
+        "schema": {
+          "ref": "steps.left_schema"
+        }
+      }
+    },
+    {
+      "id": "left_canonical",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.left_decoded"
+        },
+        "columns": {
+          "ref": "steps.left_mapping"
+        }
+      }
+    },
+    {
+      "id": "right_meta",
+      "use": "csv.inspect@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.right_csv"
+        }
+      }
+    },
+    {
+      "id": "right_headers",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.right_meta"
+        },
+        "field": {
+          "value": "columns"
+        }
+      }
+    },
+    {
+      "id": "right_alignment",
+      "use": "table.align_headers@1.0.0",
+      "with": {
+        "headers": {
+          "ref": "steps.right_headers"
+        },
+        "columns": {
+          "ref": "inputs.columns"
+        }
+      }
+    },
+    {
+      "id": "right_ok",
+      "use": "object.get_bool@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.right_alignment"
+        },
+        "field": {
+          "value": "ok"
+        }
+      }
+    },
+    {
+      "id": "right_schema",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.right_alignment"
+        },
+        "field": {
+          "value": "source_schema"
+        },
+        "when": {
+          "ref": "steps.right_ok"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "right_mapping",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.right_alignment"
+        },
+        "field": {
+          "value": "mapping"
+        },
+        "when": {
+          "ref": "steps.right_ok"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "right_decoded",
+      "use": "csv.decode_typed@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.right_csv"
+        },
+        "schema": {
+          "ref": "steps.right_schema"
+        }
+      }
+    },
+    {
+      "id": "right_canonical",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.right_decoded"
+        },
+        "columns": {
+          "ref": "steps.right_mapping"
+        }
+      }
+    },
+    {
+      "id": "combined",
+      "use": "records.concat@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.left_canonical"
+        },
+        "more": {
+          "ref": "steps.right_canonical"
+        }
+      }
+    },
+    {
+      "id": "canonical_schema",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.left_alignment"
+        },
+        "field": {
+          "value": "target_schema"
+        }
+      }
+    },
+    {
+      "id": "canonical_columns",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.left_alignment"
+        },
+        "field": {
+          "value": "target_columns"
+        }
+      }
+    },
+    {
+      "id": "report_csv",
+      "use": "csv.export_typed@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.combined"
+        },
+        "columns": {
+          "ref": "steps.canonical_columns"
+        },
+        "schema": {
+          "ref": "steps.canonical_schema"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "rows": {
+      "ref": "steps.combined"
+    },
+    "csv": {
+      "ref": "steps.report_csv"
+    },
+    "left_alignment": {
+      "ref": "steps.left_alignment"
+    },
+    "right_alignment": {
+      "ref": "steps.right_alignment"
+    }
+  }
+}

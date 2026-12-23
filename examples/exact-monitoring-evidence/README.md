@@ -1,0 +1,2 @@
+# Exact monitoring evidence
+Six transparent pure atoms with synthetic signed extremes in a single editable Loom formula. The independent golden uses elementary arithmetic: histogram differences 1 and 4 produce bucket counts 1 and 3; a threshold straddling one bucket gives lower 3 and upper 7; partition success is six of eight; the signed endpoint gap is 18446744073709551615 ticks. Run python3 check.py /path/to/trusted/atomloom. No actions or live telemetry.

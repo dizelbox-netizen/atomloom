@@ -1,0 +1,114 @@
+{
+  "requirements": [
+    2,
+    1
+  ],
+  "sets": [
+    {
+      "cost": 2,
+      "targets": [
+        0
+      ]
+    },
+    {
+      "cost": 3,
+      "targets": [
+        0,
+        1
+      ]
+    },
+    {
+      "cost": 1,
+      "targets": [
+        1
+      ]
+    }
+  ],
+  "left": [
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      1
+    ]
+  ],
+  "right": [
+    [
+      1,
+      0
+    ],
+    [
+      0,
+      2,
+      1
+    ]
+  ],
+  "target": 18,
+  "initial": 6,
+  "stations": [
+    {
+      "tick": 2,
+      "fuel": 4
+    },
+    {
+      "tick": 5,
+      "fuel": 7
+    },
+    {
+      "tick": 12,
+      "fuel": 6
+    }
+  ],
+  "events": [
+    {
+      "kind": "enter",
+      "tick": -2
+    },
+    {
+      "kind": "enter",
+      "tick": 0
+    },
+    {
+      "kind": "exit",
+      "tick": 3
+    },
+    {
+      "kind": "exit",
+      "tick": 5
+    }
+  ],
+  "matrix": [
+    [
+      1,
+      6
+    ],
+    [
+      6,
+      9
+    ]
+  ],
+  "nodes": [
+    {
+      "parent": -1,
+      "weight": -2
+    },
+    {
+      "parent": 0,
+      "weight": -3
+    },
+    {
+      "parent": 0,
+      "weight": 2
+    },
+    {
+      "parent": 1,
+      "weight": 10
+    }
+  ],
+  "count": 3
+}

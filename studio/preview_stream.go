@@ -21,6 +21,7 @@ type previewStream struct {
 	count     int
 	truncated bool
 	broken    bool
+	parallel  *previewParallelTerminal
 }
 
 func startPreviewStream(w http.ResponseWriter, cancel context.CancelFunc) *previewStream {
@@ -77,6 +78,9 @@ func (s *previewStream) fail(code al.Code) {
 
 func (s *previewStream) failDetail(code al.Code, diagnostic string) {
 	m := al.Inputs{"type": "error", "code": code, "truncated": s.truncated}
+	if s.parallel != nil {
+		m["parallel_trace"] = s.parallel
+	}
 	if diagnostic != "" {
 		m["diagnostic"] = diagnostic
 	}
@@ -101,6 +105,11 @@ func (s *previewStream) finish(reply al.Inputs) {
 		line.WriteString("true")
 	} else {
 		line.WriteString("false")
+	}
+	if s.parallel != nil {
+		raw, _ := json.Marshal(s.parallel)
+		line.WriteString(`,"parallel_trace":`)
+		line.Write(raw)
 	}
 	line.WriteString(`,"result":`)
 	line.Write(result)

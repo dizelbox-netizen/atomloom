@@ -1,0 +1,14 @@
+loom 1;
+formula saved-content-type-json;
+input values: array;
+input body: string;
+let declared = http.decode_content_type@1.0.0(values = $inputs.values);
+let media = object.get_string@1.0.0(object = $steps.declared, field = "media_type");
+let expected_media = logic.equal_string@1.0.0(a = $steps.media, b = "application/json");
+assert parameters when $steps.expected_media then object.get_object@1.0.0(object = $steps.declared, field = "parameters");
+let charset = object.get_string@1.0.0(object = $steps.parameters, field = "charset");
+let lower_charset = text.lower@1.0.0(text = $steps.charset);
+let expected_charset = logic.equal_string@1.0.0(a = $steps.lower_charset, b = "utf-8");
+assert decoded when $steps.expected_charset then json.decode@1.0.0(text = $inputs.body);
+output declared = $steps.declared;
+output document = $steps.decoded;

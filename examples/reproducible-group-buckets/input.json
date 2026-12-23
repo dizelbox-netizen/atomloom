@@ -1,0 +1,26 @@
+{
+  "bucket_count": 5,
+  "namespace": "fictional-study-v1",
+  "rows": [
+    {
+      "reading": 1,
+      "subject": "patient-A"
+    },
+    {
+      "reading": 2,
+      "subject": "patient-B"
+    },
+    {
+      "reading": 3,
+      "subject": "patient-A"
+    },
+    {
+      "reading": 4,
+      "subject": "patient-C"
+    },
+    {
+      "reading": 5,
+      "subject": "β"
+    }
+  ]
+}

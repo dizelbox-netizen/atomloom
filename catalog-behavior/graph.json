@@ -756,6 +756,168 @@
           "error_code": "invalid_input"
         }
       ]
+    },
+    {
+      "operation": "graph.shortest_weighted_path_int@1.0.0",
+      "behavior": "Exact directed nonnegative shortest path with ordered node/edge witnesses, or unreachable; ties preserve lowest unsettled node then first discovered predecessor.",
+      "limits": "1\u2013512 nodes, up to 4096 closed directed edges, nonnegative int64 costs; self edges refused.",
+      "cases": [
+        {
+          "name": "two-wide-edges",
+          "inputs": {
+            "node_count": 3,
+            "source": 0,
+            "target": 2,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1,
+                "cost": 9223372036854775807
+              },
+              {
+                "from": 1,
+                "to": 2,
+                "cost": 9223372036854775807
+              }
+            ]
+          },
+          "expect": {
+            "reachable": true,
+            "distance": "18446744073709551614",
+            "nodes": [
+              0,
+              1,
+              2
+            ],
+            "edge_ordinals": [
+              0,
+              1
+            ]
+          }
+        },
+        {
+          "name": "negative-cost",
+          "inputs": {
+            "node_count": 2,
+            "source": 0,
+            "target": 1,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1,
+                "cost": -1
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.maximum_flow_int@1.0.0",
+      "behavior": "Exact directed max flow and minimum-cut witness with per-edge flows in input order; no actual transfer.",
+      "limits": "2\u2013128 nodes, up to 512 nonnegative int64 capacity arcs, distinct endpoints and source differs from target; parallel arcs separate.",
+      "cases": [
+        {
+          "name": "parallel-wide-capacities",
+          "inputs": {
+            "node_count": 2,
+            "source": 0,
+            "target": 1,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1,
+                "capacity": 9223372036854775807
+              },
+              {
+                "from": 0,
+                "to": 1,
+                "capacity": 9223372036854775807
+              }
+            ]
+          },
+          "expect": {
+            "maximum_flow": "18446744073709551614",
+            "cut_capacity": "18446744073709551614",
+            "source_side": [
+              0
+            ],
+            "edge_flows": [
+              {
+                "edge_ordinal": 0,
+                "flow": 9223372036854775807
+              },
+              {
+                "edge_ordinal": 1,
+                "flow": 9223372036854775807
+              }
+            ]
+          }
+        },
+        {
+          "name": "source-target-equal",
+          "inputs": {
+            "node_count": 2,
+            "source": 0,
+            "target": 0,
+            "edges": []
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.minimum_spanning_forest_int@1.0.0",
+      "behavior": "Exact undirected minimum spanning forest with component count including isolated nodes and deterministic selected edges sorted by cost then original ordinal.",
+      "limits": "1\u2013512 nodes, up to 4096 signed-int64 weighted edges, no self edge, parallel edges allowed.",
+      "cases": [
+        {
+          "name": "negative-wide-forest",
+          "inputs": {
+            "node_count": 4,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1,
+                "weight": -9223372036854775808
+              },
+              {
+                "from": 1,
+                "to": 2,
+                "weight": -9223372036854775808
+              },
+              {
+                "from": 0,
+                "to": 2,
+                "weight": 9223372036854775807
+              }
+            ]
+          },
+          "expect": {
+            "components": 2,
+            "total_weight": "-18446744073709551616",
+            "edge_ordinals": [
+              0,
+              1
+            ]
+          }
+        },
+        {
+          "name": "self-edge",
+          "inputs": {
+            "node_count": 2,
+            "edges": [
+              {
+                "from": 0,
+                "to": 0,
+                "weight": 1
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
     }
   ]
 }

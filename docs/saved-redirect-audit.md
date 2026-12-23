@@ -1,0 +1,9 @@
+# Audit a saved redirect transcript
+
+`http.audit_saved_redirect_chain@1.0.0(rows: records) -> object` inspects 1–32 caller-supplied observations. Every row contains exactly `request_url` (HTTP(S) URL), `status` (int64), and `location` (one relative or absolute reference for 301, 302, 303, 307 and 308; null for terminal 2xx/4xx/5xx). Other statuses or shapes are outside this GET-style profile. No actual method is inferred. Each address/reference and resolved address is limited to 2048 bytes. Shared URL validation checks percent escapes, ASCII hostname or IPv6 literal, legal port, and absence of userinfo or raw controls.
+
+Location is resolved by the same standard relative resolution as the URL helper. The comparison uses lowercased scheme/host and numeric effective port, empty path as slash, preserved escaped path and raw query (including a bare query marker), and no fragment. It is not DNS equivalence or general URL normalization. Textually different IPv6 literals or a DNS trailing dot are not folded.
+
+All lists contain zero-based original row positions. `mismatch_ordinals` are source redirects whose observed next request differs; `repeat_ordinals` are later occurrences of observed request identities, independent of mismatch. `origin_change_ordinals` and `downgrade_ordinals` describe resolved targets, even without an observed successor. `early_terminal_ordinals` marks terminal rows followed by another observation. `unresolved_tail` means the last observed row still redirects. `row_count` counts submitted rows. No URLs, fragments, queries or credentials appear in the receipt. Invalid input or cancellation returns no partial audit. Nothing is fetched, followed, authorized, cached, or established about provenance.
+
+An unresolved tail is an observation boundary, not a failed request. A projected origin change does not establish that any subsequent request happened.

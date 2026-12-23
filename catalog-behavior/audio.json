@@ -288,6 +288,110 @@
           "error_code": "invalid_input"
         }
       ]
+    },
+    {
+      "operation": "audio.inspect_flac_metadata@1.0.0",
+      "behavior": "Inspects bounded native FLAC metadata block framing and STREAMINFO fields without decoding frames or checking stored MD5.",
+      "limits": "Canonical base64, decoded at most 256 KiB, STREAMINFO first and unique, at most 1024 bounded metadata blocks.",
+      "cases": [
+        {
+          "name": "mono-streaminfo",
+          "inputs": {
+            "data": "ZkxhQ4AAACIAEABAAAAAAAAAC7gBcAAAMDkAAAAAAAAAAAAAAAAAAAAAAAA="
+          },
+          "expect": {
+            "streaminfo": {
+              "min_block_samples": 16,
+              "max_block_samples": 64,
+              "min_frame_bytes": 0,
+              "max_frame_bytes": 0,
+              "sample_rate": 48000,
+              "channels": 1,
+              "bits_per_sample": 24,
+              "total_samples": 12345
+            },
+            "blocks": [
+              {
+                "type": 0,
+                "offset": 4,
+                "bytes": 34,
+                "last": true
+              }
+            ],
+            "remaining_bytes": 2
+          }
+        },
+        {
+          "name": "truncated-streaminfo",
+          "inputs": {
+            "data": "ZkxhQ4AAACIAEABAAAAAAAAAC7gBcAAAMDkAAAAAAAAAAAAAAAAAAA=="
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "audio.inspect_id3v2_frames@1.0.0",
+      "behavior": "Reports declared ID3 frame IDs, offsets, payload byte counts and padding only; does not read contents or decode audio.",
+      "limits": "Canonical base64, decoded at most 256 KiB, ID3 v2.3.0 or v2.4.0 with zero flags, at most 1024 bounded frames.",
+      "cases": [
+        {
+          "name": "v24-one-frame",
+          "inputs": {
+            "data": "SUQzBAAAAAAADVRQRTEAAAACAABBQgBa"
+          },
+          "expect": {
+            "major": 4,
+            "tag_bytes": 13,
+            "padding_bytes": 1,
+            "remaining_bytes": 1,
+            "frames": [
+              {
+                "id": "TPE1",
+                "offset": 10,
+                "bytes": 2
+              }
+            ]
+          }
+        },
+        {
+          "name": "truncated-tag",
+          "inputs": {
+            "data": "SUQzBAAAAAAADVRQRTEAAAACAABB"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "audio.wav_pcm16_decode_samples@1.0.0",
+      "behavior": "Decodes exact signed PCM16 frames in stored channel order, no normalization, resampling or playback.",
+      "limits": "Canonical mono/stereo WAV PCM16, 8000\u2013192000 Hz, decoded at most 1 MiB and 4096 frames.",
+      "cases": [
+        {
+          "name": "signed-stereo-boundaries",
+          "inputs": {
+            "data": "UklGRigAAABXQVZFZm10IBAAAAABAAIAQB8AAAB9AAAEABAAZGF0YQQAAAAAgP9/"
+          },
+          "expect": {
+            "channels": 2,
+            "rate_hz": 8000,
+            "frames": [
+              [
+                -32768,
+                32767
+              ]
+            ]
+          }
+        },
+        {
+          "name": "truncated-frame",
+          "inputs": {
+            "data": "UklGRigAAABXQVZFZm10IBAAAAABAAIAQB8AAAB9AAAEABAAZGF0YQQAAAAAgP8="
+          },
+          "error_code": "invalid_input"
+        }
+      ]
     }
   ]
 }

@@ -1,0 +1,8 @@
+loom 1;
+formula review_saved_copy;
+input rows: array;
+input columns: int64;
+let data = file.encode_postgresql_copy_binary@1.0.0(rows=$inputs.rows,columns=$inputs.columns);
+let decoded = file.decode_postgresql_copy_binary@1.0.0(data=$steps.data,columns=$inputs.columns);
+output data=$steps.data;
+output decoded=$steps.decoded;

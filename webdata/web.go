@@ -114,6 +114,105 @@ func Feed(src string, page, pages int64) (any, error) {
 }
 
 func Register(r *al.Registry) error {
+	if e := registerSavedWebReference(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebClosures(r); e != nil {
+		return e
+	}
+	if e := registerSavedEvidenceTopologies(r); e != nil {
+		return e
+	}
+	if e := registerSavedWorkflowShapes(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebBindings(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebRelations(r); e != nil {
+		return e
+	}
+	if e := registerSavedReplayEvidence(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebObservations(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebComparisons(r); e != nil {
+		return e
+	}
+	if e := registerSavedInventoryComposition(r); e != nil {
+		return e
+	}
+	if e := registerSavedStructuredNavigation(r); e != nil {
+		return e
+	}
+	if e := registerSavedAuthoredWeb(r); e != nil {
+		return e
+	}
+	if e := registerSavedSnapshotContracts(r); e != nil {
+		return e
+	}
+	if e := registerLocalWebComposition(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebMetadata(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebEvidence(r); e != nil {
+		return e
+	}
+	if e := registerSavedContractComposition(r); e != nil {
+		return e
+	}
+	if e := registerSavedBrowserStructure(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebPostprocessing(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebIntake(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebVariants(r); e != nil {
+		return e
+	}
+	if e := registerSavedFieldTransforms(r); e != nil {
+		return e
+	}
+	if e := registerStructuredSavedWeb(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebNormalization(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebCompose(r); e != nil {
+		return e
+	}
+	if e := registerSavedDocumentComposition(r); e != nil {
+		return e
+	}
+	if e := registerWebDocumentContracts(r); e != nil {
+		return e
+	}
+	if e := registerSavedDeclarations(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebTransforms(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebReconciliation(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebShapes(r); e != nil {
+		return e
+	}
+	if e := registerSyndicationAudits(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebAudits(r); e != nil {
+		return e
+	}
 	if e := provenance.Register(r); e != nil {
 		return e
 	}
@@ -130,6 +229,12 @@ func Register(r *al.Registry) error {
 		return e
 	}
 	if e := registerHTMLSelect(r); e != nil {
+		return e
+	}
+	if e := registerSrcset(r); e != nil {
+		return e
+	}
+	if e := registerHTMLFormInventory(r); e != nil {
 		return e
 	}
 	if e := registerOpenAPIDeclared(r); e != nil {
@@ -155,10 +260,25 @@ func Register(r *al.Registry) error {
 	if e := registerSavedEntityTags(r); e != nil {
 		return e
 	}
+	if e := registerSavedConditionalAudit(r); e != nil {
+		return e
+	}
 	if e := registerSavedContentDisposition(r); e != nil {
 		return e
 	}
+	if e := registerSavedMultipart(r); e != nil {
+		return e
+	}
+	if e := registerRedirectAudit(r); e != nil {
+		return e
+	}
 	if e := registerSavedContentRange(r); e != nil {
+		return e
+	}
+	if e := registerSavedRangeSetAudit(r); e != nil {
+		return e
+	}
+	if e := registerSavedContentType(r); e != nil {
 		return e
 	}
 	if e := registerLinkHeader(r); e != nil {

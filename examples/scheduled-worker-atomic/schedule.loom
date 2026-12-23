@@ -1,0 +1,8 @@
+loom 1;
+formula schedule_review;
+input state: object;
+input config: object;
+input tick: int64;
+input scheduled_at: int64;
+output state = $inputs.state;
+output result = $inputs.state;

@@ -3,23 +3,44 @@ from __future__ import annotations
 
 import os
 import selectors
+import signal
 import subprocess
 import time
+from threading import Event
 from typing import BinaryIO
 
 from . import EngineError, _decode_strict_json
 
 _MAX_STDERR = 8 << 10
+# Give the stock native service and its stock child a bounded cancellation
+# window before terminating their isolated owned group.
+_OWNED_GROUP_GRACE = 1.25
+_OWNED_CANCEL_POLL = 0.05
 _NATIVE_ERRORS = frozenset({
     "invalid_input", "invalid_version", "source_unavailable", "limit", "conflict",
     "policy_denied", "canceled", "failed", "temporary", "deadline",
 })
 
 
+def require_owned_service_host() -> None:
+    # SIG_IGN can auto-reap children before Popen.wait() and invalidate the
+    # PID reservation used by isolated group cleanup. A custom handler may
+    # also reap outside Popen. This opt-in transport must fail closed.
+    if os.name != "posix" or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise EngineError("policy_denied")
+
+
 def read_process(
     binary: str, args: list[str], timeout: float, *, stdout_limit: int,
     source: BinaryIO | None = None, stdin_bytes: bytes | None = None,
+    owned_service: bool = False, cancel_event: Event | None = None,
 ) -> bytes:
+    if owned_service:
+        require_owned_service_host()
+    if cancel_event is not None and not owned_service:
+        raise EngineError("invalid_input")
+    if cancel_event is not None and cancel_event.is_set():
+        raise EngineError("canceled")
     if stdin_bytes is not None:
         if source is not None or type(stdin_bytes) is not bytes:
             raise EngineError("invalid_input")
@@ -28,6 +49,8 @@ def read_process(
     deadline = time.monotonic() + timeout
 
     def remaining() -> float:
+        if cancel_event is not None and cancel_event.is_set():
+            raise EngineError("canceled")
         left = deadline - time.monotonic()
         if left <= 0:
             raise EngineError("deadline")
@@ -37,6 +60,7 @@ def read_process(
     try:
         process = subprocess.Popen(
             [binary, *args], stdin=input_pipe, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            **({"start_new_session": True} if owned_service else {}),
         )
     except OSError:
         raise EngineError("engine_unavailable") from None
@@ -56,7 +80,8 @@ def read_process(
                     else:
                         process.stdin.close()
                 while selector.get_map():
-                    events = selector.select(remaining())
+                    left = remaining()
+                    events = selector.select(min(left, _OWNED_CANCEL_POLL) if cancel_event is not None else left)
                     for key, mask in events:
                         if mask == selectors.EVENT_WRITE:
                             try:
@@ -79,7 +104,20 @@ def read_process(
                         if len(buffer) + len(chunk) > limit:
                             raise EngineError("output_limit")
                         buffer.extend(chunk)
-            if process.wait(timeout=remaining()):
+            if cancel_event is None:
+                code = process.wait(timeout=remaining())
+            else:
+                # No stdout/stderr descriptors remain, but a caller can
+                # still cancel before the direct process has exited.
+                while True:
+                    try:
+                        code = process.wait(timeout=min(remaining(), _OWNED_CANCEL_POLL))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            if code:
+                if owned_service and stdout:
+                    raise EngineError("invalid_engine_response")
                 try:
                     error = _decode_strict_json(bytes(stderr))
                 except (ValueError, UnicodeError, RecursionError):
@@ -96,8 +134,41 @@ def read_process(
         finally:
             # No worker or helper thread is started. Popen's context reaps this
             # owned child after cleanup, including on timeout or interruption.
-            if process.poll() is None:
+            if owned_service:
+                # Crucially do not poll()/wait() first: keep the original
+                # direct session leader PID unreaped until group cleanup.
+                # Once wait() has reaped it (normal reply), never signal that
+                # group again. The trusted native service waits its own child.
+                if process.returncode is None:
+                    try:
+                        _stop_owned_group(process.pid)
+                    finally:
+                        # Explicitly reap even if interrupted while allowing
+                        # the TERM grace window; no group signaling after wait.
+                        while process.returncode is None:
+                            try:
+                                process.wait()
+                            except KeyboardInterrupt:
+                                continue
+            elif process.poll() is None:
                 try:
                     process.kill()
                 except ProcessLookupError:
                     pass
+
+
+def _stop_owned_group(pid: int) -> None:
+    # The caller started exactly this Popen child in a new session and has
+    # not reaped it. Its PID is the isolated group ID; no unrelated group is
+    # targeted. Stock native invoke inherits the group.
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        time.sleep(_OWNED_GROUP_GRACE)
+    finally:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass

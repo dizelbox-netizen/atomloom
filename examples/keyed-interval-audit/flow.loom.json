@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "name": "keyed-interval-audit",
+  "inputs": {
+    "rows": "records",
+    "key_field": "string",
+    "key_kind": "string",
+    "witness_limit": "int64"
+  },
+  "steps": [
+    {
+      "id": "checked",
+      "use": "quality.audit_keyed_intervals_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "key_field": {
+          "ref": "inputs.key_field"
+        },
+        "key_kind": {
+          "ref": "inputs.key_kind"
+        },
+        "witness_limit": {
+          "ref": "inputs.witness_limit"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "audit": {
+      "ref": "steps.checked"
+    }
+  }
+}

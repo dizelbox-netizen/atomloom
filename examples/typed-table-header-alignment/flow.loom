@@ -1,0 +1,31 @@
+loom 1;
+formula typed-table-header-alignment;
+input left_csv: string;
+input right_csv: string;
+input columns: records;
+
+let left_meta = csv.inspect@1.0.0(text = $inputs.left_csv);
+let left_headers = object.get_array@1.0.0(object = $steps.left_meta, field = "columns");
+let left_alignment = table.align_headers@1.0.0(headers = $steps.left_headers, columns = $inputs.columns);
+let left_ok = object.get_bool@1.0.0(object = $steps.left_alignment, field = "ok");
+assert left_schema when $steps.left_ok then object.get_object@1.0.0(object = $steps.left_alignment, field = "source_schema");
+assert left_mapping when $steps.left_ok then object.get_object@1.0.0(object = $steps.left_alignment, field = "mapping");
+let left_decoded = csv.decode_typed@1.0.0(text = $inputs.left_csv, schema = $steps.left_schema);
+let left_canonical = records.project_mapping@1.0.0(rows = $steps.left_decoded, columns = $steps.left_mapping);
+let right_meta = csv.inspect@1.0.0(text = $inputs.right_csv);
+let right_headers = object.get_array@1.0.0(object = $steps.right_meta, field = "columns");
+let right_alignment = table.align_headers@1.0.0(headers = $steps.right_headers, columns = $inputs.columns);
+let right_ok = object.get_bool@1.0.0(object = $steps.right_alignment, field = "ok");
+assert right_schema when $steps.right_ok then object.get_object@1.0.0(object = $steps.right_alignment, field = "source_schema");
+assert right_mapping when $steps.right_ok then object.get_object@1.0.0(object = $steps.right_alignment, field = "mapping");
+let right_decoded = csv.decode_typed@1.0.0(text = $inputs.right_csv, schema = $steps.right_schema);
+let right_canonical = records.project_mapping@1.0.0(rows = $steps.right_decoded, columns = $steps.right_mapping);
+let combined = records.concat@1.0.0(rows = $steps.left_canonical, more = $steps.right_canonical);
+let canonical_schema = object.get_object@1.0.0(object = $steps.left_alignment, field = "target_schema");
+let canonical_columns = object.get_array@1.0.0(object = $steps.left_alignment, field = "target_columns");
+let report_csv = csv.export_typed@1.0.0(rows = $steps.combined, columns = $steps.canonical_columns, schema = $steps.canonical_schema);
+
+output rows = $steps.combined;
+output csv = $steps.report_csv;
+output left_alignment = $steps.left_alignment;
+output right_alignment = $steps.right_alignment;

@@ -1,0 +1,29 @@
+{
+  "plan": {
+    "capacity": 10,
+    "total_cost": 10,
+    "remaining_capacity": 0,
+    "total_value": "19",
+    "selected": [
+      {
+        "ordinal": 1,
+        "id": "B",
+        "cost": 5,
+        "value": 9
+      },
+      {
+        "ordinal": 2,
+        "id": "C",
+        "cost": 5,
+        "value": 9
+      },
+      {
+        "ordinal": 4,
+        "id": "E",
+        "cost": 0,
+        "value": 1
+      }
+    ]
+  },
+  "selected_count": 3
+}

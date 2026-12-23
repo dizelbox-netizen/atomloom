@@ -34,6 +34,15 @@ def draft_workspace_args(formula, inputs, file_pin, plan_pin, inputs_pin) -> lis
 
 
 def draft_workspace_artifact(raw: bytes, file_pin: str, inputs_pin: str) -> bytes:
+    # Ordinary draft-workspace always verifies both file pins.
+    if type(file_pin) is not str or _SHA256.fullmatch(file_pin) is None:
+        raise EngineError("invalid_engine_response")
+    return _workspace_artifact(raw, inputs_pin, file_pin=file_pin)
+
+
+def _workspace_artifact(raw: bytes, inputs_pin: str, *, file_pin: str | None,
+                        formula_limit: int = 256 << 10) -> bytes:
+    """Decode exact standalone Workspace transport; source pin when present."""
     try:
         if (type(raw) is bytes and len(raw) <= DRAFT_WORKSPACE_LIMIT and raw.startswith(b"{")
                 and raw.endswith(b"}\n") and b"\n" not in raw[:-1] and b"\r" not in raw):
@@ -44,8 +53,8 @@ def draft_workspace_artifact(raw: bytes, file_pin: str, inputs_pin: str) -> byte
                     and type(workspace["formula"]) is str and type(workspace["inputs"]) is str):
                 formula = workspace["formula"].encode("utf-8")
                 inputs = workspace["inputs"].encode("utf-8")
-                if (0 < len(formula) <= 256 << 10 and 0 < len(inputs) <= 512 << 10
-                        and sha256(formula).hexdigest() == file_pin
+                if (0 < len(formula) <= formula_limit and 0 < len(inputs) <= 512 << 10
+                        and (file_pin is None or sha256(formula).hexdigest() == file_pin)
                         and sha256(inputs).hexdigest() == inputs_pin):
                     doc = _decode_strict_json(formula)
                     if (type(doc) is dict and doc.keys() == {"schema", "name", "inputs", "steps", "outputs"}

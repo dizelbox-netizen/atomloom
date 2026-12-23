@@ -1,0 +1,87 @@
+{
+  "permanent": "10",
+  "inertia": {
+    "positive": 1,
+    "negative": 1,
+    "zero": 0
+  },
+  "orthogonal": {
+    "rank": 2,
+    "source_columns": [
+      0,
+      1
+    ],
+    "basis": [
+      [
+        {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      ],
+      [
+        {
+          "numerator": "1",
+          "denominator": "2"
+        },
+        {
+          "numerator": "-1",
+          "denominator": "2"
+        }
+      ]
+    ],
+    "squared_norms": [
+      {
+        "numerator": "2",
+        "denominator": "1"
+      },
+      {
+        "numerator": "1",
+        "denominator": "2"
+      }
+    ]
+  },
+  "distance": {
+    "defined": true,
+    "distance_squared": {
+      "numerator": "4",
+      "denominator": "1"
+    }
+  },
+  "ridge": {
+    "coefficients": [
+      {
+        "numerator": "1",
+        "denominator": "1"
+      }
+    ],
+    "squared_error": {
+      "numerator": "4",
+      "denominator": "1"
+    },
+    "squared_norm": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "objective": {
+      "numerator": "6",
+      "denominator": "1"
+    }
+  },
+  "sylvester": {
+    "status": "unique",
+    "rank": 1,
+    "free_columns": [],
+    "solution": [
+      [
+        {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      ]
+    ]
+  }
+}

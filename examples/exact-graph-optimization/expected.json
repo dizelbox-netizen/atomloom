@@ -1,0 +1,37 @@
+{
+  "tree_sum": "3",
+  "resistance": {
+    "connected": true,
+    "resistance": {
+      "numerator": "2",
+      "denominator": "3"
+    }
+  },
+  "coloring": {
+    "color_count": 3,
+    "colors": [
+      0,
+      1,
+      2
+    ]
+  },
+  "clique": {
+    "weight": "5",
+    "ordinals": [
+      1,
+      2
+    ]
+  },
+  "cut": {
+    "weight": "2",
+    "side_one": [
+      2
+    ]
+  },
+  "feedback": {
+    "weight": "1",
+    "ordinals": [
+      2
+    ]
+  }
+}

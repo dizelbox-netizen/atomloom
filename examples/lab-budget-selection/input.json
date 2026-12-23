@@ -1,0 +1,30 @@
+{
+  "rows": [
+    {
+      "id": "A",
+      "cost": 6,
+      "value": 12
+    },
+    {
+      "id": "B",
+      "cost": 5,
+      "value": 9
+    },
+    {
+      "id": "C",
+      "cost": 5,
+      "value": 9
+    },
+    {
+      "id": "D",
+      "cost": 4,
+      "value": 5
+    },
+    {
+      "id": "E",
+      "cost": 0,
+      "value": 1
+    }
+  ],
+  "capacity": 10
+}

@@ -246,29 +246,56 @@ func (q *Queue) SubmitDocument(ctx context.Context, id string, document []byte, 
 		if e := queueCanceled(ctx); e != nil {
 			return e
 		}
-		m, e := q.readManifest(*s)
-		if e != nil {
-			return e
-		}
-		if _, ok := s.Data[jobPrefix+id]; ok {
-			return al.Reject(al.Conflict)
-		}
-		if _, retired := s.Data[retiredPrefix+id]; retired {
-			return al.Reject(al.Conflict)
-		}
-		if len(m.IDs) >= maxJobs {
-			return al.Reject(al.Limit)
-		}
-		if e = writeRecord(s, jobPrefix+id, r); e != nil {
-			return e
-		}
-		m.IDs = append(m.IDs, id)
-		return writeRecord(s, stateKey, m)
+		return q.admitRecord(s, r, false)
 	})
 	if e != nil {
 		return Snapshot{}, e
 	}
 	return r.Snapshot, nil
+}
+
+// admitRecord mutates only the caller's private transaction snapshot. The
+// ordinary SubmitDocument path always requires an initialized manifest.
+func (q *Queue) admitRecord(s *al.State, r record, initialize bool) error {
+	if s == nil || s.Data == nil {
+		return al.Reject(al.Invalid)
+	}
+	id := r.Job
+	var m manifest
+	if _, exists := s.Data[stateKey]; !exists && initialize {
+		// Do not adopt orphaned or retired queue state.
+		for key := range s.Data {
+			if strings.HasPrefix(key, stateKey+"/") {
+				return al.Reject(al.Conflict)
+			}
+		}
+		m = manifest{ConfigHash: q.configHash, IDs: []string{}}
+	} else {
+		var e error
+		m, e = q.readManifest(*s)
+		if e != nil {
+			return e
+		}
+		if initialize {
+			if e = q.validateScheduledIndex(*s, m); e != nil {
+				return e
+			}
+		}
+	}
+	if _, ok := s.Data[jobPrefix+id]; ok {
+		return al.Reject(al.Conflict)
+	}
+	if _, retired := s.Data[retiredPrefix+id]; retired {
+		return al.Reject(al.Conflict)
+	}
+	if len(m.IDs) >= maxJobs {
+		return al.Reject(al.Limit)
+	}
+	if e := writeRecord(s, jobPrefix+id, r); e != nil {
+		return e
+	}
+	m.IDs = append(m.IDs, id)
+	return writeRecord(s, stateKey, m)
 }
 
 // CheckDocument validates the same admission as SubmitDocument but never
@@ -390,6 +417,19 @@ func (r *record) terminal(status Status, code al.Code, at time.Time) {
 // Claim durably decrements the attempt budget before returning an assignment.
 // Queue order is submission order among ready tasks.
 func (q *Queue) Claim(ctx context.Context, node string) (Assignment, bool, error) {
+	return q.claim(ctx, node, nil)
+}
+
+// ClaimPinned claims only the supplied exact task identity. It never advances
+// another job's expiry, rejection or retry. Ordinary Claim remains queue-wide.
+func (q *Queue) ClaimPinned(ctx context.Context, node string, pin JobPin) (Assignment, bool, error) {
+	if !validID(pin.Job) || !validIdentityPin(pin.PlanSHA256) || !validIdentityPin(pin.TaskSHA256) {
+		return Assignment{}, false, al.Reject(al.Invalid)
+	}
+	return q.claim(ctx, node, &pin)
+}
+
+func (q *Queue) claim(ctx context.Context, node string, pin *JobPin) (Assignment, bool, error) {
 	if !q.permitted(node) {
 		return Assignment{}, false, al.Reject(al.Denied)
 	}
@@ -412,10 +452,32 @@ func (q *Queue) Claim(ctx context.Context, node string) (Assignment, bool, error
 		}
 		now := q.clock.Now().UTC()
 		changed := false
-		for _, id := range m.IDs {
+		ids := m.IDs
+		if pin != nil {
+			matches := 0
+			for _, id := range ids {
+				if id == pin.Job {
+					matches++
+				}
+			}
+			if matches != 1 {
+				return al.Reject(al.Conflict)
+			}
+			ids = []string{pin.Job}
+		}
+		for _, id := range ids {
 			r, e := readJob(*s, id)
 			if e != nil {
 				return e
+			}
+			if pin != nil {
+				status, e := inspectKnownRecordStatus(r, now)
+				if e != nil {
+					return e
+				}
+				if _, e = matchKnownRecordIdentity(r, status, pin.PlanSHA256, pin.TaskSHA256); e != nil {
+					return e
+				}
 			}
 			switch r.Status {
 			case Running:

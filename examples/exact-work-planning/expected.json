@@ -1,0 +1,108 @@
+{
+  "tardiness": {
+    "cost_decimal": "3",
+    "order": [
+      1,
+      2,
+      0
+    ]
+  },
+  "edf": {
+    "feasible": true,
+    "segments": [
+      {
+        "job": 0,
+        "start": -2,
+        "end": 0
+      },
+      {
+        "job": 1,
+        "start": 0,
+        "end": 1
+      },
+      {
+        "job": 0,
+        "start": 1,
+        "end": 3
+      }
+    ]
+  },
+  "swaps": [
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 3
+    },
+    {
+      "left": 2,
+      "right": 3
+    }
+  ],
+  "reuse": [
+    {
+      "ordinal": 0,
+      "distance": null
+    },
+    {
+      "ordinal": 1,
+      "distance": null
+    },
+    {
+      "ordinal": 2,
+      "distance": 1
+    },
+    {
+      "ordinal": 3,
+      "distance": 0
+    },
+    {
+      "ordinal": 4,
+      "distance": null
+    },
+    {
+      "ordinal": 5,
+      "distance": 2
+    }
+  ],
+  "shares": [
+    {
+      "ordinal": 0,
+      "allocated": 1
+    },
+    {
+      "ordinal": 1,
+      "allocated": 4
+    },
+    {
+      "ordinal": 2,
+      "allocated": 3
+    },
+    {
+      "ordinal": 3,
+      "allocated": 0
+    }
+  ],
+  "merges": {
+    "cost_decimal": "22",
+    "merges": [
+      {
+        "start": 0,
+        "split": 1,
+        "end": 2
+      },
+      {
+        "start": 2,
+        "split": 3,
+        "end": 4
+      },
+      {
+        "start": 0,
+        "split": 2,
+        "end": 4
+      }
+    ]
+  }
+}

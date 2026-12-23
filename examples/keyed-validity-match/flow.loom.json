@@ -1,0 +1,1 @@
+{"inputs":{"events":"records","intervals":"records","key_kinds":"array"},"name":"keyed_validity_match","outputs":{"matches":{"ref":"steps.matches"}},"schema":1,"steps":[{"id":"matches","use":"records.match_keyed_validity_int@1.0.0","with":{"events":{"ref":"inputs.events"},"intervals":{"ref":"inputs.intervals"},"key_kinds":{"ref":"inputs.key_kinds"}}}]}

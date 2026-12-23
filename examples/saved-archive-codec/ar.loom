@@ -1,0 +1,7 @@
+loom 1;
+formula saved_ar;
+input bytes_base64:string;
+let decoded=archive.decode_ar_members@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=archive.encode_ar_members@1.0.0(records=$steps.decoded);
+output records=$steps.decoded;
+output bytes_base64=$steps.encoded;

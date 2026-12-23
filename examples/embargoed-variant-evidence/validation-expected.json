@@ -1,0 +1,212 @@
+{
+  "embargo_end": 2,
+  "admitted_cases": [
+    {
+      "case": "v1",
+      "start": 2,
+      "end": 3,
+      "feature_available": 3,
+      "decision": 3,
+      "label_available": 4
+    },
+    {
+      "case": "v2",
+      "start": 5,
+      "end": 6,
+      "feature_available": 6,
+      "decision": 7,
+      "label_available": 8
+    },
+    {
+      "case": "v3",
+      "start": 9,
+      "end": 10,
+      "feature_available": 10,
+      "decision": 11,
+      "label_available": 12
+    },
+    {
+      "case": "v4",
+      "start": 14,
+      "end": 15,
+      "feature_available": 15,
+      "decision": 16,
+      "label_available": 19
+    }
+  ],
+  "excluded_cases": [
+    {
+      "case": "gap",
+      "start": 1,
+      "end": 3,
+      "feature_available": 3,
+      "decision": 3,
+      "label_available": 4
+    },
+    {
+      "case": "late",
+      "start": 16,
+      "end": 17,
+      "feature_available": 17,
+      "decision": 18,
+      "label_available": 20
+    }
+  ],
+  "retained_count": 4,
+  "matrix": [
+    {
+      "left_variant": "baseline",
+      "right_variant": "stable",
+      "wins": 0,
+      "losses": 4,
+      "ties": 0,
+      "missing": 0
+    },
+    {
+      "left_variant": "baseline",
+      "right_variant": "fragile",
+      "wins": 2,
+      "losses": 2,
+      "ties": 0,
+      "missing": 0
+    },
+    {
+      "left_variant": "stable",
+      "right_variant": "fragile",
+      "wins": 3,
+      "losses": 1,
+      "ties": 0,
+      "missing": 0
+    }
+  ],
+  "regret": [
+    {
+      "case": "v1",
+      "variant": "baseline",
+      "best": 48,
+      "score": 40,
+      "regret": "8"
+    },
+    {
+      "case": "v1",
+      "variant": "stable",
+      "best": 48,
+      "score": 42,
+      "regret": "6"
+    },
+    {
+      "case": "v1",
+      "variant": "fragile",
+      "best": 48,
+      "score": 48,
+      "regret": "0"
+    },
+    {
+      "case": "v2",
+      "variant": "baseline",
+      "best": 54,
+      "score": 50,
+      "regret": "4"
+    },
+    {
+      "case": "v2",
+      "variant": "stable",
+      "best": 54,
+      "score": 54,
+      "regret": "0"
+    },
+    {
+      "case": "v2",
+      "variant": "fragile",
+      "best": 54,
+      "score": 40,
+      "regret": "14"
+    },
+    {
+      "case": "v3",
+      "variant": "baseline",
+      "best": 63,
+      "score": 60,
+      "regret": "3"
+    },
+    {
+      "case": "v3",
+      "variant": "stable",
+      "best": 63,
+      "score": 63,
+      "regret": "0"
+    },
+    {
+      "case": "v3",
+      "variant": "fragile",
+      "best": 63,
+      "score": 62,
+      "regret": "1"
+    },
+    {
+      "case": "v4",
+      "variant": "baseline",
+      "best": 72,
+      "score": 70,
+      "regret": "2"
+    },
+    {
+      "case": "v4",
+      "variant": "stable",
+      "best": 72,
+      "score": 72,
+      "regret": "0"
+    },
+    {
+      "case": "v4",
+      "variant": "fragile",
+      "best": 72,
+      "score": 65,
+      "regret": "7"
+    }
+  ],
+  "paired": [
+    {
+      "case": "v1",
+      "left": 40,
+      "right": 42
+    },
+    {
+      "case": "v2",
+      "left": 50,
+      "right": 54
+    },
+    {
+      "case": "v3",
+      "left": 60,
+      "right": 63
+    },
+    {
+      "case": "v4",
+      "left": 70,
+      "right": 72
+    }
+  ],
+  "signs": {
+    "row_count": 4,
+    "right_greater": 4,
+    "right_less": 0,
+    "ties": 0,
+    "non_tied": 4,
+    "two_sided_probability": {
+      "numerator": "1",
+      "denominator": "8"
+    }
+  },
+  "swap": {
+    "nonzero": 4,
+    "zeros": 0,
+    "observed_sum": "11",
+    "assignments": 16,
+    "extreme_assignments": 2,
+    "two_sided_p": {
+      "numerator": "1",
+      "denominator": "8"
+    }
+  }
+}

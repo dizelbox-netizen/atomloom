@@ -1,0 +1,54 @@
+{
+  "inputs": {
+    "candidates": "records",
+    "holdout": "records"
+  },
+  "name": "purge_holdout_windows",
+  "outputs": {
+    "excluded": {
+      "ref": "steps.excluded"
+    },
+    "kept": {
+      "ref": "steps.kept"
+    }
+  },
+  "schema": 1,
+  "steps": [
+    {
+      "id": "review",
+      "use": "records.purge_overlapping_windows_int@1.0.0",
+      "with": {
+        "candidates": {
+          "ref": "inputs.candidates"
+        },
+        "holdout": {
+          "ref": "inputs.holdout"
+        }
+      }
+    },
+    {
+      "id": "kept",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "field": {
+          "value": "kept"
+        },
+        "object": {
+          "ref": "steps.review"
+        }
+      }
+    },
+    {
+      "id": "excluded",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "field": {
+          "value": "excluded"
+        },
+        "object": {
+          "ref": "steps.review"
+        }
+      }
+    }
+  ]
+}

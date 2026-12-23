@@ -1,0 +1,7 @@
+loom 1;
+formula saved_pcapng;
+input bytes_base64:string;
+let decoded=file.decode_pcapng_enhanced_packets@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=file.encode_pcapng_enhanced_packets@1.0.0(capture=$steps.decoded);
+output capture=$steps.decoded;
+output bytes_base64=$steps.encoded;

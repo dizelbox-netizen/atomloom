@@ -3,7 +3,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("nod
 const js=fs.readFileSync(process.argv[2]??path.join(__dirname,"../studio/assets/studio.js"),"utf8");
 const extract=(a,b)=>{const i=js.indexOf(a),j=js.indexOf(b,i);assert(i>=0&&j>i);return js.slice(i,j);};
 const edit=extract("async function visualRequest(","\nfunction visualArgumentRewire");
-const action=edit.slice(0,edit.indexOf("\n}\n")+3);
+const action=edit;
 const picker=extract("function exactVisualPin(","function visualDuplicateStep");
 const undo=extract("function discardVisualUndo()","\nlet kirovMode");
 const section="local.selected@1.0.0",plan="1".repeat(64),bundle="2".repeat(64),hash="3".repeat(64);

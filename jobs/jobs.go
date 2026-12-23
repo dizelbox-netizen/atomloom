@@ -13,6 +13,7 @@ import (
 	"time"
 
 	al "github.com/dizelbox-netizen/atomloom"
+	"github.com/dizelbox-netizen/atomloom/workerqueue"
 )
 
 const maxObject = 128 << 10
@@ -27,16 +28,17 @@ type Spec struct {
 }
 
 type Record struct {
-	Job        string    `json:"job"`
-	Binding    string    `json:"binding"`
-	NextDue    int64     `json:"next_due"`
-	LastSlot   int64     `json:"last_slot"`
-	Ticks      int64     `json:"ticks"`
-	Succeeded  int64     `json:"succeeded"`
-	Failed     int64     `json:"failed"`
-	Error      al.Code   `json:"error,omitempty"`
-	State      al.Inputs `json:"state"`
-	LastResult any       `json:"last_result"`
+	Job        string         `json:"job"`
+	Binding    string         `json:"binding"`
+	NextDue    int64          `json:"next_due"`
+	LastSlot   int64          `json:"last_slot"`
+	Ticks      int64          `json:"ticks"`
+	Succeeded  int64          `json:"succeeded"`
+	Failed     int64          `json:"failed"`
+	Error      al.Code        `json:"error,omitempty"`
+	State      al.Inputs      `json:"state"`
+	LastResult any            `json:"last_result"`
+	Worker     *WorkerReceipt `json:"worker,omitempty"`
 }
 
 type Runner struct {
@@ -45,6 +47,7 @@ type Runner struct {
 	plan    *al.Plan
 	binding string
 	spec    Spec
+	route   *workerqueue.ScheduledRoute
 }
 
 func copyObject(in al.Inputs) (al.Inputs, error) {
@@ -144,6 +147,9 @@ func (r *Runner) decodeRecord(raw json.RawMessage) (Record, error) {
 		return Record{}, al.Reject(al.Conflict)
 	}
 	out.LastResult = fields["last_result"]
+	if e := r.validateWorkerReceipt(out, fields); e != nil {
+		return Record{}, e
+	}
 	return out, nil
 }
 
@@ -183,6 +189,7 @@ func (r *Runner) Tick(ctx context.Context, now time.Time) (Record, bool, error) 
 	next := old
 	next.LastSlot, next.NextDue = slot, slot+every
 	next.Ticks++
+	next.Worker = nil
 	input := al.Inputs{"state": old.State, "config": r.spec.Config, "tick": next.Ticks, "scheduled_at": slot}
 	result, runErr := r.plan.Execute(ctx, input, al.Limits{Steps: 10000, Bytes: 4 << 20, Timeout: 3 * time.Second})
 	if ctx.Err() != nil {
@@ -204,6 +211,19 @@ func (r *Runner) Tick(ctx context.Context, now time.Time) (Record, bool, error) 
 		next.Error = ""
 		next.Succeeded++
 	}
+	var admission workerqueue.ScheduledAdmission
+	if r.route != nil && runErr == nil {
+		object, ok := next.LastResult.(al.Inputs)
+		if !ok {
+			return Record{}, false, al.Reject(al.Invalid)
+		}
+		admission, err = r.route.Prepare(ctx, r.workerID(next), object)
+		if err != nil {
+			return Record{}, false, err
+		}
+		pin := admission.Snapshot()
+		next.Worker = &WorkerReceipt{Job: pin.Job, PlanSHA256: pin.PlanHash, TaskSHA256: pin.TaskHash}
+	}
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return Record{}, false, al.Reject(al.Invalid)
@@ -215,6 +235,14 @@ func (r *Runner) Tick(ctx context.Context, now time.Time) (Record, bool, error) 
 		}
 		if !bytes.Equal(before, s.Data[key]) {
 			return al.Reject(al.Conflict)
+		}
+		if r.route != nil && runErr == nil {
+			if e := r.route.Commit(ctx, s, admission); e != nil {
+				return e
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		s.Data[key] = raw
 		return nil

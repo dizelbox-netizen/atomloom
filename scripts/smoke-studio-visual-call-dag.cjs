@@ -31,7 +31,7 @@ const c=vm.createContext({data,source,document:{createElement:()=>new Tag()},Tex
   renderVisualBlocks:r=>rendered.push(r), focusVisualCall(){},visualCallTrail:[],
   fetch:async (path,options)=>{posted.push({path,options});return {url:api,ok:true,json:()=>new Promise(r=>finish=r)};}});
 const action=part("async function visualRequest(","\nfunction visualArgumentRewire");
-vm.runInContext(action.slice(0,action.indexOf("\n}\n")+3)+js.match(/^const STARTER_KINDS = .*;$/m)[0]+js.match(/^const STARTER_ID = .*;$/m)[0]+
+vm.runInContext(action+js.match(/^const STARTER_KINDS = .*;$/m)[0]+js.match(/^const STARTER_ID = .*;$/m)[0]+
   part("function galleryFields(","function galleryText(")+part("function isPortMap(","async function authoring(")+
   part("function definitionImportKey(","function reviewedDefinitionSections(")+
   part("function focusInspectorAnchor(","// Invert only compiler-reported")+

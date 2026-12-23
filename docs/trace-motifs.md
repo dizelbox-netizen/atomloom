@@ -97,6 +97,43 @@ labels. It compiles candidates without executing operations, evaluating an
 oracle, approving, or promoting anything. Validate any proposed formula
 separately before adopting it.
 
+## Open a verified source-bound draft in Studio
+
+After a source-bound freeze (`--source-cases`), an independent reviewer
+can supply the frozen artifact's SHA-256, the exact reviewed plan hash,
+a separately pinned file of fresh oracle cases, and a separately pinned
+sample for the editor:
+
+```sh
+atomloom reference-draft-workspace frozen.json "$artifact_sha256" \
+  fresh.json "$fresh_sha256" sample.json "$sample_sha256" \
+  --expect-plan "$reviewed_plan_sha256" > verified.workspace.json
+atomloom check-workspace verified.workspace.json
+```
+
+Record the four trusted pins outside the candidate files before admission.
+Use a new output path: shell redirection itself may create an empty file on
+failure. The CLI emits only the ordinary four-field Studio v1 Workspace
+on success; a failed gate emits no Workspace. The sample must be one typed
+input object for the formula. It is read only after the frozen artifact,
+catalog and plan pins have been checked and the fresh oracle has passed.
+The operation performs the required pure fresh checks once; the sample and
+Workspace import are compile/type validation only, not execution.
+
+This stricter handoff rejects schema-1 reference artifacts because they
+lack declared source-input fingerprints. Source, calibration and fresh
+case identity/family conflicts and repeated source/fresh inputs are caught
+by the existing schema-2 verifier. The Workspace contains the exact
+canonical symbolic document and the explicitly supplied sample text,
+and does not automatically copy source observations, oracle rows,
+predictions or exclusion digests. An editor sample may repeat a past input
+if the caller explicitly selects it, but is not part of the fresh evidence.
+An editable Workspace is not an approval receipt; the reviewer should
+retain the pins separately. Changes to the formula require fresh review.
+The gate cannot authenticate caller-declared traces, guarantee independent
+source collection or establish general correctness. It neither promotes
+nor deploys the Workspace.
+
 ## Learn from operations actually executed by the installed SDK
 
 The [runtime procedural replay fixture](../examples/runtime-procedural-replay/replay.py)
@@ -111,6 +148,10 @@ An explicit local review fixture pins the plan supported by three source
 families. The runner freezes only that group, checks it against two
 calibration cases, and afterwards reads and verifies two different fresh
 cases. The installed SDK and native verifier agree on exact 64-bit
-values. This fixture enforces typed input disjointness itself; the generic
-symbolic worklist is not an input-value leakage detector. Nothing here
-adopts, deploys, or sends a learned formula.
+values. The selected source inputs are bound in the schema-2 artifact.
+The same frozen artifact and separately reviewed case/sample pins produce
+an editable Workspace through the verified handoff; compile-only Workspace
+import preserves the exact reviewed plan. The sample contains a signed
+64-bit boundary, not an executed result. This fixture enforces typed input
+disjointness itself; the generic symbolic worklist is not an input-value
+leakage detector. Nothing here adopts, deploys, or sends a learned formula.

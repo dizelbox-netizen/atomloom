@@ -1,0 +1,108 @@
+{
+  "coverage": {
+    "configurations": 4,
+    "first_hole": 3,
+    "first_overlap": 0,
+    "holes": 1,
+    "overlaps": 1,
+    "rules": [
+      {
+        "first_match": 2,
+        "matched": 2,
+        "ordinal": 0
+      },
+      {
+        "first_match": 1,
+        "matched": 2,
+        "ordinal": 1
+      }
+    ]
+  },
+  "due": {
+    "late_ordinals": [
+      0
+    ],
+    "minimum_late_count": 1,
+    "on_time_order": [
+      {
+        "completion_decimal": "2",
+        "ordinal": 1
+      },
+      {
+        "completion_decimal": "4",
+        "ordinal": 2
+      },
+      {
+        "completion_decimal": "5",
+        "ordinal": 3
+      }
+    ]
+  },
+  "flow": [
+    {
+      "incoming_decimal": "0",
+      "matches": false,
+      "node": 0,
+      "observed_minus_expected_decimal": "9223372036854775807",
+      "observed_net_out_decimal": "18446744073709551614",
+      "outgoing_decimal": "18446744073709551614"
+    },
+    {
+      "incoming_decimal": "9223372036854775807",
+      "matches": false,
+      "node": 1,
+      "observed_minus_expected_decimal": "1",
+      "observed_net_out_decimal": "-9223372036854775806",
+      "outgoing_decimal": "1"
+    },
+    {
+      "incoming_decimal": "9223372036854775808",
+      "matches": false,
+      "node": 2,
+      "observed_minus_expected_decimal": "-9223372036854775808",
+      "observed_net_out_decimal": "-9223372036854775808",
+      "outgoing_decimal": "0"
+    }
+  ],
+  "swaps": {
+    "assigned_cost_decimal": "20",
+    "best_swap": {
+      "cost_decrease_decimal": "14",
+      "left_row": 0,
+      "right_row": 1
+    },
+    "improving_swap_count": 1
+  },
+  "triangles": {
+    "first": {
+      "excess": 3,
+      "from": 0,
+      "to": 1,
+      "via": 2
+    },
+    "largest": {
+      "excess": 3,
+      "from": 0,
+      "to": 1,
+      "via": 2
+    },
+    "violations": 2
+  },
+  "weighted": {
+    "order": [
+      {
+        "completion_decimal": "5",
+        "ordinal": 1
+      },
+      {
+        "completion_decimal": "7",
+        "ordinal": 0
+      },
+      {
+        "completion_decimal": "8",
+        "ordinal": 2
+      }
+    ],
+    "weighted_completion_sum_decimal": "37"
+  }
+}

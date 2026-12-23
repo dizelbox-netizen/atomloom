@@ -486,7 +486,7 @@ input types but does not run handlers, start a listener or echo request data.
 The receipt identifies the admitted route and plan, not authorization, a
 successful result, transport admissibility or runtime resource availability.
 Use the same dependency-first pinned pack options as for `app-invoke`.
-The [worked example](../examples/locked-request-preflight/README.md) shows
+The [worked checker example](../examples/locked-request-preflight/check.py) shows
 a request that is admitted but fails during actual calculation.
 
 ### Reopen a locked API route in Studio
@@ -584,7 +584,7 @@ In Python, `app_guarded_record_output(route)` projects immutable field metadata
 from a route already returned by `Engine.app_contract` or its async counterpart.
 The helper does not invoke data or authorize a request. Reverse workspace export
 refuses guarded replies instead of silently dropping HTTP policy. See the
-[exact signed and forbidden-field loopback checks](../examples/locked-response-records/README.md).
+[exact signed and forbidden-field loopback checks](../examples/locked-response-records/check.py).
 
 ### Enforce a selected object response
 

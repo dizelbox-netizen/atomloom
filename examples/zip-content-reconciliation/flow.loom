@@ -1,0 +1,12 @@
+loom 1;
+formula zip-content-reconciliation;
+input before: string;
+input after: string;
+let before_manifest = archive.zip_content_manifest@1.0.0(data = $inputs.before);
+let after_manifest = archive.zip_content_manifest@1.0.0(data = $inputs.after);
+let changed = records.snapshot_diff@1.0.0(before = $steps.before_manifest, after = $steps.after_manifest, key = "path");
+let declared_metadata = archive.zip_metadata_changes@1.0.0(before = $inputs.before, after = $inputs.after);
+output before = $steps.before_manifest;
+output after = $steps.after_manifest;
+output changes = $steps.changed;
+output declared_metadata_changes = $steps.declared_metadata;

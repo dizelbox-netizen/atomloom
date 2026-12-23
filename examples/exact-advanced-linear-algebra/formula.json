@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "name": "exact_advanced_linear_algebra",
+  "inputs": {
+    "permanent_matrix": "array",
+    "inertia_matrix": "array",
+    "orthogonal_matrix": "array",
+    "distance_samples": "array",
+    "distance_query": "array",
+    "ridge_matrix": "array",
+    "ridge_rhs": "array",
+    "ridge_lambda_numerator": "int64",
+    "ridge_lambda_denominator": "int64",
+    "sylvester_left": "array",
+    "sylvester_right": "array",
+    "sylvester_rhs": "array"
+  },
+  "steps": [
+    {
+      "id": "permanent",
+      "use": "math.matrix_permanent_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.permanent_matrix"
+        }
+      }
+    },
+    {
+      "id": "inertia",
+      "use": "math.matrix_symmetric_inertia_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.inertia_matrix"
+        }
+      }
+    },
+    {
+      "id": "orthogonal",
+      "use": "math.matrix_column_orthogonal_basis_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.orthogonal_matrix"
+        }
+      }
+    },
+    {
+      "id": "distance",
+      "use": "metrics.mahalanobis_squared_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.distance_samples"
+        },
+        "query": {
+          "ref": "inputs.distance_query"
+        }
+      }
+    },
+    {
+      "id": "ridge",
+      "use": "math.matrix_ridge_regression_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.ridge_matrix"
+        },
+        "rhs": {
+          "ref": "inputs.ridge_rhs"
+        },
+        "lambda_numerator": {
+          "ref": "inputs.ridge_lambda_numerator"
+        },
+        "lambda_denominator": {
+          "ref": "inputs.ridge_lambda_denominator"
+        }
+      }
+    },
+    {
+      "id": "sylvester",
+      "use": "math.matrix_sylvester_solve_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.sylvester_left"
+        },
+        "right": {
+          "ref": "inputs.sylvester_right"
+        },
+        "rhs": {
+          "ref": "inputs.sylvester_rhs"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "permanent": {
+      "ref": "steps.permanent"
+    },
+    "inertia": {
+      "ref": "steps.inertia"
+    },
+    "orthogonal": {
+      "ref": "steps.orthogonal"
+    },
+    "distance": {
+      "ref": "steps.distance"
+    },
+    "ridge": {
+      "ref": "steps.ridge"
+    },
+    "sylvester": {
+      "ref": "steps.sylvester"
+    }
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "admission": [
+    {
+      "admitted": true,
+      "ordinal": 0,
+      "remaining": 1
+    },
+    {
+      "admitted": false,
+      "ordinal": 1,
+      "remaining": 1
+    },
+    {
+      "admitted": true,
+      "ordinal": 2,
+      "remaining": 1
+    }
+  ],
+  "bounds": {
+    "exact": false,
+    "maximum_at_or_below_decimal": "7",
+    "minimum_at_or_below_decimal": "3",
+    "total_decimal": "7"
+  },
+  "delta": [
+    {
+      "added_cumulative": 1,
+      "added_in_bucket": 1,
+      "ordinal": 0,
+      "upper": 0
+    },
+    {
+      "added_cumulative": 4,
+      "added_in_bucket": 3,
+      "ordinal": 1,
+      "upper": 10
+    }
+  ],
+  "latency": [
+    {
+      "elapsed_ticks_decimal": "0",
+      "ordinal": 0,
+      "stage_ticks_decimal": "0"
+    },
+    {
+      "elapsed_ticks_decimal": "18446744073709551615",
+      "ordinal": 1,
+      "stage_ticks_decimal": "18446744073709551615"
+    }
+  ],
+  "queue": [
+    {
+      "balanced": false,
+      "expected_closing_decimal": "18446744073709551613",
+      "observed_minus_expected_decimal": "-9223372036854775806",
+      "ordinal": 0
+    }
+  ],
+  "sli": {
+    "partition_minus_reported_failed_decimal": "0",
+    "partition_minus_reported_total_decimal": "-1",
+    "reconciles": false,
+    "sum_failed_decimal": "2",
+    "sum_total_decimal": "8",
+    "weighted_success": {
+      "denominator": "4",
+      "numerator": "3"
+    }
+  }
+}

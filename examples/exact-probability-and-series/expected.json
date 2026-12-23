@@ -1,0 +1,137 @@
+{
+  "trials": [
+    {
+      "successes": 0,
+      "probability": {
+        "numerator": "1",
+        "denominator": "3"
+      }
+    },
+    {
+      "successes": 1,
+      "probability": {
+        "numerator": "1",
+        "denominator": "2"
+      }
+    },
+    {
+      "successes": 2,
+      "probability": {
+        "numerator": "1",
+        "denominator": "6"
+      }
+    }
+  ],
+  "subset": [
+    {
+      "successes": 0,
+      "probability": {
+        "numerator": "1",
+        "denominator": "6"
+      }
+    },
+    {
+      "successes": 1,
+      "probability": {
+        "numerator": "2",
+        "denominator": "3"
+      }
+    },
+    {
+      "successes": 2,
+      "probability": {
+        "numerator": "1",
+        "denominator": "6"
+      }
+    }
+  ],
+  "transition": [
+    {
+      "state": 0,
+      "probability": {
+        "numerator": "1",
+        "denominator": "2"
+      }
+    },
+    {
+      "state": 1,
+      "probability": {
+        "numerator": "1",
+        "denominator": "2"
+      }
+    }
+  ],
+  "hit": [
+    {
+      "step": 0,
+      "first_hit": {
+        "numerator": "0",
+        "denominator": "1"
+      },
+      "cumulative_hit": {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    },
+    {
+      "step": 1,
+      "first_hit": {
+        "numerator": "1",
+        "denominator": "2"
+      },
+      "cumulative_hit": {
+        "numerator": "1",
+        "denominator": "2"
+      }
+    },
+    {
+      "step": 2,
+      "first_hit": {
+        "numerator": "1",
+        "denominator": "4"
+      },
+      "cumulative_hit": {
+        "numerator": "3",
+        "denominator": "4"
+      }
+    }
+  ],
+  "beta": [
+    {
+      "start": 0,
+      "end": 2,
+      "beta": {
+        "numerator": "2",
+        "denominator": "1"
+      },
+      "intercept": {
+        "numerator": "1",
+        "denominator": "1"
+      }
+    },
+    {
+      "start": 1,
+      "end": 3,
+      "beta": null,
+      "intercept": null
+    }
+  ],
+  "episodes": [
+    {
+      "peak_ordinal": 1,
+      "trough_ordinal": 3,
+      "recovery_ordinal": 5,
+      "peak_value": 4,
+      "trough_value": 1,
+      "depth": "3"
+    },
+    {
+      "peak_ordinal": 5,
+      "trough_ordinal": 6,
+      "recovery_ordinal": null,
+      "peak_value": 4,
+      "trough_value": 2,
+      "depth": "2"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+# Exact monitoring evidence
+Pure v1 atoms, no live I/O, time lookup or policy enforcement. Collections cap at 512 rows, closed fields, signed64 inputs; wider quantities use decimal strings. Full refusal on malformed samples, not partial atomic outputs.
+
+- metrics.cumulative_histogram_delta_int: ascending finite upper boundaries with aligned nonnegative cumulative before/after counts. Requires both cumulative series and their differences to be nondecreasing, rejecting decreases/resets. Emits noncumulative and cumulative additions. No implicit +infinity row or detection of resets masked by later growth.
+- metrics.histogram_threshold_bounds_int: sorted disjoint inclusive {lower,upper,count} buckets, nonnegative exact counts. Returns tight min/max population at or below threshold without interpolation; empty is exactly zero evidence.
+- metrics.audit_queue_conservation_int: ordered {opening,arrivals,departures,closing} rows. Expected closing = opening + arrivals − departures; residual is observed minus expected. Negative balances are reported, not concealed; no assumed cross-row continuity or causality.
+- metrics.audit_token_bucket_schedule_int: explicit start, initial tokens, capacity, integer refill and nondecreasing {at,cost} schedule. Widened elapsed arithmetic, clipping at capacity, each admitted cost deducted; rejection does not deduct. Ties are resolved by caller order, not an actual rate limiter.
+- metrics.reconcile_partitioned_sli_int: supplied partitions of {total,failed}, explicit reported aggregate. Compares arithmetic totals exactly and gives weighted success as reduced rational, or null with zero population. Caller guarantees partitions are disjoint; no attribution or SLA assertion.
+- metrics.decompose_latency_stages_int: nondecreasing ordered milestones, at least two, exact adjacent durations and cumulative elapsed from first. Ties yield zero duration; no actual stage attribution or clock equivalence inferred.

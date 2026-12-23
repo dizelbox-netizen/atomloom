@@ -1,0 +1,844 @@
+{
+  "schema": 1,
+  "name": "temporal-split-audit",
+  "inputs": {
+    "rows": "records",
+    "witness_limit": "int64"
+  },
+  "steps": [
+    {
+      "id": "total",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "train_rows",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "field": {
+          "value": "partition"
+        },
+        "equals": {
+          "value": "train"
+        }
+      }
+    },
+    {
+      "id": "train_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.train_rows"
+        }
+      }
+    },
+    {
+      "id": "calibration_rows",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "field": {
+          "value": "partition"
+        },
+        "equals": {
+          "value": "calibration"
+        }
+      }
+    },
+    {
+      "id": "calibration_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.calibration_rows"
+        }
+      }
+    },
+    {
+      "id": "holdout_rows",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "field": {
+          "value": "partition"
+        },
+        "equals": {
+          "value": "holdout"
+        }
+      }
+    },
+    {
+      "id": "holdout_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.holdout_rows"
+        }
+      }
+    },
+    {
+      "id": "train_calibration_count",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.train_count"
+        },
+        "right": {
+          "ref": "steps.calibration_count"
+        }
+      }
+    },
+    {
+      "id": "recognized_count",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.train_calibration_count"
+        },
+        "right": {
+          "ref": "steps.holdout_count"
+        }
+      }
+    },
+    {
+      "id": "known_roles",
+      "use": "logic.equal_int64@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.recognized_count"
+        },
+        "b": {
+          "ref": "steps.total"
+        }
+      }
+    },
+    {
+      "id": "train_nonempty",
+      "use": "logic.greater@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.train_count"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "calibration_nonempty",
+      "use": "logic.greater@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.calibration_count"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "holdout_nonempty",
+      "use": "logic.greater@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.holdout_count"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "train_calibration_nonempty",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.train_nonempty"
+        },
+        "b": {
+          "ref": "steps.calibration_nonempty"
+        }
+      }
+    },
+    {
+      "id": "all_nonempty",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.train_calibration_nonempty"
+        },
+        "b": {
+          "ref": "steps.holdout_nonempty"
+        }
+      }
+    },
+    {
+      "id": "valid_roles",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.known_roles"
+        },
+        "b": {
+          "ref": "steps.all_nonempty"
+        }
+      }
+    },
+    {
+      "id": "checked_rows",
+      "use": "records.concat@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "more": {
+          "value": []
+        },
+        "when": {
+          "ref": "steps.valid_roles"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "as_of",
+      "use": "quality.audit_int_relations@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.checked_rows"
+        },
+        "rules": {
+          "value": [
+            {
+              "op": "le",
+              "fields": [
+                "end",
+                "observed"
+              ]
+            },
+            {
+              "op": "le",
+              "fields": [
+                "observed",
+                "available"
+              ]
+            },
+            {
+              "op": "le",
+              "fields": [
+                "available",
+                "decision"
+              ]
+            }
+          ]
+        },
+        "witness_limit": {
+          "ref": "inputs.witness_limit"
+        }
+      }
+    },
+    {
+      "id": "as_of_failures",
+      "use": "object.get_int64@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.as_of"
+        },
+        "field": {
+          "value": "failed_checks"
+        }
+      }
+    },
+    {
+      "id": "as_of_ok",
+      "use": "logic.equal_int64@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.as_of_failures"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "train_checked",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.checked_rows"
+        },
+        "field": {
+          "value": "partition"
+        },
+        "equals": {
+          "value": "train"
+        }
+      }
+    },
+    {
+      "id": "train_interval_fields",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.train_checked"
+        },
+        "columns": {
+          "value": [
+            "id",
+            "start",
+            "end"
+          ]
+        }
+      }
+    },
+    {
+      "id": "train_intervals",
+      "use": "records.sort_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.train_interval_fields"
+        },
+        "key": {
+          "value": "start"
+        }
+      }
+    },
+    {
+      "id": "calibration_checked",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.checked_rows"
+        },
+        "field": {
+          "value": "partition"
+        },
+        "equals": {
+          "value": "calibration"
+        }
+      }
+    },
+    {
+      "id": "calibration_interval_fields",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.calibration_checked"
+        },
+        "columns": {
+          "value": [
+            "id",
+            "start",
+            "end"
+          ]
+        }
+      }
+    },
+    {
+      "id": "calibration_intervals",
+      "use": "records.sort_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.calibration_interval_fields"
+        },
+        "key": {
+          "value": "start"
+        }
+      }
+    },
+    {
+      "id": "holdout_checked",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.checked_rows"
+        },
+        "field": {
+          "value": "partition"
+        },
+        "equals": {
+          "value": "holdout"
+        }
+      }
+    },
+    {
+      "id": "holdout_interval_fields",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.holdout_checked"
+        },
+        "columns": {
+          "value": [
+            "id",
+            "start",
+            "end"
+          ]
+        }
+      }
+    },
+    {
+      "id": "holdout_intervals",
+      "use": "records.sort_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.holdout_interval_fields"
+        },
+        "key": {
+          "value": "start"
+        }
+      }
+    },
+    {
+      "id": "train_calibration_overlaps",
+      "use": "time.pair_all_interval_overlaps@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.train_intervals"
+        },
+        "right": {
+          "ref": "steps.calibration_intervals"
+        }
+      }
+    },
+    {
+      "id": "train_calibration_duplicate_rows",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.train_intervals"
+        },
+        "right": {
+          "ref": "steps.calibration_intervals"
+        },
+        "left_keys": {
+          "value": [
+            "id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "train_calibration_duplicate_ids",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.train_calibration_duplicate_rows"
+        },
+        "columns": {
+          "value": [
+            "id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "train_calibration_overlap_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.train_calibration_overlaps"
+        }
+      }
+    },
+    {
+      "id": "train_calibration_duplicate_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.train_calibration_duplicate_ids"
+        }
+      }
+    },
+    {
+      "id": "train_holdout_overlaps",
+      "use": "time.pair_all_interval_overlaps@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.train_intervals"
+        },
+        "right": {
+          "ref": "steps.holdout_intervals"
+        }
+      }
+    },
+    {
+      "id": "train_holdout_duplicate_rows",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.train_intervals"
+        },
+        "right": {
+          "ref": "steps.holdout_intervals"
+        },
+        "left_keys": {
+          "value": [
+            "id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "train_holdout_duplicate_ids",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.train_holdout_duplicate_rows"
+        },
+        "columns": {
+          "value": [
+            "id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "train_holdout_overlap_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.train_holdout_overlaps"
+        }
+      }
+    },
+    {
+      "id": "train_holdout_duplicate_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.train_holdout_duplicate_ids"
+        }
+      }
+    },
+    {
+      "id": "calibration_holdout_overlaps",
+      "use": "time.pair_all_interval_overlaps@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.calibration_intervals"
+        },
+        "right": {
+          "ref": "steps.holdout_intervals"
+        }
+      }
+    },
+    {
+      "id": "calibration_holdout_duplicate_rows",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.calibration_intervals"
+        },
+        "right": {
+          "ref": "steps.holdout_intervals"
+        },
+        "left_keys": {
+          "value": [
+            "id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "calibration_holdout_duplicate_ids",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.calibration_holdout_duplicate_rows"
+        },
+        "columns": {
+          "value": [
+            "id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "calibration_holdout_overlap_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.calibration_holdout_overlaps"
+        }
+      }
+    },
+    {
+      "id": "calibration_holdout_duplicate_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.calibration_holdout_duplicate_ids"
+        }
+      }
+    },
+    {
+      "id": "pair_issue_total_1",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.train_calibration_overlap_count"
+        },
+        "right": {
+          "ref": "steps.train_calibration_duplicate_count"
+        }
+      }
+    },
+    {
+      "id": "pair_issue_total_2",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.pair_issue_total_1"
+        },
+        "right": {
+          "ref": "steps.train_holdout_overlap_count"
+        }
+      }
+    },
+    {
+      "id": "pair_issue_total_3",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.pair_issue_total_2"
+        },
+        "right": {
+          "ref": "steps.train_holdout_duplicate_count"
+        }
+      }
+    },
+    {
+      "id": "pair_issue_total_4",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.pair_issue_total_3"
+        },
+        "right": {
+          "ref": "steps.calibration_holdout_overlap_count"
+        }
+      }
+    },
+    {
+      "id": "pair_issue_total_5",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.pair_issue_total_4"
+        },
+        "right": {
+          "ref": "steps.calibration_holdout_duplicate_count"
+        }
+      }
+    },
+    {
+      "id": "pairs_ok",
+      "use": "logic.equal_int64@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.pair_issue_total_5"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "train_latest_decision",
+      "use": "records.max_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.train_checked"
+        },
+        "field": {
+          "value": "decision"
+        }
+      }
+    },
+    {
+      "id": "calibration_latest_decision",
+      "use": "records.max_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.calibration_checked"
+        },
+        "field": {
+          "value": "decision"
+        }
+      }
+    },
+    {
+      "id": "calibration_earliest_start",
+      "use": "records.min_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.calibration_intervals"
+        },
+        "field": {
+          "value": "start"
+        }
+      }
+    },
+    {
+      "id": "holdout_earliest_start",
+      "use": "records.min_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.holdout_intervals"
+        },
+        "field": {
+          "value": "start"
+        }
+      }
+    },
+    {
+      "id": "train_after_calibration_start",
+      "use": "logic.greater@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.train_latest_decision"
+        },
+        "b": {
+          "ref": "steps.calibration_earliest_start"
+        }
+      }
+    },
+    {
+      "id": "calibration_after_holdout_start",
+      "use": "logic.greater@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.calibration_latest_decision"
+        },
+        "b": {
+          "ref": "steps.holdout_earliest_start"
+        }
+      }
+    },
+    {
+      "id": "train_before_calibration",
+      "use": "logic.not@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.train_after_calibration_start"
+        }
+      }
+    },
+    {
+      "id": "calibration_before_holdout",
+      "use": "logic.not@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.calibration_after_holdout_start"
+        }
+      }
+    },
+    {
+      "id": "chronology_ok",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.train_before_calibration"
+        },
+        "b": {
+          "ref": "steps.calibration_before_holdout"
+        }
+      }
+    },
+    {
+      "id": "asof_and_pair_ok",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.as_of_ok"
+        },
+        "b": {
+          "ref": "steps.pairs_ok"
+        }
+      }
+    },
+    {
+      "id": "eligible_for_review",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.asof_and_pair_ok"
+        },
+        "b": {
+          "ref": "steps.chronology_ok"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "eligible_for_review": {
+      "ref": "steps.eligible_for_review"
+    },
+    "as_of": {
+      "ref": "steps.as_of"
+    },
+    "train_count": {
+      "ref": "steps.train_count"
+    },
+    "calibration_count": {
+      "ref": "steps.calibration_count"
+    },
+    "holdout_count": {
+      "ref": "steps.holdout_count"
+    },
+    "train_calibration_overlaps": {
+      "ref": "steps.train_calibration_overlaps"
+    },
+    "train_calibration_duplicate_ids": {
+      "ref": "steps.train_calibration_duplicate_ids"
+    },
+    "train_holdout_overlaps": {
+      "ref": "steps.train_holdout_overlaps"
+    },
+    "train_holdout_duplicate_ids": {
+      "ref": "steps.train_holdout_duplicate_ids"
+    },
+    "calibration_holdout_overlaps": {
+      "ref": "steps.calibration_holdout_overlaps"
+    },
+    "calibration_holdout_duplicate_ids": {
+      "ref": "steps.calibration_holdout_duplicate_ids"
+    },
+    "train_before_calibration": {
+      "ref": "steps.train_before_calibration"
+    },
+    "calibration_before_holdout": {
+      "ref": "steps.calibration_before_holdout"
+    }
+  }
+}

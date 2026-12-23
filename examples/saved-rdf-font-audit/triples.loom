@@ -1,0 +1,7 @@
+loom 1;
+formula saved_triples;
+input text:string;
+let triples=file.decode_ntriples_records@1.0.0(text=$inputs.text);
+let encoded=file.encode_ntriples_records@1.0.0(records=$steps.triples);
+output records=$steps.triples;
+output text=$steps.encoded;

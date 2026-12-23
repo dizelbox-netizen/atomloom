@@ -1,0 +1,7 @@
+loom 1;
+formula saved_bmff;
+input bytes_base64:string;
+let decoded=file.decode_iso_bmff_boxes@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=file.encode_iso_bmff_boxes@1.0.0(records=$steps.decoded);
+output records=$steps.decoded;
+output bytes_base64=$steps.encoded;

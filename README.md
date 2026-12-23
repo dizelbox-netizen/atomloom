@@ -1,8 +1,24 @@
 # AtomLoom
 
-Compile typed JSON or text workflows into reusable Go plans. Register
-trusted operations in Go or call the local CLI through the Python SDK.
-Use standalone runs, a local HTML/JSON app, or a private pure-work queue.
+**The future of programmable research.** AtomLoom is an open-source
+execution environment for building transparent, repeatable computations,
+automations, applications and research laboratories from small, typed,
+versioned operations (atoms).
+
+Compose atoms and control operators into editable formulas with structured
+inputs, outputs, and observable execution steps. Run and inspect them through
+the Go engine, Python SDK, CLI or AtomLoom Studio.
+
+Our thesis is that the next generation of AI tools should do more than
+produce answers: they should generate hypotheses, construct executable
+experiments, evaluate alternatives, verify outcomes and retain successful
+procedures. AtomLoom aims to provide the reusable execution foundation for
+that future, with explicit contracts and evidence rather than opaque scripts.
+
+По-русски: AtomLoom — основа для программируемых исследований, автоматизаций
+и интеллектуальных систем. Из атомов можно составлять прозрачные формулы,
+строить исследовательские лаборатории, сравнивать гипотезы и проверять
+результаты на независимых данных.
 
 ## Quick start
 
@@ -136,16 +152,55 @@ plans, operation contracts and persistence formats before upgrading.
 
 ## Vision & Roadmap
 
-**AtomLoom** is an extensible Go engine that compiles small, typed JSON workflows into reusable, deterministic plans built from atomic, versioned operations. It runs locally with no server, no model and no background worker: operations are registered in Go with declared types and effects, formulas are validated against a JSON schema, and every run is reproducible.
+The future we are building toward is a programmable digital laboratory:
+a common execution environment where a researcher, developer, or AI agent
+can state a problem, assemble an experiment from explicit operations, run
+it on declared data, measure the outcome, and revise the experiment.
+The same underlying formulas can become reusable services, scheduled
+processes, data pipelines or procedures for other agents.
 
-**Why it matters for AI tooling.** Modern AI tools and models are good at deciding *what* to do, but the glue around them — improvised scripts and opaque prompt chains — makes their results hard to trust and reuse. AtomLoom turns that glue into **deterministic scenarios executed dynamically**: an AI agent composes a scenario, and the engine guarantees type-safe, permission-checked, repeatable execution. Decisions stay with the model; the execution floor stays deterministic. That makes AI tools and models measurably more efficient: fewer broken runs, cheaper retries, auditable outcomes.
+Rather than treating an AI-generated script as a black box, AtomLoom makes
+the execution plan inspectable. The Go engine compiles typed formulas;
+operations declare versions and effects; the CLI, Python SDK, Studio and
+Worker provide different ways to use the execution model. Pure computations
+can be repeated on pinned inputs, while external effects still depend on
+host-provided permissions and runtime conditions.
 
-**Where it goes next:**
+### Build your own research laboratory
 
-- **Bigger catalog, real connectors.** Grow the standard catalog of typed atoms (text, webdata, files) and add connectors to external services: APIs, databases, queues.
-- **Community registry.** A registry of versioned atoms with explicit effect and permission contracts, so AI agents can safely discover and compose capabilities they have never seen.
-- **Offline lab.** Extend `loomlab` to compare candidate formulas offline before anything ships.
-- **Agentic loops.** First-class support for long-running scenarios: the process host already owns timers, events and durable state, so plans survive restarts.
-- **Agent SDK integrations.** Make it trivial for coding agents (including Codex) to generate, validate, explain and run loom formulas as part of everyday maintainer workflows: PR triage, release automation, repository hygiene checks.
+These working, editable examples demonstrate different kinds of research
+on supplied input. Open the corresponding Workspace in Studio, or run the
+text/portable formula from the CLI. They use synthetic demonstration data;
+replace it with suitable approved observations when carrying out a real study.
 
-As the primary maintainer I would use Codex daily for exactly this loop — designing atoms, writing connectors, reviewing formulas and automating releases — and the program's API credits would go directly into maintainer automation for AtomLoom.
+| Laboratory | What it investigates |
+| --- | --- |
+| [Paper-trading ledger](examples/saved-paper-bar-ledger/) | Explicit prior-observation rules, gap handling, costs, modeled capital, wealth and drawdown. |
+| [Data-source selection](examples/saved-source-selection-lab/) | Compare saved API observations by declared schema, media type, coverage, consistency and freshness. |
+| [Incident handoff analysis](examples/incident-handoff-lab/) | Detect repeated transfers and returns in ordered case histories, including resolution-prefix contrasts. |
+| [Multi-source market registry](examples/multi-source-market-registry-research/) | Reconcile identifiers, compare observed prices, preserve missing evidence, and flag comparable-price outliers. |
+| [Scientific model calibration](examples/flow-calibration-lab/) | Enumerate parameter candidates, compare exact errors, identify a Pareto frontier, and verify a frozen choice on separately supplied holdout data. |
+| [Embargoed variant comparison](examples/embargoed-variant-evidence/) | Compare experimental variants across nonoverlapping periods and check whether a selected candidate generalizes. |
+
+These examples demonstrate the actual execution mechanics, not financial
+returns, causal effects, live data collection, or a guarantee of scientific
+validity. Such conclusions require appropriately sourced data, domain
+assumptions and independent validation.
+
+### Where it goes next
+
+- **A broader catalog of real atoms.** Extend data, documents, computation,
+  statistics, web, and application capabilities with genuine maintained
+  operations; combine them into reusable formulas rather than artificial aliases.
+- **Composable research methods.** Enable reusable candidate generation,
+  parameter search, experiment design, independent validation, replay,
+  comparative evaluation and evidence archives.
+- **A community ecosystem.** Versioned atoms and formula packs with explicit
+  type, effect and permission contracts that agents and developers can discover.
+- **Long-running applications.** Build on durable timers, events, state,
+  workers and host-approved providers to make formulas useful beyond one-shot runs.
+- **Agent integrations.** Make it easier for humans and AI agents to generate,
+  validate, inspect, execute and improve reusable, reviewed procedures.
+
+AtomLoom is a development project. The roadmap describes the direction,
+not a claim that every capability is already implemented or production-ready.

@@ -270,6 +270,7 @@ func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
 	inputs, hasInputs := m["inputs"].(string)
 	execute, hasExecute := m["execute"].(bool)
 	scope, hasTrace := m["trace"]
+	parallelScope, hasParallelTrace := m["parallel_trace"]
 	contract, hasContract := m["contract"]
 	sampleFields, hasSampleFields := m["sample_fields"]
 	stepValues, hasStepValues := m["step_values"]
@@ -305,6 +306,9 @@ func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
 	if hasTrace {
 		fieldCount++
 	}
+	if hasParallelTrace {
+		fieldCount++
+	}
 	if hasContract {
 		fieldCount++
 	}
@@ -313,6 +317,7 @@ func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
 	}
 	if !hasFormula || !hasInputs || !hasExecute || len(m) != fieldCount ||
 		(streaming && (!execute || hasTrace)) ||
+		(hasParallelTrace && (!streaming || parallelScope != previewParallelTraceScope || fieldCount != 4)) ||
 		(hasEPUBPin && (!execute || streaming || fieldCount != 4)) ||
 		(hasTrace && (!execute || scope != previewTopLevelScope)) ||
 		(hasStepValues && (stepValues != true || !execute || streaming || hasTrace)) ||
@@ -323,7 +328,7 @@ func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
 		respondError(w, 400, al.Reject(al.Invalid))
 		return
 	}
-	if hasStepValues || hasIFBranches || hasTextExport {
+	if hasStepValues || hasIFBranches || hasTextExport || hasParallelTrace {
 		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
 			respondError(w, 403, al.Reject(al.Denied))
 			return
@@ -336,6 +341,10 @@ func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
 	p, bundle, err := wb.compilePreviewDocument(formula)
 	if err != nil {
 		respondSourceError(w, 422, err, formula, inputs, "formula")
+		return
+	}
+	if hasParallelTrace && p.RequirePure() != nil {
+		respondError(w, 422, al.Reject(al.Denied))
 		return
 	}
 	if hasEPUBPin {
@@ -368,6 +377,9 @@ func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
 		reply["bundle"] = true
 		if document, e := p.PortableJSON(); e == nil && len(document) <= maxFormula {
 			reply["portable"] = string(document)
+			if !execute && inputs == "" && strings.HasPrefix(strings.TrimSpace(formula), "{") {
+				attachInspectedProjections(reply, inspectProjectedOutputs(r.Context(), p, string(document), wb.snapshot))
+			}
 		}
 	}
 	if hasContract {
@@ -429,6 +441,7 @@ func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
 				trace, limits.OnStep = collectPreviewTrace(graph.Steps)
 			}
 			ctx := r.Context()
+			var parallelWriter *previewParallelWriter
 			if streaming {
 				if err := p.ValidateInputs(in); err != nil {
 					respondSourceError(w, 422, err, formula, inputs, "inputs")
@@ -442,7 +455,17 @@ func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
 					respondError(w, 500, al.Reject(al.Unavailable))
 					return
 				}
-				limits.OnStep = stream.observer(graph.Steps)
+				if hasParallelTrace {
+					parallelWriter, err = startPreviewParallelWriter(stream, graph.Steps)
+					if err != nil {
+						respondError(w, 500, err)
+						return
+					}
+					defer parallelWriter.finish(al.PreviewParallelTraceSummary{})
+					limits.OnStep = parallelWriter.completed
+				} else {
+					limits.OnStep = stream.observer(graph.Steps)
+				}
 			}
 			var output al.Inputs
 			var rows []al.PreviewStepValue
@@ -451,6 +474,10 @@ func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
 				output, rows, err = p.ExecutePreviewValues(ctx, in, limits)
 			} else if hasIFBranches {
 				output, branches, err = p.ExecutePreviewIF(ctx, in, limits)
+			} else if parallelWriter != nil {
+				var summary al.PreviewParallelTraceSummary
+				output, summary, err = p.ExecutePreviewParallel(ctx, in, limits, parallelWriter.events)
+				parallelWriter.finish(summary)
 			} else {
 				output, err = p.Execute(ctx, in, limits)
 			}
@@ -499,6 +526,7 @@ func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
 	attachGraphControlTargets(reply, targets)
 	attachGraphPortBindings(reply, bindings)
 	attachPreviewTrace(reply, trace, len(graph.Steps))
+	attachPurePreviewTraceMarker(reply, p)
 	if hasStepValues || hasIFBranches {
 		key := "step_values"
 		if hasIFBranches {

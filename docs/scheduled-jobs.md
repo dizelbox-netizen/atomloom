@@ -163,3 +163,145 @@ Save the compact CLI JSON to a file you control. In local Studio, open
 Watch**, select the file and explicitly open it. The browser does not upload
 or execute it. An optional expected SHA-256 compares bytes only, not origin
 or freshness.
+
+## Commit one scheduled slot and a Worker admission together
+
+Choose a new private state directory and two reviewed pure formulas. The schedule
+continues to require state, config, tick, scheduled_at and object state output;
+its result must also be an object with the exact Worker input ports. The Worker
+file is a standalone compiled JSON formula or a portable JSON bundle (use
+`compile-text` for editable text). Pin both reviewed plan hashes.
+
+```sh
+atomloom watch schedule.loom --state-dir ./private --every 30m --once \
+  --initial initial.json --expect-plan SCHEDULE_PLAN_SHA \
+  --enqueue-worker worker.json --expect-worker-plan WORKER_PLAN_SHA --worker-attempts 2
+```
+
+This opt-in profile is one-slot only, with no packs, background listener, external
+effect or broad approval. It has a distinct schedule binding: changing period,
+configuration, initial state, Worker canonical document/plan, attempt count or
+queue configuration cannot attach to a previous checkpoint. The stock local
+queue uses the same state directory and existing queue commands. Its receipt
+contains job, plan_sha256 and task_sha256; a successful receipt is admission,
+not execution or completion. No result is dispatched from a failed schedule slot.
+
+A successful slot and its exact Worker admission (including queue initialization if
+needed) commit in one Store.Update. Invalid Worker inputs, full queue, conflicting
+job or queue configuration abort both mutations and do not advance the schedule.
+A later retry keeps the usual missed-slot coalescing policy. The scheduler can
+compute pure work again before a durable commit; a committed slot will not be
+admitted twice after a lost reply. Subsequent slots use distinct deterministic IDs.
+Existing ordinary watch and queue commands retain their normal contracts. The routed profile also refuses
+structurally inconsistent queue membership, stored task seals and malformed
+records before admission. These checks assume the trusted owner and private
+Store; a checksum is not authentication or a defense against a writer who can
+forge a completely consistent snapshot. An admission receipt is not current
+queue status; terminal job pruning may retire its ID. The schedule retains only
+the current slot receipt, not a historical delivery service. The local queue
+retains its jobs and results according to the existing retention policy.
+
+Run the Worker explicitly with `queue-run --dir ./private --node local-a --limit 1`.
+Read its durable output with `queue-result-pinned` using the three admission pins.
+This checks identity and result shape, not independent computational truth; compare
+with an independent oracle when needed. See the offline [acceptance example](../examples/scheduled-worker-atomic/README.md).
+
+## Bounded foreground scheduled Worker service
+
+On macOS, Linux and FreeBSD, the separate `watch-worker-service` command
+owns **one** exclusive, owner-private Store and executes a reviewed pure
+schedule and its reviewed pure Worker in the fixed stock child process.
+The directory must be absent, empty and owner-private, or an existing
+dedicated service Store with precisely the same route and binding. Do not
+reuse a general queue or another schedule's Store.
+
+```sh
+atomloom watch-worker-service schedule.loom --state-dir ./private-service \
+  --every 2s --initial initial.json --config config.json \
+  --expect-plan "$SCHEDULE_SHA" --enqueue-worker worker.loom.json \
+  --expect-worker-plan "$WORKER_SHA" --worker-attempts 2 \
+  --node local-a --max-slots 2
+```
+
+The Worker document is canonical JSON (standalone or portable bundle), not
+text; compile it beforehand. Both plan pins are checked before opening the Store. The route's compiled
+identity, interval, initial/config values, Worker document, attempts,
+queue configuration, node and absolute target are bound. A changed value
+or target refuses without advancing an existing Store. Target 1–32 counts
+**all attempted slots**, including failed schedule formulas; it is not an
+additional count on restart. Only successful slots admit jobs. The marker
+and admission journal bind every worker job/plan/task pin to its slot; the
+journal append, scheduled checkpoint and Worker admission are one Store
+transaction. Unknown state, unrelated queue records, retired IDs, missing
+pins or inconsistent counters refuse; nothing in that queue is consumed.
+Historical jobs/results remain retained, never automatically pruned.
+
+At most one owned job remains outstanding. On restart the service
+reconciles that exact job and waits for its existing lease or retry due
+time before claiming; it never claims another queue job. Only terminal
+completion permits a new slot. The usual skip/coalescing policy applies
+to delays. Retry budget and fixed child deadline are unchanged. A terminal
+rejection or cancellation counts explicitly and the next slot can run;
+a schedule failure increments its own counter without admitting a Worker.
+An infrastructure error or queue limit stops without inventing a result.
+The command waits with bounded polling, does not open a listener, and
+writes only a compact terminal JSON report once the absolute target and
+its final owned job are settled. On cancellation it exits without a
+success report; a committed claim remains recoverable after lease expiry.
+Restart manually with identical arguments; a finished run returns the
+same report without another slot or job. No daemon, automatic restart,
+remote worker, background deployment, external action or exactly-once
+external effect is claimed. A pure computation can repeat after an
+interrupted lease; only its fenced durable result commits.
+
+### Observe a committed service snapshot without its writer lock
+
+After preparing an exact service package, an owner can read:
+
+```sh
+atomloom watch-worker-service-status atomloom-worker-service.json \
+  --expect-package PACKAGE_SHA --state-dir ./private-service
+```
+
+The exact package bytes and pure plans/configuration are revalidated
+before accessing the explicit owner-private directory. This reads one
+committed checksummed snapshot without the writer lock; a snapshot may
+be visible before the writer acknowledges directory synchronization. It does not
+initialize, repair, claim, advance, recover, cancel or execute anything.
+Missing, corrupt, foreign or incompatible service bindings refuse with
+no partial report. A marker without a slot gives zero observations; a
+missing marker is not adopted.
+
+Schema 1 reports observation `committed_store_snapshot`, the checked
+package SHA, exact Store revision as decimal text, absolute target and
+schedule counters, and the journal's owned jobs in one-based admission
+order. For each exact job/plan/task identity it reports status, attempt,
+stored lease/retry deadline kind and UTC deadline (or null), and a
+successful result receipt with byte length and SHA-256 of canonical JSON,
+verified against the reported pinned Worker output types. Inputs, result
+bodies, state, configuration, lease tokens and paths are excluded. The
+output is bounded to 64 KiB. Retrieve a particular result separately with
+the existing `queue-result-pinned` command and exact three pins.
+
+`target_settled` means the target is reached and no owned job remains
+pending; it does not mean all work succeeded. Running denotes stored
+status, not process liveness or current lease validity. No wall-clock
+interpretation, historical lookup or automatic control is performed.
+The package SHA identifies this read's checked artifact; persistent
+binding is the exact execution route/settings, not original Workspace
+file provenance. See the [owned native checker](../examples/watch-worker-service-status/).
+
+Studio Compose → «Посмотреть сохранённый снимок расписания + Worker»
+opens the separately selected package and status JSON **only in the current
+tab**, after the owner supplies independently obtained SHA-256 pins for both
+files and clicks the open button. It verifies those bytes, the closed status
+schema, the package/worker-plan/target/attempt/interval binding, the job pin
+spellings and admission order, status-specific deadlines and receipts, and
+counter consistency. Integer tokens are checked losslessly; the store
+revision is preserved as exact decimal text. Package contents, input values
+and result bodies are not displayed. The viewer does not recompile the
+package, rederive private job/task identities, read the Store, verify result
+contents, authenticate provenance, infer freshness, or infer running-process
+health from a saved status. It makes no request, starts no task and does not
+poll; changing either selection or pin immediately clears the old view.
+

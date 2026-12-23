@@ -1,0 +1,7 @@
+loom 1;
+formula saved_woff;
+input bytes_base64:string;
+let font=file.decode_woff1_tables@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=file.encode_woff1_tables@1.0.0(font=$steps.font);
+output font=$steps.font;
+output bytes_base64=$steps.encoded;

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "dataset": "fictional_calibration",
+  "revision": "v1",
+  "split": "holdout",
+  "cases": [
+    {
+      "id": "hold_a",
+      "group": "family_hold_a",
+      "as_of_unix": 100,
+      "input": {
+        "signal": 0,
+        "correction": 9223372036854775806
+      },
+      "expected": {
+        "result": 9223372036854775807
+      }
+    },
+    {
+      "id": "hold_b",
+      "group": "family_hold_b",
+      "as_of_unix": 101,
+      "input": {
+        "signal": -1,
+        "correction": -9223372036854775806
+      },
+      "expected": {
+        "result": -9223372036854775808
+      }
+    }
+  ]
+}

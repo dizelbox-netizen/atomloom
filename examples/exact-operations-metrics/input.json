@@ -1,0 +1,73 @@
+{
+  "as_of": 3,
+  "attempts": [
+    1,
+    9223372036854775807,
+    9223372036854775807
+  ],
+  "buckets": [
+    {
+      "count": 0,
+      "lower": -6,
+      "upper": -1
+    },
+    {
+      "count": 3,
+      "lower": 0,
+      "upper": 8
+    },
+    {
+      "count": 9223372036854775807,
+      "lower": 10,
+      "upper": 20
+    }
+  ],
+  "failed": 2,
+  "intervals": [
+    {
+      "end": 1,
+      "start": -2,
+      "units": 2
+    },
+    {
+      "end": 2,
+      "start": 0,
+      "units": 3
+    },
+    {
+      "end": 7,
+      "start": 4,
+      "units": 2
+    }
+  ],
+  "rank": 3,
+  "rows": [
+    {
+      "deadline": 2,
+      "finished": 2
+    },
+    {
+      "deadline": -2,
+      "finished": 0
+    },
+    {
+      "deadline": 4,
+      "finished": null
+    },
+    {
+      "deadline": -9223372036854775808,
+      "finished": null
+    }
+  ],
+  "samples": [
+    0,
+    10,
+    11,
+    20,
+    21
+  ],
+  "satisfied_max": 10,
+  "target_basis_points": 9000,
+  "tolerated_max": 20,
+  "total": 15
+}

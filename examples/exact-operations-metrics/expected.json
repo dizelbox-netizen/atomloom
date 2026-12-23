@@ -1,0 +1,90 @@
+{
+  "apdex": {
+    "frustrated": 1,
+    "satisfied": 2,
+    "score": {
+      "denominator": "5",
+      "numerator": "3"
+    },
+    "tolerated": 2
+  },
+  "bounds": {
+    "lower": 0,
+    "ordinal": 1,
+    "total_count_decimal": "9223372036854775810",
+    "upper": 8
+  },
+  "budget": {
+    "allowed_failures": {
+      "denominator": "2",
+      "numerator": "3"
+    },
+    "budget_exceeded": true,
+    "burn_ratio": {
+      "denominator": "3",
+      "numerator": "4"
+    },
+    "remaining_failures": {
+      "denominator": "2",
+      "numerator": "-1"
+    }
+  },
+  "concurrency": [
+    {
+      "active_jobs": 0,
+      "active_units_decimal": "0",
+      "duration_ticks_decimal": "2",
+      "unit_ticks_decimal": "0"
+    },
+    {
+      "active_jobs": 1,
+      "active_units_decimal": "2",
+      "duration_ticks_decimal": "5",
+      "unit_ticks_decimal": "10"
+    },
+    {
+      "active_jobs": 1,
+      "active_units_decimal": "3",
+      "duration_ticks_decimal": "1",
+      "unit_ticks_decimal": "3"
+    },
+    {
+      "active_jobs": 2,
+      "active_units_decimal": "5",
+      "duration_ticks_decimal": "1",
+      "unit_ticks_decimal": "5"
+    }
+  ],
+  "deadlines": [
+    {
+      "ordinal": 0,
+      "slack_ticks_decimal": "0",
+      "status": "on_time"
+    },
+    {
+      "ordinal": 1,
+      "slack_ticks_decimal": "-2",
+      "status": "late"
+    },
+    {
+      "ordinal": 2,
+      "slack_ticks_decimal": "1",
+      "status": "pending"
+    },
+    {
+      "ordinal": 3,
+      "slack_ticks_decimal": "-9223372036854775811",
+      "status": "overdue"
+    }
+  ],
+  "retries": {
+    "attempts_per_job": {
+      "denominator": "1",
+      "numerator": "6148914691236517205"
+    },
+    "extra_attempts_decimal": "18446744073709551612",
+    "jobs": 3,
+    "jobs_retried": 2,
+    "total_attempts_decimal": "18446744073709551615"
+  }
+}

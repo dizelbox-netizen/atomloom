@@ -72,6 +72,10 @@ func (r *Runner) readCommittedRecord(state al.State) (Record, error) {
 	for k, v := range fields {
 		switch k {
 		case "job", "binding", "state", "last_result":
+		case "worker":
+			if r.route == nil || record.Worker == nil {
+				return zero, al.Reject(al.Conflict)
+			}
 		case "next_due", "last_slot", "ticks", "succeeded", "failed":
 			if _, ok := v.(int64); !ok {
 				return zero, al.Reject(al.Conflict)
@@ -87,6 +91,9 @@ func (r *Runner) readCommittedRecord(state al.State) (Record, error) {
 		}
 	}
 	want := 9
+	if record.Worker != nil {
+		want++
+	}
 	if errorPresent {
 		want++
 	}

@@ -1,0 +1,12 @@
+loom 1;
+formula docx-table-reconciliation;
+input before: string;
+input after: string;
+let before_xml = archive.zip_read_text@1.0.0(data = $inputs.before, path = "word/document.xml");
+let after_xml = archive.zip_read_text@1.0.0(data = $inputs.after, path = "word/document.xml");
+let before_cells = wordml.direct_body_table_cells@1.0.0(text = $steps.before_xml);
+let after_cells = wordml.direct_body_table_cells@1.0.0(text = $steps.after_xml);
+let changes = records.snapshot_diff@1.0.0(before = $steps.before_cells, after = $steps.after_cells, key = "id");
+output before = $steps.before_cells;
+output after = $steps.after_cells;
+output changes = $steps.changes;

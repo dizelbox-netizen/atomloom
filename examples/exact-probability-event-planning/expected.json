@@ -1,0 +1,165 @@
+{
+  "occupancy": [
+    {
+      "occupied": 0,
+      "probability": {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    },
+    {
+      "occupied": 1,
+      "probability": {
+        "numerator": "1",
+        "denominator": "2"
+      }
+    },
+    {
+      "occupied": 2,
+      "probability": {
+        "numerator": "1",
+        "denominator": "2"
+      }
+    }
+  ],
+  "first_success": {
+    "first_success": [
+      {
+        "ordinal": 0,
+        "probability": {
+          "numerator": "1",
+          "denominator": "2"
+        }
+      },
+      {
+        "ordinal": 1,
+        "probability": {
+          "numerator": "1",
+          "denominator": "6"
+        }
+      }
+    ],
+    "no_success": {
+      "numerator": "1",
+      "denominator": "3"
+    }
+  },
+  "reliability": {
+    "probability": {
+      "numerator": "3",
+      "denominator": "4"
+    },
+    "nodes": [
+      {
+        "ordinal": 0,
+        "probability": {
+          "numerator": "1",
+          "denominator": "2"
+        }
+      },
+      {
+        "ordinal": 1,
+        "probability": {
+          "numerator": "1",
+          "denominator": "2"
+        }
+      },
+      {
+        "ordinal": 2,
+        "probability": {
+          "numerator": "3",
+          "denominator": "4"
+        }
+      }
+    ]
+  },
+  "budget": {
+    "feasible": true,
+    "probability": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "cost": 2,
+    "choices": [
+      0,
+      0
+    ]
+  },
+  "transitions": {
+    "transition_count": 3,
+    "counts": [
+      [
+        0,
+        2,
+        0
+      ],
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0
+      ]
+    ],
+    "source_counts": [
+      2,
+      1,
+      0
+    ],
+    "conditional_probabilities": [
+      [
+        {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      ],
+      [
+        {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      ],
+      [
+        null,
+        null,
+        null
+      ]
+    ]
+  },
+  "histogram": {
+    "pair_count": 6,
+    "underflow": 2,
+    "overflow": 0,
+    "bins": [
+      {
+        "lower": 0,
+        "upper": 1,
+        "count": 2
+      },
+      {
+        "lower": 1,
+        "upper": 2,
+        "count": 2
+      }
+    ]
+  }
+}

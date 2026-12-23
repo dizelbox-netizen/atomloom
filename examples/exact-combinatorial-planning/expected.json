@@ -1,0 +1,33 @@
+{
+  "partitions": "7",
+  "rank": {
+    "rank": "2",
+    "permutation_count": "3"
+  },
+  "unrank": [
+    2,
+    1,
+    1
+  ],
+  "congruence": {
+    "solvable": true,
+    "first": 2,
+    "step": 3,
+    "count": 2
+  },
+  "cover": {
+    "weight": "2",
+    "ordinals": [
+      1
+    ]
+  },
+  "budget": {
+    "feasible": true,
+    "value": "7",
+    "cost": 2,
+    "choices": [
+      0,
+      1
+    ]
+  }
+}

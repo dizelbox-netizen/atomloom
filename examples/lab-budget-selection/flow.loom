@@ -1,0 +1,9 @@
+loom 1;
+formula lab-budget-selection;
+input rows: records;
+input capacity: int64;
+let plan = optimization.knapsack_01_int@1.0.0(rows=$inputs.rows, capacity=$inputs.capacity);
+let selected = object.get_records@1.0.0(object=$steps.plan, field="selected");
+let selected_count = records.count@1.0.0(rows=$steps.selected);
+output plan = $steps.plan;
+output selected_count = $steps.selected_count;

@@ -1,0 +1,7 @@
+loom 1;
+formula review_saved_sylk;
+input text: string;
+let cells = worksheet.decode_sylk_cells@1.0.0(text=$inputs.text);
+let count = records.count@1.0.0(rows=$steps.cells);
+output cells=$steps.cells;
+output count=$steps.count;

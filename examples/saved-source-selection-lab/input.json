@@ -1,0 +1,172 @@
+{
+  "catalog": [
+    {
+      "source": "complete-archive",
+      "openapi": "{\"openapi\":\"3.1.0\",\"paths\":{\"/records\":{\"get\":{\"operationId\":\"listRecords\",\"responses\":{\"200\":{\"description\":\"Synthetic result\",\"content\":{\"application/json\":{}}}}}},\"/summary\":{\"get\":{\"operationId\":\"summary\",\"responses\":{\"200\":{\"description\":\"Synthetic metadata\"}}}}}}",
+      "path": "/records",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "84"
+      ],
+      "age": [
+        "12"
+      ],
+      "elapsed_seconds": 3,
+      "body": "[{\"id\":\"north\",\"reading\":13},{\"id\":\"south\",\"reading\":15},{\"id\":\"west\",\"reading\":16}]"
+    },
+    {
+      "source": "fresher-partial",
+      "openapi": "{\"openapi\":\"3.1.0\",\"paths\":{\"/records\":{\"get\":{\"operationId\":\"listRecords\",\"responses\":{\"200\":{\"description\":\"Synthetic result\",\"content\":{\"application/json\":{}}}}}},\"/summary\":{\"get\":{\"operationId\":\"summary\",\"responses\":{\"200\":{\"description\":\"Synthetic metadata\"}}}}}}",
+      "path": "/records",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "57"
+      ],
+      "age": [
+        "2"
+      ],
+      "elapsed_seconds": 3,
+      "body": "[{\"id\":\"north\",\"reading\":13},{\"id\":\"south\",\"reading\":15}]"
+    },
+    {
+      "source": "stale-at-cutoff",
+      "openapi": "{\"openapi\":\"3.1.0\",\"paths\":{\"/records\":{\"get\":{\"operationId\":\"listRecords\",\"responses\":{\"200\":{\"description\":\"Synthetic result\",\"content\":{\"application/json\":{}}}}}},\"/summary\":{\"get\":{\"operationId\":\"summary\",\"responses\":{\"200\":{\"description\":\"Synthetic metadata\"}}}}}}",
+      "path": "/records",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "84"
+      ],
+      "age": [
+        "25"
+      ],
+      "elapsed_seconds": 5,
+      "body": "[{\"id\":\"north\",\"reading\":13},{\"id\":\"south\",\"reading\":15},{\"id\":\"west\",\"reading\":16}]"
+    },
+    {
+      "source": "mistyped-reading",
+      "openapi": "{\"openapi\":\"3.1.0\",\"paths\":{\"/records\":{\"get\":{\"operationId\":\"listRecords\",\"responses\":{\"200\":{\"description\":\"Synthetic result\",\"content\":{\"application/json\":{}}}}}},\"/summary\":{\"get\":{\"operationId\":\"summary\",\"responses\":{\"200\":{\"description\":\"Synthetic metadata\"}}}}}}",
+      "path": "/records",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "86"
+      ],
+      "age": [
+        "10"
+      ],
+      "elapsed_seconds": 3,
+      "body": "[{\"id\":\"north\",\"reading\":\"13\"},{\"id\":\"south\",\"reading\":15},{\"id\":\"west\",\"reading\":16}]"
+    },
+    {
+      "source": "duplicate-id",
+      "openapi": "{\"openapi\":\"3.1.0\",\"paths\":{\"/records\":{\"get\":{\"operationId\":\"listRecords\",\"responses\":{\"200\":{\"description\":\"Synthetic result\",\"content\":{\"application/json\":{}}}}}},\"/summary\":{\"get\":{\"operationId\":\"summary\",\"responses\":{\"200\":{\"description\":\"Synthetic metadata\"}}}}}}",
+      "path": "/records",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "112"
+      ],
+      "age": [
+        "10"
+      ],
+      "elapsed_seconds": 3,
+      "body": "[{\"id\":\"north\",\"reading\":13},{\"id\":\"south\",\"reading\":15},{\"id\":\"west\",\"reading\":16},{\"id\":\"north\",\"reading\":13}]"
+    },
+    {
+      "source": "short-capture",
+      "openapi": "{\"openapi\":\"3.1.0\",\"paths\":{\"/records\":{\"get\":{\"operationId\":\"listRecords\",\"responses\":{\"200\":{\"description\":\"Synthetic result\",\"content\":{\"application/json\":{}}}}}},\"/summary\":{\"get\":{\"operationId\":\"summary\",\"responses\":{\"200\":{\"description\":\"Synthetic metadata\"}}}}}}",
+      "path": "/records",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "85"
+      ],
+      "age": [
+        "10"
+      ],
+      "elapsed_seconds": 3,
+      "body": "[{\"id\":\"north\",\"reading\":13},{\"id\":\"south\",\"reading\":15},{\"id\":\"west\",\"reading\":16}]"
+    },
+    {
+      "source": "wrong-media",
+      "openapi": "{\"openapi\":\"3.1.0\",\"paths\":{\"/records\":{\"get\":{\"operationId\":\"listRecords\",\"responses\":{\"200\":{\"description\":\"Synthetic result\",\"content\":{\"application/json\":{}}}}}},\"/summary\":{\"get\":{\"operationId\":\"summary\",\"responses\":{\"200\":{\"description\":\"Synthetic metadata\"}}}}}}",
+      "path": "/records",
+      "status": 200,
+      "content_type": [
+        "text/plain"
+      ],
+      "content_length": [
+        "84"
+      ],
+      "age": [
+        "10"
+      ],
+      "elapsed_seconds": 3,
+      "body": "[{\"id\":\"north\",\"reading\":13},{\"id\":\"south\",\"reading\":15},{\"id\":\"west\",\"reading\":16}]"
+    },
+    {
+      "source": "coverage-gap",
+      "openapi": "{\"openapi\":\"3.1.0\",\"paths\":{\"/records\":{\"get\":{\"operationId\":\"listRecords\",\"responses\":{\"200\":{\"description\":\"Synthetic result\",\"content\":{\"application/json\":{}}}}}},\"/summary\":{\"get\":{\"operationId\":\"summary\",\"responses\":{\"200\":{\"description\":\"Synthetic metadata\"}}}}}}",
+      "path": "/records",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "57"
+      ],
+      "age": [
+        "1"
+      ],
+      "elapsed_seconds": 3,
+      "body": "[{\"id\":\"north\",\"reading\":13},{\"id\":\"other\",\"reading\":17}]"
+    }
+  ],
+  "required": [
+    {
+      "id": "north"
+    },
+    {
+      "id": "south"
+    },
+    {
+      "id": "west"
+    }
+  ],
+  "schema": {
+    "type": "array",
+    "items": {
+      "type": "object",
+      "fields": {
+        "id": {
+          "type": "string"
+        },
+        "reading": {
+          "type": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "reading"
+      ],
+      "allow_extra": false
+    }
+  },
+  "min_covered": 2,
+  "age_budget": 30
+}

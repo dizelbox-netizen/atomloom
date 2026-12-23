@@ -1,0 +1,114 @@
+loom bundle 1;
+
+def local.review_saved_source@1.0.0 {
+  loom 1;
+  formula review_saved_source;
+  input item:object;
+  input required:records;
+  input schema:object;
+  input min_covered:int64;
+  input age_budget:int64;
+
+  let name = object.get_string@1.0.0(object=$inputs.item,field="source");
+  let spec = object.get_string@1.0.0(object=$inputs.item,field="openapi");
+  let path = object.get_string@1.0.0(object=$inputs.item,field="path");
+  let declared_operations = openapi.operations@1.0.0(text=$steps.spec);
+  let operation_count = records.count@1.0.0(rows=$steps.declared_operations);
+  let status = object.get_int64@1.0.0(object=$inputs.item,field="status");
+  let status_ok = logic.equal_int64@1.0.0(a=$steps.status,b=200);
+  let media_lines = object.get_array@1.0.0(object=$inputs.item,field="content_type");
+  let media = openapi.audit_saved_response_media_profile@1.0.0(text=$steps.spec,method="GET",path=$steps.path,status=$steps.status,content_type=$steps.media_lines,body_present=true);
+  let media_declared = object.get_bool@1.0.0(object=$steps.media,field="consistent");
+  let expected_media = http.audit_saved_media_type@1.0.0(before=$steps.media_lines,after=["application/json"]);
+  let media_json = object.get_bool@1.0.0(object=$steps.expected_media,field="same_media_type");
+  let media_ok = logic.and@1.0.0(a=$steps.media_declared,b=$steps.media_json);
+
+  let body = object.get_string@1.0.0(object=$inputs.item,field="body");
+  let body_base64 = encoding.base64_encode@1.0.0(text=$steps.body);
+  let body_shape = encoding.inspect_text_bytes@1.0.0(data=$steps.body_base64);
+  let byte_count = object.get_int64@1.0.0(object=$steps.body_shape,field="bytes");
+  let length_lines = object.get_array@1.0.0(object=$inputs.item,field="content_length");
+  let length_audit = http.audit_saved_content_length@1.0.0(values=$steps.length_lines,body_bytes=$steps.byte_count);
+  let length_ok = object.get_bool@1.0.0(object=$steps.length_audit,field="matches");
+  let issues = json.validate_structure@1.0.0(schema=$inputs.schema,text=$steps.body);
+  let issue_count = records.count@1.0.0(rows=$steps.issues);
+  let schema_ok = logic.equal_int64@1.0.0(a=$steps.issue_count,b=0);
+
+  let rows = json.decode_records@1.0.0(text=$steps.body);
+  let duplicates = quality.duplicate_keys@1.0.0(rows=$steps.rows,fields=["id"]);
+  let duplicate_count = records.count@1.0.0(rows=$steps.duplicates);
+  let unique_ids = logic.equal_int64@1.0.0(a=$steps.duplicate_count,b=0);
+  let coverage = quality.join_coverage@1.0.0(left=$inputs.required,left_keys=["id"],right=$steps.rows,right_keys=["id"]);
+  let covered = object.get_int64@1.0.0(object=$steps.coverage,field="matched_keys");
+  let missing = object.get_int64@1.0.0(object=$steps.coverage,field="left_only_keys");
+  let extra = object.get_int64@1.0.0(object=$steps.coverage,field="right_only_keys");
+  let coverage_short = logic.less@1.0.0(a=$steps.covered,b=$inputs.min_covered);
+  let coverage_ok = logic.not@1.0.0(a=$steps.coverage_short);
+
+  let age_lines = object.get_array@1.0.0(object=$inputs.item,field="age");
+  let elapsed = object.get_int64@1.0.0(object=$inputs.item,field="elapsed_seconds");
+  let age_audit = http.audit_saved_age_budget@1.0.0(values=$steps.age_lines,elapsed_seconds=$steps.elapsed,budget_seconds=$inputs.age_budget);
+  let age_ok = object.get_bool@1.0.0(object=$steps.age_audit,field="within_budget");
+  let remaining = object.get_int64@1.0.0(object=$steps.age_audit,field="remaining_seconds");
+
+  let http_a = logic.and@1.0.0(a=$steps.status_ok,b=$steps.media_ok);
+  let http_ok = logic.and@1.0.0(a=$steps.http_a,b=$steps.length_ok);
+  let records_a = logic.and@1.0.0(a=$steps.schema_ok,b=$steps.unique_ids);
+  let records_ok = logic.and@1.0.0(a=$steps.records_a,b=$steps.coverage_ok);
+  let evidence_ok = logic.and@1.0.0(a=$steps.http_ok,b=$steps.records_ok);
+  let eligible = logic.and@1.0.0(a=$steps.evidence_ok,b=$steps.age_ok);
+
+  let e0 = object.set_string@1.0.0(object={},field="source",value=$steps.name);
+  let e1 = object.set_int64@1.0.0(object=$steps.e0,field="operation_count",value=$steps.operation_count);
+  let e2 = object.set_bool@1.0.0(object=$steps.e1,field="status_ok",value=$steps.status_ok);
+  let e3 = object.set_bool@1.0.0(object=$steps.e2,field="media_ok",value=$steps.media_ok);
+  let e4 = object.set_bool@1.0.0(object=$steps.e3,field="length_ok",value=$steps.length_ok);
+  let e5 = object.set_int64@1.0.0(object=$steps.e4,field="schema_issues",value=$steps.issue_count);
+  let e6 = object.set_int64@1.0.0(object=$steps.e5,field="duplicate_groups",value=$steps.duplicate_count);
+  let e7 = object.set_int64@1.0.0(object=$steps.e6,field="covered",value=$steps.covered);
+  let e8 = object.set_int64@1.0.0(object=$steps.e7,field="missing",value=$steps.missing);
+  let e9 = object.set_int64@1.0.0(object=$steps.e8,field="extra",value=$steps.extra);
+  let e10 = object.set_bool@1.0.0(object=$steps.e9,field="coverage_ok",value=$steps.coverage_ok);
+  let e11 = object.set_bool@1.0.0(object=$steps.e10,field="age_ok",value=$steps.age_ok);
+  let e12 = object.set_int64@1.0.0(object=$steps.e11,field="remaining_seconds",value=$steps.remaining);
+  let e13 = object.set_bool@1.0.0(object=$steps.e12,field="eligible",value=$steps.eligible);
+  output evidence = $steps.e13;
+}
+
+entry {
+  loom 1;
+  formula compare_saved_sources;
+  input catalog:records;
+  input required:records;
+  input schema:object;
+  input min_covered:int64;
+  input age_budget:int64;
+
+  let catalog_count = records.count@1.0.0(rows=$inputs.catalog);
+  let catalog_bounded = logic.less@1.0.0(a=$steps.catalog_count,b=33);
+  assert catalog when $steps.catalog_bounded then records.unique_by@1.0.0(rows=$inputs.catalog,key="source",policy="error");
+  let required_count = records.count@1.0.0(rows=$inputs.required);
+  let required_bounded = logic.less@1.0.0(a=$steps.required_count,b=257);
+  let min_positive = logic.greater@1.0.0(a=$inputs.min_covered,b=0);
+  let min_above_count = logic.greater@1.0.0(a=$inputs.min_covered,b=$steps.required_count);
+  let min_available = logic.not@1.0.0(a=$steps.min_above_count);
+  let budget_positive = logic.greater@1.0.0(a=$inputs.age_budget,b=0);
+  let min_ok = logic.and@1.0.0(a=$steps.min_positive,b=$steps.min_available);
+  let scope_ok = logic.and@1.0.0(a=$steps.required_bounded,b=$steps.budget_positive);
+  let policy_ok = logic.and@1.0.0(a=$steps.min_ok,b=$steps.scope_ok);
+  assert required when $steps.policy_ok then records.unique_by@1.0.0(rows=$inputs.required,key="id",policy="error");
+  transform evidence then local.review_saved_source@1.0.0(items=$steps.catalog,required=$steps.required,schema=$inputs.schema,min_covered=$inputs.min_covered,age_budget=$inputs.age_budget);
+  let eligible = records.where_bool@1.0.0(rows=$steps.evidence,field="eligible",equals=true);
+  let ranked = records.dense_rank_by@1.0.0(rows=$steps.eligible,order=[{"field":"covered","kind":"int64","direction":"desc","nulls":"error"},{"field":"remaining_seconds","kind":"int64","direction":"desc","nulls":"error"}]);
+  let top = records.where_int_range@1.0.0(rows=$steps.ranked,field="rank",lower=1,upper=1);
+  let top_count = records.count@1.0.0(rows=$steps.top);
+  let single = logic.equal_int64@1.0.0(a=$steps.top_count,b=1);
+  let none = logic.equal_int64@1.0.0(a=$steps.top_count,b=0);
+  let abstention = logic.choose_string@1.0.0(condition=$steps.none,yes="abstain_no_eligible",no="abstain_tied");
+  let decision = logic.choose_string@1.0.0(condition=$steps.single,yes="recommend_for_review",no=$steps.abstention);
+
+  output evidence = $steps.evidence;
+  output ranked = $steps.ranked;
+  output top_candidates = $steps.top;
+  output decision = $steps.decision;
+}

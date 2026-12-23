@@ -1,0 +1,7 @@
+loom 1;
+formula saved_armor;
+input text:string;
+let decoded=encoding.openpgp_armor_decode_bytes@1.0.0(text=$inputs.text);
+let encoded=encoding.openpgp_armor_encode_bytes@1.0.0(document=$steps.decoded);
+output document=$steps.decoded;
+output text=$steps.encoded;

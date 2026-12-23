@@ -1,0 +1,5 @@
+loom 1;
+formula encode_saved_wire;
+input fields: records;
+let data = file.encode_protobuf_wire@1.0.0(fields=$inputs.fields);
+output data=$steps.data;

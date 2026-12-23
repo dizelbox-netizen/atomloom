@@ -1,0 +1,7 @@
+loom 1;
+formula saved_mat;
+input matrix:object;
+let encoded=file.encode_mat_v4_integer_matrix@1.0.0(matrix=$inputs.matrix);
+let decoded=file.decode_mat_v4_integer_matrix@1.0.0(data=$steps.encoded);
+output bytes_base64=$steps.encoded;
+output matrix=$steps.decoded;

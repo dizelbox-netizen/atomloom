@@ -1,0 +1,10 @@
+loom 1;
+formula compare_empirical_distributions;
+input left_values: array;
+input right_values: array;
+input left_categories: array;
+input right_categories: array;
+let numeric = metrics.compare_empirical_int@1.0.0(left=$inputs.left_values,right=$inputs.right_values);
+let categorical = metrics.categorical_total_variation@1.0.0(left=$inputs.left_categories,right=$inputs.right_categories);
+output numeric=$steps.numeric;
+output categorical=$steps.categorical;

@@ -1,0 +1,1 @@
+{"inputs":{"rows":"records","rules":"records"},"name":"source_field_resolution","outputs":{"resolved":{"ref":"steps.resolved"}},"schema":1,"steps":[{"id":"resolved","use":"records.resolve_fields_by_source@1.0.0","with":{"rows":{"ref":"inputs.rows"},"rules":{"ref":"inputs.rules"}}}]}

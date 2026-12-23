@@ -1,0 +1,82 @@
+{
+  "occupancy_boxes": 2,
+  "occupancy_draws": 2,
+  "first_success_trials": [
+    {
+      "numerator": 1,
+      "denominator": 2
+    },
+    {
+      "numerator": 1,
+      "denominator": 3
+    }
+  ],
+  "reliability_nodes": [
+    {
+      "kind": "leaf",
+      "numerator": 1,
+      "denominator": 2
+    },
+    {
+      "kind": "leaf",
+      "numerator": 1,
+      "denominator": 2
+    },
+    {
+      "kind": "k_of_n",
+      "minimum": 1,
+      "children": [
+        0,
+        1
+      ]
+    }
+  ],
+  "budget_groups": [
+    {
+      "options": [
+        {
+          "cost": 1,
+          "numerator": 1,
+          "denominator": 2
+        },
+        {
+          "cost": 2,
+          "numerator": 1,
+          "denominator": 1
+        }
+      ]
+    },
+    {
+      "options": [
+        {
+          "cost": 1,
+          "numerator": 1,
+          "denominator": 2
+        }
+      ]
+    }
+  ],
+  "budget_budget": 2,
+  "transitions_samples": [
+    0,
+    1,
+    0,
+    1
+  ],
+  "transitions_state_count": 3,
+  "transitions_lag": 1,
+  "histogram_left": [
+    0,
+    0
+  ],
+  "histogram_right": [
+    -1,
+    0,
+    1
+  ],
+  "histogram_boundaries": [
+    0,
+    1,
+    2
+  ]
+}

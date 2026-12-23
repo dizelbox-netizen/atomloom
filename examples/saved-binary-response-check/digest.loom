@@ -1,0 +1,5 @@
+loom 1;
+formula raw-binary-digest;
+input data: string;
+let actual = digest.sha256_base64@1.0.0(data = $inputs.data);
+output actual = $steps.actual;

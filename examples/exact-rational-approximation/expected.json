@@ -1,0 +1,110 @@
+{
+  "pade": {
+    "status": "unique",
+    "numerator": [
+      {
+        "numerator": "1",
+        "denominator": "1"
+      },
+      {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    ],
+    "denominator": [
+      {
+        "numerator": "1",
+        "denominator": "1"
+      },
+      {
+        "numerator": "-1",
+        "denominator": "1"
+      }
+    ]
+  },
+  "bernstein": {
+    "coefficients": [
+      {
+        "numerator": "0",
+        "denominator": "1"
+      },
+      {
+        "numerator": "1",
+        "denominator": "1"
+      },
+      {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    ],
+    "lower_bound": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "upper_bound": {
+      "numerator": "1",
+      "denominator": "1"
+    }
+  },
+  "bisection": {
+    "lower": {
+      "numerator": "5",
+      "denominator": "4"
+    },
+    "upper": {
+      "numerator": "3",
+      "denominator": "2"
+    },
+    "lower_sign": -1,
+    "upper_sign": 1,
+    "exact": false,
+    "iterations_performed": 2
+  },
+  "romberg": {
+    "estimate": {
+      "numerator": "8",
+      "denominator": "3"
+    },
+    "table": [
+      [
+        {
+          "numerator": "4",
+          "denominator": "1"
+        }
+      ],
+      [
+        {
+          "numerator": "3",
+          "denominator": "1"
+        },
+        {
+          "numerator": "8",
+          "denominator": "3"
+        }
+      ]
+    ]
+  },
+  "linear_program": {
+    "feasible": true,
+    "objective": {
+      "numerator": "3",
+      "denominator": "2"
+    },
+    "point": [
+      {
+        "numerator": "3",
+        "denominator": "2"
+      }
+    ]
+  },
+  "adjugate": [
+    [
+      "4",
+      "-2"
+    ],
+    [
+      "-3",
+      "1"
+    ]
+  ]
+}

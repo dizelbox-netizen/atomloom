@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "name": "exact_rational_approximation",
+  "inputs": {
+    "pade_coefficients": "array",
+    "pade_numerator_degree": "int64",
+    "pade_denominator_degree": "int64",
+    "bernstein_coefficients": "array",
+    "bisection_coefficients": "array",
+    "bisection_lower": "object",
+    "bisection_upper": "object",
+    "bisection_iterations": "int64",
+    "romberg_samples": "array",
+    "romberg_start": "object",
+    "romberg_end": "object",
+    "linear_program_objective": "array",
+    "linear_program_lower": "array",
+    "linear_program_upper": "array",
+    "linear_program_constraints": "records",
+    "linear_program_maximize": "bool",
+    "adjugate_matrix": "array"
+  },
+  "steps": [
+    {
+      "id": "pade",
+      "use": "math.pade_approximant_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.pade_coefficients"
+        },
+        "numerator_degree": {
+          "ref": "inputs.pade_numerator_degree"
+        },
+        "denominator_degree": {
+          "ref": "inputs.pade_denominator_degree"
+        }
+      }
+    },
+    {
+      "id": "bernstein",
+      "use": "math.polynomial_bernstein_bounds_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.bernstein_coefficients"
+        }
+      }
+    },
+    {
+      "id": "bisection",
+      "use": "math.polynomial_root_bisection_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.bisection_coefficients"
+        },
+        "lower": {
+          "ref": "inputs.bisection_lower"
+        },
+        "upper": {
+          "ref": "inputs.bisection_upper"
+        },
+        "iterations": {
+          "ref": "inputs.bisection_iterations"
+        }
+      }
+    },
+    {
+      "id": "romberg",
+      "use": "math.romberg_integral_samples_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.romberg_samples"
+        },
+        "start": {
+          "ref": "inputs.romberg_start"
+        },
+        "end": {
+          "ref": "inputs.romberg_end"
+        }
+      }
+    },
+    {
+      "id": "linear_program",
+      "use": "optimization.bounded_linear_program_int@1.0.0",
+      "with": {
+        "objective": {
+          "ref": "inputs.linear_program_objective"
+        },
+        "lower": {
+          "ref": "inputs.linear_program_lower"
+        },
+        "upper": {
+          "ref": "inputs.linear_program_upper"
+        },
+        "constraints": {
+          "ref": "inputs.linear_program_constraints"
+        },
+        "maximize": {
+          "ref": "inputs.linear_program_maximize"
+        }
+      }
+    },
+    {
+      "id": "adjugate",
+      "use": "math.matrix_adjugate_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.adjugate_matrix"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "pade": {
+      "ref": "steps.pade"
+    },
+    "bernstein": {
+      "ref": "steps.bernstein"
+    },
+    "bisection": {
+      "ref": "steps.bisection"
+    },
+    "romberg": {
+      "ref": "steps.romberg"
+    },
+    "linear_program": {
+      "ref": "steps.linear_program"
+    },
+    "adjugate": {
+      "ref": "steps.adjugate"
+    }
+  }
+}

@@ -1,0 +1,97 @@
+{
+  "permutation_rows": [
+    {
+      "x": 0,
+      "y": 1
+    },
+    {
+      "x": 1,
+      "y": 3
+    },
+    {
+      "x": 2,
+      "y": 5
+    }
+  ],
+  "partial_rows": [
+    {
+      "x": 0,
+      "y": 1,
+      "control": 0
+    },
+    {
+      "x": 1,
+      "y": 3,
+      "control": 1
+    },
+    {
+      "x": 2,
+      "y": 5,
+      "control": 0
+    }
+  ],
+  "loo_rows": [
+    {
+      "x": 0,
+      "y": 1
+    },
+    {
+      "x": 1,
+      "y": 3
+    },
+    {
+      "x": 2,
+      "y": 5
+    }
+  ],
+  "concordance_ratings": [
+    [
+      1,
+      1,
+      2
+    ],
+    [
+      1,
+      1,
+      2
+    ]
+  ],
+  "labels_emission_costs": [
+    [
+      0,
+      4
+    ],
+    [
+      3,
+      0
+    ]
+  ],
+  "labels_transition_costs": [
+    [
+      0,
+      10
+    ],
+    [
+      10,
+      0
+    ]
+  ],
+  "labels_initial_costs": [
+    0,
+    0
+  ],
+  "labels_terminal_costs": [
+    0,
+    0
+  ],
+  "regret_costs": [
+    [
+      0,
+      2
+    ],
+    [
+      3,
+      0
+    ]
+  ]
+}

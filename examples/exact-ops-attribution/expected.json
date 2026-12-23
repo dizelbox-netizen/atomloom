@@ -1,0 +1,99 @@
+{
+  "equal_error": {
+    "bracket": {
+      "lower_ordinal": 0,
+      "lower_threshold": -2,
+      "upper_ordinal": 1,
+      "upper_threshold": 0
+    },
+    "exact": null,
+    "points": 3
+  },
+  "leases": [
+    {
+      "ordinal": 0,
+      "status": "admitted",
+      "used_units": 2
+    },
+    {
+      "ordinal": 1,
+      "status": "refused_capacity",
+      "used_units": 2
+    },
+    {
+      "ordinal": 2,
+      "status": "released",
+      "used_units": 0
+    },
+    {
+      "ordinal": 3,
+      "status": "admitted",
+      "used_units": 3
+    }
+  ],
+  "lru": [
+    {
+      "evicted_last_access_ordinal": null,
+      "hit": false,
+      "ordinal": 0
+    },
+    {
+      "evicted_last_access_ordinal": null,
+      "hit": false,
+      "ordinal": 1
+    },
+    {
+      "evicted_last_access_ordinal": 0,
+      "hit": false,
+      "ordinal": 2
+    },
+    {
+      "evicted_last_access_ordinal": 1,
+      "hit": false,
+      "ordinal": 3
+    },
+    {
+      "evicted_last_access_ordinal": 2,
+      "hit": false,
+      "ordinal": 4
+    },
+    {
+      "evicted_last_access_ordinal": 3,
+      "hit": false,
+      "ordinal": 5
+    }
+  ],
+  "offline": {
+    "accesses": 6,
+    "minimum_misses": 4
+  },
+  "shift": {
+    "after": {
+      "denominator": "5",
+      "numerator": "4"
+    },
+    "before": {
+      "denominator": "4",
+      "numerator": "3"
+    },
+    "mix_shift": {
+      "denominator": "20",
+      "numerator": "-3"
+    },
+    "total_shift": {
+      "denominator": "20",
+      "numerator": "1"
+    },
+    "within_shift": {
+      "denominator": "5",
+      "numerator": "1"
+    }
+  },
+  "split": {
+    "split": 2,
+    "sse_gain": {
+      "denominator": "1",
+      "numerator": "25"
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "audit": {
+    "left_degrees": {
+      "zero": 1,
+      "one": 2,
+      "many": 1
+    },
+    "right_degrees": {
+      "zero": 1,
+      "one": 2,
+      "many": 1
+    },
+    "edges": {
+      "total": 4,
+      "reciprocal_unique": 1,
+      "left_contested": 1,
+      "right_contested": 1,
+      "both_contested": 1
+    },
+    "witness_total": 3,
+    "truncated": true,
+    "witnesses": [
+      {
+        "status": "left_contested",
+        "edge": 1,
+        "left": 1,
+        "right": 1
+      },
+      {
+        "status": "both_contested",
+        "edge": 2,
+        "left": 1,
+        "right": 2
+      }
+    ]
+  }
+}

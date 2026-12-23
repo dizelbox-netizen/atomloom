@@ -1,0 +1,8 @@
+loom 1;
+formula bipartite-candidate-audit;
+input left: array;
+input right: array;
+input edges: records;
+input witness_limit: int64;
+let checked = quality.audit_bipartite_candidates@1.0.0(left = $inputs.left, right = $inputs.right, edges = $inputs.edges, witness_limit = $inputs.witness_limit);
+output audit = $steps.checked;

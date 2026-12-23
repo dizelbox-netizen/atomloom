@@ -1,0 +1,68 @@
+{
+  "events": [
+    {
+      "case": "synthetic-01",
+      "tick": 0,
+      "source_ordinal": 0,
+      "team": "A",
+      "phase": "active"
+    },
+    {
+      "case": "synthetic-01",
+      "tick": 4,
+      "source_ordinal": 1,
+      "team": "A",
+      "phase": "active"
+    },
+    {
+      "case": "synthetic-01",
+      "tick": 8,
+      "source_ordinal": 2,
+      "team": "B",
+      "phase": "active"
+    },
+    {
+      "case": "synthetic-01",
+      "tick": 12,
+      "source_ordinal": 3,
+      "team": "B",
+      "phase": "active"
+    },
+    {
+      "case": "synthetic-01",
+      "tick": 16,
+      "source_ordinal": 4,
+      "team": "A",
+      "phase": "active"
+    },
+    {
+      "case": "synthetic-01",
+      "tick": 20,
+      "source_ordinal": 5,
+      "team": "C",
+      "phase": "active"
+    },
+    {
+      "case": "synthetic-01",
+      "tick": 24,
+      "source_ordinal": 6,
+      "team": "C",
+      "phase": "resolved"
+    },
+    {
+      "case": "synthetic-01",
+      "tick": 40,
+      "source_ordinal": 7,
+      "team": "A",
+      "phase": "queued"
+    },
+    {
+      "case": "synthetic-01",
+      "tick": 44,
+      "source_ordinal": 8,
+      "team": "A",
+      "phase": "active"
+    }
+  ],
+  "trust_source_ties": false
+}

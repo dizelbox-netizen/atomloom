@@ -1,0 +1,11 @@
+# Saved Linux resource transforms
+Six pure v1 atoms accept `text:string` and return exact objects or ordered records. They never read procfs/cgroupfs, launch commands, check a live host, infer policy or compute deltas/rates. Limits: 64 KiB printable ASCII (tabs allowed), 256 nonblank physical lines, 2 KiB each, LF or CRLF with optional final newline, signed int64 nonnegative numeric fields. Malformation refuses the entire result. Synthetic use is recommended; even derived counters may be sensitive.
+
+- `linux.decode_saved_meminfo_bytes`: requires `MemTotal`, validates unique keys and simple decimal counters optionally marked `kB`, emits only total/free/available, buffers, cached and swap total/free keys with `_bytes` suffix where present. Selected values must carry `kB` (Linux binary units ×1024); exact overflow refusal. Unknown syntactically valid lines are ignored rather than interpreted. No kernel memory-accounting identities inferred.
+- `linux.decode_saved_loadavg`: ordinary five-field line, loads as exact decimal hundredths, runnable/total entities, last PID syntactically validated but not returned. Not a CPU utilization percentage.
+- `linux.decode_saved_pressure`: required some, optional full, preserved textual row order; ordered avg10/60/300 percentages as integer hundredths from 0 through 10000; total in microseconds. Does not infer stalls beyond supplied counters.
+- `linux.decode_saved_cpu_max`: positive period and positive quota, or `max` → null quota. This is the saved bandwidth setting, not an observed enforcement limit.
+- `linux.decode_saved_memory_events`: closed cgroup v2 counter subset requiring low/high/max/oom/oom_kill; optional oom_group_kill/sock_throttled. Does not choose between hierarchical and local source files.
+- `linux.decode_saved_io_stat`: ordered rows with zero-based ordinal and only supplied rbytes/wbytes/rios/wios/dbytes/dios counters, no major/minor ID returned. Checks duplicate numeric devices and duplicate fields. Empty report returns empty rows. Other controller fields are outside this profile.
+
+Independent synthetic checks: 17 × 1024 = 17408; 1.02 load = 102, 10.25% = 1025; exact MaxInt64 survives in total/byte counters; zero differs from absent and null quota.

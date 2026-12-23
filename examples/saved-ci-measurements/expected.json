@@ -1,0 +1,66 @@
+{
+  "container": [
+    {
+      "log_utf8_bytes": 3,
+      "ordinal": 0,
+      "stream": "stderr",
+      "time_utc": "2026-01-01T01:02:03.12Z"
+    }
+  ],
+  "coverage": [
+    {
+      "hits": 9223372036854775807,
+      "line": 2,
+      "source_ordinal": 0
+    },
+    {
+      "hits": 0,
+      "line": 4,
+      "source_ordinal": 0
+    },
+    {
+      "hits": 1,
+      "line": 8,
+      "source_ordinal": 1
+    }
+  ],
+  "ctest": [
+    {
+      "duration_milliseconds": 120,
+      "ordinal": 0,
+      "position": 1,
+      "status": "passed",
+      "total": 2
+    },
+    {
+      "duration_milliseconds": 1,
+      "ordinal": 1,
+      "position": 2,
+      "status": "failed",
+      "total": 2
+    }
+  ],
+  "eslint": [
+    {
+      "column": 7,
+      "line": 2,
+      "ordinal": 0,
+      "severity": "warning"
+    }
+  ],
+  "libtest": [
+    {
+      "ordinal": 0,
+      "status": "passed"
+    },
+    {
+      "ordinal": 1,
+      "status": "ignored"
+    }
+  ],
+  "mypy": {
+    "checked_source_files": 5,
+    "errors": 3,
+    "files_with_errors": 2
+  }
+}

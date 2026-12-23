@@ -1,0 +1,3 @@
+{
+  "report_text": "{\"sources\":[{\"name\":\"alpha\",\"items\":[{\"id\":\"0007\",\"price\":2890001,\"description\":null,\"photos\":[]}]},{\"name\":\"beta\",\"items\":[{\"id\":\"0007\",\"price\":2810002,\"active\":true}]}],\"metadata\":{\"a/b~key\":\"label\",\"limit\":9223372036854775807,\"flags\":{},\"zero\":0},\"metadata.a\":\"literal\"}"
+}

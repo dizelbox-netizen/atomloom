@@ -1,0 +1,41 @@
+{
+  "excluded": [
+    {
+      "candidate_ordinal": 2,
+      "first_holdout_ordinal": 0,
+      "overlap_count": 3,
+      "row": {
+        "end": 12,
+        "id": "overlap",
+        "start": 5
+      }
+    },
+    {
+      "candidate_ordinal": 4,
+      "first_holdout_ordinal": 0,
+      "overlap_count": 3,
+      "row": {
+        "end": 12,
+        "id": "overlap",
+        "start": 5
+      }
+    }
+  ],
+  "kept": [
+    {
+      "end": 0,
+      "id": "early",
+      "start": -9223372036854775808
+    },
+    {
+      "end": 5,
+      "id": "edge",
+      "start": 0
+    },
+    {
+      "end": 9223372036854775807,
+      "id": "late",
+      "start": 12
+    }
+  ]
+}

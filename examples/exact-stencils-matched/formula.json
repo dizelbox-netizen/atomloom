@@ -1,0 +1,103 @@
+{
+  "schema": 1,
+  "name": "exact_stencils_matched",
+  "inputs": {
+    "nodes": "array",
+    "at": "int64",
+    "order": "int64",
+    "reciprocal_coefficients": "array",
+    "reversion_coefficients": "array",
+    "terms": "int64",
+    "binary_blocks": "array",
+    "ordinal_blocks": "array",
+    "strata": "records"
+  },
+  "steps": [
+    {
+      "id": "weights",
+      "use": "math.finite_difference_derivative_weights_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.nodes"
+        },
+        "at": {
+          "ref": "inputs.at"
+        },
+        "order": {
+          "ref": "inputs.order"
+        }
+      }
+    },
+    {
+      "id": "reciprocal",
+      "use": "math.polynomial_series_reciprocal_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.reciprocal_coefficients"
+        },
+        "terms": {
+          "ref": "inputs.terms"
+        }
+      }
+    },
+    {
+      "id": "reversion",
+      "use": "math.polynomial_series_reversion_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.reversion_coefficients"
+        },
+        "terms": {
+          "ref": "inputs.terms"
+        }
+      }
+    },
+    {
+      "id": "cochran",
+      "use": "metrics.cochran_q_statistic_int@1.0.0",
+      "with": {
+        "blocks": {
+          "ref": "inputs.binary_blocks"
+        }
+      }
+    },
+    {
+      "id": "friedman",
+      "use": "metrics.friedman_rank_statistic_int@1.0.0",
+      "with": {
+        "blocks": {
+          "ref": "inputs.ordinal_blocks"
+        }
+      }
+    },
+    {
+      "id": "cmh",
+      "use": "metrics.cmh_score_statistic_int@1.0.0",
+      "with": {
+        "strata": {
+          "ref": "inputs.strata"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "weights": {
+      "ref": "steps.weights"
+    },
+    "reciprocal": {
+      "ref": "steps.reciprocal"
+    },
+    "reversion": {
+      "ref": "steps.reversion"
+    },
+    "cochran": {
+      "ref": "steps.cochran"
+    },
+    "friedman": {
+      "ref": "steps.friedman"
+    },
+    "cmh": {
+      "ref": "steps.cmh"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "current": "17",
+  "events": "max 1",
+  "files": "283 0 9223372036854775807",
+  "limits": "Limit Soft Limit Hard Limit Units\nMax open files 1024 unlimited files\nMax nice priority 0 0",
+  "maximum": "max",
+  "memory": "1000-2000 ---p 00000000 00:00 0 [rollup]\nRss: 3 kB\nPss: 2 kB\nPrivate_Dirty: 0 kB\nPss_Anon: 1 kB",
+  "scheduler": "9223372036854775807 91 9",
+  "storage": "Filesystem 1024-blocks Used Available Capacity Mounted on\ndemo0 64 48 16 75% /fictional\ndemo1 99 91 0 100% /synthetic"
+}

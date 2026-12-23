@@ -1,0 +1,148 @@
+{
+  "pipeline": [
+    {
+      "job": 0,
+      "stage": 0,
+      "start_decimal": "0",
+      "complete_decimal": "1",
+      "departure_decimal": "1"
+    },
+    {
+      "job": 0,
+      "stage": 1,
+      "start_decimal": "1",
+      "complete_decimal": "6",
+      "departure_decimal": "6"
+    },
+    {
+      "job": 0,
+      "stage": 2,
+      "start_decimal": "6",
+      "complete_decimal": "7",
+      "departure_decimal": "7"
+    },
+    {
+      "job": 1,
+      "stage": 0,
+      "start_decimal": "1",
+      "complete_decimal": "2",
+      "departure_decimal": "6"
+    },
+    {
+      "job": 1,
+      "stage": 1,
+      "start_decimal": "6",
+      "complete_decimal": "7",
+      "departure_decimal": "7"
+    },
+    {
+      "job": 1,
+      "stage": 2,
+      "start_decimal": "7",
+      "complete_decimal": "9",
+      "departure_decimal": "9"
+    },
+    {
+      "job": 2,
+      "stage": 0,
+      "start_decimal": "6",
+      "complete_decimal": "8",
+      "departure_decimal": "8"
+    },
+    {
+      "job": 2,
+      "stage": 1,
+      "start_decimal": "8",
+      "complete_decimal": "9",
+      "departure_decimal": "9"
+    },
+    {
+      "job": 2,
+      "stage": 2,
+      "start_decimal": "9",
+      "complete_decimal": "10",
+      "departure_decimal": "10"
+    }
+  ],
+  "regions": [
+    {
+      "top": 0,
+      "left": 0,
+      "bottom": 3,
+      "right": 3,
+      "cells": 8,
+      "perimeter": 16
+    },
+    {
+      "top": 3,
+      "left": 3,
+      "bottom": 4,
+      "right": 4,
+      "cells": 1,
+      "perimeter": 4
+    }
+  ],
+  "fairness": [
+    {
+      "owner": 0,
+      "min_rational": "-3/2",
+      "min_prefix": 1,
+      "max_rational": "1/2",
+      "max_prefix": 2
+    },
+    {
+      "owner": 1,
+      "min_rational": "-7/4",
+      "min_prefix": 2,
+      "max_rational": "0",
+      "max_prefix": 0
+    },
+    {
+      "owner": 2,
+      "min_rational": "0",
+      "min_prefix": 0,
+      "max_rational": "9/4",
+      "max_prefix": 1
+    }
+  ],
+  "layout": {
+    "end_decimal": "24",
+    "blocks": [
+      {
+        "ordinal": 1,
+        "size": 8,
+        "offset_decimal": "8"
+      },
+      {
+        "ordinal": 2,
+        "size": 4,
+        "offset_decimal": "16"
+      },
+      {
+        "ordinal": 0,
+        "size": 2,
+        "offset_decimal": "20"
+      },
+      {
+        "ordinal": 3,
+        "size": 2,
+        "offset_decimal": "22"
+      }
+    ]
+  },
+  "phase": {
+    "shift": 0,
+    "peak_at": 0,
+    "peak_decimal": "8"
+  },
+  "pairs": [
+    {
+      "left": 1,
+      "right": 3
+    },
+    {
+      "left": 4,
+      "right": 5
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+loom 1;
+formula paired_resample_effect;
+input rows: records;
+input draws: array;
+let effect = metrics.paired_resample_effect_int@1.0.0(rows=$inputs.rows,draws=$inputs.draws);
+output effect=$steps.effect;

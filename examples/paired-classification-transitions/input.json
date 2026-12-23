@@ -1,0 +1,41 @@
+{
+  "classes": [
+    "accept",
+    "review",
+    "reject",
+    "abstain"
+  ],
+  "rows": [
+    {
+      "id": "fixture-01",
+      "actual": "accept",
+      "baseline": "accept",
+      "candidate": "accept"
+    },
+    {
+      "id": "fixture-02",
+      "actual": "accept",
+      "baseline": "accept",
+      "candidate": "review"
+    },
+    {
+      "id": "fixture-03",
+      "actual": "review",
+      "baseline": "accept",
+      "candidate": "review"
+    },
+    {
+      "id": "fixture-04",
+      "actual": "reject",
+      "baseline": "accept",
+      "candidate": "review"
+    },
+    {
+      "id": "fixture-05",
+      "actual": "review",
+      "baseline": "accept",
+      "candidate": "accept"
+    }
+  ],
+  "witness_limit": 3
+}

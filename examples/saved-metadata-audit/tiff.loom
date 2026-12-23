@@ -1,0 +1,5 @@
+loom 1;
+formula review_saved_tiff;
+input data: string;
+let report = image.inspect_tiff_ifds@1.0.0(data=$inputs.data);
+output report=$steps.report;

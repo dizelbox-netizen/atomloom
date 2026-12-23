@@ -1,0 +1,7 @@
+loom 1;
+formula saved_netcdf;
+input bytes_base64:string;
+let decoded=file.decode_netcdf_classic_integer_variable@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=file.encode_netcdf_classic_integer_variable@1.0.0(variable=$steps.decoded);
+output variable=$steps.decoded;
+output bytes_base64=$steps.encoded;

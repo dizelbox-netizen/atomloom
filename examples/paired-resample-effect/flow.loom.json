@@ -1,0 +1,1 @@
+{"inputs":{"draws":"array","rows":"records"},"name":"paired_resample_effect","outputs":{"effect":{"ref":"steps.effect"}},"schema":1,"steps":[{"id":"effect","use":"metrics.paired_resample_effect_int@1.0.0","with":{"draws":{"ref":"inputs.draws"},"rows":{"ref":"inputs.rows"}}}]}

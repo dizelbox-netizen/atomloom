@@ -1,0 +1,9 @@
+loom 1;
+formula purge_holdout_windows;
+input candidates: records;
+input holdout: records;
+let review = records.purge_overlapping_windows_int@1.0.0(candidates=$inputs.candidates,holdout=$inputs.holdout);
+let kept = object.get_records@1.0.0(object=$steps.review,field="kept");
+let excluded = object.get_records@1.0.0(object=$steps.review,field="excluded");
+output kept=$steps.kept;
+output excluded=$steps.excluded;

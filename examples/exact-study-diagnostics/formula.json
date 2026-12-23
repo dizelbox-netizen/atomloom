@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "name": "exact_study_diagnostics",
+  "inputs": {
+    "did_rows": "records",
+    "smd_left": "array",
+    "smd_right": "array",
+    "ipw_rows": "records",
+    "synthetic_targets": "array",
+    "synthetic_donors": "array",
+    "synthetic_pre_count": "int64",
+    "synthetic_grid_total": "int64",
+    "discontinuity_rows": "records",
+    "discontinuity_threshold": "int64",
+    "discontinuity_bandwidth": "int64",
+    "cluster_rows": "records"
+  },
+  "steps": [
+    {
+      "id": "did",
+      "use": "metrics.difference_in_differences_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.did_rows"
+        }
+      }
+    },
+    {
+      "id": "smd",
+      "use": "metrics.standardized_mean_difference_squared_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.smd_left"
+        },
+        "right": {
+          "ref": "inputs.smd_right"
+        }
+      }
+    },
+    {
+      "id": "ipw",
+      "use": "metrics.inverse_probability_weighted_effect_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.ipw_rows"
+        }
+      }
+    },
+    {
+      "id": "synthetic",
+      "use": "optimization.synthetic_control_grid_int@1.0.0",
+      "with": {
+        "targets": {
+          "ref": "inputs.synthetic_targets"
+        },
+        "donors": {
+          "ref": "inputs.synthetic_donors"
+        },
+        "pre_count": {
+          "ref": "inputs.synthetic_pre_count"
+        },
+        "grid_total": {
+          "ref": "inputs.synthetic_grid_total"
+        }
+      }
+    },
+    {
+      "id": "discontinuity",
+      "use": "metrics.regression_discontinuity_local_linear_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.discontinuity_rows"
+        },
+        "threshold": {
+          "ref": "inputs.discontinuity_threshold"
+        },
+        "bandwidth": {
+          "ref": "inputs.discontinuity_bandwidth"
+        }
+      }
+    },
+    {
+      "id": "cluster",
+      "use": "metrics.cluster_robust_mean_variance_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.cluster_rows"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "did": {
+      "ref": "steps.did"
+    },
+    "smd": {
+      "ref": "steps.smd"
+    },
+    "ipw": {
+      "ref": "steps.ipw"
+    },
+    "synthetic": {
+      "ref": "steps.synthetic"
+    },
+    "discontinuity": {
+      "ref": "steps.discontinuity"
+    },
+    "cluster": {
+      "ref": "steps.cluster"
+    }
+  }
+}

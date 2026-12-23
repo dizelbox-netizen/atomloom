@@ -1,0 +1,7 @@
+loom 1;
+formula saved_pbm;
+input image:object;
+let encoded=image.encode_pbm_bitmap@1.0.0(image=$inputs.image);
+let decoded=image.decode_pbm_bitmap@1.0.0(data=$steps.encoded);
+output bytes_base64=$steps.encoded;
+output image=$steps.decoded;

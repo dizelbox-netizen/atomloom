@@ -1,0 +1,132 @@
+{
+  "baseline_calibration": {
+    "count": 2,
+    "scale": 100,
+    "brier": {
+      "numerator": "1",
+      "denominator": "25"
+    },
+    "bins": [
+      {
+        "index": 0,
+        "count": 1,
+        "positive_count": 0,
+        "predicted_sum": "20",
+        "mean_predicted_probability": {
+          "numerator": "1",
+          "denominator": "5"
+        },
+        "observed_positive_fraction": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      },
+      {
+        "index": 1,
+        "count": 0,
+        "positive_count": 0,
+        "predicted_sum": "0",
+        "mean_predicted_probability": null,
+        "observed_positive_fraction": null
+      },
+      {
+        "index": 2,
+        "count": 0,
+        "positive_count": 0,
+        "predicted_sum": "0",
+        "mean_predicted_probability": null,
+        "observed_positive_fraction": null
+      },
+      {
+        "index": 3,
+        "count": 1,
+        "positive_count": 1,
+        "predicted_sum": "80",
+        "mean_predicted_probability": {
+          "numerator": "4",
+          "denominator": "5"
+        },
+        "observed_positive_fraction": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "candidate_calibration": {
+    "count": 2,
+    "scale": 100,
+    "brier": {
+      "numerator": "4",
+      "denominator": "25"
+    },
+    "bins": [
+      {
+        "index": 0,
+        "count": 0,
+        "positive_count": 0,
+        "predicted_sum": "0",
+        "mean_predicted_probability": null,
+        "observed_positive_fraction": null
+      },
+      {
+        "index": 1,
+        "count": 1,
+        "positive_count": 0,
+        "predicted_sum": "40",
+        "mean_predicted_probability": {
+          "numerator": "2",
+          "denominator": "5"
+        },
+        "observed_positive_fraction": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      },
+      {
+        "index": 2,
+        "count": 1,
+        "positive_count": 1,
+        "predicted_sum": "60",
+        "mean_predicted_probability": {
+          "numerator": "3",
+          "denominator": "5"
+        },
+        "observed_positive_fraction": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      },
+      {
+        "index": 3,
+        "count": 0,
+        "positive_count": 0,
+        "predicted_sum": "0",
+        "mean_predicted_probability": null,
+        "observed_positive_fraction": null
+      }
+    ]
+  },
+  "baseline_auc": {
+    "positives": 1,
+    "negatives": 1,
+    "concordant_pairs": 1,
+    "tied_pairs": 0,
+    "discordant_pairs": 0,
+    "auc": {
+      "numerator": 1,
+      "denominator": 1
+    }
+  },
+  "candidate_auc": {
+    "positives": 1,
+    "negatives": 1,
+    "concordant_pairs": 1,
+    "tied_pairs": 0,
+    "discordant_pairs": 0,
+    "auc": {
+      "numerator": 1,
+      "denominator": 1
+    }
+  }
+}

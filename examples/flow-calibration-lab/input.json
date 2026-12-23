@@ -1,0 +1,25 @@
+{
+  "slope_start": 2,
+  "slope_step": 1,
+  "slope_count": 3,
+  "offset_start": 0,
+  "offset_step": 1,
+  "offset_count": 3,
+  "calibration": [
+    {"id":"cal-1","pressure_tick":1,"flow_ml_min":5},
+    {"id":"cal-2","pressure_tick":2,"flow_ml_min":7},
+    {"id":"cal-3","pressure_tick":3,"flow_ml_min":11},
+    {"id":"cal-4","pressure_tick":4,"flow_ml_min":14}
+  ],
+  "holdout": [
+    {"id":"test-1","pressure_tick":5,"flow_ml_min":17},
+    {"id":"test-2","pressure_tick":6,"flow_ml_min":20}
+  ],
+  "tolerance": 1,
+  "calibration_min_count": 4,
+  "calibration_max_error": 3,
+  "holdout_min_count": 2,
+  "holdout_max_error": 2,
+  "incumbent_slope": 2,
+  "incumbent_offset": 2
+}

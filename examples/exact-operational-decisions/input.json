@@ -1,0 +1,100 @@
+{
+  "coarse": [
+    {
+      "count": 7,
+      "lower": -2,
+      "upper": 1
+    }
+  ],
+  "cohort": [
+    {
+      "active_ages": [
+        0,
+        1
+      ],
+      "observed_through": 1
+    },
+    {
+      "active_ages": [
+        0,
+        2
+      ],
+      "observed_through": 2
+    }
+  ],
+  "failure_ceiling_basis_points": 3500,
+  "fine": [
+    {
+      "count": 9223372036854775807,
+      "lower": -2,
+      "upper": -1
+    },
+    {
+      "count": 9223372036854775807,
+      "lower": 0,
+      "upper": 1
+    }
+  ],
+  "jobs": [
+    {
+      "arrival": 9223372036854775806,
+      "duration": 3,
+      "priority": 0
+    },
+    {
+      "arrival": 9223372036854775807,
+      "duration": 2,
+      "priority": 3
+    },
+    {
+      "arrival": 9223372036854775807,
+      "duration": 1,
+      "priority": 4
+    }
+  ],
+  "latency": [
+    {
+      "completed": true,
+      "elapsed": 2
+    },
+    {
+      "completed": false,
+      "elapsed": 2
+    },
+    {
+      "completed": false,
+      "elapsed": 3
+    },
+    {
+      "completed": true,
+      "elapsed": 3
+    }
+  ],
+  "limit": 2,
+  "max_age": 2,
+  "minimum_rows": 2,
+  "rates": [
+    {
+      "failed": 0,
+      "total": 4
+    },
+    {
+      "failed": 3,
+      "total": 4
+    },
+    {
+      "failed": 0,
+      "total": 4
+    }
+  ],
+  "workers": [
+    {
+      "capacity": 2,
+      "work": 2
+    },
+    {
+      "capacity": 2,
+      "work": 1
+    }
+  ]
+}

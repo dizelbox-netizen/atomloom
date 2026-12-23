@@ -11,12 +11,16 @@ import (
 	capacitypolicyversions "github.com/dizelbox-netizen/atomloom/examples/capacity-policy-versions"
 	captiontimingaudit "github.com/dizelbox-netizen/atomloom/examples/caption-timing-audit"
 	captiontimingsummary "github.com/dizelbox-netizen/atomloom/examples/caption-timing-summary"
+	embargoedvariantevidence "github.com/dizelbox-netizen/atomloom/examples/embargoed-variant-evidence"
+	flowcalibrationlab "github.com/dizelbox-netizen/atomloom/examples/flow-calibration-lab"
 	gitstatusreview "github.com/dizelbox-netizen/atomloom/examples/git-status-review"
 	graphscheduleaudit "github.com/dizelbox-netizen/atomloom/examples/graph-schedule-audit"
 	graphslotplanning "github.com/dizelbox-netizen/atomloom/examples/graph-slot-planning"
 	historicalarchiveimpact "github.com/dizelbox-netizen/atomloom/examples/historical-archive-impact"
 	identifieraliaschains "github.com/dizelbox-netizen/atomloom/examples/identifier-alias-chains"
+	incidenthandofflab "github.com/dizelbox-netizen/atomloom/examples/incident-handoff-lab"
 	jpegorientationreport "github.com/dizelbox-netizen/atomloom/examples/jpeg-orientation-report"
+	keyedintervalaudit "github.com/dizelbox-netizen/atomloom/examples/keyed-interval-audit"
 	kirovcardreplay "github.com/dizelbox-netizen/atomloom/examples/kirov-card-replay"
 	kirovsamelistingphotoreview "github.com/dizelbox-netizen/atomloom/examples/kirov-same-listing-photo-review"
 	kirovsavedjpegbinding "github.com/dizelbox-netizen/atomloom/examples/kirov-saved-jpeg-binding"
@@ -24,16 +28,25 @@ import (
 	linearrationalseries "github.com/dizelbox-netizen/atomloom/examples/linear-rational-series"
 	localcsvreconciliation "github.com/dizelbox-netizen/atomloom/examples/local-csv-reconciliation"
 	mergedhtmltable "github.com/dizelbox-netizen/atomloom/examples/merged-html-table"
+	multisourcemarketregistryresearch "github.com/dizelbox-netizen/atomloom/examples/multi-source-market-registry-research"
 	observationhistory "github.com/dizelbox-netizen/atomloom/examples/observation-history"
+	pairedclassificationtransitions "github.com/dizelbox-netizen/atomloom/examples/paired-classification-transitions"
 	pairedorderagreement "github.com/dizelbox-netizen/atomloom/examples/paired-order-agreement"
+	pairedsigntest "github.com/dizelbox-netizen/atomloom/examples/paired-sign-test"
 	reviewlabeldistance "github.com/dizelbox-netizen/atomloom/examples/review-label-distance"
+	savedbinaryresponsecheck "github.com/dizelbox-netizen/atomloom/examples/saved-binary-response-check"
 	savedcontentdisposition "github.com/dizelbox-netizen/atomloom/examples/saved-content-disposition"
+	savedcontenttypejson "github.com/dizelbox-netizen/atomloom/examples/saved-content-type-json"
 	savedhtmlattributes "github.com/dizelbox-netizen/atomloom/examples/saved-html-attributes"
 	savedhttpvalidators "github.com/dizelbox-netizen/atomloom/examples/saved-http-validators"
+	savedpaperbarledger "github.com/dizelbox-netizen/atomloom/examples/saved-paper-bar-ledger"
+	savedsourceselectionlab "github.com/dizelbox-netizen/atomloom/examples/saved-source-selection-lab"
 	typeddsvcellaudit "github.com/dizelbox-netizen/atomloom/examples/typed-dsv-cell-audit"
+	typedtableheaderalignment "github.com/dizelbox-netizen/atomloom/examples/typed-table-header-alignment"
 
 	beareleasevintages "github.com/dizelbox-netizen/atomloom/examples/bea-release-vintages"
 	binarycpionewc "github.com/dizelbox-netizen/atomloom/examples/binary-cpio-newc"
+	bipartitecandidateaudit "github.com/dizelbox-netizen/atomloom/examples/bipartite-candidate-audit"
 	calendarsnapshotcompare "github.com/dizelbox-netizen/atomloom/examples/calendar-snapshot-compare"
 	catalogtagoverlap "github.com/dizelbox-netizen/atomloom/examples/catalog-tag-overlap"
 	cpionewcroundtrip "github.com/dizelbox-netizen/atomloom/examples/cpio-newc-roundtrip"
@@ -44,12 +57,15 @@ import (
 	directodtparagraphs "github.com/dizelbox-netizen/atomloom/examples/direct-odt-paragraphs"
 	docxodttextparity "github.com/dizelbox-netizen/atomloom/examples/docx-odt-text-parity"
 	docxparagraphrevisions "github.com/dizelbox-netizen/atomloom/examples/docx-paragraph-revisions"
+	docxtablereconciliation "github.com/dizelbox-netizen/atomloom/examples/docx-table-reconciliation"
 	dualsavedpagination "github.com/dizelbox-netizen/atomloom/examples/dual-saved-pagination"
 	epublocalspine "github.com/dizelbox-netizen/atomloom/examples/epub-local-spine"
 	equipmentdriftsignal "github.com/dizelbox-netizen/atomloom/examples/equipment-drift-signal"
 	equipmenthysteresis "github.com/dizelbox-netizen/atomloom/examples/equipment-hysteresis"
+	eventtickreconciliation "github.com/dizelbox-netizen/atomloom/examples/event-tick-reconciliation"
 	freshvaluebandruns "github.com/dizelbox-netizen/atomloom/examples/fresh-value-band-runs"
 	fullinventoryreconcile "github.com/dizelbox-netizen/atomloom/examples/full-inventory-reconcile"
+	jsonleafinventory "github.com/dizelbox-netizen/atomloom/examples/json-leaf-inventory"
 	jsonpathprofile "github.com/dizelbox-netizen/atomloom/examples/json-path-profile"
 	localchartlayout "github.com/dizelbox-netizen/atomloom/examples/local-chart-layout"
 	localemlreport "github.com/dizelbox-netizen/atomloom/examples/local-eml-report"
@@ -63,12 +79,14 @@ import (
 	normalizedsourcereconcile "github.com/dizelbox-netizen/atomloom/examples/normalized-source-reconcile"
 	observationrevisionhistory "github.com/dizelbox-netizen/atomloom/examples/observation-revision-history"
 	parcelbilling "github.com/dizelbox-netizen/atomloom/examples/parcel-billing"
+	partitionisolation "github.com/dizelbox-netizen/atomloom/examples/partition-isolation"
 	pcm16levelclip "github.com/dizelbox-netizen/atomloom/examples/pcm16-level-clip"
 	plaindocxreport "github.com/dizelbox-netizen/atomloom/examples/plain-docx-report"
 	pngpixelregression "github.com/dizelbox-netizen/atomloom/examples/png-pixel-regression"
 	pointintimelab "github.com/dizelbox-netizen/atomloom/examples/point-in-time-lab"
 	pointprovenanceaudit "github.com/dizelbox-netizen/atomloom/examples/point-provenance-audit"
 	portablepathaudit "github.com/dizelbox-netizen/atomloom/examples/portable-path-audit"
+	probabilitycalibrationreview "github.com/dizelbox-netizen/atomloom/examples/probability-calibration-review"
 	prometheussnapshotdiff "github.com/dizelbox-netizen/atomloom/examples/prometheus-snapshot-diff"
 	puretransform "github.com/dizelbox-netizen/atomloom/examples/pure-transform"
 	reconcilethreecsv "github.com/dizelbox-netizen/atomloom/examples/reconcile-three-csv"
@@ -85,15 +103,18 @@ import (
 	savedrsscapturecompare "github.com/dizelbox-netizen/atomloom/examples/saved-rss-capture-compare"
 	savedsequencereconciliation "github.com/dizelbox-netizen/atomloom/examples/saved-sequence-reconciliation"
 	savedspanreview "github.com/dizelbox-netizen/atomloom/examples/saved-span-review"
+	sessionbucketaudit "github.com/dizelbox-netizen/atomloom/examples/session-bucket-audit"
 	snapshotfieldaudit "github.com/dizelbox-netizen/atomloom/examples/snapshot-field-audit"
 	snapshotfieldsummary "github.com/dizelbox-netizen/atomloom/examples/snapshot-field-summary"
 	sourceagreementaudit "github.com/dizelbox-netizen/atomloom/examples/source-agreement-audit"
 	sqliteforeignkeyaudit "github.com/dizelbox-netizen/atomloom/examples/sqlite-foreign-key-audit"
+	sqlitequeryplanreview "github.com/dizelbox-netizen/atomloom/examples/sqlite-query-plan-review"
 	sqliteschemaaudit "github.com/dizelbox-netizen/atomloom/examples/sqlite-schema-audit"
 	statetimelinecompare "github.com/dizelbox-netizen/atomloom/examples/state-timeline-compare"
 	staticstockchangechart "github.com/dizelbox-netizen/atomloom/examples/static-stock-change-chart"
 	stereopcm16balance "github.com/dizelbox-netizen/atomloom/examples/stereo-pcm16-balance"
 	stockrollforwardaudit "github.com/dizelbox-netizen/atomloom/examples/stock-rollforward-audit"
+	temporalsplitaudit "github.com/dizelbox-netizen/atomloom/examples/temporal-split-audit"
 	textxlsxreport "github.com/dizelbox-netizen/atomloom/examples/text-xlsx-report"
 	timeweightedquantiles "github.com/dizelbox-netizen/atomloom/examples/time-weighted-quantiles"
 	typedxmlimport "github.com/dizelbox-netizen/atomloom/examples/typed-xml-import"
@@ -102,6 +123,7 @@ import (
 	weightedtelemetrythresholds "github.com/dizelbox-netizen/atomloom/examples/weighted-telemetry-thresholds"
 	xmlattributealignment "github.com/dizelbox-netizen/atomloom/examples/xml-attribute-alignment"
 	xmlpathprofile "github.com/dizelbox-netizen/atomloom/examples/xml-path-profile"
+	zipcontentreconciliation "github.com/dizelbox-netizen/atomloom/examples/zip-content-reconciliation"
 )
 
 const minimalManagedGallery = false
@@ -109,6 +131,86 @@ const minimalManagedGallery = false
 // One row authorizes both metadata and a compiled-in fixture for an ordinary
 // pure example. This is not a filesystem, URL, or live integration registry.
 var managedGallery = map[string]managedGalleryItem{
+	"multi-source-market-registry-research": {
+		managedGalleryMeta{
+			Label:       "Свести и сравнить реестр нескольких источников",
+			Kind:        "Лаборатория · учебные данные",
+			Description: "Учебный реестр: идентификаторы, цены, появления и исчезновения, согласование источников и точная сверка изменений.",
+			Help:        "Все записи и признаки удаления синтетические. Сравниваются два сохранённых снимка; без сайта, браузера, скачивания, фонового сбора или покупки. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom_bundle",
+		},
+		multisourcemarketregistryresearch.Fixture,
+	},
+	"incident-handoff-lab": {
+		managedGalleryMeta{
+			Label:       "Изучить возвраты заявок между командами",
+			Kind:        "Лаборатория · учебные данные",
+			Description: "Учебный журнал событий: порядок передач, возвраты A→B→A, покрытие и отдельный маршрут до первой пометки resolved.",
+			Help:        "Вымышленная заявка, не журнал компании. Неоднозначный порядок исключается; отчёт не доказывает причину задержки и не меняет задачи. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom_bundle",
+		},
+		incidenthandofflab.Fixture,
+	},
+	"saved-source-selection-lab": {
+		managedGalleryMeta{
+			Label:       "Выбрать источник по сохранённым данным",
+			Kind:        "Лаборатория · учебные данные",
+			Description: "Учебный выбор источника: проверка сохранённых OpenAPI, HTTP-заголовков, JSON, схемы, свежести и задержки.",
+			Help:        "Все входы синтетические. Формула сравнивает готовые снимки и может отказаться от выбора; не ищет сайты и не обращается к API. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom_bundle",
+		},
+		savedsourceselectionlab.Fixture,
+	},
+	"flow-calibration-grid": {
+		managedGalleryMeta{
+			Label:       "Калибровка потока: найти модель",
+			Kind:        "Лаборатория · учебные данные",
+			Description: "Учебные измерения: сравнение девяти моделей по калибровочной выборке, выбор только единственного Парето-кандидата.",
+			Help:        "Затем явная проверка на независимом по ID учебном наборе. Результат — рекомендация для проверки человеком, не управление оборудованием. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom_bundle",
+		},
+		flowcalibrationlab.FlowCalibrationFixture,
+	},
+	"flow-calibration-shift": {
+		managedGalleryMeta{
+			Label:       "Калибровка потока: сдвиг измерений",
+			Kind:        "Лаборатория · учебные данные",
+			Description: "Тот же выбор в калибровке, но изменённые учебные контрольные точки.",
+			Help:        "Единственный кандидат заморожен и не проходит проверку на новом наборе. Формула не подбирает замену по holdout. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom_bundle",
+		},
+		flowcalibrationlab.ShiftFixture,
+	},
+	"flow-calibration-tradeoff": {
+		managedGalleryMeta{
+			Label:       "Калибровка потока: компромисс",
+			Kind:        "Лаборатория · учебные данные",
+			Description: "Учебный эксперимент с несколькими несравнимыми по двум критериям моделями.",
+			Help:        "Формула воздерживается от выбора; контрольный набор не оценивается. Вес критериев не придумывается. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom_bundle",
+		},
+		flowcalibrationlab.TradeoffFixture,
+	},
+	"saved-paper-bar-ledger": {
+		managedGalleryMeta{
+			Label:       "Учебный журнал сделок по свечам",
+			Kind:        "Лаборатория · учебные данные",
+			Description: "Пошаговый расчёт бумажных сделок по синтетическим OHLC-свечам и предыдущему сигналу.",
+			Help:        "Все правила SCAN видны в редакторе, включая резерв средств, комиссии и запрет входа после разрыва. Не реальные сделки, не совет и не обещание доходности. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom_bundle",
+		},
+		savedpaperbarledger.Fixture,
+	},
+	"embargoed-variant-evidence": {
+		managedGalleryMeta{
+			Label:       "Сравнить варианты с временным эмбарго",
+			Kind:        "Лаборатория · учебные данные",
+			Description: "Учебные оценки трёх вариантов: проверка временных границ, допуск случаев и попарное сравнение.",
+			Help:        "В карточке только validation. Для независимого контроля используйте отдельный файл holdout после заморозки выбора. Это не доказательство отсутствия утечки. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		embargoedvariantevidence.Fixture,
+	},
 	"saved-rss-capture-compare": {
 		managedGalleryMeta{
 			Label:       "Сравнить два снимка RSS",
@@ -138,6 +240,26 @@ var managedGallery = map[string]managedGalleryItem{
 			Format:      "loom",
 		},
 		reconcilethreecsv.Fixture,
+	},
+	"saved-binary-response-check": {
+		managedGalleryMeta{
+			Label:       "Проверить хеш и длину бинарного ответа",
+			Kind:        "Контроль данных · текст .loom",
+			Description: "Считает SHA-256 сохранённых сырых байтов и отдельно сверяет хеш и длину.",
+			Help:        "Вымышленные 6 байт в Base64, включая NUL и невалидный UTF-8. Preview считает длину и SHA-256 исходных байтов и сравнивает с заданными длиной и точной строкой sha-256=:...:. Замените data на AP+AAf8K: длина совпадёт, хеш — нет. Измените expected_bytes на 7: длина не совпадёт. Это проверка совпадения с заданными значениями, не подлинности или подписи. Формула не обращается к сайту и не открывает файл.",
+			Format:      "loom",
+		},
+		savedbinaryresponsecheck.Fixture,
+	},
+	"saved-content-type-json": {
+		managedGalleryMeta{
+			Label:       "Проверить тип сохранённого JSON-ответа",
+			Kind:        "Контроль данных · текст .loom",
+			Description: "Разбирает Content-Type и читает сохранённый JSON только при совпадении с заданными условиями.",
+			Help:        "Вымышленный ответ: values — значение Content-Type, body — текст JSON. Пример требует application/json и явный UTF-8; это политика формулы, не общее требование JSON. Preview покажет параметры, ID 0007 и точный MaxInt64. Измените ID на 0008 в body. Неверный тип, кодировка или повторный заголовок дают отказ без результата. Формула не обращается к сайту, не проверяет исходные байты и не перекодирует текст.",
+			Format:      "loom",
+		},
+		savedcontenttypejson.Fixture,
 	},
 	"saved-content-disposition": {
 		managedGalleryMeta{
@@ -228,6 +350,16 @@ var managedGallery = map[string]managedGalleryItem{
 			Format:      "loom_bundle",
 		},
 		capacitypolicyversions.Fixture,
+	},
+	"keyed-interval-audit": {
+		managedGalleryMeta{
+			Label:       "Проверить интервалы по ресурсам",
+			Kind:        "Интервалы · текст .loom",
+			Description: "Находит ошибки, пересечения и внутренние разрывы отдельно для каждого ресурса.",
+			Help:        "Стыкующиеся полуоткрытые интервалы не пересекаются. Счётчик отмечает строки, а не пары пересечений. Номера строк и групп начинаются с 1. Учебный Preview не меняет расписание и не создаёт бронирований.",
+			Format:      "loom",
+		},
+		keyedintervalaudit.Fixture,
 	},
 	"labeled-interval-coalescing": {
 		managedGalleryMeta{
@@ -641,6 +773,16 @@ var managedGallery = map[string]managedGalleryItem{
 		},
 		cpionewcroundtrip.Fixture,
 	},
+	"bipartite-candidate-audit": {
+		managedGalleryMeta{
+			Label:       "Проверить кандидатов на сопоставление",
+			Kind:        "Качество данных · текст .loom",
+			Description: "Показывает конкурирующие связи между двумя списками и элементы без кандидатов.",
+			Help:        "Проверяет только переданные связи. Взаимно единственный вариант не доказывает совпадение. Формула не выбирает пары и не объединяет записи.",
+			Format:      "loom",
+		},
+		bipartitecandidateaudit.Fixture,
+	},
 	"binary-cpio-newc": {
 		managedGalleryMeta{
 			Label:       "Посмотреть файлы в архиве CPIO",
@@ -670,6 +812,16 @@ var managedGallery = map[string]managedGalleryItem{
 			Format:      "loom",
 		},
 		recordcontractaudit.Fixture,
+	},
+	"event-tick-reconciliation": {
+		managedGalleryMeta{
+			Label:       "Сверить ожидаемые и наблюдаемые события",
+			Kind:        "Контроль данных · текст .loom",
+			Description: "Сопоставляет отсортированные моменты событий по одному разу, с допусками раннего и позднего наблюдения.",
+			Help:        "Вымышленные данные: Preview покажет 5 пар, 1 ожидаемое событие без пары и 2 лишних наблюдения; индексы начинаются с нуля, повторы различаются по индексам. Замените observed 145 на 146: получится 4 пары, 2 без пары и 3 лишних. Допуски включают границы. Выбирается самое раннее подходящее наблюдение, а не ближайшее. Это сверка данных, не доказательство выполнения. События не запускаются и расписания не меняются.",
+			Format:      "loom",
+		},
+		eventtickreconciliation.Fixture,
 	},
 	"fresh-value-band-runs": {
 		managedGalleryMeta{
@@ -851,6 +1003,16 @@ var managedGallery = map[string]managedGalleryItem{
 		},
 		docxodttextparity.Fixture,
 	},
+	"docx-table-reconciliation": {
+		managedGalleryMeta{
+			Label:       "Сравнить ячейки таблиц двух DOCX",
+			Kind:        "Документы · текст .loom",
+			Description: "Читает сохранённые простые таблицы Word и сравнивает текст ячеек по их позициям.",
+			Help:        "Два вымышленных DOCX в Base64, не пути к файлам. Preview покажет четыре ячейки в каждом, ID 0007, пустой абзац и многострочную ячейку. Изменена одна позиция 0:1:0. Скопируйте before в after: различий не будет. Поддерживаются только простые прямоугольные таблицы без объединений; сравниваются позиции, а не смысл или перемещения. Формула не открывает документы на диске и не оценивает внешний вид.",
+			Format:      "loom",
+		},
+		docxtablereconciliation.Fixture,
+	},
 	"docx-paragraph-revisions": {
 		managedGalleryMeta{
 			Label:       "Сравнить абзацы двух DOCX",
@@ -921,6 +1083,16 @@ var managedGallery = map[string]managedGalleryItem{
 		},
 		localsyslogsummary.Fixture,
 	},
+	"paired-classification-transitions": {
+		managedGalleryMeta{
+			Label:       "Сравнить решения двух классификаторов",
+			Kind:        "Аналитика · текст .loom",
+			Description: "Показывает, где на одних и тех же примерах права только одна версия, а где ошибаются обе.",
+			Help:        "Задайте допустимые классы и сопоставьте оба ответа с вашей разметкой. Номера несовпадающих ответов начинаются с 0. Формула не проверяет разметку и не выбирает победителя.",
+			Format:      "loom",
+		},
+		pairedclassificationtransitions.Fixture,
+	},
 	"paired-order-agreement": {
 		managedGalleryMeta{
 			Label:       "Сравнить два порядка оценок",
@@ -941,6 +1113,16 @@ var managedGallery = map[string]managedGalleryItem{
 		},
 		parcelbilling.InvoiceAuditFixture,
 	},
+	"partition-isolation": {
+		managedGalleryMeta{
+			Label:       "Проверить пересечения между выборками",
+			Kind:        "Качество данных · текст .loom",
+			Description: "Ищет группы связанных записей, попавших в разные заранее заданные выборки.",
+			Help:        "Учитывает цепочки связей по явно заданным идентификаторам. Отчёт не меняет разбивку и не доказывает независимость выборок.",
+			Format:      "loom",
+		},
+		partitionisolation.Fixture,
+	},
 	"pcm16-level-clip": {
 		managedGalleryMeta{
 			Label:       "Найти и вырезать первый громкий участок WAV",
@@ -960,6 +1142,16 @@ var managedGallery = map[string]managedGalleryItem{
 			Format:      "loom",
 		},
 		plaindocxreport.Fixture,
+	},
+	"probability-calibration-review": {
+		managedGalleryMeta{
+			Label:       "Сравнить оценки вероятностей",
+			Kind:        "Анализ данных · текст .loom",
+			Description: "Сравнивает ранжирование (AUC) и среднюю квадратичную ошибку вероятностей (Brier) по сохранённым исходам.",
+			Help:        "Вымышленные данные: две пары прогнозов 20/80 и 40/60 при масштабе 100. Preview покажет AUC 1/1 у обоих, Brier 1/25 и 4/25. Замените candidate score 40 на 50: Brier станет 41/200, AUC останется 1/1. В интервалах видно число прогнозов и долю положительных исходов; пустые дают null. Это только сравнение внесённых данных, не обучение или выбор победителя, не прогноз доходности.",
+			Format:      "loom",
+		},
+		probabilitycalibrationreview.Fixture,
 	},
 	"prometheus-snapshot-diff": {
 		managedGalleryMeta{
@@ -1000,6 +1192,66 @@ var managedGallery = map[string]managedGalleryItem{
 			Format:      "loom",
 		},
 		maintenanceslotassignment.Fixture,
+	},
+	"zip-content-reconciliation": {
+		managedGalleryMeta{
+			Label:       "Сравнить содержимое двух ZIP",
+			Kind:        "Контроль данных · текст .loom",
+			Description: "Сверяет SHA-256 содержимого логических файлов ZIP, даже если размеры и CRC32 совпадают.",
+			Help:        "Два вымышленных ZIP в Base64, не пути к файлам. Preview покажет добавление, изменение changed.bin при одинаковом CRC32 и размере, и отсутствие removed.bin. Скопируйте значение before в after: изменений не будет. Сравниваются байты, выбранные центральным каталогом ZIP; не весь архив и не его подлинность. Локальные заголовки не сверяются; безопасная распаковка не гарантируется. Формула ничего не извлекает, не выполняет и не записывает.",
+			Format:      "loom",
+		},
+		zipcontentreconciliation.Fixture,
+	},
+	"typed-table-header-alignment": {
+		managedGalleryMeta{
+			Label:       "Объединить таблицы с разными заголовками",
+			Kind:        "Контроль данных · текст .loom",
+			Description: "Сверяет явные соответствия заголовков, проверяет типы и объединяет два CSV.",
+			Help:        "Два CSV вымышленных поставщиков. Preview вернёт четыре строки, точные границы int64, строковые ID с ведущими нулями и единый CSV. Измените ID 0007 на 0008 в left_csv. Незнакомые, пропущенные или неоднозначные заголовки не допускают слияния. Формула не угадывает синонимы, не удаляет дубликаты и не записывает файлы.",
+			Format:      "loom",
+		},
+		typedtableheaderalignment.Fixture,
+	},
+	"json-leaf-inventory": {
+		managedGalleryMeta{
+			Label:       "Извлечь все поля вложенного JSON",
+			Kind:        "Контроль данных · текст .loom",
+			Description: "Строит список конкретных JSON Pointer, типов и значений из незнакомого отчёта.",
+			Help:        "Вымышленные данные двух источников. Preview вернёт 14 конечных значений, из них 6 строковых. Идентификатор 0007 остаётся строкой, максимальный int64 — точным числом. Измените цену 2890001 на 2890002 в report_text и запустите снова. Сохранены null, пустые массивы и объекты. Формула не загружает отчёт и не подтверждает его происхождение.",
+			Format:      "loom",
+		},
+		jsonleafinventory.Fixture,
+	},
+	"temporal-split-audit": {
+		managedGalleryMeta{
+			Label:       "Проверить разделение исторических данных",
+			Kind:        "Контроль данных · текст .loom",
+			Description: "Проверяет пересечения периодов, общие ID и доступность данных на момент решения.",
+			Help:        "Вымышленные данные: 61 шаг из атомов. Preview выявит два пересечения, один общий ID, позднюю доступность и две ошибки порядка периодов. Измените available=15 на 14 в третьей строке: ошибка доступности исчезнет, разбиение останется непригодным. Оценки доходности нет. Формула не доказывает происхождение данных и полноту окон.",
+			Format:      "loom",
+		},
+		temporalsplitaudit.Fixture,
+	},
+	"paired-sign-test": {
+		managedGalleryMeta{
+			Label:       "Сравнить парные измерения по знакам",
+			Kind:        "Анализ данных · текст .loom",
+			Description: "Считает направления различий и точную двустороннюю вероятность при независимых равновероятных знаках.",
+			Help:        "Двенадцать вымышленных пар: Preview рассчитает 8 увеличений, 2 уменьшения, 2 равных и вероятность 7/64. Измените right первой пары на left и запустите снова: получится 23/128. Равные пары не входят в расчёт. Независимость знаков не проверяется; результат не выбирает победителя и не прогнозирует доходность.",
+			Format:      "loom",
+		},
+		pairedsigntest.Fixture,
+	},
+	"session-bucket-audit": {
+		managedGalleryMeta{
+			Label:       "Проверить полноту временных интервалов",
+			Kind:        "Контроль данных · текст .loom",
+			Description: "Различает смешанный, полный и пустой интервалы на заданной сетке наблюдений.",
+			Help:        "Учебные данные: 30 минутных наблюдений, три интервала по 15 минут. Preview покажет 10, 15 и 0 совпадений с сессией; только второй интервал полный. Удалите одну строку второго интервала и перезапустите: он станет неполным. Входные времена — UTC в секундах; календарная и торговая даты проверяются отдельно. Формула не загружает котировки и не доказывает корректность календаря или доходность.",
+			Format:      "loom",
+		},
+		sessionbucketaudit.Fixture,
 	},
 	"robust-calibration-slope": {
 		managedGalleryMeta{
@@ -1070,6 +1322,16 @@ var managedGallery = map[string]managedGalleryItem{
 			Format:      "loom",
 		},
 		sqliteforeignkeyaudit.Fixture,
+	},
+	"sqlite-query-plan-review": {
+		managedGalleryMeta{
+			Label:       "Сравнить сохранённые планы SQLite",
+			Kind:        "Контроль данных · текст .loom",
+			Description: "Показывает дерево строк EXPLAIN QUERY PLAN и различия буквальных меток, без выполнения SQL.",
+			Help:        "Вымышленные данные из SQLite в памяти: baseline и candidate — сохранённые строки id, parent, notused, detail; parent=0 у корня. Preview покажет метки SCAN и USE TEMP B-TREE до изменения и SEARCH после. Замените detail в candidate на SCAN inventory: останется одно отличие в changed_labels. Это сравнение текста без учёта ID, а не оценка скорости. Формула не открывает БД, не выполняет SQL, не проверяет подлинность снимка.",
+			Format:      "loom",
+		},
+		sqlitequeryplanreview.Fixture,
 	},
 	"sqlite-schema-audit": {
 		managedGalleryMeta{

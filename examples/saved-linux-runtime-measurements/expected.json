@@ -1,0 +1,61 @@
+{
+  "cpu": {
+    "system_usec": 2,
+    "usage_usec": 9223372036854775807,
+    "user_usec": 1
+  },
+  "disks": [
+    {
+      "in_progress": 5,
+      "io_milliseconds": 6,
+      "ordinal": 0,
+      "read_milliseconds": 0,
+      "reads_completed": 1,
+      "reads_merged": 0,
+      "sectors_read": 2,
+      "sectors_written": 4,
+      "weighted_io_milliseconds": 7,
+      "write_milliseconds": 0,
+      "writes_completed": 3,
+      "writes_merged": 0
+    }
+  ],
+  "memory": {
+    "anon_bytes": 4,
+    "file_bytes": 9
+  },
+  "network": [
+    {
+      "ordinal": 0,
+      "rx_bytes": 1,
+      "rx_compressed": 7,
+      "rx_dropped": 4,
+      "rx_errors": 3,
+      "rx_fifo": 5,
+      "rx_frame": 6,
+      "rx_multicast": 8,
+      "rx_packets": 2,
+      "tx_bytes": 9,
+      "tx_carrier": 15,
+      "tx_collisions": 14,
+      "tx_compressed": 16,
+      "tx_dropped": 12,
+      "tx_errors": 11,
+      "tx_fifo": 13,
+      "tx_packets": 10
+    }
+  ],
+  "pages": {
+    "data_pages": 5,
+    "dirty_pages": 0,
+    "library_pages": 0,
+    "resident_pages": 2,
+    "shared_pages": 3,
+    "size_pages": 1,
+    "text_pages": 4
+  },
+  "uptime": {
+    "aggregate_idle_centiseconds": 203,
+    "uptime_centiseconds": 102
+  }
+}

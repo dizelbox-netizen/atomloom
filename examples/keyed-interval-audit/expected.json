@@ -1,0 +1,60 @@
+{
+  "audit": {
+    "counts": {
+      "valid": 6,
+      "missing_key": 1,
+      "null_key": 0,
+      "key_type": 0,
+      "key_value": 0,
+      "missing_endpoint": 0,
+      "null_endpoint": 1,
+      "endpoint_type": 0,
+      "empty": 1,
+      "reversed": 1,
+      "overlap_hit": 1,
+      "internal_gap": 1,
+      "components": 3
+    },
+    "groups": 2,
+    "witness_total": 6,
+    "truncated": false,
+    "witnesses": [
+      {
+        "status": "missing_key",
+        "row": 7,
+        "prior_row": null,
+        "group": null
+      },
+      {
+        "status": "null_endpoint",
+        "row": 8,
+        "prior_row": null,
+        "group": null
+      },
+      {
+        "status": "empty",
+        "row": 9,
+        "prior_row": null,
+        "group": null
+      },
+      {
+        "status": "reversed",
+        "row": 10,
+        "prior_row": null,
+        "group": null
+      },
+      {
+        "status": "overlap_hit",
+        "row": 5,
+        "prior_row": 3,
+        "group": 1
+      },
+      {
+        "status": "internal_gap",
+        "row": 1,
+        "prior_row": 4,
+        "group": 1
+      }
+    ]
+  }
+}

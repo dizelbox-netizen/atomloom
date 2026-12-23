@@ -1,0 +1,194 @@
+{
+  "origin": 0,
+  "start": 1737960300,
+  "end": 1737963000,
+  "step": 60,
+  "width": 900,
+  "session_start": 1737960600,
+  "session_end": 1737963000,
+  "session": "main",
+  "calendar_date": "2025-01-27",
+  "trade_date": "2025-01-27",
+  "rows": [
+    {
+      "time": 1737962040,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961980,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961920,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961860,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961800,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961740,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961680,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961620,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961560,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961500,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961440,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961380,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961320,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961260,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961200,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961140,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961080,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737961020,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960960,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960900,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960840,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960780,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960720,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960660,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960600,
+      "session": "main",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960540,
+      "session": "morning",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960480,
+      "session": "morning",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960420,
+      "session": "morning",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960360,
+      "session": "morning",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    },
+    {
+      "time": 1737960300,
+      "session": "morning",
+      "calendar_date": "2025-01-27",
+      "trade_date": "2025-01-27"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "inputs": {
+    "record": "object",
+    "baseline": "string"
+  },
+  "output": "int64",
+  "allow": [
+    "object.get_string@1.0.0",
+    "time.delta@1.0.0"
+  ],
+  "literals": [
+    {
+      "kind": "string",
+      "value": "observed_at"
+    },
+    {
+      "kind": "string",
+      "value": "reported_at"
+    }
+  ],
+  "max_calls": 2,
+  "max_states": 4096,
+  "max_candidates": 8
+}

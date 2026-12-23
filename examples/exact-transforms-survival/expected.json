@@ -1,0 +1,83 @@
+{
+  "transform": [
+    10,
+    7,
+    15,
+    6
+  ],
+  "restore": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "binomial": [
+    "1",
+    "3",
+    "8"
+  ],
+  "partitions": [
+    "0",
+    "1",
+    "15",
+    "25",
+    "10",
+    "1"
+  ],
+  "predictive": {
+    "trials": 3,
+    "categories": 2,
+    "probability": {
+      "numerator": "1",
+      "denominator": "5"
+    }
+  },
+  "hazard": [
+    {
+      "time": 1,
+      "at_risk": 3,
+      "events": 1,
+      "censored": 1,
+      "increment": {
+        "numerator": "1",
+        "denominator": "3"
+      },
+      "cumulative_hazard": {
+        "numerator": "1",
+        "denominator": "3"
+      },
+      "variance_estimate": {
+        "numerator": "1",
+        "denominator": "9"
+      }
+    },
+    {
+      "time": 2,
+      "at_risk": 1,
+      "events": 1,
+      "censored": 0,
+      "increment": {
+        "numerator": "1",
+        "denominator": "1"
+      },
+      "cumulative_hazard": {
+        "numerator": "4",
+        "denominator": "3"
+      },
+      "variance_estimate": {
+        "numerator": "10",
+        "denominator": "9"
+      }
+    }
+  ],
+  "concordance": {
+    "comparable_pairs": 2,
+    "concordant": 1,
+    "discordant": 0,
+    "tied_score": 1,
+    "concordance": {
+      "numerator": "3",
+      "denominator": "4"
+    }
+  }
+}

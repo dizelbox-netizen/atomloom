@@ -26,6 +26,402 @@ func Registry() *al.Registry {
 }
 
 func Register(r *al.Registry) error {
+	if e := registerExactOperationalStructures(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave33(r); err != nil {
+		return err
+	}
+	if err := registerSavedRasterProfiles(r); err != nil {
+		return err
+	}
+	if err := registerExactTransformsSurvival(r); err != nil {
+		return err
+	}
+	if e := registerExactDecisionPlans(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave32(r); err != nil {
+		return err
+	}
+	if err := registerSavedCompressionArmor(r); err != nil {
+		return err
+	}
+	if err := registerExactStencilsMatched(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalDesigns(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave31(r); err != nil {
+		return err
+	}
+	if err := registerSavedCompressionTags(r); err != nil {
+		return err
+	}
+	if err := registerExactStudyDiagnostics(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalTraces(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave30(r); err != nil {
+		return err
+	}
+	if err := registerSavedArchiveCodec(r); err != nil {
+		return err
+	}
+	if err := registerExactAgreementSurvival(r); err != nil {
+		return err
+	}
+	if e := registerExactResourceWitnesses(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave29(r); err != nil {
+		return err
+	}
+	if err := registerSavedPacketIcon(r); err != nil {
+		return err
+	}
+	if err := registerExactDiscreteTransforms(r); err != nil {
+		return err
+	}
+	if e := registerExactWorkPlanning(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave28(r); err != nil {
+		return err
+	}
+	if err := registerSavedScientificFrames(r); err != nil {
+		return err
+	}
+	if err := registerExactProbabilityEventPlanning(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalFeasibility(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave27(r); err != nil {
+		return err
+	}
+	if err := registerSavedRasterAudio(r); err != nil {
+		return err
+	}
+	if err := registerExactAdvancedLinearAlgebra(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalLedgers(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave26(r); err != nil {
+		return err
+	}
+	if err := registerSavedContainerWriters(r); err != nil {
+		return err
+	}
+	if err := registerExactRationalApproximation(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalBounds(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave25(r); err != nil {
+		return err
+	}
+	if err := registerSavedGeometryWriters(r); err != nil {
+		return err
+	}
+	if err := registerExactAlgebraAnalysis(r); err != nil {
+		return err
+	}
+	if e := registerExactDesignDiagnostics(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave24(r); err != nil {
+		return err
+	}
+	if err := registerSavedSampleWriters(r); err != nil {
+		return err
+	}
+	if err := registerExactGraphOptimization(r); err != nil {
+		return err
+	}
+	if e := registerExactResearchEvidence(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave23(r); err != nil {
+		return err
+	}
+	if err := registerSavedBusinessWriters(r); err != nil {
+		return err
+	}
+	if err := registerExactCombinatorialPlanning(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalCurves(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave22(r); err != nil {
+		return err
+	}
+	if err := registerSavedFramedBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactGeometryOptimization(r); err != nil {
+		return err
+	}
+	if e := registerRobustOperationsEvidence(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave21(r); err != nil {
+		return err
+	}
+	if err := registerSavedRDFFontBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactSignalSegmentation(r); err != nil {
+		return err
+	}
+	if e := registerExactOpsAttribution(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave20(r); err != nil {
+		return err
+	}
+	if err := registerSavedStructuredBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactProbabilityMatching(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalDecisions(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave19(r); err != nil {
+		return err
+	}
+	if err := registerSavedInteropBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactCorrelationDecisions(r); err != nil {
+		return err
+	}
+	if err := registerExactMonitoringEvidence(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave18(r); err != nil {
+		return err
+	}
+	if err := registerSavedBibliographicWriters(r); err != nil {
+		return err
+	}
+	if err := registerExactDesignPlanning(r); err != nil {
+		return err
+	}
+	if err := registerExactOperationsMetrics(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave17(r); err != nil {
+		return err
+	}
+	if err := registerSavedBibliographicBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactExperimentOptimization(r); err != nil {
+		return err
+	}
+	if err := registerSavedCIMeasurements(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave16(r); err != nil {
+		return err
+	}
+	if err := registerSavedBusinessBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactRandomizationOptimization(r); err != nil {
+		return err
+	}
+	if err := registerSavedLinuxCapacity(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave15(r); err != nil {
+		return err
+	}
+	if err := registerSavedWireWriterBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactProbabilitySeries(r); err != nil {
+		return err
+	}
+	if err := registerSavedLinuxRuntime(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave14(r); err != nil {
+		return err
+	}
+	if err := registerSavedRecordBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactNumberTheory(r); err != nil {
+		return err
+	}
+	if err := registerExactPlanarGeometryExtended(r); err != nil {
+		return err
+	}
+	if err := registerSavedToolMeasurements(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave13(r); err != nil {
+		return err
+	}
+	if err := registerSavedFormatsBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactPlanarGeometry(r); err != nil {
+		return err
+	}
+	if err := registerSavedLinuxResource(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave12(r); err != nil {
+		return err
+	}
+	if err := registerSavedSampleBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactOptimizationModels(r); err != nil {
+		return err
+	}
+	if e := registerSavedDeveloperProfiles(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave11(r); err != nil {
+		return err
+	}
+	if err := registerSavedRadixBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactSeriesDiagnostics(r); err != nil {
+		return err
+	}
+	if err := registerSavedEncodingWriters(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave10(r); err != nil {
+		return err
+	}
+	if err := registerSavedScienceBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactCombinatorics(r); err != nil {
+		return err
+	}
+	if err := registerSavedByteTransforms(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave9(r); err != nil {
+		return err
+	}
+	if err := registerSavedInterchangeBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactSequenceComputation(r); err != nil {
+		return err
+	}
+	if err := registerSavedArtifactRows(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave8(r); err != nil {
+		return err
+	}
+	if err := registerSavedMeshBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactComputationExtended(r); err != nil {
+		return err
+	}
+	if e := registerSavedConfigAudits(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave7(r); err != nil {
+		return err
+	}
+	if err := registerSavedCodecBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactAlgebra(r); err != nil {
+		return err
+	}
+	if e := registerSavedByteTools(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave6(r); err != nil {
+		return err
+	}
+	if err := registerSavedBinaryBatch(r); err != nil {
+		return err
+	}
+	if err := registerExactComputation(r); err != nil {
+		return err
+	}
+	if e := registerDeveloperTransforms(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave5(r); err != nil {
+		return err
+	}
+	if err := registerSavedTransformBatch(r); err != nil {
+		return err
+	}
+	if err := registerResearchInference(r); err != nil {
+		return err
+	}
+	if e := registerSavedDeveloperDiagnostics(r); e != nil {
+		return e
+	}
+	if err := registerDataTemporalWave4(r); err != nil {
+		return err
+	}
+	if err := registerSavedMetadataBatch(r); err != nil {
+		return err
+	}
+	if err := registerResearchComparison(r); err != nil {
+		return err
+	}
+	if e := registerSavedDeveloperArtifacts(r); e != nil {
+		return e
+	}
+	if err := registerDataTemporalWave3(r); err != nil {
+		return err
+	}
+	if err := registerSavedContainerBatch(r); err != nil {
+		return err
+	}
+	if err := registerResearchExtended(r); err != nil {
+		return err
+	}
+	if e := registerSavedDeveloperFormats(r); e != nil {
+		return e
+	}
+	if err := registerDataTemporalWave2(r); err != nil {
+		return err
+	}
+	if err := registerSavedFormatBatch(r); err != nil {
+		return err
+	}
+	if err := registerResearchExactMetrics(r); err != nil {
+		return err
+	}
+	if e := registerSavedObservability(r); e != nil {
+		return e
+	}
+	if err := registerDataTemporalBatch(r); err != nil {
+		return err
+	}
+	if err := registerSavedDocumentBatch(r); err != nil {
+		return err
+	}
 	if e := registerSVGBar(r); e != nil {
 		return e
 	}
@@ -80,6 +476,9 @@ func Register(r *al.Registry) error {
 	if e := registerSQLiteSchemaProjection(r); e != nil {
 		return e
 	}
+	if e := registerSQLiteQueryPlanProjection(r); e != nil {
+		return e
+	}
 	if e := registerSQLitePlans(r); e != nil {
 		return e
 	}
@@ -103,6 +502,12 @@ func Register(r *al.Registry) error {
 	}
 	if e := registerGeoProximity(r); e != nil {
 		return e
+	}
+	if err := registerKeyedValidity(r); err != nil {
+		return err
+	}
+	if err := registerResolveFieldsBySource(r); err != nil {
+		return err
 	}
 	if err := registerSourceAgreement(r); err != nil {
 		return err
@@ -167,6 +572,9 @@ func Register(r *al.Registry) error {
 	if err := registerLatestRecords(r); err != nil {
 		return err
 	}
+	if err := registerGroupBuckets(r); err != nil {
+		return err
+	}
 	if err := registerDistinctGroups(r); err != nil {
 		return err
 	}
@@ -179,7 +587,28 @@ func Register(r *al.Registry) error {
 	if err := registerCompoundReferenceAudit(r); err != nil {
 		return err
 	}
+	if err := registerPurgeWindows(r); err != nil {
+		return err
+	}
+	if err := registerCursorWalkAudit(r); err != nil {
+		return err
+	}
+	if err := registerKeyedIntervalAudit(r); err != nil {
+		return err
+	}
+	if err := registerSessionBucketAudit(r); err != nil {
+		return err
+	}
+	if err := registerBipartiteCandidateAudit(r); err != nil {
+		return err
+	}
+	if err := registerPartitionIsolationAudit(r); err != nil {
+		return err
+	}
 	if err := registerFunctionalDependency(r); err != nil {
+		return err
+	}
+	if err := registerSequenceFrontier(r); err != nil {
 		return err
 	}
 	if err := registerSequenceReconciliation(r); err != nil {
@@ -284,6 +713,12 @@ func Register(r *al.Registry) error {
 	if err := registerJSONStructureValidation(r); err != nil {
 		return err
 	}
+	if err := registerJSONStructureComparison(r); err != nil {
+		return err
+	}
+	if err := registerJSONLAudit(r); err != nil {
+		return err
+	}
 	if err := registerMailHeaders(r); err != nil {
 		return err
 	}
@@ -305,10 +740,16 @@ func Register(r *al.Registry) error {
 	if err := registerJSONPaths(r); err != nil {
 		return err
 	}
+	if err := registerJSONLeafPaths(r); err != nil {
+		return err
+	}
 	if err := registerZIPChanges(r); err != nil {
 		return err
 	}
 	if err := registerZIP(r); err != nil {
+		return err
+	}
+	if err := registerZIPContentManifest(r); err != nil {
 		return err
 	}
 	if err := registerZIPCreate(r); err != nil {
@@ -419,6 +860,9 @@ func Register(r *al.Registry) error {
 	if err := timeSessions(r); err != nil {
 		return err
 	}
+	if err := registerEventTickMatching(r); err != nil {
+		return err
+	}
 	if err := metricSeries(r); err != nil {
 		return err
 	}
@@ -440,10 +884,31 @@ func Register(r *al.Registry) error {
 	if err := registerPairedOrder(r); err != nil {
 		return err
 	}
+	if err := registerPairedSignTest(r); err != nil {
+		return err
+	}
 	if err := registerBinaryScoreMetrics(r); err != nil {
 		return err
 	}
+	if err := registerPairedResample(r); err != nil {
+		return err
+	}
+	if err := registerPValueAdjustment(r); err != nil {
+		return err
+	}
+	if err := registerDistributionCompare(r); err != nil {
+		return err
+	}
+	if err := registerProbabilityCalibration(r); err != nil {
+		return err
+	}
+	if err := registerKnapsack(r); err != nil {
+		return err
+	}
 	if err := registerClassificationConfusion(r); err != nil {
+		return err
+	}
+	if err := registerPairedClassificationTransitions(r); err != nil {
 		return err
 	}
 	if err := registerMetricsCUSUM(r); err != nil {
@@ -500,6 +965,9 @@ func Register(r *al.Registry) error {
 	if err := registerInternalIntervalGaps(r); err != nil {
 		return err
 	}
+	if err := registerWalkForward(r); err != nil {
+		return err
+	}
 	if err := registerIntervalTime(r); err != nil {
 		return err
 	}
@@ -522,6 +990,9 @@ func Register(r *al.Registry) error {
 		return err
 	}
 	if err := registerCSVSchema(r); err != nil {
+		return err
+	}
+	if err := registerTableHeaderAlignment(r); err != nil {
 		return err
 	}
 	if err := registerWordText(r); err != nil {
@@ -573,6 +1044,9 @@ func Register(r *al.Registry) error {
 		return err
 	}
 	if err := utilities(r); err != nil {
+		return err
+	}
+	if err := registerDigestBase64(r); err != nil {
 		return err
 	}
 	if e := transforms(r); e != nil {

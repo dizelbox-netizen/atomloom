@@ -1,0 +1,4 @@
+loom 1;
+formula review;
+input n: int64;
+output n = $inputs.n;

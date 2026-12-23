@@ -1,0 +1,65 @@
+{
+  "roots_coefficients": [
+    -1,
+    0,
+    1
+  ],
+  "roots_lower": -2,
+  "roots_upper": 2,
+  "integral_coefficients": [
+    0,
+    1
+  ],
+  "integral_start": {
+    "numerator": 0,
+    "denominator": 1
+  },
+  "integral_end": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "characteristic_matrix": [
+    [
+      2,
+      1
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "nullspace_matrix": [
+    [
+      1,
+      2,
+      3
+    ],
+    [
+      2,
+      4,
+      6
+    ]
+  ],
+  "ldlt_matrix": [
+    [
+      2,
+      1
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "least_squares_matrix": [
+    [
+      1
+    ],
+    [
+      1
+    ]
+  ],
+  "least_squares_rhs": [
+    1,
+    3
+  ]
+}

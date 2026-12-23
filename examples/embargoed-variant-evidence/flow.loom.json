@@ -1,0 +1,636 @@
+{
+  "schema": 1,
+  "name": "embargoed_variant_evidence",
+  "inputs": {
+    "previous_end": "int64",
+    "embargo_ticks": "int64",
+    "phase_start": "int64",
+    "phase_end": "int64",
+    "case_windows": "records",
+    "scores": "records",
+    "variants": "array",
+    "baseline": "string",
+    "candidate": "string"
+  },
+  "steps": [
+    {
+      "id": "embargo_end",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.previous_end"
+        },
+        "right": {
+          "ref": "inputs.embargo_ticks"
+        }
+      }
+    },
+    {
+      "id": "embargo_positive",
+      "use": "logic.greater@1.0.0",
+      "with": {
+        "a": {
+          "ref": "inputs.embargo_ticks"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "phase_nonempty",
+      "use": "logic.greater@1.0.0",
+      "with": {
+        "a": {
+          "ref": "inputs.phase_end"
+        },
+        "b": {
+          "ref": "inputs.phase_start"
+        }
+      }
+    },
+    {
+      "id": "before_embargo",
+      "use": "logic.less@1.0.0",
+      "with": {
+        "a": {
+          "ref": "inputs.phase_start"
+        },
+        "b": {
+          "ref": "steps.embargo_end"
+        }
+      }
+    },
+    {
+      "id": "after_embargo",
+      "use": "logic.not@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.before_embargo"
+        }
+      }
+    },
+    {
+      "id": "valid_phase0",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.embargo_positive"
+        },
+        "b": {
+          "ref": "steps.phase_nonempty"
+        }
+      }
+    },
+    {
+      "id": "valid_phase",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.valid_phase0"
+        },
+        "b": {
+          "ref": "steps.after_embargo"
+        }
+      }
+    },
+    {
+      "id": "unique_cases",
+      "use": "records.unique_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.case_windows"
+        },
+        "key": {
+          "value": "case"
+        },
+        "policy": {
+          "value": "error"
+        },
+        "when": {
+          "ref": "steps.valid_phase"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "total_cases",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.unique_cases"
+        }
+      }
+    },
+    {
+      "id": "metadata_audit",
+      "use": "quality.audit_int_relations@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.unique_cases"
+        },
+        "rules": {
+          "value": [
+            {
+              "op": "le",
+              "fields": [
+                "start",
+                "end"
+              ]
+            },
+            {
+              "op": "le",
+              "fields": [
+                "end",
+                "feature_available"
+              ]
+            },
+            {
+              "op": "le",
+              "fields": [
+                "feature_available",
+                "decision"
+              ]
+            },
+            {
+              "op": "le",
+              "fields": [
+                "decision",
+                "label_available"
+              ]
+            }
+          ]
+        },
+        "witness_limit": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "failures",
+      "use": "object.get_int64@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.metadata_audit"
+        },
+        "field": {
+          "value": "failed_checks"
+        }
+      }
+    },
+    {
+      "id": "metadata_ok",
+      "use": "logic.equal_int64@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.failures"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "nonempty_windows",
+      "use": "records.where_fields_differ@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.unique_cases"
+        },
+        "first": {
+          "value": "start"
+        },
+        "second": {
+          "value": "end"
+        }
+      }
+    },
+    {
+      "id": "nonempty_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.nonempty_windows"
+        }
+      }
+    },
+    {
+      "id": "all_windows_nonempty",
+      "use": "logic.equal_int64@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.nonempty_count"
+        },
+        "b": {
+          "ref": "steps.total_cases"
+        }
+      }
+    },
+    {
+      "id": "valid_windows",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.metadata_ok"
+        },
+        "b": {
+          "ref": "steps.all_windows_nonempty"
+        }
+      }
+    },
+    {
+      "id": "checked_cases",
+      "use": "records.concat@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.unique_cases"
+        },
+        "more": {
+          "value": []
+        },
+        "when": {
+          "ref": "steps.valid_windows"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "all_case_ids",
+      "use": "records.collect_pointer_strings@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.checked_cases"
+        },
+        "pointer": {
+          "value": "/case"
+        }
+      }
+    },
+    {
+      "id": "all_grid",
+      "use": "records.materialize_experiment_grid_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.scores"
+        },
+        "cases": {
+          "ref": "steps.all_case_ids"
+        },
+        "variants": {
+          "ref": "inputs.variants"
+        }
+      }
+    },
+    {
+      "id": "phase_last_tick",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.phase_end"
+        },
+        "right": {
+          "value": -1
+        }
+      }
+    },
+    {
+      "id": "start_inside",
+      "use": "records.where_int_range@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.checked_cases"
+        },
+        "field": {
+          "value": "start"
+        },
+        "lower": {
+          "ref": "inputs.phase_start"
+        },
+        "upper": {
+          "ref": "steps.phase_last_tick"
+        }
+      }
+    },
+    {
+      "id": "admitted_cases",
+      "use": "records.where_int_range@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.start_inside"
+        },
+        "field": {
+          "value": "label_available"
+        },
+        "lower": {
+          "ref": "inputs.phase_start"
+        },
+        "upper": {
+          "ref": "steps.phase_last_tick"
+        }
+      }
+    },
+    {
+      "id": "excluded_cases",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.checked_cases"
+        },
+        "left_keys": {
+          "value": [
+            "case"
+          ]
+        },
+        "right": {
+          "ref": "steps.admitted_cases"
+        },
+        "right_keys": {
+          "value": [
+            "case"
+          ]
+        }
+      }
+    },
+    {
+      "id": "case_ids",
+      "use": "records.collect_pointer_strings@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.admitted_cases"
+        },
+        "pointer": {
+          "value": "/case"
+        }
+      }
+    },
+    {
+      "id": "retained_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.admitted_cases"
+        }
+      }
+    },
+    {
+      "id": "has_retained",
+      "use": "logic.greater@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.retained_count"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "retained_grid",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.all_grid"
+        },
+        "left_keys": {
+          "value": [
+            "case"
+          ]
+        },
+        "right": {
+          "ref": "steps.admitted_cases"
+        },
+        "right_keys": {
+          "value": [
+            "case"
+          ]
+        },
+        "when": {
+          "ref": "steps.has_retained"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "missing_cells",
+      "use": "records.where_bool@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.retained_grid"
+        },
+        "field": {
+          "value": "present"
+        },
+        "equals": {
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "missing_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.missing_cells"
+        }
+      }
+    },
+    {
+      "id": "complete",
+      "use": "logic.equal_int64@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.missing_count"
+        },
+        "b": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "matched_scores",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.retained_grid"
+        },
+        "columns": {
+          "value": [
+            "case",
+            "variant",
+            "score"
+          ]
+        },
+        "when": {
+          "ref": "steps.complete"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "matrix",
+      "use": "records.compare_experiment_win_matrix_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.matched_scores"
+        },
+        "cases": {
+          "ref": "steps.case_ids"
+        },
+        "variants": {
+          "ref": "inputs.variants"
+        },
+        "higher_is_better": {
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "regret",
+      "use": "records.case_regret_vectors_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.matched_scores"
+        },
+        "cases": {
+          "ref": "steps.case_ids"
+        },
+        "variants": {
+          "ref": "inputs.variants"
+        },
+        "higher_is_better": {
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "baseline_rows",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.matched_scores"
+        },
+        "field": {
+          "value": "variant"
+        },
+        "equals": {
+          "ref": "inputs.baseline"
+        }
+      }
+    },
+    {
+      "id": "candidate_rows",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.matched_scores"
+        },
+        "field": {
+          "value": "variant"
+        },
+        "equals": {
+          "ref": "inputs.candidate"
+        }
+      }
+    },
+    {
+      "id": "pair_scores",
+      "use": "records.concat@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.baseline_rows"
+        },
+        "more": {
+          "ref": "steps.candidate_rows"
+        }
+      }
+    },
+    {
+      "id": "paired",
+      "use": "records.pair_experiment_scores_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.pair_scores"
+        },
+        "cases": {
+          "ref": "steps.case_ids"
+        },
+        "left": {
+          "ref": "inputs.baseline"
+        },
+        "right": {
+          "ref": "inputs.candidate"
+        }
+      }
+    },
+    {
+      "id": "closed_pairs",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.paired"
+        },
+        "columns": {
+          "value": [
+            "left",
+            "right"
+          ]
+        }
+      }
+    },
+    {
+      "id": "signs",
+      "use": "metrics.paired_sign_test_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.closed_pairs"
+        }
+      }
+    },
+    {
+      "id": "swap",
+      "use": "metrics.paired_swap_test_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.closed_pairs"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "embargo_end": {
+      "ref": "steps.embargo_end"
+    },
+    "admitted_cases": {
+      "ref": "steps.admitted_cases"
+    },
+    "excluded_cases": {
+      "ref": "steps.excluded_cases"
+    },
+    "retained_count": {
+      "ref": "steps.retained_count"
+    },
+    "matrix": {
+      "ref": "steps.matrix"
+    },
+    "regret": {
+      "ref": "steps.regret"
+    },
+    "paired": {
+      "ref": "steps.paired"
+    },
+    "signs": {
+      "ref": "steps.signs"
+    },
+    "swap": {
+      "ref": "steps.swap"
+    }
+  }
+}

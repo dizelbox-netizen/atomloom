@@ -1,0 +1,59 @@
+{
+  "inputs": {
+    "bucket_count": "int64",
+    "namespace": "string",
+    "rows": "records"
+  },
+  "name": "reproducible_group_buckets",
+  "outputs": {
+    "assigned": {
+      "ref": "steps.assigned"
+    },
+    "assignments": {
+      "ref": "steps.assignments"
+    }
+  },
+  "schema": 1,
+  "steps": [
+    {
+      "id": "assignments",
+      "use": "records.assign_group_buckets@1.0.0",
+      "with": {
+        "bucket_count": {
+          "ref": "inputs.bucket_count"
+        },
+        "field": {
+          "value": "subject"
+        },
+        "namespace": {
+          "ref": "inputs.namespace"
+        },
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "assigned",
+      "use": "records.join_left@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.rows"
+        },
+        "left_keys": {
+          "value": [
+            "subject"
+          ]
+        },
+        "right": {
+          "ref": "steps.assignments"
+        },
+        "right_keys": {
+          "value": [
+            "group"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"inputs":{"seen":"array","state":"object"},"name":"sequence_frontier","outputs":{"updated":{"ref":"steps.updated"}},"schema":1,"steps":[{"id":"updated","use":"records.advance_sequence_frontier_int@1.0.0","with":{"seen":{"ref":"inputs.seen"},"state":{"ref":"inputs.state"}}}]}

@@ -1,0 +1,125 @@
+{
+  "previous_end": 0,
+  "embargo_ticks": 2,
+  "phase_start": 2,
+  "phase_end": 20,
+  "case_windows": [
+    {
+      "case": "v1",
+      "start": 2,
+      "end": 3,
+      "feature_available": 3,
+      "decision": 3,
+      "label_available": 4
+    },
+    {
+      "case": "gap",
+      "start": 1,
+      "end": 3,
+      "feature_available": 3,
+      "decision": 3,
+      "label_available": 4
+    },
+    {
+      "case": "v2",
+      "start": 5,
+      "end": 6,
+      "feature_available": 6,
+      "decision": 7,
+      "label_available": 8
+    },
+    {
+      "case": "v3",
+      "start": 9,
+      "end": 10,
+      "feature_available": 10,
+      "decision": 11,
+      "label_available": 12
+    },
+    {
+      "case": "late",
+      "start": 16,
+      "end": 17,
+      "feature_available": 17,
+      "decision": 18,
+      "label_available": 20
+    },
+    {
+      "case": "v4",
+      "start": 14,
+      "end": 15,
+      "feature_available": 15,
+      "decision": 16,
+      "label_available": 19
+    }
+  ],
+  "scores": [
+    {
+      "case": "v4",
+      "variant": "fragile",
+      "score": 65
+    },
+    {
+      "case": "v4",
+      "variant": "stable",
+      "score": 72
+    },
+    {
+      "case": "v4",
+      "variant": "baseline",
+      "score": 70
+    },
+    {
+      "case": "v3",
+      "variant": "fragile",
+      "score": 62
+    },
+    {
+      "case": "v3",
+      "variant": "stable",
+      "score": 63
+    },
+    {
+      "case": "v3",
+      "variant": "baseline",
+      "score": 60
+    },
+    {
+      "case": "v2",
+      "variant": "fragile",
+      "score": 40
+    },
+    {
+      "case": "v2",
+      "variant": "stable",
+      "score": 54
+    },
+    {
+      "case": "v2",
+      "variant": "baseline",
+      "score": 50
+    },
+    {
+      "case": "v1",
+      "variant": "fragile",
+      "score": 48
+    },
+    {
+      "case": "v1",
+      "variant": "stable",
+      "score": 42
+    },
+    {
+      "case": "v1",
+      "variant": "baseline",
+      "score": 40
+    }
+  ],
+  "variants": [
+    "baseline",
+    "stable",
+    "fragile"
+  ],
+  "baseline": "baseline",
+  "candidate": "stable"
+}

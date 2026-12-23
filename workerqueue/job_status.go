@@ -42,6 +42,12 @@ func InspectJobStatus(state al.State, id string, at time.Time) (JobStatus, error
 	if e != nil {
 		return zero, al.Reject(al.Conflict)
 	}
+	return inspectKnownRecordStatus(r, at)
+}
+
+// inspectKnownRecordStatus assumes the caller checked membership and readJob.
+func inspectKnownRecordStatus(r record, at time.Time) (JobStatus, error) {
+	var zero JobStatus
 	out := JobStatus{Status: r.Status, Attempt: r.Attempt, MaxAttempts: r.MaxAttempts}
 	conflict := func() (JobStatus, error) { return zero, al.Reject(al.Conflict) }
 	switch r.Status {

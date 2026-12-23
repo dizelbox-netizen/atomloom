@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "dataset": "fictional_calibration",
+  "revision": "v1",
+  "split": "validation",
+  "cases": [
+    {
+      "id": "eq_a",
+      "group": "family_eq_a",
+      "as_of_unix": 10,
+      "input": {
+        "signal": 0,
+        "correction": 10
+      },
+      "expected": {
+        "result": 11
+      }
+    },
+    {
+      "id": "eq_b",
+      "group": "family_eq_b",
+      "as_of_unix": 20,
+      "input": {
+        "signal": 0,
+        "correction": -2
+      },
+      "expected": {
+        "result": -1
+      }
+    }
+  ]
+}

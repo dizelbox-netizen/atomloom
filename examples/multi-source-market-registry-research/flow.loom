@@ -1,0 +1,138 @@
+loom bundle 1;
+def local.market_price_band@1.0.0 {
+  loom 1;
+  formula comparable_price_band;
+  input item: object;
+  let price = object.get_int64@1.0.0(object=$inputs.item,field="price_minor");
+  let q1 = object.get_int64@1.0.0(object=$inputs.item,field="q1");
+  let q3 = object.get_int64@1.0.0(object=$inputs.item,field="q3");
+  # Compare twice the price with twice the exact 1.5-IQR fences.
+  let twice_price = integer.multiply@1.0.0(left=$steps.price,right=2);
+  let q1_five = integer.multiply@1.0.0(left=$steps.q1,right=5);
+  let q3_negative_three = integer.multiply@1.0.0(left=$steps.q3,right=-3);
+  let low = integer.add@1.0.0(left=$steps.q1_five,right=$steps.q3_negative_three);
+  let q3_five = integer.multiply@1.0.0(left=$steps.q3,right=5);
+  let q1_negative_three = integer.multiply@1.0.0(left=$steps.q1,right=-3);
+  let high = integer.add@1.0.0(left=$steps.q3_five,right=$steps.q1_negative_three);
+  let below = logic.less@1.0.0(a=$steps.twice_price,b=$steps.low);
+  let above = logic.greater@1.0.0(a=$steps.twice_price,b=$steps.high);
+  let high_or_inside = logic.choose_string@1.0.0(condition=$steps.above,yes="above_reference_band",no="inside_reference_band");
+  let classification = logic.choose_string@1.0.0(condition=$steps.below,yes="below_reference_band",no=$steps.high_or_inside);
+  let with_low = object.set_int64@1.0.0(object=$inputs.item,field="low_fence_times_2",value=$steps.low);
+  let with_high = object.set_int64@1.0.0(object=$steps.with_low,field="high_fence_times_2",value=$steps.high);
+  let result = object.set_string@1.0.0(object=$steps.with_high,field="classification",value=$steps.classification);
+  output result=$steps.result;
+}
+entry {
+  loom 1;
+  formula multi_source_market_registry_research;
+  input observations: records;
+  input removals: records;
+  input sources: array;
+  input coverage: records;
+  input before_at: int64;
+  input current_at: int64;
+
+  # Strict schema; no silently discarded rows or unannounced time windows.
+  let observation_contract=records.partition_by_field_contract@1.0.0(rows=$inputs.observations,rules=[{"field":"id","kind":"string","required":true,"nullable":false},{"field":"source","kind":"string","required":true,"nullable":false},{"field":"at","kind":"int64","required":true,"nullable":false},{"field":"cohort","kind":"string","required":true,"nullable":false},{"field":"price_minor","kind":"int64","required":true,"nullable":false}],allow_extra=false);
+  let observation_rejects=object.get_records@1.0.0(object=$steps.observation_contract,field="rejected");
+  let observation_reject_count=records.count@1.0.0(rows=$steps.observation_rejects);
+  let observation_schema_ok=logic.equal_int64@1.0.0(a=$steps.observation_reject_count,b=0);
+  let observation_count=records.count@1.0.0(rows=$inputs.observations);
+  let observation_bound=logic.less@1.0.0(a=$steps.observation_count,b=129);
+  let observations_ok=logic.and@1.0.0(a=$steps.observation_schema_ok,b=$steps.observation_bound);
+  assert positive_prices when $steps.observations_ok then records.where_int_range@1.0.0(rows=$inputs.observations,field="price_minor",lower=1,upper=1000000000000);
+  let positive_price_count=records.count@1.0.0(rows=$steps.positive_prices);
+  let all_prices=logic.equal_int64@1.0.0(a=$steps.positive_price_count,b=$steps.observation_count);
+  assert valid_cohorts when $steps.all_prices then records.where_pointer_regex@1.0.0(rows=$steps.positive_prices,pointer="/cohort",pattern="^.+$");
+  let valid_cohort_count=records.count@1.0.0(rows=$steps.valid_cohorts);
+  let all_cohorts=logic.equal_int64@1.0.0(a=$steps.valid_cohort_count,b=$steps.observation_count);
+  let clock_ok=logic.less@1.0.0(a=$inputs.before_at,b=$inputs.current_at);
+  let ready=logic.and@1.0.0(a=$steps.all_cohorts,b=$steps.clock_ok);
+  assert before when $steps.ready then records.where_int_range@1.0.0(rows=$steps.valid_cohorts,field="at",lower=$inputs.before_at,upper=$inputs.before_at);
+  assert observed when $steps.ready then records.where_int_range@1.0.0(rows=$steps.valid_cohorts,field="at",lower=$inputs.current_at,upper=$inputs.current_at);
+  let before_count=records.count@1.0.0(rows=$steps.before);
+  let observed_count=records.count@1.0.0(rows=$steps.observed);
+  let accounted_count=integer.add@1.0.0(left=$steps.before_count,right=$steps.observed_count);
+  let all_captures=logic.equal_int64@1.0.0(a=$steps.accounted_count,b=$steps.observation_count);
+
+  # Source and identity uniqueness per capture; preserve disagreements rather than silently hide them.
+  assert before_price_agreement when $steps.all_captures then records.audit_source_agreement@1.0.0(rows=$steps.before,key_field="id",source_field="source",value_field="price_minor",kind="int64",sources=$inputs.sources);
+  let current_price_agreement=records.audit_source_agreement@1.0.0(rows=$steps.observed,key_field="id",source_field="source",value_field="price_minor",kind="int64",sources=$inputs.sources) after before_price_agreement;
+  let before_cohort_agreement=records.audit_source_agreement@1.0.0(rows=$steps.before,key_field="id",source_field="source",value_field="cohort",kind="string",sources=$inputs.sources) after before_price_agreement;
+  let current_cohort_agreement=records.audit_source_agreement@1.0.0(rows=$steps.observed,key_field="id",source_field="source",value_field="cohort",kind="string",sources=$inputs.sources) after current_price_agreement;
+  let old_cohort_conflicts=records.where_equal@1.0.0(rows=$steps.before_cohort_agreement,field="status",equals="disagrees");
+  let new_cohort_conflicts=records.where_equal@1.0.0(rows=$steps.current_cohort_agreement,field="status",equals="disagrees");
+  let cohort_conflicts=records.concat@1.0.0(rows=$steps.old_cohort_conflicts,more=$steps.new_cohort_conflicts);
+  let cohort_conflict_count=records.count@1.0.0(rows=$steps.cohort_conflicts);
+  let cohort_consistent=logic.equal_int64@1.0.0(a=$steps.cohort_conflict_count,b=0);
+  let scope_names=records.collect_pointer_strings@1.0.0(rows=$inputs.coverage,pointer="/scope");
+  let scope_roster_ok=logic.equal_array@1.0.0(a=$steps.scope_names,b=$inputs.sources);
+  let presence_ready=logic.and@1.0.0(a=$steps.cohort_consistent,b=$steps.scope_roster_ok);
+  assert scoped_presence when $steps.presence_ready then records.scoped_presence@1.0.0(before=$steps.before,observed=$steps.observed,coverage=$inputs.coverage,scope_field="source",key_field="id");
+
+  # Only separately supplied positive removal evidence can remove a source observation.
+  let removal_contract=records.partition_by_field_contract@1.0.0(rows=$inputs.removals,rules=[{"field":"id","kind":"string","required":true,"nullable":false},{"field":"source","kind":"string","required":true,"nullable":false},{"field":"at","kind":"int64","required":true,"nullable":false},{"field":"evidence","kind":"string","required":true,"nullable":false}],allow_extra=false);
+  let removal_rejects=object.get_records@1.0.0(object=$steps.removal_contract,field="rejected");
+  let removal_reject_count=records.count@1.0.0(rows=$steps.removal_rejects);
+  let removal_schema_ok=logic.equal_int64@1.0.0(a=$steps.removal_reject_count,b=0);
+  let removal_count=records.count@1.0.0(rows=$inputs.removals);
+  let removal_bound=logic.less@1.0.0(a=$steps.removal_count,b=129);
+  let removal_schema_ready=logic.and@1.0.0(a=$steps.removal_schema_ok,b=$steps.removal_bound);
+  assert dated_removals when $steps.removal_schema_ready then records.where_int_range@1.0.0(rows=$inputs.removals,field="at",lower=$inputs.current_at,upper=$inputs.current_at);
+  let evidence_removals=records.where_pointer_regex@1.0.0(rows=$steps.dated_removals,pointer="/evidence",pattern="^.+$");
+  let evidence_count=records.count@1.0.0(rows=$steps.evidence_removals);
+  let all_removals=logic.equal_int64@1.0.0(a=$steps.evidence_count,b=$steps.removal_count);
+  assert known_removal_check when $steps.all_removals then records.join_anti@1.0.0(left=$steps.evidence_removals,right=$steps.before,left_keys=["id","source"],right_keys=["id","source"]);
+  let unknown_removal_count=records.count@1.0.0(rows=$steps.known_removal_check);
+  let known_removals=logic.equal_int64@1.0.0(a=$steps.unknown_removal_count,b=0);
+  assert current_evidence when $steps.known_removals then records.concat@1.0.0(rows=$steps.observed,more=$steps.evidence_removals);
+  # This audit rejects duplicate source/identity, including contradictory remove and observed.
+  let current_evidence_check=records.audit_source_agreement@1.0.0(rows=$steps.current_evidence,key_field="id",source_field="source",value_field="price_minor",kind="int64",sources=$inputs.sources);
+  let unconfirmed_presence=records.join_anti@1.0.0(left=$steps.scoped_presence,right=$steps.evidence_removals,left_keys=["key","scope"],right_keys=["id","source"]) after current_evidence_check;
+  let retained=records.join_anti@1.0.0(left=$steps.before,right=$steps.current_evidence,left_keys=["id","source"],right_keys=["id","source"]) after current_evidence_check;
+  let next_registry=records.concat@1.0.0(rows=$steps.retained,more=$steps.observed);
+
+  # Identity dedup is explicit, deterministic lexical source priority, not fuzzy matching.
+  let before_ordered=records.order_by@1.0.0(rows=$steps.before,order=[{"field":"id","kind":"string","direction":"asc","nulls":"error"},{"field":"source","kind":"string","direction":"asc","nulls":"error"}]) after scoped_presence;
+  let observed_ordered=records.order_by@1.0.0(rows=$steps.observed,order=[{"field":"id","kind":"string","direction":"asc","nulls":"error"},{"field":"source","kind":"string","direction":"asc","nulls":"error"}]) after current_evidence_check;
+  let prior_entities=records.unique_by@1.0.0(rows=$steps.before_ordered,key="id",policy="first");
+  let current_entities=records.unique_by@1.0.0(rows=$steps.observed_ordered,key="id",policy="first");
+  let new_entities=records.difference_by@1.0.0(rows=$steps.current_entities,exclude=$steps.prior_entities,key="id");
+
+  # Only same source and same identity price changes; source switching is not a price change.
+  let same_source_pairs=records.join_inner@1.0.0(left=$steps.before,right=$steps.observed,left_keys=["id","source"],right_keys=["id","source"]) after current_evidence_check;
+  let paired_prices=records.project_pointers@1.0.0(rows=$steps.same_source_pairs,columns={"id":"/left/id","source":"/left/source","before_price_minor":"/left/price_minor","after_price_minor":"/right/price_minor"},missing="error");
+  let changed_prices=records.where_fields_differ@1.0.0(rows=$steps.paired_prices,first="before_price_minor",second="after_price_minor");
+  # Ordinal of a score refers to the output changed_prices array; exact signed decimal delta.
+  let price_deltas=records.score_explicit_linear_models_int@1.0.0(rows=$steps.changed_prices,models=[{"name":"after_minus_before","intercept":0,"terms":[{"field":"after_price_minor","coefficient":1},{"field":"before_price_minor","coefficient":-1}]}]);
+
+  # The reference comes only from earlier identity-deduplicated observations.
+  let q1=records.group_percentile_int@1.0.0(rows=$steps.prior_entities,key="cohort",field="price_minor",percentile=25);
+  let q3=records.group_percentile_int@1.0.0(rows=$steps.prior_entities,key="cohort",field="price_minor",percentile=75);
+  let reference_pairs=records.join_inner@1.0.0(left=$steps.q1,right=$steps.q3,left_keys=["key"],right_keys=["key"]);
+  let comparable_reference=records.project_pointers@1.0.0(rows=$steps.reference_pairs,columns={"cohort":"/left/key","reference_count":"/left/count","q1":"/left/p","q3":"/right/p"},missing="error");
+  let eligible_reference=records.where_int_range@1.0.0(rows=$steps.comparable_reference,field="reference_count",lower=4,upper=128);
+  let unbenchmarked=records.join_anti@1.0.0(left=$steps.current_entities,right=$steps.eligible_reference,left_keys=["cohort"],right_keys=["cohort"]);
+  let matched_reference=records.join_inner@1.0.0(left=$steps.current_entities,right=$steps.eligible_reference,left_keys=["cohort"],right_keys=["cohort"]);
+  let comparable_rows=records.project_pointers@1.0.0(rows=$steps.matched_reference,columns={"id":"/left/id","source":"/left/source","cohort":"/left/cohort","price_minor":"/left/price_minor","reference_count":"/right/reference_count","q1":"/right/q1","q3":"/right/q3"},missing="error");
+  map band_review workers 2 batch 8 then local.market_price_band@1.0.0(items=$steps.comparable_rows);
+  let comparable_price_review=records.collect_pointer_objects@1.0.0(rows=$steps.band_review,pointer="/value/result",skip_null=false);
+
+  output before_at=$inputs.before_at;
+  output current_at=$inputs.current_at;
+  output prior_entities=$steps.prior_entities;
+  output current_entities=$steps.current_entities;
+  output new_entities=$steps.new_entities;
+  output prior_source_agreement=$steps.before_price_agreement;
+  output current_source_agreement=$steps.current_price_agreement;
+  output presence_without_explicit_removal=$steps.unconfirmed_presence;
+  output explicit_removal_evidence=$steps.evidence_removals;
+  output next_registry=$steps.next_registry;
+  output paired_prices=$steps.paired_prices;
+  output changed_prices=$steps.changed_prices;
+  output price_delta_scores=$steps.price_deltas;
+  output comparable_reference=$steps.comparable_reference;
+  output comparable_review=$steps.comparable_price_review;
+  output unbenchmarked=$steps.unbenchmarked;
+}

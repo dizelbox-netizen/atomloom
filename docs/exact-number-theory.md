@@ -1,0 +1,14 @@
+# Exact integer number theory
+
+All six atoms accept only decoded signed int64 inputs (not booleans, fractional numbers, or decimal strings). They perform bounded pure calculations; they do not read files, network, system state, or randomness. Large exact integers are returned as canonical decimal strings, not rounded floating-point numbers. Cancellation is checked before returning and within iterative work. Rejection returns no partial result.
+
+| Atom | Input and exact result |
+|---|---|
+| `math.polynomial_compose_int@1.0.0` | Nonempty ascending integer coefficient arrays `outer`, `inner`, each max 17. Trailing zeros trimmed. Computes outer(inner(x)) by polynomial-ring Horner; ascending exact string coefficients with trailing zeros removed, zero represented ["0"]. Output degree at most 256. |
+| `math.polynomial_resultant_int@1.0.0` | Nonempty ascending coefficient arrays `left`, `right`, each max 9, trim trailing zeros. Reject identically zero polynomial; constants supported (both nonzero constant resultant = 1). Exact signed Sylvester determinant, with shifted descending left rows before right rows. Result decimal string 0 iff nonzero polynomials share a complex root (when at least one is nonconstant); no root finding. |
+| `math.polynomial_deflate_int@1.0.0` | `coefficients` nonempty max 65 ascending int64 coefficients, `root` int64. Removes as many factors (x-root) as divide exactly via repeated synthetic division. Reject identically zero (undefined multiplicity); non-root leaves original trimmed coefficients. Returns object `multiplicity` int64 and remaining `coefficients` ascending exact strings. |
+| `math.integer_nth_root_int@1.0.0` | `value` nonnegative int64, `degree` integer 1..63. Returns object `root` and `remainder` both int64. Root is greatest r >= 0 with r^degree <= value, remainder = value-r^degree; exact widened binary search. |
+| `math.rational_continued_fraction_int@1.0.0` | `numerator`, `denominator` signed int64, denominator nonzero. Normalize denominator positive; Euclidean floor division gives unique finite simple continued fraction with positive nonfirst terms and last >1 unless singleton. Exact canonical integer strings in sequence order. |
+| `math.bounded_diophantine_count_int@1.0.0` | `a,b,c,x_min,x_max,y_min,y_max` signed int64; inclusive ordered rectangle. Count lattice points satisfying ax+by=c, without enumerating points, using Bezout solution and exact parameter interval intersection. Zero coefficients supported, including rectangle cardinality if a=b=c=0. Output exact decimal string (up to 2^128); no witness ordering or approximate solution claim. |
+
+These are composable mathematical primitives, not trading strategies or statistical guarantees. For a runnable editable six-atom example and independent checks, see [examples/exact-number-theory](../examples/exact-number-theory).

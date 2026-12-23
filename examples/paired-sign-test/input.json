@@ -1,0 +1,64 @@
+{
+  "cases": [
+    {
+      "case_id": "observation-01",
+      "left": 1,
+      "right": 2
+    },
+    {
+      "case_id": "observation-02",
+      "left": 5,
+      "right": 4
+    },
+    {
+      "case_id": "observation-03",
+      "left": 8,
+      "right": 9
+    },
+    {
+      "case_id": "observation-04",
+      "left": 10,
+      "right": 12
+    },
+    {
+      "case_id": "observation-05",
+      "left": 4,
+      "right": 4
+    },
+    {
+      "case_id": "observation-06",
+      "left": 3,
+      "right": 8
+    },
+    {
+      "case_id": "observation-07",
+      "left": 6,
+      "right": 7
+    },
+    {
+      "case_id": "observation-08",
+      "left": 0,
+      "right": 1
+    },
+    {
+      "case_id": "observation-09",
+      "left": 4,
+      "right": 1
+    },
+    {
+      "case_id": "observation-10",
+      "left": 23,
+      "right": 24
+    },
+    {
+      "case_id": "observation-11",
+      "left": 2,
+      "right": 2
+    },
+    {
+      "case_id": "observation-12",
+      "left": 11,
+      "right": 12
+    }
+  ]
+}

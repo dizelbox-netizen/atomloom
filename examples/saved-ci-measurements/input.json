@@ -1,0 +1,8 @@
+{
+  "container": "{\"log\": \"\\u00e9\\n\", \"stream\": \"stderr\", \"time\": \"2026-01-01T01:02:03.120Z\"}",
+  "coverage": "SF:demo\nDA:2,9223372036854775807\nDA:4,0\nLF:2\nLH:1\nend_of_record\nSF:other\nDA:8,1\nend_of_record",
+  "ctest": "1/2 Test #11: demo .... Passed 0.12 sec\n2/2 Test #12: other .... ***Failed 0.001 sec",
+  "eslint": "/fixture/demo.js: line 2, col 7, Warning - a synthetic message (demo-rule)",
+  "libtest": "test a::demo ... ok\ntest b::demo ... ignored, synthetic",
+  "mypy": "Found 3 errors in 2 files (checked 5 source files)"
+}

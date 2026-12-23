@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "name": "exact_agreement_survival",
+  "inputs": {
+    "mcc_rows": "records",
+    "mcc_class_count": "int64",
+    "kappa_rows": "records",
+    "kappa_class_count": "int64",
+    "icc_ratings": "array",
+    "alpha_units": "records",
+    "logrank_observations": "records",
+    "incidence_cause_count": "int64",
+    "incidence_observations": "records"
+  },
+  "steps": [
+    {
+      "id": "mcc",
+      "use": "metrics.multiclass_matthews_squared_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.mcc_rows"
+        },
+        "class_count": {
+          "ref": "inputs.mcc_class_count"
+        }
+      }
+    },
+    {
+      "id": "kappa",
+      "use": "metrics.quadratic_weighted_kappa_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.kappa_rows"
+        },
+        "class_count": {
+          "ref": "inputs.kappa_class_count"
+        }
+      }
+    },
+    {
+      "id": "icc",
+      "use": "metrics.intraclass_absolute_agreement_int@1.0.0",
+      "with": {
+        "ratings": {
+          "ref": "inputs.icc_ratings"
+        }
+      }
+    },
+    {
+      "id": "alpha",
+      "use": "metrics.interval_krippendorff_alpha_int@1.0.0",
+      "with": {
+        "units": {
+          "ref": "inputs.alpha_units"
+        }
+      }
+    },
+    {
+      "id": "logrank",
+      "use": "metrics.two_group_logrank_statistic_int@1.0.0",
+      "with": {
+        "observations": {
+          "ref": "inputs.logrank_observations"
+        }
+      }
+    },
+    {
+      "id": "incidence",
+      "use": "metrics.competing_risk_incidence_int@1.0.0",
+      "with": {
+        "cause_count": {
+          "ref": "inputs.incidence_cause_count"
+        },
+        "observations": {
+          "ref": "inputs.incidence_observations"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "mcc": {
+      "ref": "steps.mcc"
+    },
+    "kappa": {
+      "ref": "steps.kappa"
+    },
+    "icc": {
+      "ref": "steps.icc"
+    },
+    "alpha": {
+      "ref": "steps.alpha"
+    },
+    "logrank": {
+      "ref": "steps.logrank"
+    },
+    "incidence": {
+      "ref": "steps.incidence"
+    }
+  }
+}

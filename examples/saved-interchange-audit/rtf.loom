@@ -1,0 +1,5 @@
+loom 1;
+formula read_saved_rtf;
+input text: string;
+let plain = file.decode_rtf_plain@1.0.0(text=$inputs.text);
+output plain=$steps.plain;

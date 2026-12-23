@@ -331,3 +331,40 @@ func (f *FrozenReferenceDraft) Verify(ctx context.Context, fresh []Scenario) (Dr
 	}
 	return g.check(ctx, f.snapshot, f.wire.Document)
 }
+
+// RequireSourceBoundPlan admits a separately pinned plan for editable
+// Workspace handoff. Schema 1 lacks declared source-input fingerprints and
+// cannot satisfy this stronger handoff. This is an inspection-only gate.
+func (f *FrozenReferenceDraft) RequireSourceBoundPlan(pin string) error {
+	if f == nil || !validDigest(pin) {
+		return al.Reject(al.Invalid)
+	}
+	if f.wire.PlanHash != pin {
+		return al.Reject(al.Conflict)
+	}
+	if f.wire.Schema != 2 {
+		return al.Reject(al.Denied)
+	}
+	return nil
+}
+
+// VerifySourceBoundDocument checks fresh cases with the existing frozen
+// reference verifier. Only a successful check returns a detached copy of
+// the canonical proposal. It does not verify whether declared source cases
+// actually executed, approve the proposal, or execute an editor sample.
+func (f *FrozenReferenceDraft) VerifySourceBoundDocument(ctx context.Context, pin string, fresh []Scenario) (DraftReport, []byte, error) {
+	if e := f.RequireSourceBoundPlan(pin); e != nil {
+		return DraftReport{}, nil, e
+	}
+	report, e := f.Verify(ctx, fresh)
+	if e != nil {
+		return DraftReport{}, nil, e
+	}
+	if report.Status != "draft" || report.PlanHash != pin {
+		return DraftReport{}, nil, al.Reject(al.Conflict)
+	}
+	if ctx.Err() != nil {
+		return DraftReport{}, nil, al.Reject(al.Canceled)
+	}
+	return report, bytes.Clone(f.wire.Document), nil
+}

@@ -1,0 +1,23 @@
+{
+  "eligible_for_review": false,
+  "as_of": {
+    "row_count": 3,
+    "rule_count": 3,
+    "checked": 9,
+    "failed_rows": 0,
+    "failed_checks": 0,
+    "truncated": false,
+    "issues": []
+  },
+  "train_count": 1,
+  "calibration_count": 1,
+  "holdout_count": 1,
+  "train_calibration_overlaps": [],
+  "train_calibration_duplicate_ids": [],
+  "train_holdout_overlaps": [],
+  "train_holdout_duplicate_ids": [],
+  "calibration_holdout_overlaps": [],
+  "calibration_holdout_duplicate_ids": [],
+  "train_before_calibration": false,
+  "calibration_before_holdout": true
+}

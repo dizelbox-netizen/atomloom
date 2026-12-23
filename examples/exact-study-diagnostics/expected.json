@@ -1,0 +1,220 @@
+{
+  "did": {
+    "control_change": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "treatment_change": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "contrast": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "cells": [
+      {
+        "group": 0,
+        "post": 0,
+        "count": 1,
+        "mean": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      },
+      {
+        "group": 0,
+        "post": 1,
+        "count": 1,
+        "mean": {
+          "numerator": "2",
+          "denominator": "1"
+        }
+      },
+      {
+        "group": 1,
+        "post": 0,
+        "count": 1,
+        "mean": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      },
+      {
+        "group": 1,
+        "post": 1,
+        "count": 1,
+        "mean": {
+          "numerator": "3",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "smd": {
+    "left_mean": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "right_mean": {
+      "numerator": "3",
+      "denominator": "1"
+    },
+    "left_variance": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "right_variance": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "pooled_variance": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "direction": -1,
+    "smd_squared": {
+      "numerator": "4",
+      "denominator": "1"
+    }
+  },
+  "ipw": {
+    "horvitz_thompson": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "hajek": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "groups": [
+      {
+        "treated": false,
+        "count": 1,
+        "weight_sum": {
+          "numerator": "2",
+          "denominator": "1"
+        },
+        "weighted_mean": {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        "effective_sample_size": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      },
+      {
+        "treated": true,
+        "count": 1,
+        "weight_sum": {
+          "numerator": "2",
+          "denominator": "1"
+        },
+        "weighted_mean": {
+          "numerator": "3",
+          "denominator": "1"
+        },
+        "effective_sample_size": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "synthetic": {
+    "weight_counts": [
+      1,
+      1
+    ],
+    "grid_total": 2,
+    "pre_mse": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "rows": [
+      {
+        "ordinal": 0,
+        "pre": true,
+        "prediction": {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        "residual": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      },
+      {
+        "ordinal": 1,
+        "pre": false,
+        "prediction": {
+          "numerator": "3",
+          "denominator": "1"
+        },
+        "residual": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "discontinuity": {
+    "defined": true,
+    "left_count": 2,
+    "right_count": 2,
+    "left": {
+      "intercept": {
+        "numerator": "2",
+        "denominator": "1"
+      },
+      "slope": {
+        "numerator": "1",
+        "denominator": "1"
+      }
+    },
+    "right": {
+      "intercept": {
+        "numerator": "4",
+        "denominator": "1"
+      },
+      "slope": {
+        "numerator": "1",
+        "denominator": "1"
+      }
+    },
+    "jump": {
+      "numerator": "2",
+      "denominator": "1"
+    }
+  },
+  "cluster": {
+    "mean": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "cluster_count": 2,
+    "variance": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "clusters": [
+      {
+        "cluster": 0,
+        "count": 1,
+        "residual_sum": {
+          "numerator": "-1",
+          "denominator": "1"
+        }
+      },
+      {
+        "cluster": 1,
+        "count": 1,
+        "residual_sum": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      }
+    ]
+  }
+}

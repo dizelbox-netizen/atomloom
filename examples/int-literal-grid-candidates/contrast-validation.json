@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "dataset": "fictional_calibration",
+  "revision": "v1",
+  "split": "validation",
+  "cases": [
+    {
+      "id": "eq_a",
+      "group": "family_eq_a",
+      "as_of_unix": 10,
+      "input": {
+        "signal": 0,
+        "correction": 10
+      },
+      "expected": {
+        "result": 11
+      }
+    },
+    {
+      "id": "eq_b",
+      "group": "family_eq_b",
+      "as_of_unix": 20,
+      "input": {
+        "signal": 0,
+        "correction": -2
+      },
+      "expected": {
+        "result": -1
+      }
+    },
+    {
+      "id": "contrast_a",
+      "group": "family_contrast_a",
+      "as_of_unix": 30,
+      "input": {
+        "signal": 2,
+        "correction": 4
+      },
+      "expected": {
+        "result": 11
+      }
+    },
+    {
+      "id": "contrast_b",
+      "group": "family_contrast_b",
+      "as_of_unix": 40,
+      "input": {
+        "signal": -2,
+        "correction": 0
+      },
+      "expected": {
+        "result": -5
+      }
+    }
+  ]
+}

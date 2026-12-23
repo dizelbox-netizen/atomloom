@@ -1,0 +1,5 @@
+loom 1;
+formula review_saved_triangles;
+input data: string;
+let result = file.decode_stl_binary_triangles@1.0.0(data=$inputs.data);
+output result=$steps.result;

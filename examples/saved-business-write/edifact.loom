@@ -1,0 +1,7 @@
+loom 1;
+formula write_edifact;
+input document:object;
+let encoded=file.encode_edifact_segments@1.0.0(document=$inputs.document);
+let decoded=file.decode_edifact_segments@1.0.0(text=$steps.encoded);
+output text=$steps.encoded;
+output document=$steps.decoded;

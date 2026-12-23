@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "dataset": "saved_timestamps",
+  "revision": "v1",
+  "validation_sha256": "f40bb12e7a9e6350209f45806c1a699e25d3b627447f1827a7d2b1f17e4463fb",
+  "holdout_sha256": "70434a6c70a4737ad43458642944375516ca25b50d2a9df2780318321952f12d",
+  "cutoff_unix": 100,
+  "min_correct": 2,
+  "contract": {
+    "description": "Fictional saved event lag in seconds, no live scheduling inference",
+    "inputs": {
+      "record": "object",
+      "baseline": "string"
+    },
+    "outputs": {
+      "result": "int64"
+    },
+    "allow": [
+      "object.get_string@1.0.0",
+      "time.delta@1.0.0"
+    ]
+  }
+}

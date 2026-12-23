@@ -1,0 +1,107 @@
+{
+  "tree_sum_node_count": 3,
+  "tree_sum_edges": [
+    {
+      "a": 0,
+      "b": 1,
+      "weight": 1
+    },
+    {
+      "a": 1,
+      "b": 2,
+      "weight": 1
+    },
+    {
+      "a": 2,
+      "b": 0,
+      "weight": 1
+    }
+  ],
+  "resistance_node_count": 3,
+  "resistance_edges": [
+    {
+      "a": 0,
+      "b": 1,
+      "weight": 1
+    },
+    {
+      "a": 1,
+      "b": 2,
+      "weight": 1
+    },
+    {
+      "a": 2,
+      "b": 0,
+      "weight": 1
+    }
+  ],
+  "resistance_source": 0,
+  "resistance_target": 1,
+  "coloring_node_count": 3,
+  "coloring_edges": [
+    {
+      "a": 0,
+      "b": 1
+    },
+    {
+      "a": 1,
+      "b": 2
+    },
+    {
+      "a": 2,
+      "b": 0
+    }
+  ],
+  "clique_weights": [
+    1,
+    2,
+    3
+  ],
+  "clique_edges": [
+    {
+      "a": 0,
+      "b": 1
+    },
+    {
+      "a": 1,
+      "b": 2
+    }
+  ],
+  "cut_node_count": 3,
+  "cut_edges": [
+    {
+      "a": 0,
+      "b": 1,
+      "weight": 1
+    },
+    {
+      "a": 1,
+      "b": 2,
+      "weight": 1
+    },
+    {
+      "a": 2,
+      "b": 0,
+      "weight": 1
+    }
+  ],
+  "feedback_weights": [
+    1,
+    1,
+    1
+  ],
+  "feedback_edges": [
+    {
+      "from": 0,
+      "to": 1
+    },
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 0
+    }
+  ]
+}

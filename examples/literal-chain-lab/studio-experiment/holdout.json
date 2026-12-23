@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "dataset": "saved_readings",
+  "revision": "v1",
+  "split": "holdout",
+  "cases": [
+    {
+      "id": "boundary_a",
+      "group": "family_boundary_a",
+      "as_of_unix": 100,
+      "input": {
+        "value": {
+          "reading": "9223372036854775807",
+          "other": "11"
+        }
+      },
+      "expected": {
+        "result": 9223372036854775807
+      }
+    },
+    {
+      "id": "boundary_b",
+      "group": "family_boundary_b",
+      "as_of_unix": 101,
+      "input": {
+        "value": {
+          "reading": "-9223372036854775808",
+          "other": "12"
+        }
+      },
+      "expected": {
+        "result": -9223372036854775808
+      }
+    }
+  ]
+}

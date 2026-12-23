@@ -41,6 +41,18 @@ func (wb *local) authoring(w http.ResponseWriter, r *http.Request, m al.Inputs) 
 	case "lab_replay_stock":
 		wb.labReplayStock(w, r, m)
 		return
+	case "lab_preflight_historical_windows", "lab_run_historical_windows":
+		wb.labHistoricalWindows(w, r, m, action == "lab_run_historical_windows")
+		return
+	case "lab_int_grid_experiment_select", "lab_literal_experiment_select", "lab_literal_expression_experiment_select", "lab_literal_experiment_freeze", "lab_literal_experiment_verify":
+		wb.labLiteralExperiment(w, r, m, action)
+		return
+	case "lab_int_grid_slots", "lab_int_grid_candidates":
+		wb.labGridCandidates(w, r, m, action)
+		return
+	case "lab_literal_chain_candidates", "lab_literal_expression_candidates":
+		wb.labLiteralChainCandidates(w, r, m)
+		return
 	case "lab_verify_case_materialization":
 		wb.labVerifyCaseMaterialization(w, r, m)
 		return
@@ -85,6 +97,9 @@ func (wb *local) authoring(w http.ResponseWriter, r *http.Request, m al.Inputs) 
 		return
 	case "export_local_app", "export_local_bundle_app":
 		wb.exportLocalApp(w, r, m)
+		return
+	case "prepare_worker_service":
+		wb.prepareWorkerService(w, r, m)
 		return
 	case "prepare_workspace_job":
 		wb.prepareWorkspaceJob(w, r, m)
@@ -146,6 +161,9 @@ func (wb *local) authoring(w http.ResponseWriter, r *http.Request, m al.Inputs) 
 	case "visual_remove_step":
 		wb.visualRemoveStep(w, r, m)
 		return
+	case "visual_edit_named_scalar":
+		wb.visualEditNamedScalar(w, r, m)
+		return
 	case "visual_rename_named_step":
 		wb.visualRenameNamedStep(w, r, m)
 		return
@@ -154,6 +172,9 @@ func (wb *local) authoring(w http.ResponseWriter, r *http.Request, m al.Inputs) 
 		return
 	case "visual_rename_input":
 		wb.visualRenameInput(w, r, m)
+		return
+	case "inspect_portable_bundle_section":
+		wb.inspectPortableBundleSection(w, r, m)
 		return
 	case "visual_inventory":
 		wb.visualInventory(w, r, m)

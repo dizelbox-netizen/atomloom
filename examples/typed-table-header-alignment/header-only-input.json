@@ -1,0 +1,30 @@
+{
+  "left_csv": "sku,qty,active\n",
+  "right_csv": "enabled,number,product_code\n",
+  "columns": [
+    {
+      "name": "id",
+      "kind": "string",
+      "aliases": [
+        "sku",
+        "product_code"
+      ]
+    },
+    {
+      "name": "quantity",
+      "kind": "int64",
+      "aliases": [
+        "qty",
+        "number"
+      ]
+    },
+    {
+      "name": "ready",
+      "kind": "bool",
+      "aliases": [
+        "active",
+        "enabled"
+      ]
+    }
+  ]
+}

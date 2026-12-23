@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "name": "bipartite-candidate-audit",
+  "inputs": {
+    "left": "array",
+    "right": "array",
+    "edges": "records",
+    "witness_limit": "int64"
+  },
+  "steps": [
+    {
+      "id": "checked",
+      "use": "quality.audit_bipartite_candidates@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        },
+        "witness_limit": {
+          "ref": "inputs.witness_limit"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "audit": {
+      "ref": "steps.checked"
+    }
+  }
+}

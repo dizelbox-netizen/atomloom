@@ -1,0 +1,141 @@
+{
+  "factorial": {
+    "factor_count": 1,
+    "replicates_per_cell": 1,
+    "grand_mean": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "effects": [
+      {
+        "factors": [
+          0
+        ],
+        "effect": {
+          "numerator": "2",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "blocked": {
+    "effect": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "blocks": [
+      {
+        "block": 0,
+        "control_count": 1,
+        "treatment_count": 1,
+        "control_mean": {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        "treatment_mean": {
+          "numerator": "3",
+          "denominator": "1"
+        },
+        "effect": {
+          "numerator": "2",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "jackknife": {
+    "estimate": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "replicate_mean": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "bias_estimate": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "variance_estimate": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "replicates": [
+      {
+        "omitted_ordinal": 0,
+        "estimate": {
+          "numerator": "3",
+          "denominator": "1"
+        }
+      },
+      {
+        "omitted_ordinal": 1,
+        "estimate": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "residuals": {
+    "mean_residual": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "mean_squared_error": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "within_variance": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "between_variance": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "squared_bias": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "groups": [
+      {
+        "group": 1,
+        "count": 1,
+        "mean_residual": {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        "variance": {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        "mean_squared_error": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "transport": {
+    "cost": "2",
+    "flows": [
+      [
+        0,
+        1
+      ],
+      [
+        1,
+        0
+      ]
+    ]
+  },
+  "machines": {
+    "makespan": "4",
+    "machines": [
+      0,
+      1,
+      1
+    ]
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "cover_level_counts": [
+    2,
+    2
+  ],
+  "audit_level_counts": [
+    2,
+    2
+  ],
+  "optimal_candidates": [
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      3
+    ]
+  ],
+  "optimal_count": 2,
+  "crossings_quantiles": [
+    1,
+    2,
+    3
+  ],
+  "crossings_scale": 4,
+  "crossings_rows": [
+    {
+      "predictions": [
+        3,
+        1,
+        2
+      ]
+    }
+  ],
+  "sum_distribution_left": [
+    {
+      "value": 0,
+      "weight": 1
+    },
+    {
+      "value": 1,
+      "weight": 1
+    }
+  ],
+  "sum_distribution_right": [
+    {
+      "value": 0,
+      "weight": 1
+    },
+    {
+      "value": 1,
+      "weight": 1
+    }
+  ],
+  "inventory_periods": [
+    {
+      "demand": 1,
+      "purchase_limit": 2,
+      "purchase_cost": 1,
+      "holding_cost": 0
+    },
+    {
+      "demand": 1,
+      "purchase_limit": 1,
+      "purchase_cost": 3,
+      "holding_cost": 0
+    }
+  ],
+  "inventory_capacity": 2,
+  "inventory_initial_stock": 0,
+  "inventory_terminal_stock": 0
+}

@@ -376,6 +376,7 @@ const inspectedPinStatus = el("studio-inspected-pin-status");
 let inspectedPin = null, inspectedPinRouteEpoch = 0;
 
 function clearInspectedPin() {
+  retirePortableInspector();
   inspectedPin = null;
   clearPreparedWorkerJob();
   inspectedPinPanel.hidden = true;
@@ -571,6 +572,9 @@ const pngGalleryDownloads = new Map([
   ["png-pixel-crop", {output:"png", filename:"atomloom-crop.png"}],
 ]);
 const downloadPreview = el("download-preview");
+const runEvidenceDownload = el("download-run-evidence");
+const runEvidenceStatus = el("run-evidence-status");
+let runEvidenceCapture = null;
 const downloadPlainText = el("download-preview-plain-text");
 const previewCopyStatus = el("preview-copy-status");
 const contractPanel = el("studio-contract");
@@ -2077,7 +2081,7 @@ function exactCaptureInteger(text) {
   return value;
 }
 
-function uniqueCaptureJSON(text, reviver) {
+function uniqueCaptureJSON(text, reviver, depthLimit = 6) {
   const value = JSON.parse(text, reviver);
   // JSON.parse establishes grammar; this scan only refuses duplicate keys
   // (including escaped spellings) and excessive depth before staging.
@@ -2087,7 +2091,7 @@ function uniqueCaptureJSON(text, reviver) {
     const word = match[0];
     if (word === "{" || word === "[") {
       scopes.push(word === "{" ? new Set() : null);
-      if (scopes.length > 6) throw new Error();
+      if (scopes.length > depthLimit) throw new Error();
     } else if (word === "}" || word === "]") {
       scopes.pop();
     } else if (scopes.at(-1)) {
@@ -2821,6 +2825,7 @@ el("studio-import-workspace").addEventListener("change",clearDualCaptureSummary)
 el("builtin-example").addEventListener("change",clearDualCaptureSummary);
 
 function clearResult() {
+  clearRunEvidence();
   clearGenericCarry();
   clearSelectedTable();
   clearSelectedXLSX();
@@ -2912,6 +2917,8 @@ function settlePreviewRequest() {
 }
 
 function cancelCurrent(note = "Previous request discarded because the workspace changed.") {
+  retirePortableInspector();
+  retireHistoricalLab();
   resetHistoryCapture();
   clearSamePhoto();
   clearListingJPEG();
@@ -2922,6 +2929,7 @@ function cancelCurrent(note = "Previous request discarded because the workspace 
   clearKirovPrivate();
   clearKirovSnapshotViewer(true);
   clearLabMaterialization();
+  clearLabLiteralChain();
   clearSRTTiming();
   clearJPEGGeometry();
   clearStereoWAV();
@@ -3817,8 +3825,8 @@ function stageCustomStringSample(raw, port, value) {
 }
 
 // Scan object JSON without converting number tokens. Decoded keys are unique at each depth.
-function scanEditorJSONObject(raw, {port, depthLimit = 32, signed = false} = {}) {
-  if (typeof raw !== "string" || new Blob([raw]).size > INPUT_LIMIT) return null;
+function scanEditorJSONObject(raw, {port, depthLimit = 32, signed = false, byteLimit = INPUT_LIMIT} = {}) {
+  if (typeof raw !== "string" || new Blob([raw]).size > byteLimit) return null;
   const str = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
   const scalar = /(?:-?(?:0|[1-9][0-9]*)|true|false|null)/y;
   let i = 0, count = 0, range = null;
@@ -4790,6 +4798,7 @@ function fillSteps(target, steps, controlTargets, portBindings) {
 }
 
 function setupTrace(graph) {
+  clearInspectorRunContext();
   traceGraph = graph;
   traceOutputCompletion = null;
   el("output-trace-status").textContent = "";
@@ -4830,6 +4839,7 @@ function selectedOutputCompletion(graph,selected,completion) {
 }
 
 window.addEventListener("hashchange", () => {
+  clearInspectorRunContext();
   traceOutputCompletion = null;
   el("output-trace-status").querySelector("[data-output-completion]")?.remove();
 });
@@ -5043,6 +5053,8 @@ function renderRecordPreview(tables) {
 }
 
 function clearPreviewCompletion() {
+  clearInspectorRunContext();
+  traceOutputCompletion = null;
   const completion = el("preview-completion");
   completion.hidden = true;
   completion.open = false;
@@ -5586,6 +5598,9 @@ function clearLivePreview() {
   el("live-preview").hidden = true;
   el("live-preview-status").textContent = "";
   el("live-preview-steps").replaceChildren();
+  el("live-parallel-preview").hidden = true;
+  el("live-parallel-status").textContent = "";
+  el("live-parallel-groups").replaceChildren();
 }
 
 function setLivePreviewStatus(message) {
@@ -5593,7 +5608,159 @@ function setLivePreviewStatus(message) {
   el("live-preview-status").textContent = message;
 }
 
-async function readLivePreview(response, currentRevision, liveRegistry = false) {
+// A separate, bounded metadata reducer for a single native Preview.
+// Only compiled names/ordinals and real monotonic times ever enter this model.
+function newParallelBranchEvidence() {
+  return {run:null, seq:0, lastNS:-1, groups:new Map(), invalid:false, terminal:null};
+}
+
+function parallelFields(value, names) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const keys = names.split(",");
+  return Object.keys(value).length === keys.length && keys.every(key=>Object.hasOwn(value,key));
+}
+
+function parallelID(value) {
+  return typeof value === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(value) &&
+    !/[\r\n\u2028\u2029]/.test(value);
+}
+
+function acceptParallelBranchEvent(state, event) {
+  const bad = () => { state.invalid = true; return false; };
+  if (state.invalid) return false;
+  if (state.terminal) return bad();
+  if (event?.type === "parallel_trace_begin") {
+    if (state.run !== null || !parallelFields(event,"type,run_id") ||
+        typeof event.run_id !== "string" || !/^[0-9a-f]{32}$/.test(event.run_id) || event.run_id.length !== 32) return bad();
+    state.run = event.run_id;
+    return true;
+  }
+  if (state.run === null || event?.run_id !== state.run || !Number.isSafeInteger(event.seq) ||
+      event.seq !== state.seq+1 || event.seq > 256 || !Number.isSafeInteger(event.group) || event.group < 1) return bad();
+  if (event.type === "parallel_group") {
+    const nested = event.parent_group !== undefined || event.parent_branch !== undefined;
+    if (!parallelFields(event,nested?"type,run_id,seq,group,path,branches,parent_group,parent_branch":
+        "type,run_id,seq,group,path,branches") ||
+        event.group !== state.groups.size+1 || !Array.isArray(event.path) || event.path.length < 1 ||
+        event.path.length > 32 || !event.path.every(parallelID) ||
+        !Array.isArray(event.branches) || event.branches.length < 2 || event.branches.length > 129 ||
+        !event.branches.every(parallelID) || !event.branches.includes("main") ||
+        new Set(event.branches).size !== event.branches.length ||
+        event.branches.some((name,i) => i>0 && name<=event.branches[i-1])) return bad();
+    if (nested) {
+      const parent = state.groups.get(event.parent_group);
+      const branch = parent?.branches.get(event.parent_branch);
+      if (!Number.isSafeInteger(event.parent_group) || event.parent_group>=event.group ||
+          !parallelID(event.parent_branch) || !branch || branch.start===null || branch.end!==null ||
+          event.path.length<=parent.path.length || !parent.path.every((id,i)=>id===event.path[i])) return bad();
+    }
+    state.groups.set(event.group,{path:event.path.slice(),parent:nested?[event.parent_group,event.parent_branch]:null,
+      branches:new Map(event.branches.map(name=>[name,{start:null,end:null,ok:null}]))});
+  } else if (event.type === "parallel_start" || event.type === "parallel_end") {
+    const start = event.type === "parallel_start";
+    if (!parallelFields(event,start?"type,run_id,seq,group,branch,ns":"type,run_id,seq,group,branch,ns,ok") ||
+        !parallelID(event.branch) || !Number.isSafeInteger(event.ns) || event.ns<0 || event.ns<state.lastNS) return bad();
+    const group = state.groups.get(event.group), branch = group?.branches.get(event.branch);
+    if (!branch) return bad();
+    if (group.parent) {
+      const parentBranch = state.groups.get(group.parent[0])?.branches.get(group.parent[1]);
+      if (!parentBranch || parentBranch.start===null || parentBranch.end!==null || event.ns<parentBranch.start) return bad();
+    }
+    if (start) {
+      if (branch.start!==null || branch.end!==null) return bad();
+      branch.start=event.ns;
+    } else {
+      if (branch.start===null || branch.end!==null || event.ns<branch.start || typeof event.ok!=="boolean") return bad();
+      // A parent branch cannot end while a recorded child branch is open.
+      for (const child of state.groups.values()) {
+        if (child.parent?.[0]===event.group && child.parent[1]===event.branch &&
+            [...child.branches.values()].some(b=>b.start!==null && b.end===null)) return bad();
+      }
+      branch.end=event.ns;branch.ok=event.ok;
+    }
+    state.lastNS=event.ns;
+  } else return bad();
+  state.seq=event.seq;
+  return true;
+}
+
+// Half-open intervals: touching endpoints do not overlap. No negative or
+// positive classification is published for an incomplete/canceled trace.
+function parallelIntervalsOverlap(a,b) {
+  return Math.max(a.start,b.start)<Math.min(a.end,b.end);
+}
+
+function finishParallelBranchEvidence(state, receipt, success, steps) {
+  let complete = !state.invalid && state.run!==null && success &&
+    parallelFields(receipt,"run_id,events,complete,truncated") && receipt.run_id===state.run &&
+    Number.isSafeInteger(receipt.events) && receipt.events===state.seq &&
+    receipt.complete===true && receipt.truncated===false && Array.isArray(steps);
+  if (complete) {
+    for (const group of state.groups.values()) {
+      const roots = steps.filter(step=>step?.id===group.path[0]);
+      const root = roots[0];
+      if (roots.length!==1 || group.path.length===1 && root.control!=="parallel" ||
+          group.path.length>1 && root.implementation!=="formula" && root.implementation!=="control" ||
+          [...group.branches.values()].some(b=>b.start===null || b.end===null || b.ok!==true)) {
+        complete=false; break;
+      }
+    }
+  }
+  state.terminal={complete, truncated:receipt?.truncated===true, success};
+  return complete;
+}
+
+function renderParallelBranchEvidence(state) {
+  const panel=el("live-parallel-preview"), status=el("live-parallel-status"), list=el("live-parallel-groups");
+  panel.hidden=false;
+  list.replaceChildren();
+  if (state.invalid) {
+    status.textContent="Не удалось сверить журнал ветвей. Пересечение неизвестно; обычный результат не изменён.";
+    return;
+  }
+  const complete=state.terminal?.complete===true;
+  if (!state.terminal) status.textContent="Выполняется этот запуск. Отметки начала и конца поступают из движка.";
+  else if (!complete) status.textContent=state.terminal.truncated?
+    "Журнал ветвей не поместился в лимит. Пересечение неизвестно." :
+    "Журнал ветвей неполный или запуск не завершён успешно. Пересечение неизвестно.";
+  else status.textContent=state.groups.size?
+    "Журнал этого запуска полный. Сравниваем фактические интервалы ветвей." :
+    "В этом запуске оператор parallel не выполнялся.";
+  for (const [id,group] of state.groups) {
+    const row=document.createElement("li"), branchList=document.createElement("ul");
+    const title=group.path.join(" → ")+" · экземпляр "+id+(group.parent?
+      " · внутри ветви "+group.parent[1]+" (#"+group.parent[0]+")":"");
+    row.append(code(title));
+    for(const [name,branch] of group.branches) {
+      const item=document.createElement("li");
+      const stateText=branch.end!==null ? (branch.ok?"Завершилась":"Остановилась с ошибкой") :
+        branch.start!==null?"Выполняется или не получена отметка конца":"Начало не наблюдалось";
+      item.append(code(name)," · "+stateText);
+      if (branch.start!==null && branch.end!==null) item.append(" · "+((branch.end-branch.start)/1e6).toFixed(3)+" мс");
+      branchList.append(item);
+    }
+    row.append(branchList);
+    if (complete) {
+      const branches=[...group.branches], witnesses=[];
+      let overlap=0, total=0;
+      for(let i=0;i<branches.length;i++)for(let j=i+1;j<branches.length;j++){
+        total++;
+        if(parallelIntervalsOverlap(branches[i][1],branches[j][1])){
+          overlap++;
+          if(witnesses.length<12)witnesses.push(branches[i][0]+" ↔ "+branches[j][0]);
+        }
+      }
+      const evidence=document.createElement("p");
+      evidence.textContent=overlap?
+        "Фактически пересекались: "+overlap+" из "+total+" пар"+(witnesses.length?": "+witnesses.join(", "):"")+
+          (overlap>witnesses.length?" (показаны первые "+witnesses.length+")":"")+".":"Фактического пересечения времени ветвей не было.";
+      row.append(evidence);
+    }
+    list.append(row);
+  }
+}
+
+async function readLivePreview(response, currentRevision, liveRegistry = false, parallelTrace = false) {
   if (!response.ok || !response.body ||
       response.headers.get("content-type")?.split(";")[0] !== "application/x-ndjson") {
     return {error: (await response.json())?.error ?? {code: "invalid_response"}};
@@ -5601,12 +5768,16 @@ async function readLivePreview(response, currentRevision, liveRegistry = false) 
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", {fatal: true});
   const steps = new Map();
-  const maxBytes = REQUEST_LIMIT + 32 * 1024 + 128;
+  const branchEvidence = parallelTrace ? newParallelBranchEvidence() : null;
+  const maxBytes = REQUEST_LIMIT + 32 * 1024 + 128 + (parallelTrace ? 32 * 1024 + 1024 : 0);
   let bytes = 0, pending = "", terminal = null, atEOF = false;
   function handleLine(line) {
     if (terminal !== null || line === "") throw new Error("Unexpected live preview event");
     const event = JSON.parse(line);
-    if (liveRegistry && event?.type === "accepted" && Object.keys(event).length === 1) {
+    if (branchEvidence && typeof event?.type === "string" && event.type.startsWith("parallel_")) {
+      acceptParallelBranchEvent(branchEvidence,event);
+      renderParallelBranchEvidence(branchEvidence);
+    } else if (liveRegistry && event?.type === "accepted" && Object.keys(event).length === 1) {
       setLivePreviewStatus("Запрашиваю открытые каталоги…");
     } else if (liveRegistry && event?.type === "source" && ["m2bomber","mirkvartir"].includes(event.source)
         && Number.isSafeInteger(event.candidates) && event.candidates >= 0) {
@@ -5630,16 +5801,18 @@ async function readLivePreview(response, currentRevision, liveRegistry = false) 
       el("live-preview-steps").append(row);
       setLivePreviewStatus(liveRegistry ? "Выполнено шагов: " + steps.size : "Предпросмотр выполняется. Завершено верхнеуровневых шагов: " + steps.size + ".");
     } else if (event?.type === "error" && typeof event.code === "string" &&
-        typeof event.truncated === "boolean" && Object.keys(event).length === 3) {
-      terminal = {error: {code: event.code}, truncated: event.truncated};
+        typeof event.truncated === "boolean" && Object.keys(event).length === (branchEvidence && Object.hasOwn(event,"parallel_trace") ? 4 : 3)) {
+      if (branchEvidence) finishParallelBranchEvidence(branchEvidence,event.parallel_trace,false,null);
+      terminal = {error: {code: event.code}, truncated: event.truncated, ...(branchEvidence && {branchEvidence})};
     } else if (event?.type === "result" && event.result && typeof event.truncated === "boolean" &&
-        Object.keys(event).length === 3) {
+        Object.keys(event).length === (branchEvidence && Object.hasOwn(event,"parallel_trace") ? 4 : 3)) {
       const compiled = event.result.graph?.steps;
       if (!Array.isArray(compiled) || (!event.truncated && compiled.length !== steps.size) ||
           !Array.from(steps).every(([id, kind]) => compiled.some((step) => step?.id === id && step.output === kind))) {
         throw new Error("Unexpected live completion set");
       }
-      terminal = {result: event.result, truncated: event.truncated, completed: [...steps]};
+      if (branchEvidence) finishParallelBranchEvidence(branchEvidence,event.parallel_trace,true,compiled);
+      terminal = {result: event.result, truncated: event.truncated, completed: [...steps], ...(branchEvidence && {branchEvidence})};
     } else throw new Error("Unexpected live preview event");
   }
   try {
@@ -5663,12 +5836,48 @@ async function readLivePreview(response, currentRevision, liveRegistry = false) 
       }
     }
   } finally {
-    if (!atEOF) void reader.cancel().catch(() => {});
+    if (!atEOF) {
+      void reader.cancel().catch(() => {});
+      if (branchEvidence && currentRevision===revision) {
+        finishParallelBranchEvidence(branchEvidence,null,false,null);
+        renderParallelBranchEvidence(branchEvidence);
+      }
+    }
     reader.releaseLock();
   }
 }
 
-function renderPreviewCompletion(trace, steps) {
+function currentInspectorRunTicket(ticket) {
+  return !!ticket && ticket.route === location.hash && ticket.routeEpoch === inspectedPinRouteEpoch;
+}
+
+function currentInspectorRunStep(completion, graph, id, kind) {
+  return !!completion && completion === traceOutputCompletion && completion.graph === graph &&
+    graph === traceGraph && completion.revision === revision && currentInspectorRunTicket(completion.ticket) &&
+    typeof id === "string" && typeof kind === "string" && completion.kinds.get(id) === kind &&
+    graph.steps.some(step => step.id === id && step.output === kind);
+}
+
+function clearInspectorRunContext() {
+  el("studio-inspector-steps").querySelector("[data-inspector-run-completion]")?.remove();
+}
+
+function appendInspectorRunContext(row, graph, step, inspection) {
+  const run = inspection?.completedRun;
+  if (inspection?.completedStep !== step.id || !currentInspectorRunStep(run, graph, step.id, step.output)) return;
+  const note = document.createElement("p");
+  note.dataset.inspectorRunCompletion = "";
+  note.append("Этот запуск: получена отметка о завершении · ", code(step.output),
+    ". Результат мог быть взят из кэша. Порты и связи в этой карточке взяты из схемы; аргументы запуска и выбор ветви не показаны.");
+  row.append(note);
+}
+
+function openCompletedInspector(graph, completion, id, kind) {
+  if (!currentInspectorRunStep(completion, graph, id, kind)) return;
+  showFormulaInspector(graph, null, id, {completedRun:completion,completedStep:id});
+}
+
+function renderPreviewCompletion(trace, steps, openInspector = null) {
   const section = el("preview-completion");
   section.hidden = false;
   section.open = true;
@@ -5685,7 +5894,7 @@ function renderPreviewCompletion(trace, steps) {
   hint.textContent = trace.steps.length === 0 ? "В формуле нет шагов для выполнения." :
     "Отмечены завершённые шаги этого запуска. Входы, зависимости и блоки взяты из схемы формулы, а не из журнала ветвей.";
   const completed = trace.steps.map(step => [step.id,step.output_kind]);
-  renderCompletedGraphLinks(el("preview-completion-steps"),completed,steps);
+  renderCompletedGraphLinks(el("preview-completion-steps"),completed,steps,openInspector);
   return completedDependencyEvidence(completed,steps) ? new Map(completed) : null;
 }
 
@@ -5718,7 +5927,7 @@ function completedDependencyEvidence(completed, steps) {
   return result;
 }
 
-function renderCompletedGraphLinks(target, completed, steps) {
+function renderCompletedGraphLinks(target, completed, steps, openInspector = null) {
   const graphSteps = Array.isArray(steps) ? steps.filter(step => step && typeof step.id === "string") : [];
   const byId = new Map(graphSteps.map(step => [step.id,step]));
   const evidence = completedDependencyEvidence(completed,steps);
@@ -5729,7 +5938,11 @@ function renderCompletedGraphLinks(target, completed, steps) {
     jump.className = "graph-reference";
     jump.append(code(id));
     jump.setAttribute("aria-label", "Перейти к завершённому шагу " + id);
-    jump.addEventListener("click", () => focusGraphRow("graph-steps", id));
+    jump.addEventListener("click", () => {
+      if (!jump.isConnected) return;
+      if (openInspector) openInspector(id,kind);
+      else focusGraphRow("graph-steps", id);
+    });
     const step = byId.get(id);
     row.append(jump, " · " + kind + " · Завершён");
     if (typeof step?.operation === "string") row.append(step.control ? " · Цель по схеме: " : " · Операция по схеме: ", code(step.operation));
@@ -6122,6 +6335,195 @@ function inspectedParallelBranches(declared, rows, definitions) {
   return local;
 }
 
+let portableInspectorFrame = null;
+let portableInspectorTicket = 0;
+let portableInspectorFetch = null;
+let portableInspectorOwner = null;
+function retirePortableInspector() {
+  portableInspectorFrame = null;
+  portableInspectorOwner = null;
+  portableInspectorTicket++;
+  portableInspectorFetch?.abort();
+  portableInspectorFetch = null;
+}
+function currentPortableInspector(frame) {
+  return frame === portableInspectorFrame && frame.owner === portableInspectorOwner &&
+    (controller === frame.owner || controller === null) && !frame.owner.signal.aborted &&
+    !el("studio-inspector").hidden && currentInspectedPin(frame.captured);
+}
+
+function portableInspectorRoot(data, captured, owner) {
+  if (data.bundle !== true || !captured.source.trimStart().startsWith("{") ||
+      !isReceiptPin(data.hash) || typeof data.portable !== "string" ||
+      data.portable.length > FORMULA_LIMIT) return null;
+  try {
+    // This parses names/control metadata only. No numeric literal from this
+    // copy is sent or rendered; the exact original textarea remains authoritative.
+    const doc = JSON.parse(data.portable);
+    if (!galleryFields(doc,"definitions,entry,schema") || doc.schema !== 1 ||
+        !doc.definitions || typeof doc.definitions !== "object" || Array.isArray(doc.definitions)) return null;
+    const children = [];
+    for (const step of data.graph.steps) {
+      const targets = step.control ? data.graph.control_targets?.[step.id] :
+        step.implementation === "formula" ? [{role:"call",operation:step.operation}] : [];
+      for (const target of targets ?? []) {
+        if (Object.hasOwn(doc.definitions,target.operation)) {
+          children.push({step:step.id,role:target.role,operation:target.operation});
+        }
+      }
+    }
+    const projections = inspectedProjectionRows(data.projected_outputs, data.graph, children);
+    return {children,projections,path:[],parent:null,graph:data.graph,captured,entry:data.hash,owner};
+  } catch { return null; }
+}
+
+function portableInspectorGraph(reply) {
+  const g = reply?.graph;
+  const record = v => v && typeof v === "object" && !Array.isArray(v);
+  const closed = (v, req, opt = []) => record(v) &&
+    req.every(k => Object.hasOwn(v,k)) && Object.keys(v).every(k => req.includes(k) || opt.includes(k));
+  const id = v => typeof v === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(v);
+  const op = v => typeof v === "string" && v.length <= 256 && /^([A-Za-z][A-Za-z0-9_-]*\.)*[A-Za-z][A-Za-z0-9_-]*@(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/.test(v);
+  const kinds = new Set(["array","bool","int64","money","null","object","records","string"]);
+  const unique = a => new Set(a).size === a.length;
+  const ports = v => record(v) && Object.keys(v).length <= 128 &&
+    Object.entries(v).every(([k,p]) => id(k) && kinds.has(p));
+  if (!closed(g,["inputs","outputs","output_refs","steps"],["port_bindings","control_targets"]) ||
+      !ports(g.inputs) || !ports(g.outputs) || !Array.isArray(g.steps) || g.steps.length > 128 ||
+      !g.steps.every(s => closed(s,["id","operation","output","dependencies","direct_inputs","implementation","effect"],
+        ["control","summary","source"]) && id(s.id) && op(s.operation) && kinds.has(s.output) && s.effect === "pure" &&
+        ["native","domain","control","formula"].includes(s.implementation) &&
+        (!Object.hasOwn(s,"control") || id(s.control)) &&
+        ["summary","source"].every(k => !Object.hasOwn(s,k) || typeof s[k] === "string" && s[k].length <= 512)) ||
+      !unique(g.steps.map(s => s.id))) return false;
+  const steps = new Map(g.steps.map(s => [s.id,s]));
+  const refs = r => {
+    const a = bindingReference(r);
+    return a && (a.scope === "inputs" ? Object.hasOwn(g.inputs,a.name) : steps.has(a.name));
+  };
+  const ids = (a, has) => Array.isArray(a) && a.length <= 128 && unique(a) && a.every(k => id(k) && has(k));
+  const rows = (v, f, max = 128) => v === undefined || record(v) &&
+    Object.entries(v).every(([k,a]) => steps.has(k) && Array.isArray(a) && a.length <= max && f(a));
+  if (!g.steps.every(s => ids(s.dependencies,k => steps.has(k)) &&
+      ids(s.direct_inputs,k => Object.hasOwn(g.inputs,k))) ||
+      !record(g.output_refs) || Object.keys(g.output_refs).length !== Object.keys(g.outputs).length ||
+      !Object.entries(g.output_refs).every(([k,v]) => Object.hasOwn(g.outputs,k) && (v === "" || refs(v))) ||
+      !rows(g.port_bindings,a => a.every(b => closed(b,["port","kind"],["ref"]) && id(b.port) &&
+        kinds.has(b.kind) && (!Object.hasOwn(b,"ref") || refs(b.ref))) && unique(a.map(b => b.port))) ||
+      !rows(g.control_targets,a => a.every(t => closed(t,["role","operation"],["iteration_limit"]) &&
+        id(t.role) && op(t.operation) && (!Object.hasOwn(t,"iteration_limit") ||
+        Number.isInteger(t.iteration_limit) && t.iteration_limit >= 1 && t.iteration_limit <= 64)) &&
+        unique(a.map(t => t.role)),129)) return false;
+  return Array.isArray(reply.children) && reply.children.length <= 1024 &&
+    reply.children.every(e => galleryFields(e,"operation,role,step") && op(e.operation) && id(e.role) &&
+      id(e.step) && steps.has(e.step) &&
+      (steps.get(e.step).implementation === "formula" && e.role === "call" && e.operation === steps.get(e.step).operation ||
+        steps.get(e.step).implementation === "control" &&
+        g.control_targets?.[e.step]?.some(t => t.role === e.role && t.operation === e.operation))) &&
+    unique(reply.children.map(e => e.step + ":" + e.role));
+}
+
+function inspectedProjectionRows(rows, graph, children) {
+  if (!Array.isArray(rows) || rows.length > 16) return [];
+  const seen = new Set();
+  const id = x => typeof x === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(x);
+  const kinds = new Set(["string","int64","records","object"]);
+  for (const row of rows) {
+    if (!galleryFields(row,"call,kind,operation,output,plan_sha256,step") ||
+        !id(row.step) || !id(row.call) || !id(row.output) || !kinds.has(row.kind) ||
+        !isReceiptPin(row.plan_sha256) || seen.has(row.step)) return [];
+    const step = graph.steps.find(s => s.id === row.step);
+    if (!step || step.operation !== "object.get_" + row.kind + "@1.0.0" || step.output !== row.kind ||
+        !graph.port_bindings?.[row.step]?.some(b => b.port === "object" && b.ref === "steps." + row.call) ||
+        !children.some(e => e.step === row.call && e.role === "call" && e.operation === row.operation)) return [];
+    seen.add(row.step);
+  }
+  return rows;
+}
+
+function appendPortableInspectorLinks(holder, step, frame) {
+  const links = frame.children.filter(e => e.step === step.id).map(edge => ({edge,projection:null}));
+  for (const projection of frame.projections ?? []) {
+    if (projection.step !== step.id) continue;
+    const edge = frame.children.find(e => e.step === projection.call && e.role === "call" && e.operation === projection.operation);
+    if (edge) links.push({edge,projection});
+  }
+  for (const {edge,projection} of links) {
+    const label = projection ? "Объявленный выход: " + projection.output + " · " + projection.kind :
+      "Открыть схему: " + edge.role + " → " + edge.operation;
+    const button = visualButton(label, async () => {
+      if (!button.isConnected || !currentPortableInspector(frame)) return;
+      portableInspectorFetch?.abort();
+      const request = new AbortController();
+      portableInspectorFetch = request;
+      const ticket = ++portableInspectorTicket;
+      const valid = () => button.isConnected && currentPortableInspector(frame) &&
+        ticket === portableInspectorTicket && !request.signal.aborted;
+      const note = document.createElement("p");
+      note.setAttribute("role","status");
+      holder.append(note);
+      note.textContent = "Открываем схему без запуска…";
+      const path = [...frame.path,edge];
+      try {
+        const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(frame.captured.source));
+        if (!valid()) return;
+        const pin = Array.from(new Uint8Array(digest),b => b.toString(16).padStart(2,"0")).join("");
+        const response = await fetch("/api/authoring",{
+          method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({action:"inspect_portable_bundle_section",formula:frame.captured.source,
+            expected_source:pin,expected_entry:frame.entry,path}),
+          credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:request.signal
+        });
+        if (!valid()) return;
+        if (response.redirected || response.url !== new URL("/api/authoring",location.href).href) throw new Error();
+        const reply = await readGalleryReply(response,128*1024);
+        if (!valid()) return;
+        if (!galleryFields(reply,"children,depth_limit_reached,entry_plan_sha256,graph,section,section_plan_sha256,source_sha256") ||
+            reply.source_sha256 !== pin || reply.entry_plan_sha256 !== frame.entry ||
+            reply.section !== edge.operation || !isReceiptPin(reply.section_plan_sha256) ||
+            typeof reply.depth_limit_reached !== "boolean" || !portableInspectorGraph(reply)) throw new Error();
+        if (projection && (reply.section_plan_sha256 !== projection.plan_sha256 ||
+            !Object.hasOwn(reply.graph.outputs,projection.output) ||
+            reply.graph.outputs[projection.output] !== projection.kind)) throw new Error();
+        const next = {...frame,children:reply.children,projections:[],path,parent:frame,graph:reply.graph,
+          depthLimit:reply.depth_limit_reached,focusOutput:projection?.output ?? null};
+        showFormulaInspector(next.graph,null,null,{portableFrame:next});
+      } catch {
+        if (valid()) note.textContent = "Схема недоступна. Поддерживаются только чистые подформулы в пределах лимита.";
+      } finally {
+        if (portableInspectorFetch === request) portableInspectorFetch = null;
+      }
+    });
+    holder.append(button);
+  }
+}
+
+function showPortableInspectorLocation(holder, frame) {
+  if (!frame.path.length) {
+    const note = document.createElement("p");
+    note.textContent = frame.children.length ? "Доступны схемы чистых подформул. Запуска не будет." :
+      "В доступной схеме нет ссылок на подформулы. Метаданные могут быть ограничены.";
+    holder.append(note);
+    return;
+  }
+  const last = frame.path.at(-1);
+  const where = document.createElement("p");
+  where.append("Путь: ",code(frame.path.map(e => e.step + " / " + e.role).join(" → ")),
+    " · В исходном редакторе: ",code("/definitions/" + last.operation.replaceAll("~","~0").replaceAll("/","~1")),
+    ". Значения констант смотрите в исходном JSON, в шаге и порте по имени.");
+  holder.append(where);
+  if (frame.depthLimit) {
+    const note = document.createElement("p");
+    note.textContent = "Достигнут предел глубины схемы.";
+    holder.append(note);
+  }
+  const back = visualButton("Назад в схеме", () => {
+    if (!back.isConnected || !currentPortableInspector(frame)) return;
+    showFormulaInspector(frame.parent.graph,null,last.step,{portableFrame:frame.parent});
+  });
+  holder.append(back);
+}
+
 function bindInspectedDirectCalls(data, ticket, request, stamp, sameOrigin) {
   if (!sameOrigin || controller !== request || request.signal.aborted || !ticket) return null;
   const captured = {...ticket,stamp};
@@ -6129,12 +6531,13 @@ function bindInspectedDirectCalls(data, ticket, request, stamp, sameOrigin) {
   const rounds = new Map();
   const branches = new Map();
   const calls = inspectedDirectCalls(data,captured.source,rounds,branches);
-  return {...captured,hash:data.hash,calls,rounds,branches,parallelTargets:data.graph?.control_targets};
+  return {...captured,hash:data.hash,calls,rounds,branches,parallelTargets:data.graph?.control_targets,
+    portableFrame:portableInspectorRoot(data,captured,request)};
 }
 
 function appendInspectedDirectCall(holder, step, inspection) {
   const round = inspection?.rounds?.get(step.id);
-  const direct = inspection?.calls.get(step.id);
+  const direct = inspection?.calls?.get(step.id);
   const entries = inspection?.branches?.get(step.id) ?? (round ?
     [{role:"main",operation:round,label:"один раунд"}] : direct ? [{role:"call",operation:direct,label:"вызов"}] : []);
   for (const {role,operation:target,label = "ветвь " + role} of entries) {
@@ -6158,6 +6561,10 @@ function appendInspectedDirectCall(holder, step, inspection) {
 }
 
 function showFormulaInspector(graph, specification = null, focusStep = null, inspection = null) {
+  const portableFrame = inspection?.portableFrame ?? null;
+  retirePortableInspector();
+  portableInspectorFrame = portableFrame;
+  portableInspectorOwner = portableFrame?.owner ?? null;
   const panel = el("studio-inspector");
   const profile = specification?.data_profile;
   const labels = {native:"Операция библиотеки, реализована в Go", domain:"Предметное правило, реализовано в Go",
@@ -6226,8 +6633,10 @@ function showFormulaInspector(graph, specification = null, focusStep = null, ins
       fillPortBindings(details,graph.port_bindings?.[step.id],inspectorJump);
     }
     fillControlTargets(details,step.control,graph.control_targets?.[step.id],graph.port_bindings?.[step.id]);
-    appendInspectedDirectCall(details,step,inspection);
+    if (portableFrame) appendPortableInspectorLinks(details,step,portableFrame);
+    else appendInspectedDirectCall(details,step,inspection);
     appendAssertExplanation(details, graph, step, inspectorJump);
+    appendInspectorRunContext(details,graph,step,inspection);
     const kindOut = document.createElement("p");
     kindOut.append("Выход: ",code("$steps." + step.id + ": " + step.output));
     details.append(kindOut,inspectorUsage(usage,"steps." + step.id,inspectorJump));
@@ -6239,13 +6648,14 @@ function showFormulaInspector(graph, specification = null, focusStep = null, ins
     row.append(details);
     return row;
   });
+  const outputAnchors = new Map();
   inspectorFields(output,"Выходы формулы",Object.entries(graph.outputs).map(([name,kind]) => {
     const detail = document.createDocumentFragment();
     const ref = graph.output_refs[name];
     detail.append(kind + " ← ", inspectorJump(ref, "Источник выхода " + name) ?? outputSourceLabel(ref));
     if (profile?.output_notes?.[name]) detail.append(" · " + profile.output_notes[name]);
     return [name, detail];
-  }));
+  }), outputAnchors);
   if (profile) {
     for (const [type,fields] of Object.entries(profile.record_types)) {
       inspectorFields(shapes,"Поля типа " + type,Object.entries(fields));
@@ -6257,9 +6667,11 @@ function showFormulaInspector(graph, specification = null, focusStep = null, ins
   el("studio-inspector-summary").textContent = (profile ?
     "Ниже исполняемые подформулы источников, затем формула сверки реестра с её аргументами и выходами. " : "") +
     "Инспекция ничего не запускает.";
+  if (portableFrame) showPortableInspectorLocation(shapes,portableFrame);
   el("studio-inspector-steps").replaceChildren(...rows);
   panel.hidden = false;
-  if (!focusInspectorAnchor(stepAnchors.get(focusStep), true)) panel.focus();
+  if (!focusInspectorAnchor(outputAnchors.get(portableFrame?.focusOutput), false) &&
+      !focusInspectorAnchor(stepAnchors.get(focusStep), true)) panel.focus();
 }
 
 function previewPNGBytes(text, output) {
@@ -6579,7 +6991,7 @@ function plainTextPreviewBytes(raw, outputs, name) {
   } catch { return null; }
 }
 
-function render(data, mode, wantsCompletion = false, allowPlainText = false, slotPreviewEpoch, jpegPreviewEpoch) {
+function render(data, mode, wantsCompletion = false, allowPlainText = false, slotPreviewEpoch, jpegPreviewEpoch, runContextTicket = null) {
   const execute = mode === "preview";
   if (typeof data.hash !== "string" || typeof data.canonical !== "string" ||
       !data.graph || typeof data.graph.inputs !== "object" ||
@@ -6623,9 +7035,13 @@ function render(data, mode, wantsCompletion = false, allowPlainText = false, slo
       renderRecordPreview(comparison ?? data.record_tables);
     }
     if (wantsCompletion) {
-      const kinds = renderPreviewCompletion(data.trace,data.graph.steps);
-      if (execute && allowPlainText && !kirovMode && kinds) {
-        traceOutputCompletion = {graph:data.graph,revision,kinds};
+      let completion = null;
+      const open = execute && allowPlainText && !kirovMode && currentInspectorRunTicket(runContextTicket) ?
+        (id,kind) => openCompletedInspector(data.graph,completion,id,kind) : null;
+      const kinds = renderPreviewCompletion(data.trace,data.graph.steps,open);
+      if (open && kinds) {
+        completion = {graph:data.graph,revision,ticket:runContextTicket,kinds};
+        traceOutputCompletion = completion;
       }
     }
     result.hidden = false;
@@ -6788,6 +7204,7 @@ form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const requested = event.submitter?.value;
   const sampleFormRevision = sampleFieldRevision;
+  const runContextTicket = {route:location.hash,routeEpoch:inspectedPinRouteEpoch};
   const previewModeTicket = requested === "inspect" ? {
     source:formula.value, inputs:inputs.value, route:location.hash, epoch:previewModeEpoch, routeEpoch:inspectedPinRouteEpoch,
   } : null;
@@ -6883,7 +7300,7 @@ form.addEventListener("submit", async (event) => {
     return;
   }
   const body = JSON.stringify(measuring ? {formula: formula.value, inputs: sample}
-    : {formula: formula.value, inputs: sample, execute, ...(wantsCompletion && {trace: "top_level"}), ...(wantsStepValues && {step_values: true}),
+    : {formula: formula.value, inputs: sample, execute, ...(streaming && {parallel_trace:"branches_v1"}), ...(wantsCompletion && {trace: "top_level"}), ...(wantsStepValues && {step_values: true}),
       ...(wantsStepDetail && {step_detail:{id:detailID,expected_plan:detailContract.hash,
         ...(detailContract.bundleHash && {expected_bundle:detailContract.bundleHash})}}), ...(wantsIF && {if_branches: true}),
       ...(wantsChart && {chart_layout:{output:chartOutput,expected_plan:chartContract.hash}}),
@@ -6908,6 +7325,11 @@ form.addEventListener("submit", async (event) => {
     {revision:requestRevision,epoch:selectedTableEpoch,source:formula.value,sample,route:location.hash} : null;
   const candidateCarry = ordinaryCarry && sample === inputs.value ?
     {revision:requestRevision,epoch:carryRouteEpoch,source:formula.value,sample,route:location.hash} : null;
+  const runEvidenceTicket = requested === "preview" && wantsCompletion &&
+    !genericCarrySpecialScope() && !customOverlay && !gpxOverlay && !overlay &&
+    !stagedJPEG && !stagedSamePhoto && !privateOverlay && !wavOverlay && !pngPairOverlay &&
+    sample === inputs.value ? {revision:requestRevision,source:formula.value,sample,
+      route:location.hash,routeEpoch:inspectedPinRouteEpoch} : null;
   const listingThumbnailPreviewTicket = stagedJPEG ?
     {revision:requestRevision,source:formula.value,sample:inputs.value,submittedSample:sample,route:location.hash} : transferTicket;
   if (stagedJPEG) listingJPEGStatus.textContent = "JPEG используется только для этого запуска. Для следующего запуска подставьте его снова.";
@@ -6954,8 +7376,9 @@ form.addEventListener("submit", async (event) => {
     });
     if (requestRevision !== revision) return;
     if (streaming) {
-      const live = await readLivePreview(response, requestRevision);
+      const live = await readLivePreview(response, requestRevision, false, true);
       if (requestRevision !== revision || live === null) return;
+      if (live.branchEvidence) renderParallelBranchEvidence(live.branchEvidence);
       if (live.error) {
         setLivePreviewStatus("Предпросмотр завершился ошибкой. Результата нет; ниже только полученные отметки." +
           (live.truncated ? " Некоторые отметки не поместились в лимит." : ""));
@@ -7029,9 +7452,12 @@ form.addEventListener("submit", async (event) => {
     if (!response.ok || data === null || (wantsPNGPair && data.hash !== pngPairOverlay.review.pin) || (gpxOverlay && data.hash !== gpxOverlay.review.pin)) throw new Error("Unexpected Studio response");
     if (measuring) renderMeasurement(data);
     else {
-      render(data, mode, wantsCompletion, wantsPlainText, slotPreviewEpoch, jpegPreviewEpoch);
+      const ownedRunContext = controller === current && !current.signal.aborted &&
+        !response.redirected && response.url === new URL("/api/preview",location.href).href ? runContextTicket : null;
+      render(data, mode, wantsCompletion, wantsPlainText, slotPreviewEpoch, jpegPreviewEpoch, ownedRunContext);
       if (controller === current && !current.signal.aborted && !response.redirected &&
           response.url === new URL("/api/preview",location.href).href) {
+        armRunEvidence(data,runEvidenceTicket);
         renderDualCaptureSummary(data,transferTicket);
         void renderHistoryChanges(data,transferTicket,current.signal);
         armNextStateTransfer(data,transferTicket);
@@ -7219,10 +7645,10 @@ el("studio-export-workspace").addEventListener("click", () => {
     workspaceMessage.textContent = "Проверьте исходник и размер входного JSON.";
   }
 });
-function replaceWorkspaceEditors(next) {
+function replaceWorkspaceEditors(next, replacementPrompt = "Заменить текущую формулу и входы содержимым файла?") {
   const replacing = formula.value !== next.formula || inputs.value !== next.inputs;
   if (replacing && (formula.value.trim() || inputs.value.trim()) &&
-      !window.confirm("Заменить текущую формулу и входы содержимым файла?")) return false;
+      !window.confirm(replacementPrompt)) return false;
   setKirovMode(false);
   formula.value = next.formula;
   inputs.value = next.inputs;
@@ -7329,6 +7755,145 @@ workspacePairOpen.addEventListener("click",async () => {
   }
 });
 
+// Reopen an exact local preview archive without claiming it is genuine or rerunning it.
+// Only its authored source is submitted for a separately requested, compile-only inspection.
+const runEvidenceImportPanel = el("studio-evidence-import");
+const runEvidenceImportFile = el("studio-evidence-file");
+const runEvidenceVerify = el("studio-evidence-verify");
+const runEvidenceCancel = el("studio-evidence-cancel");
+const runEvidenceOpen = el("studio-evidence-open");
+const runEvidenceImportMessage = el("studio-evidence-message");
+const runEvidenceHistorical = el("studio-evidence-historical");
+const runEvidenceHistoricalText = el("studio-evidence-historical-text");
+const runEvidenceImportDisclosure = runEvidenceImportPanel.parentElement;
+const RUN_EVIDENCE_FILE_LIMIT = 1024 * 1024;
+let runEvidenceImportGeneration = 0, runEvidenceReview = null, runEvidenceImportRequest = null;
+function clearRunEvidenceImport(clearFile = false) {
+  runEvidenceImportGeneration++;
+  runEvidenceImportRequest?.abort();
+  runEvidenceImportRequest = null;
+  runEvidenceReview = null;
+  if (clearFile) runEvidenceImportFile.value = "";
+  runEvidenceVerify.disabled = !runEvidenceImportFile.files.length;
+  runEvidenceCancel.disabled = true;
+  runEvidenceOpen.disabled = true;
+  runEvidenceHistorical.hidden = true;
+  runEvidenceHistorical.open = false;
+  runEvidenceHistoricalText.textContent = "";
+  runEvidenceImportMessage.textContent = "";
+}
+function exactRunEvidencePin(value) {
+  return typeof value === "string" && value.length === 64 && /^[0-9a-f]+$/.test(value);
+}
+function decodeRunEvidenceArchive(raw) {
+  if (typeof raw !== "string" || new TextEncoder().encode(raw).length > RUN_EVIDENCE_FILE_LIMIT) throw new Error();
+  const archive = JSON.parse(raw);
+  // Only the actual Studio v1 export encoding is accepted. Reject duplicate keys,
+  // altered envelope whitespace, noncanonical scalars and unexpected fields.
+  if (!archive || Array.isArray(archive) || JSON.stringify(archive) !== raw ||
+      Object.keys(archive).sort().join(",") !== "inputs_json,inputs_sha256,outputs_json,outputs_sha256,plan_sha256,profile,schema,source,source_sha256,trace" ||
+      archive.schema !== 1 || archive.profile !== "studio_preview_top_level_v1" ||
+      !["source_sha256","inputs_sha256","outputs_sha256","plan_sha256"].every(k => exactRunEvidencePin(archive[k])) ||
+      typeof archive.source !== "string" || !archive.source.trim() ||
+      typeof String.prototype.isWellFormed !== "function" ||
+      ![archive.source,archive.inputs_json,archive.outputs_json].every(s=>typeof s==="string" && s.isWellFormed())) throw new Error();
+  const bytes = s => new TextEncoder().encode(s).length;
+  if (bytes(archive.source) > FORMULA_LIMIT || bytes(archive.inputs_json) > INPUT_LIMIT ||
+      bytes(archive.source)+bytes(archive.inputs_json)+bytes(archive.outputs_json) > 768*1024 ||
+      !scanEditorJSONObject(archive.inputs_json,{depthLimit:48,signed:true}) ||
+      !scanEditorJSONObject(archive.outputs_json,{depthLimit:48,signed:true,byteLimit:768*1024})) throw new Error();
+  const trace = archive.trace;
+  const idShape = /^[A-Za-z][A-Za-z0-9_-]{0,63}(?![\s\S])/;
+  const kinds = new Set(["array","bool","int64","money","null","object","records","string"]);
+  if (!trace || Object.keys(trace).sort().join(",") !== "scope,steps" || trace.scope !== "top_level" ||
+      !Array.isArray(trace.steps) || trace.steps.length > 128 ||
+      new Set(trace.steps.map(row => row?.id)).size !== trace.steps.length ||
+      !trace.steps.every(row => !!row && Object.keys(row).sort().join(",") === "id,output_kind,state" &&
+          typeof row.id === "string" && idShape.test(row.id) && kinds.has(row.output_kind) && row.state === "completed")) throw new Error();
+  return archive;
+}
+function runEvidenceReviewCurrent(ticket) {
+  return !!ticket && runEvidenceImportGeneration === ticket.generation &&
+    revision === ticket.revision && workspaceImport === ticket.workspaceImport &&
+    location.hash === ticket.route && formula.value === ticket.editorSource &&
+    inputs.value === ticket.editorInputs && runEvidenceImportDisclosure.open &&
+    runEvidenceImportFile.files[0] === ticket.file;
+}
+function compatibleRunEvidencePlan(archive,reply) {
+  if (reply?.hash !== archive.plan_sha256 || reply.outputs !== undefined || reply.trace !== undefined ||
+      reply.trace_pure !== undefined || reply.error !== undefined || !Array.isArray(reply.graph?.steps) ||
+      archive.trace.steps.length !== reply.graph.steps.length ||
+      !completedDependencyEvidence(archive.trace.steps.map(row=>[row.id,row.output_kind]),reply.graph.steps)) return false;
+  return true;
+}
+runEvidenceImportFile.addEventListener("change",()=>clearRunEvidenceImport());
+runEvidenceCancel.addEventListener("click",()=>clearRunEvidenceImport());
+for (const editor of [formula,inputs]) editor.addEventListener("input",()=>clearRunEvidenceImport(true));
+for (const picker of [workspaceFile,importer,el("builtin-example")]) picker.addEventListener("change",()=>clearRunEvidenceImport(true));
+window.addEventListener("hashchange",()=>clearRunEvidenceImport(true));
+runEvidenceImportDisclosure.addEventListener("toggle",()=>{
+  if (!runEvidenceImportDisclosure.open) clearRunEvidenceImport(true);
+});
+runEvidenceVerify.addEventListener("click",async()=>{
+  const file = runEvidenceImportFile.files[0];
+  if (!file || !runEvidenceImportDisclosure.open || runEvidenceVerify.disabled) return;
+  clearRunEvidenceImport();
+  const request = new AbortController();
+  const ticket = {file,generation:runEvidenceImportGeneration,revision,workspaceImport,
+    route:location.hash,editorSource:formula.value,editorInputs:inputs.value};
+  const current = () => runEvidenceReviewCurrent(ticket) && runEvidenceImportRequest === request && !request.signal.aborted;
+  runEvidenceImportRequest = request;
+  runEvidenceVerify.disabled = true;
+  runEvidenceCancel.disabled = false;
+  runEvidenceImportMessage.textContent = "Сверяем локальный файл и компилируем только исходник…";
+  const timer = window.setTimeout(()=>request.abort(),PREVIEW_WAIT_MS);
+  try {
+    const archive = decodeRunEvidenceArchive(await exactReplayUTF8(file,RUN_EVIDENCE_FILE_LIMIT));
+    if (!current()) return;
+    const digest = async raw => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+      new TextEncoder().encode(raw))),byte=>byte.toString(16).padStart(2,"0")).join("");
+    const [source,inputsPin,outputsPin] = await Promise.all([
+      digest(archive.source),digest(archive.inputs_json),digest(archive.outputs_json)]);
+    if (!current()) return;
+    if (source !== archive.source_sha256 || inputsPin !== archive.inputs_sha256 || outputsPin !== archive.outputs_sha256) throw new Error();
+    const response = await fetch("/api/preview",{method:"POST",headers:{"Content-Type":"application/json"},
+      credentials:"same-origin",redirect:"error",signal:request.signal,
+      body:JSON.stringify({formula:archive.source,inputs:"",execute:false,contract:true})});
+    if (!current()) return;
+    if (!response.ok || response.redirected || response.url !== new URL("/api/preview",location.href).href) throw new Error();
+    const reply = await response.json();
+    if (!current()) return;
+    if (!compatibleRunEvidencePlan(archive,reply)) throw new Error();
+    runEvidenceReview = {ticket,archive};
+    runEvidenceOpen.disabled = false;
+    runEvidenceHistoricalText.textContent = archive.outputs_json;
+    runEvidenceHistorical.hidden = false;
+    runEvidenceImportMessage.textContent = "Хеши текста совпали с архивом; текущий план и состав шагов совпали. Это не доказательство прошлого запуска. Входы и старый результат не отправлялись. Можно открыть редактор отдельно.";
+  } catch {
+    if (current()) runEvidenceImportMessage.textContent = "Архив не принят: повреждённый файл, превышен лимит или текущий план не совпадает. Редактор не изменён.";
+  } finally {
+    window.clearTimeout(timer);
+    if (runEvidenceImportRequest === request) {
+      if (request.signal.aborted && runEvidenceReviewCurrent(ticket))
+        runEvidenceImportMessage.textContent = "Проверка прервана. Редактор не изменён.";
+      runEvidenceImportRequest = null;
+      runEvidenceVerify.disabled = !runEvidenceImportFile.files.length;
+      runEvidenceCancel.disabled = true;
+    }
+  }
+});
+runEvidenceOpen.addEventListener("click",()=>{
+  const checked = runEvidenceReview;
+  if (runEvidenceOpen.disabled || !checked || !runEvidenceReviewCurrent(checked.ticket)) {
+    clearRunEvidenceImport();
+    return;
+  }
+  if (replaceWorkspaceEditors({formula:checked.archive.source,inputs:checked.archive.inputs_json},
+      "Заменить текущую формулу и входы из проверенного архива? Старый результат не станет новым результатом.")) {
+    runEvidenceImportMessage.textContent = "Формула и входы открыты точно как в архиве. Для нового результата запустите Preview отдельно.";
+  }
+});
+
 download.addEventListener("click", () => {
   if (canonical === "") return;
   const url = URL.createObjectURL(new Blob([canonical], {type: "application/json"}));
@@ -7405,6 +7970,69 @@ function downloadBinaryPreview(bytes, type, filename) {
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+// The archive preserves exact JSON text; it is a local observation, not a signed receipt.
+// All three text hashes are computed only when the operator explicitly downloads it.
+function clearRunEvidence() {
+  runEvidenceCapture = null;
+  runEvidenceDownload.hidden = true;
+  runEvidenceDownload.disabled = true;
+  runEvidenceStatus.textContent = "";
+}
+function runEvidenceCurrent(ticket) {
+  return !!ticket && ticket.revision === revision && currentInspectorRunTicket(ticket) &&
+    formula.value === ticket.source && inputs.value === ticket.sample &&
+    !genericCarrySpecialScope();
+}
+function armRunEvidence(data,ticket) {
+  if (!runEvidenceCurrent(ticket) || !globalThis.crypto?.subtle ||
+      !/^[0-9a-f]{64}$/.test(data?.hash) || typeof data.outputs !== "string" ||
+      data.trace?.scope !== "top_level" || !Array.isArray(data.trace.steps) ||
+      data.trace_pure !== true || !Array.isArray(data.graph?.steps) || data.trace.steps.length !== data.graph.steps.length ||
+      data.trace.steps.length > 128 || !data.trace.steps.every(row => row?.state === "completed") ||
+      !completedDependencyEvidence(data.trace.steps.map(row => [row.id,row.output_kind]),data.graph.steps)) return;
+  const text = [ticket.source,ticket.sample,data.outputs];
+  // Refuse ill-formed JS strings: their UTF-8 bytes cannot represent the original string.
+  if (typeof String.prototype.isWellFormed !== "function" ||
+      text.some(value => !value.isWellFormed()) ||
+      text.reduce((size,value)=>size+new TextEncoder().encode(value).length,0) > 768*1024) return;
+  runEvidenceCapture = {ticket,plan:data.hash,output:data.outputs,
+    trace:data.trace.steps.map(row => ({id:row.id,output_kind:row.output_kind,state:"completed"}))};
+  runEvidenceDownload.hidden = false;
+  runEvidenceDownload.disabled = false;
+  runEvidenceStatus.textContent = "Архив содержит текст формулы, все входные данные и результат. Сохраняйте его только там, где эти данные можно хранить.";
+}
+window.addEventListener("hashchange",clearRunEvidence);
+runEvidenceDownload.addEventListener("click",async () => {
+  const captured = runEvidenceCapture;
+  const current = () => runEvidenceCapture === captured && runEvidenceCurrent(captured?.ticket) &&
+    !result.hidden && result.textContent === captured.output &&
+    el("hash").textContent === captured.plan;
+  if (!captured || runEvidenceDownload.disabled || !current()) return;
+  runEvidenceDownload.disabled = true;
+  try {
+    const digest = async text => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+      new TextEncoder().encode(text))),byte=>byte.toString(16).padStart(2,"0")).join("");
+    const [source_sha256,inputs_sha256,outputs_sha256] = await Promise.all([
+      digest(captured.ticket.source),digest(captured.ticket.sample),digest(captured.output)]);
+    if (!current()) return;
+    const archive = JSON.stringify({schema:1,profile:"studio_preview_top_level_v1",
+      source:captured.ticket.source,source_sha256,inputs_json:captured.ticket.sample,inputs_sha256,
+      outputs_json:captured.output,outputs_sha256,plan_sha256:captured.plan,
+      trace:{scope:"top_level",steps:captured.trace}});
+    if (new TextEncoder().encode(archive).length > 1024*1024) {
+      runEvidenceStatus.textContent = "Архив превышает 1 МиБ. Скачайте результат JSON отдельно.";
+      return;
+    }
+    if (!current()) return;
+    downloadBinaryPreview(archive,"application/json;charset=utf-8","atomloom-preview-evidence.json");
+    runEvidenceStatus.textContent = "Архив передан браузеру. Это локальная запись предпросмотра, не подписанная квитанция.";
+  } catch {
+    if (current()) runEvidenceStatus.textContent = "Не удалось подготовить архив предпросмотра.";
+  } finally {
+    if (current()) runEvidenceDownload.disabled = false;
+  }
+});
 
 downloadPreview.addEventListener("click", () => {
   if (result.hidden || !result.textContent) return;
@@ -7645,13 +8273,14 @@ async function visualRequest(action, fields = {}, newTypedInput = "", navigation
   const removingStep = action === "visual_remove_step";
   const removingNamedStep = removingStep && Object.hasOwn(fields,"expected_bundle");
   const insertingNamedAtom = action === "visual_insert_named_atom" || action === "visual_insert_local_call";
+  const insertingFlatAtom = action === "visual_edit" && typeof transformCurrent === "function" && visualData?.compact_flat === true;
   const rewiringNamedOutput = action === "visual_rewire_output" && Object.hasOwn(fields,"expected_bundle");
   if (!navigation && !removingNamedStep && !insertingNamedAtom && !rewiringNamedOutput) clearVisualCallTrail();
   const duplicatingStep = action === "visual_duplicate_step";
   const rewiringTransform = action === "visual_rewire_transform_items";
   const editingIterateLimit = action === "visual_set_iterate_limit";
   const transformEpoch = visualTransformEpoch;
-  const transformStale = () => (rewiringTransform || editingIterateLimit || removingNamedStep || insertingNamedAtom || rewiringNamedOutput) && (visualTransformEpoch !== transformEpoch ||
+  const transformStale = () => (rewiringTransform || editingIterateLimit || removingNamedStep || insertingNamedAtom || insertingFlatAtom || rewiringNamedOutput) && (visualTransformEpoch !== transformEpoch ||
     location.hash !== "#compose" || !transformCurrent?.());
   const navigationStale = () => navigation && (location.hash !== "#compose" ||
     navigation.profile !== kirovMode || visualData !== navigation.from || (navigation.current && !navigation.current()));
@@ -7669,14 +8298,23 @@ async function visualRequest(action, fields = {}, newTypedInput = "", navigation
   const note = el("visual-loom-status");
   note.textContent = "Проверяем исходник без запуска…";
   try {
-    const response = await fetch("/api/authoring", {
+    const request = body => fetch("/api/authoring", {
       method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify(detach ? {action} : {action,formula:source,...fields}),
+      body:JSON.stringify(body),
       credentials:"same-origin", redirect:"error", ...(rewiringTransform && {referrerPolicy:"same-origin"})
     });
-    const data = await response.json();
+    const body = detach ? {action} : {action,formula:source,...fields};
+    const describeCurrent = () => ticket === visualTicket && source === formula.value && !navigationStale();
+    const guardedDescribe = !kirovMode && location.hash === "#compose";
+    const received = action === "visual_describe" ?
+      await visualDescribeResponse(body,request,
+        () => describeCurrent() && (!guardedDescribe || (location.hash === "#compose" && visualTransformEpoch === transformEpoch)),
+        guardedDescribe) :
+      await (async () => { const response = await request(body); return {response,data:await response.json()}; })();
+    if (!received) return;
+    const {response,data} = received;
     if (ticket !== visualTicket || source !== formula.value || transformStale() || navigationStale()) return;
-    if ((removingNamedStep || insertingNamedAtom || rewiringNamedOutput || navigation?.expectedHash) &&
+    if ((removingNamedStep || insertingNamedAtom || insertingFlatAtom || rewiringNamedOutput || navigation?.expectedHash) &&
         (response.redirected || response.url !== new URL("/api/authoring",location.href).href)) throw new Error();
     if (!response.ok) {
       note.textContent = (data.error ? describeError(data.error) : "Не удалось проверить правку.") +
@@ -7709,21 +8347,37 @@ async function visualRequest(action, fields = {}, newTypedInput = "", navigation
     }
     if (typeof data.formula !== "string" || ((removingStep || duplicatingStep || rewiringTransform || editingIterateLimit) &&
         (Object.keys(data).length !== 2 || !/^[0-9a-f]{64}$/.test(data.hash) || data.formula === source)) ||
-        ((removingNamedStep || insertingNamedAtom || rewiringNamedOutput) && (Object.keys(data).length !== 2 ||
+        ((removingNamedStep || insertingNamedAtom || insertingFlatAtom || rewiringNamedOutput) && (Object.keys(data).length !== 2 ||
           data.formula === source || !exactVisualPin(data.hash) || new Blob([data.formula]).size > FORMULA_LIMIT))) throw new Error();
+    if (insertingFlatAtom) {
+      const proposal = data.formula, nextHash = data.hash;
+      const check = () => ticket === visualTicket && !transformStale() && source === formula.value;
+      const confirmation = await visualDescribeResponse({action:"visual_describe",formula:proposal},request,check,true);
+      if (!confirmation || !check()) return;
+      const {response:described,data:confirmed} = confirmation;
+      if (!described.ok || described.redirected || described.url !== new URL("/api/authoring",location.href).href ||
+          confirmed?.section !== "" || confirmed.hash !== nextHash || confirmed.rename_steps !== true ||
+          !Array.isArray(confirmed.sections) || confirmed.sections.length !== 0) throw new Error();
+      cancelCurrent();
+      resetSampleBuilder();
+      clearReceiptInspection();
+      formula.value = proposal;
+      rememberVisualEdit(source);
+      clearVisualCallTrail();
+      renderVisualBlocks(confirmed);
+      status.textContent = "Исполняемый исходник обновлён. Формула не запускалась.";
+      note.textContent = "Шаг добавлен. Он ещё не подключён к выходу; запуска не было.";
+      return;
+    }
     if (rewiringNamedOutput) {
       // Keep the proposal detached until the selected section is confirmed.
       const proposal = data.formula, nextHash = data.hash;
-      const described = await fetch("/api/authoring", {
-        method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({action:"visual_describe",formula:proposal,section}),
-        credentials:"same-origin",redirect:"error",
-      });
-      if (ticket !== visualTicket || transformStale() || source !== formula.value) return;
+      const check = () => ticket === visualTicket && !transformStale() && source === formula.value;
+      const confirmation = await visualDescribeResponse({action:"visual_describe",formula:proposal,section},request,check,!kirovMode);
+      if (!confirmation || !check()) return;
+      const {response:described,data:confirmed} = confirmation;
       if (!described.ok || described.redirected ||
           described.url !== new URL("/api/authoring",location.href).href) throw new Error();
-      const confirmed = await described.json();
-      if (ticket !== visualTicket || transformStale() || source !== formula.value) return;
       if (confirmed?.section !== section || confirmed.hash !== nextHash ||
           !Array.isArray(confirmed.sections) || confirmed.sections.length > 24 ||
           !confirmed.sections.includes(section)) throw new Error();
@@ -7879,7 +8533,7 @@ function simpleBlockEditor(data, row) {
   const same = (a) => a.substitute === true && current?.substitute === true &&
     a.output === current.output && Object.keys(a.inputs).length === Object.keys(current.inputs).length &&
     Object.entries(current.inputs).every(([name, kind]) => Object.hasOwn(a.inputs,name) && a.inputs[name] === kind);
-  if (current?.substitute === true) {
+  if (!data.compact_named && current?.substitute === true) {
     const label = document.createElement("label");
     label.append(compatible, " Только атомы с теми же входами и выходом");
     const hint = document.createElement("p");
@@ -7889,7 +8543,7 @@ function simpleBlockEditor(data, row) {
   }
   function fillOps(value) {
     op.replaceChildren();
-    for (const atom of data.atoms) {
+    for (const atom of data.compact_named ? data.atoms.filter(a=>a.key===row.operation) : data.atoms) {
       if (!compatible.checked || same(atom)) addOption(op, atom.key, atom.key + " → " + atom.output);
     }
     op.value = [...op.options].some(option => option.value === value) ? value : row.operation;
@@ -8029,21 +8683,28 @@ function visualStepRemoval(data, row, source, named) {
 
 function visualNamedAtomInsertion(data, source, local = false) {
   const section = data.section, plan = data.hash, bundle = data.insert_bundle_sha256;
-  if (kirovMode || typeof section !== "string" || !section || !Array.isArray(data.sections) ||
-      !data.sections.includes(section) || !exactVisualPin(plan) || !exactVisualPin(bundle)) return null;
+  const flat = data.compact_flat === true && section === "" && Array.isArray(data.sections) &&
+    data.sections.length === 0 && data.rename_steps === true;
+  if (kirovMode || !exactVisualPin(plan) || (flat ? local :
+      (typeof section !== "string" || !section || !Array.isArray(data.sections) ||
+       !data.sections.includes(section) || !exactVisualPin(bundle)))) return null;
   const epoch = visualTransformEpoch, stamp = revision;
   const current = () => visualData === data && formula.value === source && !kirovMode &&
     location.hash === "#compose" && revision === stamp && visualTransformEpoch === epoch &&
     el("visual-loom-section").value === section;
   const idOK = value => typeof value === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,63}(?![\s\S])/.test(value);
   const exactKinds = new Set(["array","bool","int64","money","null","object","records","string"]);
-  if (!Array.isArray(data.insert_carriers) || data.insert_carriers.length > 256) return null;
+  const carriers = flat ? [
+    ...Object.entries(data.graph?.inputs ?? {}).map(([name,kind])=>({ref:"inputs."+name,kind})),
+    ...(Array.isArray(data.graph?.steps) ? data.graph.steps.map(step=>({ref:"steps."+step?.id,kind:step?.output})) : [])
+  ] : data.insert_carriers;
+  if (!Array.isArray(carriers) || carriers.length > 256) return null;
   const localReceipt = data.insert_local_calls;
   if (local && (!galleryFields(localReceipt,"entry_plan_sha256,targets") ||
       !exactVisualPin(localReceipt.entry_plan_sha256) || !Array.isArray(localReceipt.targets) ||
       !localReceipt.targets.length || localReceipt.targets.length > 24)) return null;
   const refs = [], seen = new Set();
-  for (const carrier of data.insert_carriers) {
+  for (const carrier of carriers) {
     if (!carrier || !galleryFields(carrier,"kind,ref") || typeof carrier.ref !== "string" ||
         !exactKinds.has(carrier.kind) || seen.has(carrier.ref)) return null;
     const [scope,name,...tail] = carrier.ref.split(".");
@@ -8051,8 +8712,7 @@ function visualNamedAtomInsertion(data, source, local = false) {
     seen.add(carrier.ref);
     refs.push([carrier.ref,carrier.kind]);
   }
-  if ((!local && (!Array.isArray(data.atoms) || data.atoms.length > 2048)) ||
-      !Array.isArray(data.graph?.steps) || data.graph.steps.length > 128) return null;
+  if (!Array.isArray(data.graph?.steps) || data.graph.steps.length > 128) return null;
   const known = new Set();
   for (const step of data.graph.steps) {
     if (!step || typeof step !== "object" || Array.isArray(step) || !idOK(step.id) ||
@@ -8060,7 +8720,7 @@ function visualNamedAtomInsertion(data, source, local = false) {
     known.add(step.id);
   }
   const atoms = [], keys = new Set();
-  for (const atom of (local ? localReceipt.targets : data.atoms)) {
+  for (const atom of (local ? localReceipt.targets : [])) {
     if (local && (!galleryFields(atom,"inputs,key,plan_sha256") || !definitionImportKey(atom.key) ||
         atom.key === section || !data.sections.includes(atom.key) || !exactVisualPin(atom.plan_sha256) ||
         !isPortMap(atom.inputs) || Object.entries(atom.inputs).length > 16)) return null;
@@ -8075,9 +8735,9 @@ function visualNamedAtomInsertion(data, source, local = false) {
     if (!ports.every(([name,kind])=>idOK(name) && exactKinds.has(kind))) return null;
     if (ports.every(([,kind])=>refs.some(([,type])=>type===kind))) atoms.push(atom);
   }
-  if (!atoms.length) return null;
+  if (local && !atoms.length) return null;
   const panel = document.createElement("details"), summary = document.createElement("summary");
-  summary.textContent = local ? "Добавить вызов подформулы" : "Добавить атом в подформулу";
+  summary.textContent = local ? "Добавить вызов подформулы" : flat ? "Добавить атом" : "Добавить атом в подформулу";
   const form = document.createElement("form"), atomPicker = document.createElement("select");
   const atomLabel = document.createElement("label"), id = document.createElement("input");
   const idLabel = document.createElement("label"), ports = document.createElement("div");
@@ -8097,17 +8757,17 @@ function visualNamedAtomInsertion(data, source, local = false) {
   panel.append(summary,form);
   let selected = null, picks = [], pending = false;
   let localClosed = false;
-  const applicable = () => current() && (!local || (panel.open && el("compose-tools").open && !localClosed));
+  const applicable = () => current() && panel.open && el("compose-tools").open && !localClosed;
   const ready = () => !pending && selected && applicable() && idOK(id.value) && !known.has(id.value) &&
     picks.every(pick=>pick.allowed.has(pick.select.value));
   const update = () => { submit.disabled = !ready(); };
-  if (local) panel.addEventListener("toggle",() => {
+  panel.addEventListener("toggle",() => {
     if (!panel.open && pending) localClosed = true;
     else if (panel.open && !pending) localClosed = false;
     update();
   });
-  atomPicker.addEventListener("change",() => {
-    selected = atoms.find(atom=>atom.key===atomPicker.value) ?? null;
+  const choose = atom => {
+    selected = atom;
     picks = [];
     ports.replaceChildren();
     for (const [name,kind] of Object.entries(selected?.inputs ?? {})) {
@@ -8122,7 +8782,101 @@ function visualNamedAtomInsertion(data, source, local = false) {
       ports.append(label);
     }
     update();
-  });
+  };
+  if (local) atomPicker.addEventListener("change",() => choose(atoms.find(atom=>atom.key===atomPicker.value) ?? null));
+  else {
+    const search = document.createElement("form"), query = document.createElement("input");
+    const go = document.createElement("button"), next = document.createElement("button"), status = document.createElement("p");
+    query.maxLength = 128;
+    query.setAttribute("aria-label",flat ? "Поиск атома для формулы" : "Поиск атома для подформулы");
+    go.type = "submit"; go.textContent = "Искать атом";
+    next.type = "button"; next.textContent = "Следующая страница"; next.disabled = true;
+    status.setAttribute("role","status");
+    search.append(query,go,next,status);
+    panel.append(search);
+    let rows = new Map(), text = "", following = "", searching = null, detailing = null;
+    const abort = () => { searching?.abort(); detailing?.abort(); searching = detailing = null; };
+    const reset = () => {
+      choose(null); rows = new Map(); atomPicker.replaceChildren();
+      addOption(atomPicker,"","Выберите атом и версию"); atomPicker.value = "";
+    };
+    const descriptor = atom => {
+      if (!atom || atom.effect !== "pure" || (atom.capabilities !== undefined &&
+          (!Array.isArray(atom.capabilities) || atom.capabilities.length !== 0)) ||
+          typeof atom.name !== "string" || typeof atom.version !== "string" || !exactKinds.has(atom.output) ||
+          !atom.inputs || typeof atom.inputs !== "object" || Array.isArray(atom.inputs)) return null;
+      const key = atom.name+"@"+atom.version, entries = Object.entries(atom.inputs);
+      if (key.length > 256 || !hubReviewKey(key) || entries.length > 128 ||
+          !entries.every(([name,kind])=>idOK(name)&&exactKinds.has(kind))) return null;
+      return {key, inputs:atom.inputs, output:atom.output};
+    };
+    const compatible = atom => Object.values(atom.inputs).every(kind=>refs.some(([,type])=>type===kind));
+    const metadata = async (body,req) => {
+      const response = await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(body),credentials:"same-origin",redirect:"error",signal:req.signal});
+      const reply = await response.json();
+      if (!response.ok || response.redirected || response.url !== new URL("/api/authoring",location.href).href) throw new Error();
+      return reply;
+    };
+    const load = async after => {
+      if (!applicable() || pending) return;
+      abort(); reset(); following = ""; next.disabled = true;
+      const req = new AbortController(), requestTicket = visualTicket; searching = req;
+      const timer = window.setTimeout(()=>req.abort(),9000);
+      status.textContent = "Ищем в локальном каталоге…";
+      try {
+        const {page} = await metadata({action:"atom_search",query:{text,limit:24,...(after?{after}:{})}},req);
+        if (searching!==req || !applicable() || visualTicket!==requestTicket || req.signal.aborted) return;
+        if (!page || !Array.isArray(page.atoms) || page.atoms.length>24 || !Number.isSafeInteger(page.total) ||
+            page.total<page.atoms.length) throw new Error();
+        let last=after;
+        const available=[];
+        for (const item of page.atoms) {
+          const key=item?.name+"@"+item?.version;
+          if (typeof item?.name!=="string" || typeof item?.version!=="string" || !hubReviewKey(key) || key<=last) throw new Error();
+          last=key;
+          const atom=descriptor(item);
+          if (atom && compatible(atom)) available.push(atom);
+        }
+        if (page.next!==undefined && (!page.atoms.length || page.next!==last)) throw new Error();
+        following=page.next ?? ""; next.disabled=!following;
+        for (const atom of available) { rows.set(atom.key,atom); addOption(atomPicker,atom.key,atom.key+" → "+atom.output); }
+        status.textContent=available.length ? "Выберите точную версию." : "На этой странице нет подходящих входов.";
+      } catch {
+        if (searching===req && applicable()) status.textContent="Каталог не ответил или вернул неподдерживаемые данные.";
+      } finally {
+        window.clearTimeout(timer); if (searching===req) searching=null;
+      }
+    };
+    search.addEventListener("submit",event=>{
+      event.preventDefault(); if (!applicable() || pending) return;
+      text=query.value.trim(); if (new TextEncoder().encode(text).length>128) {abort();reset();following="";next.disabled=true;status.textContent="Запрос слишком длинный.";return;}
+      void load("");
+    });
+    next.addEventListener("click",()=>{if (following) void load(following);});
+    atomPicker.addEventListener("change",async ()=>{
+      detailing?.abort(); detailing=null; choose(null);
+      const pick=rows.get(atomPicker.value);
+      if (!pick || !applicable() || pending) return;
+      const req=new AbortController(), requestTicket=visualTicket; detailing=req;
+      const timer=window.setTimeout(()=>req.abort(),9000);
+      try {
+        const atom=descriptor((await metadata({action:"atom_detail",operation:pick.key},req)).atom);
+        if (detailing!==req || !applicable() || visualTicket!==requestTicket || req.signal.aborted || atomPicker.value!==pick.key) return;
+        if (!atom || atom.key!==pick.key || atom.output!==pick.output || !compatible(atom) ||
+            Object.keys(atom.inputs).length!==Object.keys(pick.inputs).length ||
+            !Object.entries(pick.inputs).every(([k,v])=>Object.hasOwn(atom.inputs,k)&&atom.inputs[k]===v)) throw new Error();
+        choose(atom);
+      } catch {
+        if (detailing===req && applicable()) status.textContent="Не удалось подтвердить точную версию и её входы.";
+      } finally {
+        window.clearTimeout(timer); if (detailing===req) detailing=null;
+      }
+    });
+    panel.addEventListener("toggle",()=>{
+      if (!panel.open) {abort();reset();following="";next.disabled=true;}
+    });
+  }
   id.addEventListener("input",update);
   form.addEventListener("submit",event => {
     event.preventDefault();
@@ -8131,11 +8885,15 @@ function visualNamedAtomInsertion(data, source, local = false) {
     pending = true;
     update();
     const pins = local ? {expected_entry_plan:localReceipt.entry_plan_sha256,expected_target_plan:selected.plan_sha256} : {};
-    void visualRequest(local ? "visual_insert_local_call" : "visual_insert_named_atom",
-      {section,expected_bundle:bundle,expected_plan:plan,id:id.value,operation:selected.key,bindings,...pins},
-      "",null,applicable).finally(() => {
+    // For flat forms preserve the existing server-verified append contract.
+    // Only validated reference names and verified exact descriptor ports enter the statement.
+    const action = flat ? "visual_edit" : local ? "visual_insert_local_call" : "visual_insert_named_atom";
+    const fields = flat ? {mode:"append",role:"step",name:"",statement:
+      "let "+id.value+" = "+selected.key+"("+Object.entries(bindings).map(([port,ref])=>port+" = $"+ref).join(", ")+");"} :
+      {section,expected_bundle:bundle,expected_plan:plan,id:id.value,operation:selected.key,bindings,...pins};
+    void visualRequest(action,fields,"",null,applicable).finally(() => {
       pending = false;
-      if (local && panel.open) localClosed = false;
+      if (panel.open) localClosed = false;
       update();
     });
   });
@@ -8260,6 +9018,25 @@ function visualScanEditor(data, row) {
     }
   });
   return form;
+}
+
+// Keep the legacy full descriptor by default. Only authored bundles can opt
+// into the smaller projection; the server independently parses the bundle.
+async function visualDescribeResponse(body, request, current, allowCompact) {
+  let response = await request(body), data = await response.json();
+  if (!current()) return null;
+  if (allowCompact && response.status === 422 && data?.error?.code === "limit") {
+    const header = /^[ \t\r\n]*(?:#[^\n]*\n[ \t\r\n]*)*loom(?:[ \t\r\n]|#[^\n]*\n)+(bundle(?=[ \t\r\n;#])|1(?=[ \t\r\n;#]))/.exec(body.formula);
+    const flag = header?.[1] === "bundle" ? "compact_named" : header?.[1] === "1" && !body.section ? "compact_flat" : null;
+    if (flag) {
+      response = await request({...body,[flag]:true});
+      data = await response.json();
+      if (!current()) return null;
+      if (response.ok && (response.redirected || response.url !== new URL("/api/authoring",location.href).href ||
+          data?.[flag] !== true || data.section !== (body.section ?? ""))) throw new Error();
+    }
+  }
+  return {response,data};
 }
 
 function visualArgumentRewire(data, row) {
@@ -10036,6 +10813,136 @@ function visualUncalledInputRename(data,row,source,removeOutput = false,renameOu
   return panel;
 }
 
+function visualNamedScalarPort(data,row,source) {
+  const section = data.section, proof = data.definition_draft;
+  const offered = Object.hasOwn(data.named_scalar_ports ?? {},row.name) ? data.named_scalar_ports[row.name] : null;
+  const atom = data.atoms?.find(a => a.key === row.operation);
+  if (kirovMode || row.role !== "step" || !STARTER_ID.test(row.name) || !definitionImportKey(section) ||
+      !data.sections?.includes(section) || !isReceiptPin(data.hash) || !atom || !isPortMap(atom.inputs) ||
+      !galleryFields(proof,"entry_plan_sha256,source_sha256") || !isReceiptPin(proof.entry_plan_sha256) ||
+      !isReceiptPin(proof.source_sha256) || !offered || typeof offered !== "object" || Array.isArray(offered) ||
+      !source.isWellFormed()) return null;
+  const bytes = new TextEncoder().encode(source), decoder = new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
+  const choices = new Map(), maxLiteral = 8192;
+  if (bytes.length > FORMULA_LIMIT || Object.keys(offered).length > 128) return null;
+  function valid(kind,text) {
+    if (!text || text !== text.trim() || !text.isWellFormed() || new TextEncoder().encode(text).length > maxLiteral) return false;
+    if (kind === "int64") return isSampleInt64(text);
+    if (kind === "bool") return text === "true" || text === "false";
+    try { const string = JSON.parse(text); return typeof string === "string" && string.isWellFormed(); }
+    catch { return false; }
+  }
+  try {
+    for (const [port,item] of Object.entries(offered)) {
+      if (!STARTER_ID.test(port) || !galleryFields(item,"kind,span") || !["string","bool","int64"].includes(item.kind) ||
+          !Object.hasOwn(atom.inputs,port) || atom.inputs[port] !== item.kind ||
+          !Array.isArray(item.span) || item.span.length !== 2) return null;
+      const [start,end] = item.span;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end <= start || end > bytes.length) return null;
+      const old = decoder.decode(bytes.subarray(start,end));
+      if (!valid(item.kind,old)) return null;
+      choices.set(port,{...item,old});
+    }
+  } catch { return null; }
+  if (!choices.size) return null;
+  const panel = document.createElement("details"), heading = document.createElement("summary");
+  panel.className = "plan-targets";
+  heading.textContent = "Изменить фиксированный аргумент";
+  const port = document.createElement("select"), field = document.createElement("textarea");
+  const portLabel = document.createElement("label"), valueLabel = document.createElement("label");
+  const note = document.createElement("p");
+  note.className = "hint";
+  note.setAttribute("role","status");
+  field.rows = 2;
+  field.maxLength = maxLiteral;
+  field.spellcheck = false;
+  portLabel.append("Аргумент шага",port);
+  valueLabel.append("Точное значение JSON (строка в кавычках)",field);
+  addOption(port,"","Выберите аргумент");
+  for (const [name,item] of choices) addOption(port,name,name+": "+item.kind);
+  const stamp = revision, ticket = visualTicket, epoch = visualTransformEpoch, tools = el("compose-tools");
+  let pending = null, prepared = null, watch = null;
+  const current = () => panel.isConnected && panel.open && tools.open && location.hash === "#compose" &&
+    revision === stamp && visualTicket === ticket && visualTransformEpoch === epoch && visualData === data &&
+    formula.value === source && el("visual-loom-section").value === section && !kirovMode;
+  function ready() {
+    const target = choices.get(port.value);
+    return target && field.value !== target.old && valid(target.kind,field.value);
+  }
+  const prepare = visualButton("Проверить значение",async () => {
+    if (!current() || pending || !ready()) return;
+    clear();
+    const name = port.value, literal = field.value, item = choices.get(name), controller = new AbortController();
+    pending = controller;
+    watch = new AbortController();
+    tools.addEventListener("toggle",event => {
+      if (event.newState === "closed" || !tools.open) clear();
+    },{signal:watch.signal});
+    sync();
+    const active = () => current() && pending === controller && !controller.signal.aborted &&
+      port.value === name && field.value === literal;
+    const timeout = window.setTimeout(()=>controller.abort(),PREVIEW_WAIT_MS);
+    note.textContent = "Проверяем значение и типы без запуска…";
+    try {
+      const body = JSON.stringify({action:"visual_edit_named_scalar",formula:source,section,step:row.name,port:name,literal,
+        expected_bundle:proof.source_sha256,expected_entry_plan:proof.entry_plan_sha256,expected_definition_plan:data.hash});
+      if (new Blob([body]).size > REQUEST_LIMIT) throw new Error();
+      const response = await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},
+        credentials:"same-origin",redirect:"error",signal:controller.signal,body});
+      if (!active()) return;
+      if (!response.ok || response.redirected || response.url !== new URL("/api/authoring",location.href).href) throw new Error();
+      const reply = await readGalleryReply(response,1024);
+      if (!active()) return;
+      const [start,end] = item.span;
+      if (!galleryFields(reply,"entry_plan_sha256,hash,span") || !isReceiptPin(reply.entry_plan_sha256) ||
+          !isReceiptPin(reply.hash) || reply.hash === data.hash || !Array.isArray(reply.span) ||
+          reply.span.length !== 2 || reply.span[0] !== start || reply.span[1] !== end) throw new Error();
+      const proposal = decoder.decode(bytes.subarray(0,start))+literal+decoder.decode(bytes.subarray(end));
+      if (proposal === source || new Blob([proposal]).size > FORMULA_LIMIT) throw new Error();
+      prepared = {name,literal,proposal};
+      note.textContent = "Значение проверено. Исходник ещё не изменён.";
+    } catch {
+      if (active()) note.textContent = "Не удалось проверить значение. Исходник не изменён.";
+    } finally {
+      window.clearTimeout(timeout);
+      controller.abort();
+      if (pending === controller) { pending = null; sync(); }
+    }
+  });
+  const apply = visualButton("Применить значение",() => {
+    if (!current() || !prepared || prepared.name !== port.value || prepared.literal !== field.value) return;
+    const proposal = prepared.proposal;
+    clear();
+    cancelAuthoring();
+    cancelCurrent();
+    resetSampleBuilder();
+    clearReceiptInspection();
+    clearVisualBlocks();
+    formula.value = proposal;
+    rememberVisualEdit(source);
+    status.textContent = "Изменён один аргумент шага. Входной JSON не изменён; запуска не было.";
+    el("visual-loom-open").focus();
+  });
+  function sync() {
+    field.disabled = !choices.has(port.value);
+    prepare.disabled = !current() || !ready() || Boolean(pending);
+    apply.disabled = !current() || !prepared;
+  }
+  function clear() {
+    pending?.abort();
+    watch?.abort();
+    pending = watch = prepared = null;
+    note.textContent = "";
+    sync();
+  }
+  port.addEventListener("change",() => { field.value = choices.get(port.value)?.old ?? ""; clear(); });
+  field.addEventListener("input",clear);
+  panel.addEventListener("toggle",() => { if (panel.open) sync(); else clear(); });
+  panel.append(heading,portLabel,valueLabel,prepare,apply,note);
+  sync();
+  return panel;
+}
+
 function renderVisualBlocks(data) {
   clearVisualSectionFlow();
   clearNamedDefinitionContract();
@@ -10083,8 +10990,8 @@ function renderVisualBlocks(data) {
   rows.replaceChildren();
   const rawTitle = el("visual-loom-add").querySelector("summary");
   rawTitle.textContent = data.section ? "Добавить блок текстом (расширенный режим)" : "Добавить блок";
-  el("visual-loom-catalog").hidden = Boolean(data.section);
-  el("visual-loom-catalog").previousElementSibling.hidden = Boolean(data.section);
+  el("visual-loom-catalog").hidden = Boolean(data.section || data.compact_named || data.compact_flat);
+  el("visual-loom-catalog").previousElementSibling.hidden = Boolean(data.section || data.compact_named || data.compact_flat);
   const sectionFlow = visualSectionFlow(data,describedSource,rows);
   const sectionOverview = sectionFlow.overview?.();
   if (sectionOverview) rows.append(sectionOverview);
@@ -10138,6 +11045,10 @@ function renderVisualBlocks(data) {
     if (row.role === "step" && Object.hasOwn(data.named_step_rename ?? {},row.name)) {
       const renameStep = visualUncalledInputRename(data,row,describedSource,false,false,true);
       if (renameStep) details.append(renameStep);
+    }
+    if (row.role === "step" && Object.hasOwn(data.named_scalar_ports ?? {},row.name)) {
+      const scalar = visualNamedScalarPort(data,row,describedSource);
+      if (scalar) details.append(scalar);
     }
     const flow = sectionFlow(row);
     if (flow) details.append(flow);
@@ -10937,6 +11848,112 @@ schedulePreviewForm.addEventListener("submit", async (event) => {
     if (schedulePreviewRequest === active) schedulePreviewRequest = null;
   }
 });
+
+function appAdmissionReceiptMetadata(raw) {
+  if (typeof raw !== "string" || !raw.length || raw.length > 4096) throw new Error();
+  const row = JSON.parse(raw);
+  const statusLabels = new Map([
+    ["both_admitted","Приняли обе версии"],["baseline_only","Приняла только базовая версия"],
+    ["candidate_only","Приняла только сравниваемая версия"],["neither_admitted","Обе версии отклонили"]
+  ]);
+  const pins = ["baseline_lock_sha256","candidate_lock_sha256","baseline_plan_sha256","candidate_plan_sha256","suite_sha256"];
+  if (!galleryFields(row,"baseline_lock_sha256,baseline_only,baseline_plan_sha256,both_admitted,candidate_lock_sha256,candidate_only,candidate_plan_sha256,cases,method,neither_admitted,outcomes,path,schema,status,suite_sha256") ||
+      row.schema !== 1 || row.status !== "compared_admission" || row.method !== "POST" ||
+      typeof row.path !== "string" || row.path.length > 200 ||
+      !/^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?(?![\s\S])/.test(row.path) ||
+      !pins.every(key => isReceiptPin(row[key])) || !Number.isSafeInteger(row.cases) ||
+      row.cases < 1 || row.cases > 32 || !Array.isArray(row.outcomes) || row.outcomes.length !== row.cases) throw new Error();
+  const counts = new Map([...statusLabels.keys()].map(key=>[key,0]));
+  const outcomes = row.outcomes.map((item,i) => {
+    if (!galleryFields(item,"index,status") || item.index !== i+1 || !counts.has(item.status)) throw new Error();
+    counts.set(item.status,counts.get(item.status)+1);
+    return {index:item.index,status:item.status};
+  });
+  for (const [key,count] of counts) if (row[key] !== count) throw new Error();
+  // Canonical Go struct order plus final LF reject alternate lexemes,
+  // duplicate fields and non-stock wrappers. No route or pins are returned.
+  const canonical = {schema:row.schema,status:row.status,method:row.method,path:row.path,
+    ...Object.fromEntries(pins.map(key=>[key,row[key]])),cases:row.cases,...Object.fromEntries(counts),outcomes};
+  if (JSON.stringify(canonical)+"\n" !== raw) throw new Error();
+  return {
+    totals:[...counts].map(([key,count])=>[statusLabels.get(key),String(count)]),
+    outcomes:outcomes.map(item=>statusLabels.get(item.status))
+  };
+}
+
+(() => {
+  const node = suffix => el("app-admission-"+suffix);
+  const panel = node("viewer"), form = node("form"), file = node("file"), pin = node("pin");
+  const status = node("status"), result = node("result"), totals = node("totals"), outcomes = node("outcomes");
+  const tools = el("compose-tools");
+  let pending = null;
+  function clear() {
+    pending = null;
+    result.hidden = true;
+    totals.replaceChildren();
+    outcomes.replaceChildren();
+    status.textContent = "Отчёт ещё не открыт.";
+    form.removeAttribute("aria-busy");
+  }
+  file.addEventListener("change",clear);
+  pin.addEventListener("input",clear);
+  for (const disclosure of [panel,tools]) {
+    disclosure.addEventListener("toggle",event => { if (event.newState === "closed" || !disclosure.open) clear(); });
+  }
+  window.addEventListener("hashchange",event => {
+    if (new URL(event.newURL).hash !== "#compose") {
+      clear();
+      form.reset();
+    }
+  });
+  form.addEventListener("submit",async event => {
+    event.preventDefault();
+    if (pending || location.hash !== "#compose" || !panel.open || !tools.open) return;
+    clear();
+    const selected = file.files[0], expected = pin.value;
+    if (!selected || !selected.size || selected.size > 4096 || !isReceiptPin(expected)) {
+      status.textContent = "Выберите JSON до 4 КиБ и введите независимый SHA-256.";
+      return;
+    }
+    const ticket = {};
+    pending = ticket;
+    form.setAttribute("aria-busy","true");
+    status.textContent = "Читаем отчёт в этой вкладке…";
+    const current = () => pending === ticket && location.hash === "#compose" && panel.open && tools.open &&
+      file.files[0] === selected && pin.value === expected;
+    try {
+      const raw = await exactReplayUTF8(selected,4096);
+      if (!current()) return;
+      const digest = await hubReviewDigest(new TextEncoder().encode(raw));
+      if (!current()) return;
+      if (digest !== expected) {
+        status.textContent = "SHA-256 не совпал. Отчёт не открыт.";
+        return;
+      }
+      const report = appAdmissionReceiptMetadata(raw);
+      for (const [label,count] of report.totals) {
+        const dt = document.createElement("dt"), dd = document.createElement("dd");
+        dt.textContent = label;
+        dd.textContent = count;
+        totals.append(dt,dd);
+      }
+      for (const label of report.outcomes) {
+        const li = document.createElement("li");
+        li.textContent = label;
+        outcomes.append(li);
+      }
+      result.hidden = false;
+      status.textContent = "Показаны исходы только для проверок из файла. Studio не проверяла происхождение отчёта и не запускала API.";
+    } catch {
+      if (current()) status.textContent = "Отчёт не открыт. Нужен исходный JSON команды compare-app-request-admission.";
+    } finally {
+      if (pending === ticket) {
+        pending = null;
+        form.removeAttribute("aria-busy");
+      }
+    }
+  });
+})();
 
 function workerJobReceiptMetadata(raw) {
   const data = JSON.parse(raw);
@@ -12252,6 +13269,274 @@ exportPairButton.addEventListener("click", () => {
   downloadBinaryPreview(ready.manifest,"application/octet-stream","atomloom-local-api-pair.json");
 });
 
+// Saved service status is an inert, local projection. The exact independent
+// byte pins do not authenticate the report author, recompile a package, or
+// reconstruct the private task/store identities from their hashes.
+function serviceStatusJSON(raw) {
+  return uniqueCaptureJSON(raw, (key,value,context) => {
+    if (!key.isWellFormed()) throw new Error();
+    if (typeof value === "number") {
+      if (!/^(?:0|-?[1-9][0-9]{0,18})$/.test(context?.source ?? "")) throw new Error();
+      const n = BigInt(context.source);
+      if (n < -9223372036854775808n || n > 9223372036854775807n) throw new Error();
+      return n;
+    }
+    if (typeof value === "string" && !value.isWellFormed()) throw new Error();
+    return value;
+  },64);
+}
+function serviceStatusPackage(raw) {
+  const p=serviceStatusJSON(raw);
+  const object=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+  const small=(v,max)=>typeof v==="bigint"&&v>=1n&&v<=max;
+  if(!galleryFields(p,"config,format,initial,schedule,settings,version,worker") ||
+      p.format!=="atomloom.watch-worker-service"||p.version!==1n||!object(p.initial)||!object(p.config)||
+      !galleryFields(p.settings,"every_seconds,max_slots,node,worker_attempts")||
+      !small(p.settings.every_seconds,2592000n)||!small(p.settings.max_slots,32n)||
+      !small(p.settings.worker_attempts,16n)||!["local-a","local-b"].includes(p.settings.node))throw new Error();
+  for(const r of [p.schedule,p.worker]){
+    if(!galleryFields(r,"formula,plan_sha256,workspace_sha256")||!object(r.formula)||
+        !isReceiptPin(r.plan_sha256)||!isReceiptPin(r.workspace_sha256))throw new Error();
+  }
+  return {plan:p.worker.plan_sha256, ...p.settings};
+}
+function serviceStatusReport(raw, packageSHA, settings) {
+  const r=serviceStatusJSON(raw), uint=(v,max)=>typeof v==="bigint"&&v>=0n&&v<=max;
+  const codes=["invalid_input","invalid_version","policy_denied","limit","canceled","source_unavailable",
+    "unknown_outcome","temporary","owner_required","conflict","failed"];
+  const code=v=>codes.includes(v);
+  const countKeys=["ticks","schedule_succeeded","schedule_failed","admitted","worker_succeeded","worker_rejected","worker_canceled","worker_pending"];
+  if(!galleryFields(r,"admitted,jobs,last_schedule_error,last_slot,max_slots,next_due,observation,package_sha256,schedule_failed,schedule_succeeded,schema,store_revision,target_settled,ticks,worker_canceled,worker_output_ports,worker_pending,worker_rejected,worker_succeeded")||
+      r.schema!==1n||r.observation!=="committed_store_snapshot"||r.package_sha256!==packageSHA||
+      typeof r.store_revision!=="string"||!/^[1-9][0-9]{0,19}(?![\s\S])/.test(r.store_revision)||BigInt(r.store_revision)>18446744073709551615n||
+      r.max_slots!==settings.max_slots||!countKeys.every(k=>uint(r[k],r.max_slots))||
+      r.schedule_succeeded+r.schedule_failed!==r.ticks||r.schedule_succeeded!==r.admitted||
+      r.worker_succeeded+r.worker_rejected+r.worker_canceled+r.worker_pending!==r.admitted||
+      r.target_settled!==(r.ticks===r.max_slots&&r.worker_pending===0n)||
+      !Array.isArray(r.jobs)||BigInt(r.jobs.length)!==r.admitted||
+      !r.worker_output_ports||typeof r.worker_output_ports!=="object"||Array.isArray(r.worker_output_ports)||
+      Object.keys(r.worker_output_ports).length>128||
+      Object.entries(r.worker_output_ports).some(([k,v])=>!(/^[A-Za-z][A-Za-z0-9_-]{0,63}(?![\s\S])/.test(k))||!STARTER_KINDS.includes(v)))throw new Error();
+  if(r.ticks===0n){
+    if(r.last_slot!==null||r.next_due!==null||r.last_schedule_error!==null)throw new Error();
+  }else if(!uint(r.last_slot,253402300799n)||!uint(r.next_due,253404892799n)||
+      r.next_due-r.last_slot!==settings.every_seconds||
+      !(r.last_schedule_error===null||(r.schedule_failed>0n&&code(r.last_schedule_error))))throw new Error();
+  const deadline=v=>{
+    const t=typeof v==="string"&&/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{0,8}[1-9])?Z$/.exec(v);
+    if(!t||t[0]!==v||v==="0001-01-01T00:00:00Z")return false;
+    const [y,m,d,h,min,sec]=t.slice(1).map(Number),leap=y%4===0&&(y%100!==0||y%400===0);
+    return y>=1&&m>=1&&m<=12&&d>=1&&d<=[31,leap?29:28,31,30,31,30,31,31,30,31,30,31][m-1]&&h<=23&&min<=59&&sec<=59;
+  };
+  const alignedGap=(oldTick,oldSlot,newTick,newSlot)=>newSlot-oldSlot>=(newTick-oldTick)*settings.every_seconds&&
+    (newSlot-oldSlot)%settings.every_seconds===0n;
+  const seen=new Set(), counts={succeeded:0n,rejected:0n,canceled:0n,pending:0n};
+  let tick=0n,slot=-1n;
+  for(const [i,j] of r.jobs.entries()){
+    if(!galleryFields(j,"attempt,code,deadline,deadline_kind,job,max_attempts,ordinal,plan_sha256,result_receipt,slot,status,task_sha256,tick")||
+      j.ordinal!==BigInt(i+1)||!uint(j.tick,r.ticks)||j.tick<=tick||!uint(j.slot,r.last_slot)||j.slot<=slot||(i>0&&!alignedGap(tick,slot,j.tick,j.slot))||
+      typeof j.job!=="string"||!/^s[0-9a-f]{63}(?![\s\S])/.test(j.job)||seen.has(j.job)||
+      j.plan_sha256!==settings.plan||!isReceiptPin(j.task_sha256)||
+      j.max_attempts!==settings.worker_attempts||!uint(j.attempt,j.max_attempts)||
+      !["queued","running","retrying","succeeded","rejected","canceled"].includes(j.status))throw new Error();
+    const pending=["queued","running","retrying"].includes(j.status),
+      kind=j.status==="running"?"lease_until":j.status==="retrying"?"retry_due":"none";
+    if(j.deadline_kind!==kind||(kind==="none"?j.deadline!==null:!deadline(j.deadline))||
+      (j.status==="queued"&&j.attempt!==0n)||
+      (["running","retrying","succeeded"].includes(j.status)&&j.attempt===0n)||
+      (j.status==="retrying"&&(j.attempt===j.max_attempts||!["temporary","source_unavailable"].includes(j.code)))||
+      (j.status==="rejected"&&!code(j.code))||
+      (!["retrying","rejected"].includes(j.status)&&j.code!==null)||
+      (pending&&(i!==r.jobs.length-1||j.tick!==r.ticks)))throw new Error();
+    if(j.status==="succeeded"){
+      if(!galleryFields(j.result_receipt,"bytes,sha256")||!uint(j.result_receipt.bytes,524288n)||
+          j.result_receipt.bytes<2n||!isReceiptPin(j.result_receipt.sha256))throw new Error();
+    }else if(j.result_receipt!==null)throw new Error();
+    counts[pending?"pending":j.status]++;seen.add(j.job);tick=j.tick;slot=j.slot;
+  }
+  for(const [key,n] of Object.entries(counts))if(r["worker_"+key]!==n)throw new Error();
+  if(r.ticks>0n&&(r.last_schedule_error===null?(tick!==r.ticks||slot!==r.last_slot):(tick===r.ticks||slot===r.last_slot||(r.jobs.length>0&&!alignedGap(tick,slot,r.ticks,r.last_slot)))))throw new Error();
+  return r;
+}
+
+(() => {
+  const node=name=>el("service-status-"+name),panel=node("viewer"),form=node("form"),
+    files=[node("package"),node("receipt")],pins=[node("package-pin"),node("receipt-pin")],
+    status=node("status"),result=node("result"),tools=el("compose-tools");
+  let pending=null;
+  function clear() {
+    pending=null;result.hidden=true;result.textContent="";
+    status.textContent="Снимок ещё не открыт.";form.removeAttribute("aria-busy");
+  }
+  for(const x of files)x.addEventListener("change",clear);
+  for(const x of pins)x.addEventListener("input",clear);
+  node("clear").addEventListener("click",()=>{clear();form.reset();});
+  for(const x of [panel,tools])x.addEventListener("toggle",event=>{if(event.newState==="closed"||!x.open)clear();});
+  window.addEventListener("hashchange",()=>{clear();form.reset();});
+  form.addEventListener("submit",async event=>{
+    event.preventDefault();
+    if(pending||location.hash!=="#compose"||!panel.open||!tools.open)return;
+    clear();
+    const selected=files.map(x=>x.files[0]),expected=pins.map(x=>x.value),caps=[786432,65536];
+    if(selected.some((f,i)=>!f?.size||f.size>caps[i]||!isReceiptPin(expected[i]))){
+      status.textContent="Нужны два файла и два независимых SHA-256.";return;
+    }
+    const ticket={};pending=ticket;form.setAttribute("aria-busy","true");
+    status.textContent="Сверяем файлы только в этой вкладке…";
+    const current=()=>pending===ticket&&location.hash==="#compose"&&panel.open&&tools.open&&
+      selected.every((f,i)=>f===files[i].files[0]&&expected[i]===pins[i].value);
+    try {
+      const pkg=await exactReplayUTF8(selected[0],caps[0]);
+      if(!current())return;
+      if(await servicePackSHA(pkg)!==expected[0])throw new Error();
+      if(!current())return;
+      const settings=serviceStatusPackage(pkg);
+      const raw=await exactReplayUTF8(selected[1],caps[1]);
+      if(!current())return;
+      if(await servicePackSHA(raw)!==expected[1])throw new Error();
+      if(!current())return;
+      const r=serviceStatusReport(raw,expected[0],settings);
+      const lines=[
+        "Сохранённый снимок. Не текущее состояние процесса.",
+        "SHA-256 пакета: "+r.package_sha256,
+        "SHA-256 файла снимка: "+expected[1],
+        "Ревизия хранилища: "+r.store_revision,
+        "Попытки расписания: "+r.ticks+" / "+r.max_slots+"; успехи: "+r.schedule_succeeded+"; ошибки: "+r.schedule_failed,
+        "Последний слот (Unix s): "+(r.last_slot??"нет")+"; следующий записанный срок (Unix s): "+(r.next_due??"нет"),
+        "Последняя ошибка расписания: "+(r.last_schedule_error??"нет"),
+        "Worker: принято "+r.admitted+"; успехи "+r.worker_succeeded+"; отклонено "+r.worker_rejected+"; отменено "+r.worker_canceled+"; ожидается "+r.worker_pending,
+        "Цель исчерпана и ожидающих нет: "+(r.target_settled?"да":"нет")+" (не означает успех всех задач)",
+        "Типы выходов Worker: "+Object.entries(r.worker_output_ports).map(([k,v])=>k+": "+v).join(", ")
+      ];
+      for(const j of r.jobs)lines.push("", "#"+j.ordinal+" · tick "+j.tick+" · slot "+j.slot,
+        "Job: "+j.job,"Plan SHA-256: "+j.plan_sha256,"Task SHA-256: "+j.task_sha256,
+        "Записанный статус: "+j.status+" · попытка "+j.attempt+"/"+j.max_attempts+" · код "+(j.code??"нет"),
+        "Записанный срок: "+j.deadline_kind+" · "+(j.deadline??"нет"),
+        "Квитанция результата: "+(j.result_receipt?j.result_receipt.bytes+" байт · "+j.result_receipt.sha256:"нет"));
+      result.textContent=lines.join("\n");result.hidden=false;
+      status.textContent="SHA-256 совпали. Возраст и происхождение снимка неизвестны. Studio не читала хранилище, не проверяла планы и не запускала службу.";
+    } catch {
+      if(current())status.textContent="Снимок не открыт: формат, привязка или SHA-256 не совпали.";
+    } finally {
+      if(pending===ticket){pending=null;form.removeAttribute("aria-busy");}
+    }
+  });
+})();
+
+const servicePack = id => el("studio-worker-service" + (id ? "-" + id : ""));
+const servicePackPanel=servicePack(),servicePackForm=servicePack("form"), servicePackBuild=servicePack("build");
+const servicePackControls=["initial","config","every","slots","attempts","node"].map(servicePack);
+const servicePackRoles=["schedule","worker"].map(role=>Object.fromEntries(["file","sha","plan"].map(key=>[key,servicePack(role+"-"+key)])));
+let servicePackPending=null,servicePackReady=null;
+function clearServicePack(message="") {
+  servicePackPending?.abort();
+  servicePackPending=null;servicePackReady=null;
+  servicePackBuild.disabled=false;servicePack("cancel").disabled=true;
+  servicePack("ready").hidden=true;servicePack("download").disabled=true;
+  servicePack("contracts").textContent="";servicePack("commands").value="";
+  servicePackForm.removeAttribute("aria-busy");servicePack("status").textContent=message;
+}
+for (const field of [...servicePackControls,...servicePackRoles.flatMap(r=>Object.values(r)),el("formula"),el("inputs")]) {
+  field.addEventListener(field.type==="file"?"change":"input",()=>clearServicePack());
+}
+servicePack("cancel").addEventListener("click",()=>clearServicePack("Подготовка отменена."));
+for (const panel of [servicePackPanel,el("compose-tools")]) panel.addEventListener("toggle",()=>{if(!panel.open)clearServicePack();});
+window.addEventListener("hashchange",()=>clearServicePack());
+async function servicePackSHA(raw) {
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(raw));
+  return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+}
+function servicePackBase64(raw) {
+  const bytes=new TextEncoder().encode(raw);
+  let binary="";
+  for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
+  return btoa(binary);
+}
+function servicePackContract(c,r) {
+  if(!galleryFields(c,"inputs,outputs,plan_sha256,workspace_sha256") || c.plan_sha256!==r.plan || c.workspace_sha256!==r.sha)throw new Error();
+  for(const v of [c.inputs,c.outputs]){
+    if(!v || typeof v!=="object" || Array.isArray(v)||Object.keys(v).length>128 ||
+        Object.entries(v).some(([k,t])=>!STARTER_ID.test(k)||!STARTER_KINDS.includes(t)))throw new Error();
+  }
+  return c;
+}
+function servicePackSettings(v) {
+  const [initial,config,every,slots,attempts,node]=v;
+  const positive=(s,max)=>/^[1-9][0-9]{0,6}$/.test(s)&&Number(s)<=max;
+  if(!initial.isWellFormed()||!config.isWellFormed()||!initial || !config ||
+    new Blob([initial]).size>131072 || new Blob([config]).size>131072 ||
+    !positive(every,2592000)||!positive(slots,32)||!positive(attempts,16)||!["local-a","local-b"].includes(node))return null;
+  // Only bounded small counters are numbers; raw JSON remains text.
+  return {every_seconds:Number(every),max_slots:Number(slots),worker_attempts:Number(attempts),node};
+}
+servicePackForm.addEventListener("submit",async event=>{
+  event.preventDefault();
+  if(location.hash!=="#compose"||!servicePackPanel.open||!el("compose-tools").open||servicePackPending)return;
+  clearServicePack();
+  const rows=servicePackRoles.map(r=>({file:r.file.files[0],sha:r.sha.value,plan:r.plan.value}));
+  const values=servicePackControls.map(x=>x.value),settings=servicePackSettings(values);
+  const editorSource=el("formula").value,editorInputs=el("inputs").value;
+  if(!settings||rows.some(r=>!r.file?.size||r.file.size>393216||!isReceiptPin(r.sha)||!isReceiptPin(r.plan))){
+    servicePack("status").textContent="Нужны два файла, точные SHA-256, JSON объекты и допустимые настройки.";return;
+  }
+  const request=new AbortController();
+  servicePackPending=request;servicePackBuild.disabled=true;servicePack("cancel").disabled=false;servicePackForm.setAttribute("aria-busy","true");
+  const same=()=>location.hash==="#compose"&&servicePackPanel.open&&el("compose-tools").open&&
+    rows.every((r,i)=>r.file===servicePackRoles[i].file.files[0]&&r.sha===servicePackRoles[i].sha.value&&r.plan===servicePackRoles[i].plan.value)&&
+    values.every((v,i)=>v===servicePackControls[i].value)&&el("formula").value===editorSource&&el("inputs").value===editorInputs;
+  const active=()=>servicePackPending===request&&!request.signal.aborted&&same();
+  const timer=setTimeout(()=>{if(servicePackPending===request)clearServicePack("Время проверки истекло. Пакет не готов.");},PREVIEW_WAIT_MS);
+  try{
+    servicePack("status").textContent="Сверяем точные байты рабочих областей…";
+    const reviewed=[];
+    for(const r of rows){
+      const raw=await exactReplayUTF8(r.file,393216);
+      if(await servicePackSHA(raw)!==r.sha)throw new Error();
+      if(!active())return;
+      reviewed.push({workspace_base64:servicePackBase64(raw),expected_workspace:r.sha,expected_plan:r.plan});
+    }
+    const body=JSON.stringify({action:"prepare_worker_service",schedule:reviewed[0],worker:reviewed[1],initial_base64:servicePackBase64(values[0]),config_base64:servicePackBase64(values[1]),settings});
+    if(new Blob([body]).size>REQUEST_LIMIT)throw new Error();
+    servicePack("status").textContent="Компилируем оба плана без выполнения…";
+    const reply=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"same-origin",referrerPolicy:"same-origin",redirect:"error",signal:request.signal,body});
+    if(!active())return;
+    if(!reply.ok||reply.redirected||reply.url!==new URL("/api/authoring",location.href).href)throw new Error();
+    const data=await readGalleryReply(reply,REQUEST_LIMIT);
+    if(!active())return;
+    if(!galleryFields(data,"package,report")||typeof data.package!=="string"||!data.package.isWellFormed()||
+      new Blob([data.package]).size>786432||!data.package.startsWith("{")||!data.package.endsWith("}\n")||
+      /[\r\n]/.test(data.package.slice(0,-1)))throw new Error();
+    const report=data.report;
+    if(!galleryFields(report,"package_sha256,schedule,settings,worker")||!isReceiptPin(report.package_sha256)||
+      !galleryFields(report.settings,"every_seconds,max_slots,node,worker_attempts")||
+      Object.keys(settings).some(k=>report.settings[k]!==settings[k]))throw new Error();
+    const sc=servicePackContract(report.schedule,rows[0]),wc=servicePackContract(report.worker,rows[1]);
+    if(await servicePackSHA(data.package)!==report.package_sha256)throw new Error();
+    if(!active())return;
+    const describe=(label,c)=>label+"\nSHA-256 плана: "+c.plan_sha256+"\nВходы: "+Object.entries(c.inputs).map(([k,v])=>k+": "+v).join(", ")+"\nВыходы: "+Object.entries(c.outputs).map(([k,v])=>k+": "+v).join(", ");
+    servicePack("contracts").textContent=describe("Расписание",sc)+"\n\n"+describe("Worker",wc)+"\n\nSHA-256 пакета: "+report.package_sha256+
+      "\nИнтервал: "+settings.every_seconds+" с; абсолютная цель: "+settings.max_slots+"; попытки Worker: "+settings.worker_attempts+"; узел: "+settings.node;
+    // Only fixed filenames/placeholders and validated lowercase hex, never a selected path.
+    const pin=report.package_sha256;
+    servicePack("commands").value="atomloom watch-worker-service-check atomloom-worker-service.json --expect-package "+pin+"\n\n"+
+      "atomloom watch-worker-service-package atomloom-worker-service.json --expect-package "+pin+" --state-dir ./private-service";
+    servicePackReady={same,raw:data.package};
+    servicePack("ready").hidden=false;servicePack("download").disabled=false;
+    servicePack("status").textContent="Пакет проверен. Формулы не запущены, состояние не создано.";
+  }catch{
+    if(active())servicePack("status").textContent="Проверка не пройдена. Пакет не готов. Ни одна формула не запускалась.";
+  }finally{
+    clearTimeout(timer);
+    if(servicePackPending===request){servicePackPending=null;servicePackBuild.disabled=false;servicePack("cancel").disabled=true;servicePackForm.removeAttribute("aria-busy");}
+  }
+});
+servicePack("download").addEventListener("click",()=>{
+  const r=servicePackReady;
+  if(!r?.same()||servicePackPending||servicePack("download").disabled)return;
+  downloadBinaryPreview(r.raw,"application/json;charset=utf-8","atomloom-worker-service.json");
+});
+
+
 // Render only the exact AppHost response_object shape, without changing
 // raw schema display or interpreting other JSON Schema dialects. Never
 // format a signed boundary through Number, even in a browser without
@@ -12825,6 +14110,774 @@ async function runLabReplay(stock = null) {
 labReplayForm.addEventListener("submit", (event) => { event.preventDefault(); runLabReplay(); });
 labReplayStockRun.addEventListener("click", () => { if (labReplayStock) runLabReplay(labReplayStock); });
 
+// Compile-only typed Lab candidate browser; does not submit Preview.
+const literalChainEl = name => el("lab-literal-chain-" + name);
+const literalChainPanel = literalChainEl("panel"), literalChainTools = el("compose-tools");
+const literalChainForm = literalChainEl("form"), literalChainGoal = literalChainEl("goal"),
+      literalChainPin = literalChainEl("pin"), literalChainChoice = literalChainEl("choice");
+const literalChainExample = "{\n  \"schema\": 1,\n  \"input\": \"object\",\n  \"output\": \"int64\",\n  \"allow\": [\n    \"object.get_string@1.0.0\",\n    \"object.get_int64@1.0.0\",\n    \"integer.parse_decimal@1.0.0\"\n  ],\n  \"literals\": [\n    {\n      \"kind\": \"string\",\n      \"value\": \"reading\"\n    },\n    {\n      \"kind\": \"string\",\n      \"value\": \"other\"\n    }\n  ],\n  \"max_depth\": 2,\n  \"max_states\": 64,\n  \"max_candidates\": 8\n}\n";
+const literalChainProfile = literalChainEl("profile");
+const literalExpressionExample = "{\n  \"schema\": 1,\n  \"inputs\": {\n    \"record\": \"object\",\n    \"baseline\": \"string\"\n  },\n  \"output\": \"int64\",\n  \"allow\": [\n    \"object.get_string@1.0.0\",\n    \"time.delta@1.0.0\"\n  ],\n  \"literals\": [\n    {\n      \"kind\": \"string\",\n      \"value\": \"observed_at\"\n    },\n    {\n      \"kind\": \"string\",\n      \"value\": \"reported_at\"\n    }\n  ],\n  \"max_calls\": 2,\n  \"max_states\": 4096,\n  \"max_candidates\": 8\n}\n";
+let literalChainRequest = null, literalChainReady = null, literalChainTicket = 0;
+function clearLabLiteralChain(message = "") {
+  clearLabLiteralExperiment(true);
+  literalChainTicket++;
+  literalChainRequest?.abort();
+  literalChainRequest = null;
+  literalChainReady = null;
+  literalChainForm.removeAttribute("aria-busy");
+  literalChainEl("run").disabled = false;
+  literalChainEl("hash").disabled = false;
+  literalChainEl("cancel").disabled = true;
+  literalChainEl("result").hidden = true;
+  literalChainEl("detail").hidden = true;
+  literalChainEl("open").disabled = true;
+  literalChainChoice.replaceChildren();
+  literalChainEl("source").value = "";
+  for (const key of ["formula-pin","plan","ops","count","catalog","types"]) literalChainEl(key).textContent = "";
+  literalChainEl("status").textContent = message;
+}
+const literalChainOpen = () => literalChainPanel.open && literalChainTools.open && location.hash === "#compose";
+function literalChainGoalAllowed(raw) {
+  return typeof raw === "string" && raw.trim() !== "" && raw.isWellFormed() && new Blob([raw]).size <= (literalChainProfile.value==="grid"?32:16)*1024;
+}
+function literalChainCapture() {
+  return {ticket:literalChainTicket, profile:literalChainProfile.value, goal:literalChainGoal.value, pin:literalChainPin.value, revision,
+          formula:formula.value, inputs:inputs.value};
+}
+function literalChainCurrent(view) {
+  return literalChainOpen() && view.ticket === literalChainTicket && view.profile === literalChainProfile.value && view.goal === literalChainGoal.value &&
+      view.pin === literalChainPin.value && view.revision === revision && view.formula === formula.value && view.inputs === inputs.value;
+}
+for (const field of [literalChainGoal,literalChainPin]) field.addEventListener("input",()=>clearLabLiteralChain());
+literalChainProfile.addEventListener("change",()=>{
+  clearLabLiteralChain("Профиль изменён. Отредактируйте цель или подставьте пример, затем закрепите новый SHA-256.");
+  literalChainPin.value="";
+  syncGridProfile();
+});
+
+literalChainEl("cancel").addEventListener("click",()=>clearLabLiteralChain("Варианты очищены."));
+literalChainEl("example").addEventListener("click",()=>{
+  if (!literalChainOpen()) return;
+  clearLabLiteralChain();
+  literalChainGoal.value = literalChainProfile.value === "expression" ? literalExpressionExample : literalChainExample;
+  literalChainPin.value = "";
+  literalChainEl("status").textContent = "Учебная цель подставлена. Вычислите SHA-256 или введите проверенный хеш.";
+});
+literalChainEl("hash").addEventListener("click",async ()=>{
+  if (!literalChainOpen()) return;
+  clearLabLiteralChain();
+  const view = literalChainCapture();
+  if (!literalChainGoalAllowed(view.goal)) {
+    literalChainEl("status").textContent = "Нужен корректный текст цели до 16 КиБ.";
+    return;
+  }
+  literalChainEl("hash").disabled = true;
+  literalChainEl("cancel").disabled = false;
+  try {
+    const pin = await servicePackSHA(view.goal);
+    if (!literalChainCurrent(view)) return;
+    literalChainPin.value = pin;
+    literalChainEl("status").textContent = "SHA-256 текущего текста вычислен. Генерации ещё не было.";
+  } catch {
+    if (literalChainCurrent(view)) literalChainEl("status").textContent = "Не удалось вычислить SHA-256.";
+  } finally {
+    if (view.ticket === literalChainTicket) {
+      literalChainEl("hash").disabled = false;
+      literalChainEl("cancel").disabled = true;
+    }
+  }
+});
+const literalChainDisclosure = new MutationObserver(changes=>{
+  if (changes.some(change => change.oldValue !== null)) clearLabLiteralChain();
+});
+for (const panel of [literalChainPanel,literalChainTools])
+  literalChainDisclosure.observe(panel,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
+window.addEventListener("hashchange",()=>clearLabLiteralChain());
+for (const field of [formula,inputs,importer,el("builtin-example")])
+  for (const event of ["input","change"]) field.addEventListener(event,()=>clearLabLiteralChain());
+
+const literalChainOperation = name => typeof name === "string" && name.length <= 256 &&
+    /^[a-zA-Z][a-zA-Z0-9_-]{0,63}(?:\.[a-zA-Z][a-zA-Z0-9_-]{0,63})*@(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/.test(name);
+// The native report is trusted for plan compilation; read only declared
+// string kinds from the exact goal/candidate. Never serialize their literals.
+function literalChainTypedContract(view, report) {
+  const goal = JSON.parse(view.goal);
+  if (!goal || goal.schema !== 1 || !STARTER_KINDS.includes(goal.output)) throw new Error();
+  const expression = view.profile === "expression";
+  const expected = expression ? goal.inputs : {value:goal.input};
+  if (!expected || typeof expected !== "object" || Array.isArray(expected) ||
+      Object.keys(expected).length !== (expression?2:1) ||
+      Object.entries(expected).some(([name,kind])=>!STARTER_ID.test(name)||!STARTER_KINDS.includes(kind))) throw new Error();
+  const names=Object.keys(expected).sort();
+  for(const c of report.candidates){
+    const compiled=JSON.parse(c.formula_json).inputs;
+    if(!compiled||typeof compiled!=="object"||Array.isArray(compiled)||
+        Object.keys(compiled).sort().join(",")!==names.join(",")||names.some(name=>compiled[name]!==expected[name]))throw new Error();
+  }
+  return (report.candidates.length?"Типы скомпилированных вариантов: ":"Типы цели (вариантов нет): ")+
+      names.map(name=>name+": "+expected[name]).join(", ")+" → result: "+goal.output;
+}
+async function decodeLiteralChainReply(data, expectedGoal, profile) {
+  if (!galleryFields(data,"goal_sha256,report,schema") || data.schema !== 1 || data.goal_sha256 !== expectedGoal) throw new Error();
+  const report=data.report;
+  if (!galleryFields(report,"candidates,catalog_sha256,schema,search_states") || report.schema !== 1 ||
+      !isReceiptPin(report.catalog_sha256) || !Number.isSafeInteger(report.search_states) ||
+      report.search_states < (profile==="expression"?0:1) || report.search_states > 4096 || !Array.isArray(report.candidates) ||
+      report.candidates.length > 8 || report.candidates.length > report.search_states-(profile==="expression"?0:1)) throw new Error();
+  const plans = new Set();
+  for (const [i,c] of report.candidates.entries()) {
+    if (!galleryFields(c,"formula_json,formula_sha256,id,operations,plan_sha256") || c.id !== "candidate"+(i+1) ||
+        !isReceiptPin(c.formula_sha256) || !isReceiptPin(c.plan_sha256) || plans.has(c.plan_sha256) ||
+        !Array.isArray(c.operations) || c.operations.length < 1 || c.operations.length > 3 ||
+        !c.operations.every(literalChainOperation) || typeof c.formula_json !== "string" ||
+        !c.formula_json.isWellFormed() || !c.formula_json || new Blob([c.formula_json]).size > 64*1024 ||
+        await servicePackSHA(c.formula_json) !== c.formula_sha256) throw new Error();
+    plans.add(c.plan_sha256);
+    // Do not reserialize formula_json: its literal int64 may exceed JS's safe range.
+  }
+  return report;
+}
+function renderLiteralChainChoice() {
+  literalChainEl("detail").hidden = true;
+  literalChainEl("open").disabled = true;
+  literalChainEl("source").value = "";
+  for (const key of ["formula-pin","plan","ops"]) literalChainEl(key).textContent = "";
+  if (!literalChainReady || !literalChainCurrent(literalChainReady.view)) return;
+  const c=literalChainReady.report.candidates.find(c=>c.id===literalChainChoice.value);
+  if (!c) return;
+  literalChainEl("source").value = c.formula_json;
+  literalChainEl("formula-pin").textContent = c.formula_sha256;
+  literalChainEl("plan").textContent = c.plan_sha256;
+  literalChainEl("ops").textContent = c.operations.join(" → ");
+  literalChainEl("detail").hidden = false;
+  literalChainEl("open").disabled = false;
+}
+literalChainChoice.addEventListener("change",renderLiteralChainChoice);
+literalChainEl("open").addEventListener("click",()=>{
+  if (!literalChainReady || !literalChainCurrent(literalChainReady.view)) return;
+  const c = literalChainReady.report.candidates.find(c=>c.id===literalChainChoice.value);
+  if (!c) return;
+  if (replaceWorkspaceEditors({formula:c.formula_json,inputs:"{}"},"Заменить текущую формулу вариантом Lab и очистить пример входов?")) {
+    clearLabLiteralChain("Формула открыта в редакторе. Запуска не было.");
+    workspaceMessage.textContent = "Кандидат Lab открыт. Заполните входы, затем инспектируйте формулу. Запуска не было.";
+  }
+});
+literalChainForm.addEventListener("submit",async event=>{
+  event.preventDefault();
+  if (literalChainRequest || !literalChainOpen()) return;
+  if(literalChainProfile.value==="grid"){await runStudioGrid();return;}
+  clearLabLiteralChain();
+  const view=literalChainCapture();
+  if (!["chain","expression"].includes(view.profile) || !literalChainGoalAllowed(view.goal) || !isReceiptPin(view.pin)) {
+    literalChainEl("status").textContent = "Нужны текст цели до 16 КиБ и точный SHA-256.";
+    return;
+  }
+  const controller = new AbortController();
+  literalChainRequest = controller;
+  const active = () => literalChainRequest === controller && literalChainCurrent(view);
+  literalChainForm.setAttribute("aria-busy","true");
+  literalChainEl("run").disabled = literalChainEl("hash").disabled = true;
+  literalChainEl("cancel").disabled = false;
+  const timeout=window.setTimeout(()=>{if(active()) clearLabLiteralChain("Генерация отменена по времени.");},20000);
+  try {
+    if (await servicePackSHA(view.goal) !== view.pin) {
+      if (active()) literalChainEl("status").textContent = "SHA-256 цели не совпал. Запрос не отправлен.";
+      return;
+    }
+    if (!active()) return;
+    const body=JSON.stringify({action:view.profile==="expression"?"lab_literal_expression_candidates":"lab_literal_chain_candidates",goal_base64:servicePackBase64(view.goal),expected_goal:view.pin});
+    literalChainEl("status").textContent = "Компилируем варианты без исполнения…";
+    const reply=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body,
+      credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:controller.signal});
+    if (!active()) return;
+    if (!reply.ok || reply.redirected || reply.url !== new URL("/api/authoring",location.href).href) {
+      literalChainEl("status").textContent = reply.status === 409 ? "SHA-256 цели не совпал. Вариантов нет." :
+        "Цель или пределы отклонены. Частичных вариантов нет.";
+      return;
+    }
+    const report=await decodeLiteralChainReply(await readGalleryReply(reply,64*1024),view.pin,view.profile);
+    const typedContract=literalChainTypedContract(view,report);
+    if (!active()) return;
+    literalChainReady={view,report};
+    beginLabLiteralExperiment(literalChainReady);
+    literalChainEl("count").textContent = "Вариантов: "+report.candidates.length+". Состояний поиска: "+report.search_states+
+        ". Не проверены, оценок и выбора победителя нет.";
+    literalChainEl("catalog").textContent = report.catalog_sha256;
+    literalChainEl("types").textContent = typedContract;
+    const option=document.createElement("option");
+    option.value="";option.textContent="— выбрать вариант —";
+    literalChainChoice.replaceChildren(option);
+    for (const c of report.candidates) {
+      const item=document.createElement("option");
+      item.value=c.id;item.textContent=c.id+" · "+c.operations.join(" → ");
+      literalChainChoice.append(item);
+    }
+    literalChainChoice.value="";
+    literalChainChoice.disabled = report.candidates.length===0;
+    literalChainEl("result").hidden = false;
+    literalChainEl("status").textContent = report.candidates.length ? "Варианты скомпилированы. Ни один не выполнялся." :
+        "В пределах заданных типов и операций вариантов нет.";
+  } catch {
+    if (active()) literalChainEl("status").textContent = "Не удалось получить полный проверенный список вариантов.";
+  } finally {
+    window.clearTimeout(timeout);
+    if (literalChainRequest === controller) {
+      literalChainRequest=null;
+      literalChainForm.removeAttribute("aria-busy");
+      literalChainEl("run").disabled=literalChainEl("hash").disabled=false;
+      literalChainEl("cancel").disabled=!literalChainReady;
+    }
+  }
+});
+
+// Third profile: a pinned authored integer grid, no execution.
+const gridEl=name=>el("lab-grid-"+name);
+let gridInventory=null,gridTicket=0,gridPending=null;
+const gridFields=["base-pin","plan","contract","contract-pin"];
+function gridCurrent(v){
+  return v && v.ticket===gridTicket && literalChainOpen() && literalChainProfile.value==="grid" &&
+    v.base===formula.value && v.revision===revision && gridFields.every(k=>v[k]===gridEl(k).value);
+}
+function clearGridInventory(){
+  gridTicket++;const pending=gridPending;gridPending?.abort();gridPending=null;gridInventory=null;
+  if(pending&&!literalChainRequest&&!literalChainReady)literalChainEl("cancel").disabled=true;
+  for(const k of ["slot-a","slot-b"]){gridEl(k).replaceChildren();gridEl(k).disabled=true;}
+  gridEl("status").textContent="";
+}
+literalChainEl("cancel").addEventListener("click",()=>{if(literalChainProfile.value==="grid")clearGridInventory();});
+function syncGridProfile(){
+  clearGridInventory();
+  const grid=literalChainProfile.value==="grid";
+  gridEl("fields").hidden=!grid;literalChainEl("example").hidden=grid;
+}
+for(const k of gridFields)gridEl(k).addEventListener("input",()=>{clearGridInventory();clearLabLiteralChain();literalChainPin.value="";});
+for(const k of ["slot-a","slot-b","values-a","values-b"])for(const ev of ["change","input"])gridEl(k).addEventListener(ev,()=>{clearLabLiteralChain();literalChainPin.value="";});
+for(const field of [formula,inputs,importer,el("builtin-example")])for(const ev of ["input","change"])field.addEventListener(ev,()=>clearGridInventory());
+window.addEventListener("hashchange",()=>clearGridInventory());
+const gridDisclosure=new MutationObserver(changes=>{if(changes.some(x=>x.oldValue!==null))clearGridInventory();});
+for(const x of [literalChainPanel,literalChainTools])gridDisclosure.observe(x,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
+function gridView(){return {ticket:gridTicket,base:formula.value,revision,...Object.fromEntries(gridFields.map(k=>[k,gridEl(k).value]))};}
+function gridText(raw,cap){return typeof raw==="string"&&raw.trim()!==""&&raw.isWellFormed()&&new Blob([raw]).size<=cap;}
+function exactGridInt(s){
+  if(typeof s!=="string"||! /^-?(0|[1-9][0-9]{0,18})$/.test(s)||s==="-0")throw new Error();
+  const n=BigInt(s);if(n<-(1n<<63n)||n>(1n<<63n)-1n)throw new Error();return s;
+}
+gridEl("capture").addEventListener("click",async()=>{
+  clearGridInventory();clearLabLiteralChain();const v=gridView(),p=inspectedPin;
+  if(!gridCurrent(v)||!currentInspectedPin(p)||!gridText(v.base,FORMULA_LIMIT)||!v.base.trimStart().startsWith("{")){gridEl("status").textContent="Нужен текущий инспектированный JSON.";return;}
+  const hash=await servicePackSHA(v.base).catch(()=>null);
+  if(!hash||!gridCurrent(v)||!currentInspectedPin(p))return;
+  gridEl("base-pin").value=hash;gridEl("plan").value=p.pin;
+});
+gridEl("base-hash").addEventListener("click",async()=>{
+  clearGridInventory();clearLabLiteralChain();const v=gridView();
+  if(!gridCurrent(v)||!gridText(v.base,FORMULA_LIMIT)||!v.base.trimStart().startsWith("{"))return;
+  const hash=await servicePackSHA(v.base).catch(()=>null);
+  if(hash&&gridCurrent(v)){gridEl("base-pin").value=hash;gridEl("status").textContent="SHA-256 текста закреплён. План проверяется отдельно.";}
+});
+gridEl("contract-hash").addEventListener("click",async()=>{
+  clearGridInventory();clearLabLiteralChain();const v=gridView();
+  if(!gridCurrent(v)||!gridText(v.contract,32*1024))return;
+  const hash=await servicePackSHA(v.contract).catch(()=>null);
+  if(hash&&gridCurrent(v))gridEl("contract-pin").value=hash;
+});
+async function gridPost(body,controller){
+  const raw=JSON.stringify(body);if(new Blob([raw]).size>REQUEST_LIMIT)throw new Error();
+  const r=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body:raw,credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:controller.signal});
+  if(!r.ok||r.redirected||r.url!==new URL("/api/authoring",location.href).href)throw new Error();
+  return await readGalleryReply(r,64*1024);
+}
+gridEl("inventory").addEventListener("click",async()=>{
+  clearGridInventory();clearLabLiteralChain();const v=gridView();
+  if(!gridCurrent(v)||!gridText(v.base,FORMULA_LIMIT)||!gridText(v.contract,32*1024)||
+    !["base-pin","plan","contract-pin"].every(k=>isReceiptPin(v[k]))){gridEl("status").textContent="Нужны JSON, контракт и три SHA-256.";return;}
+  const controller=new AbortController();gridPending=controller;literalChainEl("cancel").disabled=false;
+  const timer=window.setTimeout(()=>controller.abort(),12000);
+  try{
+    if(await servicePackSHA(v.base)!==v["base-pin"]||await servicePackSHA(v.contract)!==v["contract-pin"]||!gridCurrent(v)||controller.signal.aborted)throw new Error();
+    const r=await gridPost({action:"lab_int_grid_slots",base_base64:servicePackBase64(v.base),expected_base:v["base-pin"],expected_plan:v.plan,
+      contract_base64:servicePackBase64(v.contract),expected_contract:v["contract-pin"]},controller);
+    if(!gridCurrent(v)||gridPending!==controller||controller.signal.aborted)return;
+    if(!galleryFields(r,"base_sha256,contract_sha256,incumbent_plan,schema,slots")||r.schema!==1||r.base_sha256!==v["base-pin"]||r.contract_sha256!==v["contract-pin"]||r.incumbent_plan!==v.plan||!Array.isArray(r.slots)||r.slots.length>128)throw new Error();
+    const seen=new Set();
+    for(const x of r.slots){
+      if(!galleryFields(x,"operation,port,step,value")||!STARTER_ID.test(x.step)||!STARTER_ID.test(x.port)||!literalChainOperation(x.operation)||seen.has(x.step+"."+x.port))throw new Error();
+      exactGridInt(x.value);seen.add(x.step+"."+x.port);
+    }
+    gridInventory={view:v,slots:r.slots};
+    for(const k of ["slot-a","slot-b"]){
+      const pick=gridEl(k);let blank=document.createElement("option");blank.value="";blank.textContent="Выберите литерал";pick.replaceChildren(blank);
+      for(const [i,x] of r.slots.entries()){const o=document.createElement("option");o.value=String(i);o.textContent=x.step+"."+x.port+" = "+x.value+" · "+x.operation;pick.append(o);}
+      pick.value="";pick.disabled=r.slots.length<2;
+    }
+    gridEl("status").textContent="Проверено литералов: "+r.slots.length+". Выберите два разных.";
+  }catch{if(gridCurrent(v))gridEl("status").textContent="Инвентарь отклонён или отменён.";}
+  finally{window.clearTimeout(timer);if(gridPending===controller){gridPending=null;literalChainEl("cancel").disabled=!literalChainRequest&&!literalChainReady;}}
+});
+function gridRequest(){
+  if(!gridInventory||!gridCurrent(gridInventory.view))throw new Error();
+  const v=gridInventory.view;
+  const axes=["a","b"].map(k=>{
+    const index=gridEl("slot-"+k).value;
+    if(!/^(0|[1-9][0-9]*)$/.test(index)||!gridInventory.slots[Number(index)])throw new Error();
+    const slot=gridInventory.slots[Number(index)],values=gridEl("values-"+k).value.split(",").map(x=>exactGridInt(x.trim()));
+    if(values.length<2||values.length>4||new Set(values).size!==values.length)throw new Error();
+    values.sort((a,b)=>BigInt(a)<BigInt(b)?-1:BigInt(a)>BigInt(b)?1:0);
+    return {step:slot.step,port:slot.port,values};
+  });
+  axes.sort((a,b)=>a.step<b.step?-1:a.step>b.step?1:a.port<b.port?-1:a.port>b.port?1:0);
+  const n=axes[0].values.length*axes[1].values.length;
+  if(n>8||axes[0].step===axes[1].step&&axes[0].port===axes[1].port)throw new Error();
+  const raw='{"schema":1,"incumbent_plan":'+JSON.stringify(v.plan)+',"contract":'+v.contract+',"axes":['+
+    axes.map(a=>'{"step":'+JSON.stringify(a.step)+',"port":'+JSON.stringify(a.port)+',"values":['+a.values.join(",")+']}').join(",")+'],"max_candidates":'+n+'}';
+  return {raw,axes,n,base:v.base,bpin:v["base-pin"],plan:v.plan};
+}
+gridEl("request").addEventListener("click",()=>{
+  clearLabLiteralChain();
+  try{literalChainGoal.value=gridRequest().raw;literalChainPin.value="";gridEl("status").textContent="Запрос собран. Закрепите SHA-256 ниже.";}
+  catch{gridEl("status").textContent="Выберите два разных литерала и 2–4 уникальных значения, всего не более 8.";}
+});
+async function runStudioGrid(){
+  clearLabLiteralChain();const view=literalChainCapture();let g;
+  try{g=gridRequest();if(g.raw!==view.goal||!isReceiptPin(view.pin))throw new Error();}
+  catch{literalChainEl("status").textContent="Соберите и закрепите точный запрос из выбранных параметров.";return;}
+  const controller=new AbortController();literalChainRequest=controller;
+  const owned=()=>literalChainRequest===controller&&literalChainCurrent(view)&&gridInventory&&gridCurrent(gridInventory.view);
+  const active=()=>owned()&&!controller.signal.aborted;
+  literalChainEl("run").disabled=true;literalChainEl("cancel").disabled=false;
+  const timer=window.setTimeout(()=>controller.abort(),12000);
+  try{
+    if(await servicePackSHA(g.raw)!==view.pin||!active())throw new Error();
+    const r=await gridPost({action:"lab_int_grid_candidates",base_base64:servicePackBase64(g.base),expected_base:g.bpin,request_base64:servicePackBase64(g.raw),expected_request:view.pin},controller);
+    if(!active())throw new Error();
+    if(!galleryFields(r,"axes,base_sha256,candidates,incumbent_plan,request_sha256,schema,status")||r.schema!==1||
+      r.status!=="int_literal_grid_candidates"||r.base_sha256!==g.bpin||r.request_sha256!==view.pin||r.incumbent_plan!==g.plan||
+      JSON.stringify(r.axes.map(a=>({step:a.step,port:a.port,values:a.values})))!==JSON.stringify(g.axes)||!Array.isArray(r.candidates)||r.candidates.length!==g.n)throw new Error();
+    let i=0;const plans=new Set();
+    for(const a of g.axes[0].values)for(const b of g.axes[1].values){
+      const c=r.candidates[i++];
+      if(!galleryFields(c,"formula_json,formula_sha256,id,plan_sha256,values")||c.id!=="candidate"+i||
+        !Array.isArray(c.values)||c.values.length!==2||c.values[0]!==a||c.values[1]!==b||!isReceiptPin(c.formula_sha256)||
+        !isReceiptPin(c.plan_sha256)||plans.has(c.plan_sha256)||!gridText(c.formula_json,FORMULA_LIMIT)||await servicePackSHA(c.formula_json)!==c.formula_sha256)throw new Error();
+      plans.add(c.plan_sha256);c.operations=JSON.parse(c.formula_json).steps.map(st=>st.use);
+    }
+    if(!active())throw new Error();
+    view.grid=g;literalChainReady={view,report:{candidates:r.candidates}};
+    beginLabLiteralExperiment(literalChainReady);
+    literalChainEl("count").textContent="Вариантов: "+r.candidates.length+". Без выполнения и оценок.";
+    literalChainEl("types").textContent="Два литерала: "+g.axes.map(a=>a.step+"."+a.port).join(", ");
+    literalChainEl("catalog").textContent=g.plan;
+    const blank=document.createElement("option");blank.value="";blank.textContent="— выбрать вариант —";literalChainChoice.replaceChildren(blank);
+    for(const c of r.candidates){const o=document.createElement("option");o.value=c.id;o.textContent=c.id+" · ("+c.values.join(", ")+")";literalChainChoice.append(o);}
+    literalChainChoice.value="";literalChainChoice.disabled=false;literalChainEl("result").hidden=false;
+    literalChainEl("status").textContent="Сетка скомпилирована без выполнения.";
+  }catch{if(owned())literalChainEl("status").textContent="Сетка отклонена или отменена; частичных вариантов нет.";}
+  finally{window.clearTimeout(timer);if(literalChainRequest===controller){literalChainRequest=null;literalChainEl("run").disabled=false;literalChainEl("cancel").disabled=!literalChainReady;}}
+}
+
+// Three explicit Lab evidence stages: selection, pinned preflight, verification.
+const literalExpEl = name => el("lab-literal-experiment-"+name);
+const literalExpPanel=literalExpEl("panel"),literalExpCandidates=literalExpEl("candidates");
+let literalExpPending=null,literalExpSelected=null,literalExpFrozen=null;
+function literalExpAbort() {
+  literalExpPending?.controller.abort();
+  literalExpPending=null;
+  for(const name of ["select","freeze","verify"])literalExpEl(name).disabled=false;
+}
+function literalExpUnfreeze() {
+  literalExpFrozen=null;
+  literalExpEl("verify-form").hidden=true;
+  literalExpEl("holdout").value="";
+  literalExpEl("holdout").disabled=true;
+  literalExpEl("holdout-pin").textContent="";
+  literalExpEl("evaluation").hidden=true;
+  literalExpEl("evaluation").textContent="";
+}
+function clearLabLiteralExperiment(drop=false,message="") {
+  literalExpAbort();
+  literalExpSelected=null;
+  literalExpUnfreeze();
+  literalExpEl("selection").hidden=true;
+  literalExpEl("freeze-form").hidden=true;
+  literalExpEl("scores").replaceChildren();
+  literalExpEl("selection-summary").textContent="";
+  literalExpEl("artifact").textContent="";
+  literalExpEl("plan").textContent="";
+  literalExpEl("artifact-pin").value="";
+  literalExpEl("cancel").disabled=true;
+  literalExpEl("status").textContent=message;
+  if(drop){
+    literalExpPanel.hidden=true;
+    literalExpCandidates.replaceChildren();
+    for(const name of ["spec","validation","spec-pin"])literalExpEl(name).value="";
+  }
+}
+function beginLabLiteralExperiment(owner) {
+  clearLabLiteralExperiment(true);
+  if(owner.report.candidates.length<2)return;
+  for(const c of owner.report.candidates){
+    const option=document.createElement("option");
+    option.value=c.id;option.textContent=c.id+" · "+c.operations.join(" → ");
+    option.selected=false;literalExpCandidates.append(option);
+  }
+  literalExpCandidates.selectedIndex=-1;
+  literalExpPanel.hidden=false;
+}
+const literalExpCurrent=owner=>owner && owner===literalChainReady && literalChainCurrent(owner.view) &&
+  literalExpPanel.open && !literalExpPanel.hidden;
+function literalExpStart(owner) {
+  if(literalExpPending||!literalExpCurrent(owner))return null;
+  const controller=new AbortController();
+  const task={controller,owner};literalExpPending=task;
+  for(const name of ["select","freeze","verify"])literalExpEl(name).disabled=true;
+  literalExpEl("cancel").disabled=false;
+  task.timer=window.setTimeout(()=>{
+    if(literalExpPending===task)clearLabLiteralExperiment(false,"Эксперимент отменён по времени. Результат не получен.");
+  },12000);
+  return task;
+}
+const literalExpActive=task=>literalExpPending===task&&literalExpCurrent(task.owner);
+function literalExpFinish(task) {
+  window.clearTimeout(task.timer);
+  if(literalExpPending===task){
+    literalExpPending=null;
+    for(const name of ["select","freeze","verify"])literalExpEl(name).disabled=false;
+    literalExpEl("cancel").disabled=false;
+  }
+}
+function literalExpInvalid(task,message) {
+  if(literalExpActive(task))literalExpEl("status").textContent=message;
+}
+async function literalExpPost(task,body) {
+  const raw=JSON.stringify(body);
+  if(new Blob([raw]).size>REQUEST_LIMIT)throw new Error();
+  if(!literalExpActive(task))throw new Error();
+  const response=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body:raw,
+    credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:task.controller.signal});
+  if(!literalExpActive(task)||!response.ok||response.redirected||response.url!==new URL("/api/authoring",location.href).href)throw new Error();
+  const data=await readGalleryReply(response,REQUEST_LIMIT);
+  if(!literalExpActive(task))throw new Error();
+  return data;
+}
+function literalExpFile(file,max) {
+  return Boolean(file?.size)&&file.size<=max;
+}
+function literalExpDecodeB64(b64) {
+  if(typeof b64!=="string"||b64.length>4*Math.ceil(384*1024/3)||b64.length%4!==0||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(b64))throw new Error();
+  const raw=atob(b64),bytes=Uint8Array.from(raw,x=>x.charCodeAt(0));
+  if(bytes.length>384*1024||btoa(raw)!==b64)throw new Error();
+  const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
+  if(servicePackBase64(text)!==b64)throw new Error();
+  return text;
+}
+function literalExpCounts(row,n) {
+  return ["correct","wrong","failed"].every(k=>Number.isSafeInteger(row[k])&&row[k]>=0&&row[k]<=n) &&
+    row.correct+row.wrong+row.failed===n;
+}
+async function literalExpSelectionReply(data,owner,specPin,spec,candidates) {
+  if(data?.schema!==1||data.goal_sha256!==owner.view.pin||data.spec_sha256!==specPin)throw new Error();
+  const selection=data.selection;
+  const status=selection?.status,selected=status==="selected";
+  const grid=owner.view.profile==="grid";
+  if(grid&&data.base_sha256!==owner.view.grid.bpin)throw new Error();
+  const fields=selected?"artifact_base64,artifact_sha256,goal_sha256,schema,selection,spec_sha256":"goal_sha256,schema,selection,spec_sha256";
+  const expectedFields=grid?(fields+",base_sha256").split(",").sort().join(","):fields;
+  if(!galleryFields(data,expectedFields)||
+    !["ambiguous","no_selection","selected"].includes(status)||
+    !galleryFields(selection,selected?"cases,scores,status,winner":"cases,scores,status")||
+    !Number.isSafeInteger(selection.cases)||selection.cases<2||selection.cases>64||selection.cases<spec.min_correct||
+    !Array.isArray(selection.scores)||selection.scores.length!==candidates.length)throw new Error();
+  const expected=[...candidates].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+  for(const [i,score] of selection.scores.entries()){
+    const c=expected[i];
+    if(!galleryFields(score,"correct,failed,id,plan_sha256,sha256,wrong")||score.id!==c.id||
+      score.sha256!==c.formula_sha256||score.plan_sha256!==c.plan_sha256||!literalExpCounts(score,selection.cases))throw new Error();
+  }
+  const eligible=selection.scores.filter(x=>x.failed===0&&x.correct>=spec.min_correct);
+  const best=Math.max(-1,...eligible.map(x=>x.correct));
+  const ties=eligible.filter(x=>x.correct===best);
+  const want=ties.length===1?"selected":ties.length===0?"no_selection":"ambiguous";
+  if(status!==want||selected&&selection.winner!==ties[0].id)throw new Error();
+  if(!selected)return {selection,artifact:null};
+  const text=literalExpDecodeB64(data.artifact_base64);
+  if(!isReceiptPin(data.artifact_sha256)||await servicePackSHA(text)!==data.artifact_sha256)throw new Error();
+  // Exact bytes, never reserialize the artifact or candidate integer literals.
+  return {selection,artifact:{base64:data.artifact_base64,text,sha256:data.artifact_sha256,
+    winner:ties[0].id,plan:ties[0].plan_sha256,holdout:spec.holdout_sha256}};
+}
+function literalExpRenderSelection(result) {
+  literalExpEl("scores").replaceChildren();
+  for(const score of result.selection.scores){
+    const tr=document.createElement("tr");
+    for(const value of [score.id,score.correct,score.wrong,score.failed]){
+      const td=document.createElement("td");td.textContent=String(value);tr.append(td);
+    }
+    literalExpEl("scores").append(tr);
+  }
+  literalExpEl("selection-summary").textContent="Проверочных случаев: "+result.selection.cases+". "+
+    (result.selection.status==="ambiguous"?"Равенство результатов. План не выбран.":result.selection.status==="no_selection"?
+      "Нет подходящего плана.":"На этих проверочных данных выбран "+result.selection.winner+".");
+  literalExpEl("selection").hidden=false;
+  if(result.artifact){
+    literalExpEl("artifact").textContent=result.artifact.sha256;
+    literalExpEl("plan").textContent=result.artifact.plan;
+    literalExpEl("freeze-form").hidden=false;
+  }
+}
+for(const name of ["candidates","spec","spec-pin","validation"]){
+  const field=literalExpEl(name);
+  for(const event of ["input","change"])field.addEventListener(event,()=>clearLabLiteralExperiment());
+}
+literalExpEl("artifact-pin").addEventListener("input",()=>{
+  literalExpAbort();literalExpUnfreeze();literalExpEl("status").textContent="";
+});
+literalExpEl("holdout").addEventListener("change",()=>{
+  literalExpAbort();literalExpEl("evaluation").hidden=true;literalExpEl("evaluation").textContent="";
+});
+literalExpEl("cancel").addEventListener("click",()=>clearLabLiteralExperiment(false,"Эксперимент очищен."));
+const literalExpDisclosure=new MutationObserver(changes=>{
+  if(changes.some(x=>x.oldValue!==null))clearLabLiteralExperiment();
+});
+literalExpDisclosure.observe(literalExpPanel,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
+literalExpEl("select-form").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const owner=literalChainReady;
+  if(!literalExpCurrent(owner)||literalExpPending)return;
+  clearLabLiteralExperiment();
+  const ids=Array.from(literalExpCandidates.selectedOptions,x=>x.value);
+  const candidates=owner.report.candidates.filter(c=>ids.includes(c.id));
+  const specFile=literalExpEl("spec").files[0],validationFile=literalExpEl("validation").files[0],pin=literalExpEl("spec-pin").value;
+  if(candidates.length<2||candidates.length!==ids.length||!isReceiptPin(pin)||
+    !literalExpFile(specFile,32*1024)||!literalExpFile(validationFile,256*1024)){
+    literalExpEl("status").textContent="Выберите минимум две гипотезы, спецификацию, её SHA-256 и проверочные данные.";return;
+  }
+  const task=literalExpStart(owner);if(!task)return;
+  try{
+    const specRaw=await exactReplayUTF8(specFile,32*1024);
+    if(!literalExpActive(task))return;
+    if(await servicePackSHA(specRaw)!==pin)throw new Error();
+    if(!literalExpActive(task))return;
+    const spec=JSON.parse(specRaw);
+    if(!isReceiptPin(spec.validation_sha256)||!isReceiptPin(spec.holdout_sha256)||
+      spec.validation_sha256===spec.holdout_sha256||!Number.isSafeInteger(spec.min_correct)||spec.min_correct<1||spec.min_correct>64)throw new Error();
+    const validation=await exactReplayUTF8(validationFile,256*1024);
+    if(!literalExpActive(task))return;
+    if(await servicePackSHA(validation)!==spec.validation_sha256)throw new Error();
+    if(!literalExpActive(task))return;
+    literalExpEl("status").textContent="Сравниваем выбранные чистые гипотезы на проверочных данных…";
+    let body={action:owner.view.profile==="expression"?"lab_literal_expression_experiment_select":"lab_literal_experiment_select",goal_base64:servicePackBase64(owner.view.goal),expected_goal:owner.view.pin,
+      candidates:candidates.map(c=>({id:c.id,formula_sha256:c.formula_sha256,plan_sha256:c.plan_sha256})),
+      spec_base64:servicePackBase64(specRaw),expected_spec:pin,validation_base64:servicePackBase64(validation)};
+    if(owner.view.profile==="grid"){
+      const g=owner.view.grid;
+      if(!g)throw new Error();
+      delete body.goal_base64;delete body.expected_goal;
+      body={...body,action:"lab_int_grid_experiment_select",base_base64:servicePackBase64(g.base),expected_base:g.bpin,
+        request_base64:servicePackBase64(g.raw),expected_request:owner.view.pin};
+    }
+
+    const result=await literalExpSelectionReply(await literalExpPost(task,body),owner,pin,spec,candidates);
+    if(!literalExpActive(task))return;
+    literalExpSelected={owner,...result};
+    literalExpRenderSelection(result);
+    literalExpEl("status").textContent="Сравнение завершено. Отложенный набор не читался.";
+  }catch{literalExpInvalid(task,"Сравнение отклонено или не завершено. Итогов нет.");}
+  finally{literalExpFinish(task);}
+});
+literalExpEl("download").addEventListener("click",()=>{
+  const x=literalExpSelected;
+  if(x?.artifact&&literalExpCurrent(x.owner))downloadBinaryPreview(new TextEncoder().encode(x.artifact.text),"application/json","atomloom-experiment.json");
+});
+literalExpEl("freeze-form").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const x=literalExpSelected,pin=literalExpEl("artifact-pin").value;
+  if(!x?.artifact||!literalExpCurrent(x.owner)||literalExpPending)return;
+  literalExpUnfreeze();
+  if(pin!==x.artifact.sha256){literalExpEl("status").textContent="SHA-256 артефакта не совпал. Отложенный набор недоступен.";return;}
+  const task=literalExpStart(x.owner);if(!task)return;
+  try{
+    const id=await literalExpPost(task,{action:"lab_literal_experiment_freeze",artifact_base64:x.artifact.base64,expected_artifact:pin});
+    if(!galleryFields(id,"artifact_sha256,holdout_sha256,plan_sha256,schema,status,winner")||id.schema!==1||
+      id.status!=="frozen_experiment"||id.artifact_sha256!==pin||id.winner!==x.artifact.winner||
+      id.plan_sha256!==x.artifact.plan||id.holdout_sha256!==x.artifact.holdout)throw new Error();
+    if(!literalExpActive(task))return;
+    literalExpFrozen={owner:x.owner,artifact:x.artifact,id};
+    literalExpEl("holdout-pin").textContent=id.holdout_sha256;
+    literalExpEl("holdout").disabled=false;literalExpEl("verify-form").hidden=false;
+    literalExpEl("status").textContent="План зафиксирован. Теперь можно выбрать отложенный файл.";
+  }catch{literalExpInvalid(task,"Фиксация отклонена. Отложенный набор недоступен.");}
+  finally{literalExpFinish(task);}
+});
+literalExpEl("verify-form").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const x=literalExpFrozen;
+  if(!x||!literalExpCurrent(x.owner)||literalExpPending||literalExpEl("holdout").disabled)return;
+  literalExpEl("evaluation").hidden=true;literalExpEl("evaluation").textContent="";
+  const file=literalExpEl("holdout").files[0];
+  if(!literalExpFile(file,256*1024)){literalExpEl("status").textContent="Выберите отдельно закреплённый отложенный файл.";return;}
+  const task=literalExpStart(x.owner);if(!task)return;
+  try{
+    const raw=await exactReplayUTF8(file,256*1024);
+    if(!literalExpActive(task))return;
+    if(await servicePackSHA(raw)!==x.id.holdout_sha256)throw new Error();
+    if(!literalExpActive(task))return;
+    const reply=await literalExpPost(task,{action:"lab_literal_experiment_verify",artifact_base64:x.artifact.base64,
+      expected_artifact:x.id.artifact_sha256,expected_plan:x.id.plan_sha256,expected_holdout:x.id.holdout_sha256,
+      holdout_base64:servicePackBase64(raw)});
+    const ev=reply.evaluation;
+    if(!galleryFields(reply,"evaluation,schema")||reply.schema!==1||
+      !galleryFields(ev,"artifact_sha256,cases,correct,failed,holdout_sha256,plan_sha256,status,winner,wrong")||
+      ev.artifact_sha256!==x.id.artifact_sha256||ev.plan_sha256!==x.id.plan_sha256||ev.holdout_sha256!==x.id.holdout_sha256||
+      ev.winner!==x.id.winner||!Number.isSafeInteger(ev.cases)||ev.cases<2||ev.cases>64||!literalExpCounts(ev,ev.cases)||
+      ev.status!==(ev.correct===ev.cases?"passed":"not_passed"))throw new Error();
+    if(!literalExpActive(task))return;
+    literalExpEl("evaluation").textContent="Отложенные случаи: "+ev.cases+". Совпало: "+ev.correct+
+      ". Не совпало: "+ev.wrong+". Ошибок: "+ev.failed+". "+(ev.status==="passed"?"Все заданные ответы совпали.":"Есть несовпадения.");
+    literalExpEl("evaluation").hidden=false;
+    literalExpEl("status").textContent="Проверен только закреплённый план. Формула не опубликована и не изменена.";
+  }catch{literalExpInvalid(task,"Отложенная проверка отклонена или не завершена. Итогов нет.");}
+  finally{literalExpFinish(task);}
+});
+
+// Resume an independently pinned exact-match experiment without regenerating candidates.
+const labResumeEl = name => el("lab-resume-"+name);
+const labResumePanel=labResumeEl("panel"),labResumeTools=el("compose-tools");
+let labResumePending=null,labResumeFrozen=null;
+const labResumeVisible=()=>labResumePanel.open&&labResumeTools.open&&location.hash==="#compose";
+function labResumeAbort(){
+  if(labResumePending){labResumePending.controller.abort();window.clearTimeout(labResumePending.timer);}
+  labResumePending=null;
+  labResumeEl("open").disabled=false;
+  labResumeEl("verify").disabled=!labResumeFrozen;
+}
+function labResumeHideEvaluation(){
+  labResumeEl("evaluation").hidden=true;
+  labResumeEl("evaluation").textContent="";
+}
+function labResumeClear(message="",forget=false){
+  labResumeAbort();
+  labResumeFrozen=null;
+  for(const name of ["winner","artifact-pin","plan-pin","holdout-pin"])labResumeEl(name).textContent="";
+  labResumeEl("ready").hidden=true;
+  labResumeEl("holdout").value="";
+  labResumeEl("holdout").disabled=true;
+  labResumeEl("verify").disabled=true;
+  labResumeHideEvaluation();
+  if(forget){labResumeEl("artifact").value="";labResumeEl("pin").value="";}
+  labResumeEl("status").textContent=message;
+}
+function labResumeSame(x){
+  return labResumeVisible()&&labResumeEl("artifact").files[0]===x.file&&labResumeEl("pin").value===x.pin;
+}
+function labResumeActive(task){
+  return labResumePending===task&&!task.controller.signal.aborted&&labResumeSame(task.identity)&&
+    (!task.holdout||(labResumeFrozen===task.identity&&labResumeEl("holdout").files[0]===task.holdout));
+}
+function labResumeStart(identity,holdout=null){
+  if(labResumePending||!labResumeSame(identity))return null;
+  const task={identity,holdout,controller:new AbortController()};
+  labResumePending=task;
+  labResumeEl("open").disabled=true;
+  labResumeEl("verify").disabled=true;
+  task.timer=window.setTimeout(()=>{
+    if(labResumePending===task)labResumeClear("Проверка прервана по времени; новый результат не получен.");
+  },12000);
+  return task;
+}
+function labResumeFinish(task){
+  window.clearTimeout(task.timer);
+  if(labResumePending===task){labResumePending=null;labResumeEl("open").disabled=false;labResumeEl("verify").disabled=!labResumeFrozen;}
+}
+async function labResumePost(task,body){
+  const wire=JSON.stringify(body);
+  if(!labResumeActive(task)||new Blob([wire]).size>REQUEST_LIMIT)throw new Error();
+  const response=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body:wire,
+    credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:task.controller.signal});
+  if(!labResumeActive(task)||!response.ok||response.redirected||response.url!==new URL("/api/authoring",location.href).href)throw new Error();
+  const data=await readGalleryReply(response,16*1024);
+  if(!labResumeActive(task))throw new Error();
+  return data;
+}
+for(const name of ["artifact","pin"])labResumeEl(name).addEventListener(name==="artifact"?"change":"input",()=>labResumeClear());
+labResumeEl("holdout").addEventListener("change",()=>{
+  labResumeAbort();labResumeHideEvaluation();labResumeEl("status").textContent="";
+});
+labResumeEl("cancel").addEventListener("click",()=>labResumeClear("Эксперимент очищен.",true));
+const labResumeDisclosure=new MutationObserver(changes=>{
+  if(changes.some(change=>change.oldValue!==null))labResumeClear("",true);
+});
+for(const panel of [labResumePanel,labResumeTools])labResumeDisclosure.observe(panel,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
+window.addEventListener("hashchange",()=>labResumeClear("",true));
+labResumeEl("open-form").addEventListener("submit",async event=>{
+  event.preventDefault();
+  if(labResumePending||!labResumeVisible())return;
+  labResumeClear();
+  const file=labResumeEl("artifact").files[0],pin=labResumeEl("pin").value;
+  if(!literalExpFile(file,384*1024)||!isReceiptPin(pin)){
+    labResumeEl("status").textContent="Выберите исходный артефакт и укажите ранее записанный SHA-256.";return;
+  }
+  const identity={file,pin},task=labResumeStart(identity);
+  if(!task)return;
+  try{
+    const raw=await exactReplayUTF8(file,384*1024);
+    if(!labResumeActive(task))return;
+    if(await servicePackSHA(raw)!==pin)throw new Error();
+    if(!labResumeActive(task))return;
+    // Read only metadata for reply correlation. Exact document bytes are never
+    // reserialized; native OpenExperiment validation is authoritative.
+    const doc=JSON.parse(raw);
+    const selected=doc?.selection?.winner,holdout=doc?.spec?.holdout_sha256;
+    const scores=doc?.selection?.scores;
+    if(doc?.schema!==1||doc?.type!=="formula_experiment"||doc.selection.status!=="selected"||
+       typeof selected!=="string"||!selected||selected.length>128||!isReceiptPin(holdout)||
+       !Array.isArray(scores)||scores.length<2||scores.length>8)throw new Error();
+    const winner=scores.filter(score=>score?.id===selected);
+    if(winner.length!==1||!isReceiptPin(winner[0].plan_sha256))throw new Error();
+    const base64=servicePackBase64(raw);
+    const id=await labResumePost(task,{action:"lab_literal_experiment_freeze",artifact_base64:base64,expected_artifact:pin});
+    if(!galleryFields(id,"artifact_sha256,holdout_sha256,plan_sha256,schema,status,winner")||
+       id.schema!==1||id.status!=="frozen_experiment"||id.artifact_sha256!==pin||
+       id.winner!==selected||id.plan_sha256!==winner[0].plan_sha256||id.holdout_sha256!==holdout)throw new Error();
+    if(!labResumeActive(task))return;
+    labResumeFrozen={...identity,base64,id};
+    for(const [name,value] of [["winner",id.winner],["artifact-pin",id.artifact_sha256],["plan-pin",id.plan_sha256],["holdout-pin",id.holdout_sha256]])labResumeEl(name).textContent=value;
+    labResumeEl("ready").hidden=false;
+    labResumeEl("holdout").disabled=false;
+    labResumeEl("status").textContent="Закреплённый план проверен без запуска. Теперь выберите отдельный отложенный набор.";
+  }catch{if(labResumeActive(task))labResumeEl("status").textContent="Артефакт отклонён. Отложенная проверка недоступна.";}
+  finally{labResumeFinish(task);}
+});
+labResumeEl("verify-form").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const x=labResumeFrozen;
+  if(!x||labResumePending||!labResumeSame(x)||labResumeEl("holdout").disabled)return;
+  labResumeHideEvaluation();
+  const file=labResumeEl("holdout").files[0];
+  if(!literalExpFile(file,256*1024)){labResumeEl("status").textContent="Выберите отдельно закреплённый отложенный набор.";return;}
+  const task=labResumeStart(x,file);if(!task)return;
+  try{
+    const raw=await exactReplayUTF8(file,256*1024);
+    if(!labResumeActive(task))return;
+    if(await servicePackSHA(raw)!==x.id.holdout_sha256)throw new Error();
+    if(!labResumeActive(task))return;
+    const reply=await labResumePost(task,{action:"lab_literal_experiment_verify",artifact_base64:x.base64,
+      expected_artifact:x.pin,expected_plan:x.id.plan_sha256,expected_holdout:x.id.holdout_sha256,holdout_base64:servicePackBase64(raw)});
+    const ev=reply?.evaluation;
+    if(!galleryFields(reply,"evaluation,schema")||reply.schema!==1||
+      !galleryFields(ev,"artifact_sha256,cases,correct,failed,holdout_sha256,plan_sha256,status,winner,wrong")||
+      ev.artifact_sha256!==x.pin||ev.plan_sha256!==x.id.plan_sha256||ev.holdout_sha256!==x.id.holdout_sha256||
+      ev.winner!==x.id.winner||!Number.isSafeInteger(ev.cases)||ev.cases<2||ev.cases>64||!literalExpCounts(ev,ev.cases)||
+      ev.status!==(ev.correct===ev.cases?"passed":"not_passed"))throw new Error();
+    if(!labResumeActive(task))return;
+    labResumeEl("evaluation").textContent="Отложенные случаи: "+ev.cases+". Совпало: "+ev.correct+". Не совпало: "+ev.wrong+". Ошибок: "+ev.failed+". "+(ev.status==="passed"?"Все заданные ответы совпали.":"Есть несовпадения.");
+    labResumeEl("evaluation").hidden=false;
+    labResumeEl("status").textContent="Проверен только закреплённый вариант. Формула редактора не изменилась.";
+  }catch{if(labResumeActive(task))labResumeEl("status").textContent="Отложенная проверка отклонена или не завершена. Новых итогов нет.";}
+  finally{labResumeFinish(task);}
+});
+
 // Unlike replaying a candidate on a test suite, this view checks that one
 // stock-pure materializer reproduces a separately reviewed local suite.
 const materializationEl = name => el("lab-materialization-" + name);
@@ -13012,6 +15065,281 @@ function loadLabPairExample(split) {
 }
 el("load-lab-pair").addEventListener("click", () => loadLabPairExample(false));
 el("load-lab-split").addEventListener("click", () => loadLabPairExample(true));
+
+const historicalLabPins = [
+  "frozen_sha256","contract_sha256","windows_sha256","cases_sha256",
+  "incumbent_source_sha256","incumbent_plan_sha256","candidate_source_sha256","candidate_plan_sha256"
+];
+
+function historicalLabIdentity(value, status, tail, pins) {
+  return galleryFields(value,["schema","status",...historicalLabPins,tail].sort().join(",")) &&
+    value.schema === 1 && value.status === status &&
+    historicalLabPins.every(k => isReceiptPin(pins?.[k]) && value[k] === pins[k]);
+}
+
+function historicalLabPreflight(value, pins) {
+  if (!historicalLabIdentity(value,"historical_draft_windows_preflight","window_cases",pins)) throw new Error();
+  const counts = value.window_cases;
+  if (!Array.isArray(counts) || counts.length < 2 || counts.length > 4 ||
+      !counts.every(n => Number.isSafeInteger(n) && n >= 1 && n <= 32) ||
+      counts.reduce((a,b) => a+b,0) > 32) throw new Error();
+  return counts.slice();
+}
+
+function historicalLabReport(value, pins, counts) {
+  if (!historicalLabIdentity(value,"historical_draft_windows","windows",pins) ||
+      !Array.isArray(counts) || counts.length < 2 || counts.length > 4 ||
+      !counts.every(n => Number.isSafeInteger(n) && n >= 1 && n <= 32) ||
+      counts.reduce((a,b) => a+b,0) > 32 ||
+      !Array.isArray(value.windows) || value.windows.length !== counts.length) throw new Error();
+  return value.windows.map((w,i) => {
+    const n = counts[i];
+    const count = x => Number.isSafeInteger(x) && x >= 0 && x <= n;
+    if (!galleryFields(w,"comparison,cross_counts,window") || w.window !== i+1) throw new Error();
+    const c = w.comparison;
+    const m = w.cross_counts;
+    if (!galleryFields(c,"candidate,cases,execution_disagreements,improvements,incumbent,output_disagreements,regressions,status") ||
+        c.status !== "draft_comparison" || c.cases !== n ||
+        ![c.output_disagreements,c.execution_disagreements,c.regressions,c.improvements].every(count) ||
+        !Array.isArray(m) || m.length !== 3 ||
+        !m.every(row => Array.isArray(row) && row.length === 3 && row.every(count))) throw new Error();
+    const sides = ["incumbent","candidate"].map((name,j) => {
+      const s = c[name];
+      if (!galleryFields(s,"correct,failed,plan_hash,static_steps,status,wrong") ||
+          s.status !== "draft" || s.plan_hash !== pins[name+"_plan_sha256"] ||
+          !Number.isSafeInteger(s.static_steps) || s.static_steps < 0 || s.static_steps > 1024) throw new Error();
+      const v = [s.correct,s.wrong,s.failed];
+      if (!v.every(count) || v.reduce((a,b) => a+b,0) !== n ||
+          v.some((x,k) => x !== (j ? m[0][k]+m[1][k]+m[2][k] : m[k][0]+m[k][1]+m[k][2]))) throw new Error();
+      return v;
+    });
+    const mixed = m[0][2]+m[1][2]+m[2][0]+m[2][1];
+    const distinctOutputsMin = m[0][1]+m[1][0];
+    const distinctOutputsMax = distinctOutputsMin+m[1][1];
+    if (c.improvements !== m[1][0]+m[2][0] || c.regressions !== m[0][1]+m[0][2] ||
+        c.output_disagreements < distinctOutputsMin || c.output_disagreements > distinctOutputsMax ||
+        c.execution_disagreements < mixed || c.execution_disagreements > mixed+m[2][2]) throw new Error();
+    return {window:w.window,cases:n,sides,matrix:m.map(row => row.slice()),
+      improvements:c.improvements,regressions:c.regressions};
+  });
+}
+
+function renderHistoricalLabPreflight(counts) {
+  const list = document.createElement("ul");
+  counts.forEach((n,i) => {
+    const row = document.createElement("li");
+    row.textContent = "Окно " + (i+1) + ": запланировано случаев — " + n + ".";
+    list.append(row);
+  });
+  return list;
+}
+
+function renderHistoricalLabWindows(windows) {
+  const fragment = document.createDocumentFragment();
+  const labels = ["Верно","Неверно","Сбой"];
+  const short = ["Верно","Неверно","Сбой"];
+  for (const w of windows) {
+    const section = document.createElement("section");
+    const title = document.createElement("h4");
+    title.textContent = "Окно " + w.window;
+    const summary = document.createElement("p");
+    const side = a => labels.map((label,i) => label.toLowerCase() + " " + a[i]).join(", ");
+    summary.textContent = "Случаев: " + w.cases + ". Текущая: " + side(w.sides[0]) +
+      ". Новая: " + side(w.sides[1]) + ". Улучшений: " + w.improvements + "; регрессий: " + w.regressions + ".";
+    const table = document.createElement("table");
+    const caption = document.createElement("caption");
+    caption.textContent = "Строки: текущая формула. Столбцы: новая.";
+    const head = document.createElement("thead"), h = document.createElement("tr");
+    h.append(document.createElement("td"));
+    for (const label of short) {
+      const col = document.createElement("th");
+      col.scope = "col";
+      col.textContent = label;
+      h.append(col);
+    }
+    head.append(h);
+    const body = document.createElement("tbody");
+    w.matrix.forEach((row,i) => {
+      const tr = document.createElement("tr"), label = document.createElement("th");
+      label.scope = "row";
+      label.textContent = short[i];
+      tr.append(label);
+      for (const x of row) {
+        const td = document.createElement("td");
+        td.textContent = String(x);
+        tr.append(td);
+      }
+      body.append(tr);
+    });
+    table.append(caption,head,body);
+    section.append(title,summary,table);
+    fragment.append(section);
+  }
+  return fragment;
+}
+
+const historicalLabEl = name => el("lab-historical-" + name);
+// Hoisted guard: existing editor initialization can cancel before this panel is ready.
+var historicalLabForm = historicalLabEl("form");
+const historicalLabPanel = historicalLabEl("panel");
+const historicalLabTools = el("compose-tools");
+const historicalLabRoles = [["frozen",8],["contract",64],["windows",32],["cases",256],["incumbent",256],["candidate",256]];
+let historicalLabGeneration = 0;
+let historicalLabOwner = null;
+let historicalLabVerified = null;
+
+function historicalLabControls() {
+  historicalLabEl("preflight").disabled = historicalLabOwner !== null;
+  historicalLabEl("run").disabled = historicalLabOwner !== null || !historicalLabVerified;
+  historicalLabEl("cancel").disabled = historicalLabOwner === null && !historicalLabVerified;
+  if (historicalLabOwner) historicalLabForm.setAttribute("aria-busy","true");
+  else historicalLabForm.removeAttribute("aria-busy");
+}
+
+function retireHistoricalLab(message = "", forget = false) {
+  // This function is called from existing editor/workspace invalidations.
+  if (!historicalLabForm) return;
+  historicalLabGeneration++;
+  historicalLabOwner?.abort();
+  historicalLabOwner = null;
+  historicalLabVerified = null;
+  if (forget) historicalLabForm.reset();
+  const result = historicalLabEl("result");
+  result.hidden = true;
+  result.replaceChildren();
+  historicalLabEl("status").textContent = message;
+  historicalLabControls();
+}
+
+function historicalLabSelection() {
+  if (!historicalLabPanel.open || !historicalLabTools.open || location.hash !== "#compose" || kirovMode) return null;
+  const files = {}, pins = {};
+  for (const [role,cap] of historicalLabRoles) {
+    const f = historicalLabEl(role).files[0];
+    const pin = historicalLabEl(role+"-pin").value;
+    if (!f || !f.size || f.size > cap*1024 || !isReceiptPin(pin)) return null;
+    files[role] = f;
+    if (role === "incumbent" || role === "candidate") {
+      const plan = historicalLabEl(role+"-plan").value;
+      if (!isReceiptPin(plan)) return null;
+      pins[role+"_source_sha256"] = pin;
+      pins[role+"_plan_sha256"] = plan;
+    } else {
+      pins[role+"_sha256"] = pin;
+    }
+  }
+  return {files,pins,stamp:revision,source:formula.value,sample:inputs.value,hash:location.hash};
+}
+
+function historicalLabSame(a,b) {
+  return !!a && !!b && a.stamp === b.stamp && a.source === b.source && a.sample === b.sample && a.hash === b.hash &&
+    historicalLabRoles.every(([role]) => a.files[role] === b.files[role]) &&
+    historicalLabPins.every(key => a.pins[key] === b.pins[key]);
+}
+
+async function runHistoricalLab(execute) {
+  if (historicalLabOwner) return;
+  const selection = historicalLabSelection();
+  const reviewed = historicalLabVerified;
+  if (!selection || execute && (!reviewed || !historicalLabSame(selection,reviewed.selection))) {
+    retireHistoricalLab("Нужны шесть файлов, ожидаемые SHA-256 и проверка текущего набора перед запуском.");
+    return;
+  }
+  retireHistoricalLab();
+  const generation = historicalLabGeneration;
+  const controller = new AbortController();
+  historicalLabOwner = controller;
+  historicalLabControls();
+  const active = () => historicalLabOwner === controller && historicalLabGeneration === generation &&
+    !controller.signal.aborted && historicalLabSame(selection,historicalLabSelection());
+  const timeout = window.setTimeout(() => {
+    if (historicalLabOwner === controller) retireHistoricalLab("Запрос остановлен по времени. Отчёт не принят.",true);
+  },12000);
+  const status = historicalLabEl("status"), result = historicalLabEl("result");
+  status.textContent = execute ? "Сверяем шесть выбранных файлов…" : "Сверяем пять файлов. Тесты не читаются…";
+  try {
+    const body = {action:execute ? "lab_run_historical_windows" : "lab_preflight_historical_windows",
+      cases_sha256:selection.pins.cases_sha256};
+    for (const [role,cap] of historicalLabRoles) {
+      if (!execute && role === "cases") continue;
+      if (!active()) return;
+      const text = await exactReplayUTF8(selection.files[role],cap*1024);
+      if (!active()) return;
+      const hash = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text));
+      if (!active()) return;
+      const hex = Array.from(new Uint8Array(hash),x => x.toString(16).padStart(2,"0")).join("");
+      if (role === "incumbent" || role === "candidate") {
+        const expected = selection.pins[role+"_source_sha256"];
+        if (hex !== expected) throw new Error();
+        body[role] = {source:text,source_sha256:expected,plan_sha256:selection.pins[role+"_plan_sha256"]};
+      } else {
+        const key = role+"_sha256";
+        if (hex !== selection.pins[key]) throw new Error();
+        body[role] = text;
+        body[key] = selection.pins[key];
+      }
+    }
+    const raw = JSON.stringify(body);
+    if (new TextEncoder().encode(raw).length > REQUEST_LIMIT) {
+      status.textContent = "После экранирования запрос превышает 1 МиБ. Ничего не отправлено.";
+      return;
+    }
+    if (!active()) return;
+    status.textContent = execute ? "Сравниваем формулы по окнам в локальной Studio…" : "Проверяем планы и окна без запуска…";
+    const response = await fetch("/api/authoring",{
+      method:"POST",headers:{"Content-Type":"application/json"},body:raw,
+      credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:controller.signal
+    });
+    if (!active()) return;
+    if (response.redirected || response.url !== new URL("/api/authoring",location.href).href) throw new Error();
+    const reply = await readGalleryReply(response,16*1024);
+    if (!active()) return;
+    if (execute) {
+      const windows = historicalLabReport(reply,selection.pins,reviewed.counts);
+      result.replaceChildren(renderHistoricalLabWindows(windows));
+      historicalLabForm.reset(); // No retained files after a successful explicit run.
+      status.textContent = "Сравнение завершено. Итоги показаны отдельно по каждому окну.";
+    } else {
+      const counts = historicalLabPreflight(reply,selection.pins);
+      historicalLabVerified = {selection,counts};
+      result.replaceChildren(renderHistoricalLabPreflight(counts));
+      status.textContent = "Планы и окна проверены. Файл тестов будет сверён только при запуске.";
+    }
+    result.hidden = false;
+    if (execute) result.focus();
+  } catch {
+    if (active()) status.textContent = "Файлы или проверка не совпали с ожидаемыми условиями. Отчёт не принят.";
+  } finally {
+    window.clearTimeout(timeout);
+    if (historicalLabOwner === controller) {
+      historicalLabOwner = null;
+      historicalLabControls();
+    }
+  }
+}
+
+historicalLabForm.addEventListener("submit",event => event.preventDefault());
+for (const type of ["input","change"]) historicalLabForm.addEventListener(type,() => retireHistoricalLab());
+historicalLabEl("preflight").addEventListener("click",() => void runHistoricalLab(false));
+historicalLabEl("run").addEventListener("click",() => void runHistoricalLab(true));
+historicalLabEl("cancel").addEventListener("click",() => retireHistoricalLab("Проверка отменена.",true));
+const historicalLabDisclosure = new MutationObserver(changes => {
+  if (changes.some(change => change.oldValue !== null)) retireHistoricalLab("",true);
+});
+for (const panel of [historicalLabPanel,historicalLabTools]) {
+  historicalLabDisclosure.observe(panel,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
+}
+window.addEventListener("hashchange",() => retireHistoricalLab("",true));
+for (const field of [formula,inputs,importer,el("builtin-example")]) {
+  field.addEventListener("input",() => retireHistoricalLab());
+  field.addEventListener("change",() => retireHistoricalLab());
+}
+// IDs are present in this editor; resolve DOM nodes directly without depending
+// on sibling controllers' initialization order.
+for (const id of ["lab-materialization-form","lab-pair-form","lab-replay-form","lab-behavior-form","lab-tune-form"]) {
+  el(id).addEventListener("submit",() => retireHistoricalLab(),true);
+}
+historicalLabControls();
 
 function labSplitResults(report, pin) {
   if (report?.status !== "draft_split_comparison") throw new Error();

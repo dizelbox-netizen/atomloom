@@ -1,0 +1,59 @@
+{
+  "rows": [
+    {
+      "partition": "holdout",
+      "id": "holdout-edge",
+      "start": 16,
+      "end": 20,
+      "observed": 20,
+      "available": 20,
+      "decision": 20
+    },
+    {
+      "partition": "train",
+      "id": "shared",
+      "start": 0,
+      "end": 5,
+      "observed": 5,
+      "available": 5,
+      "decision": 5
+    },
+    {
+      "partition": "calibration",
+      "id": "shared",
+      "start": 8,
+      "end": 12,
+      "observed": 12,
+      "available": 15,
+      "decision": 14
+    },
+    {
+      "partition": "holdout",
+      "id": "holdout-overlap",
+      "start": 14,
+      "end": 17,
+      "observed": 17,
+      "available": 17,
+      "decision": 17
+    },
+    {
+      "partition": "train",
+      "id": "train-edge",
+      "start": 5,
+      "end": 10,
+      "observed": 10,
+      "available": 10,
+      "decision": 10
+    },
+    {
+      "partition": "calibration",
+      "id": "cal-edge",
+      "start": 12,
+      "end": 16,
+      "observed": 16,
+      "available": 16,
+      "decision": 16
+    }
+  ],
+  "witness_limit": 8
+}

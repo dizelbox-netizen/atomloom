@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "name": "exact_probability_series",
+  "inputs": {
+    "trials_trials": "records",
+    "subset_population": "int64",
+    "subset_successes": "int64",
+    "subset_draws": "int64",
+    "transition_initial_weights": "array",
+    "transition_transition_weights": "array",
+    "transition_steps": "int64",
+    "hit_initial_weights": "array",
+    "hit_transition_weights": "array",
+    "hit_steps": "int64",
+    "hit_targets": "array",
+    "beta_rows": "records",
+    "beta_window": "int64",
+    "episodes_samples": "array"
+  },
+  "steps": [
+    {
+      "id": "trials",
+      "use": "probability.poisson_binomial_pmf_int@1.0.0",
+      "with": {
+        "trials": {
+          "ref": "inputs.trials_trials"
+        }
+      }
+    },
+    {
+      "id": "subset",
+      "use": "probability.hypergeometric_pmf_int@1.0.0",
+      "with": {
+        "population": {
+          "ref": "inputs.subset_population"
+        },
+        "successes": {
+          "ref": "inputs.subset_successes"
+        },
+        "draws": {
+          "ref": "inputs.subset_draws"
+        }
+      }
+    },
+    {
+      "id": "transition",
+      "use": "probability.markov_steps_int@1.0.0",
+      "with": {
+        "initial_weights": {
+          "ref": "inputs.transition_initial_weights"
+        },
+        "transition_weights": {
+          "ref": "inputs.transition_transition_weights"
+        },
+        "steps": {
+          "ref": "inputs.transition_steps"
+        }
+      }
+    },
+    {
+      "id": "hit",
+      "use": "probability.markov_first_hit_cdf_int@1.0.0",
+      "with": {
+        "initial_weights": {
+          "ref": "inputs.hit_initial_weights"
+        },
+        "transition_weights": {
+          "ref": "inputs.hit_transition_weights"
+        },
+        "steps": {
+          "ref": "inputs.hit_steps"
+        },
+        "targets": {
+          "ref": "inputs.hit_targets"
+        }
+      }
+    },
+    {
+      "id": "beta",
+      "use": "metrics.rolling_beta_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.beta_rows"
+        },
+        "window": {
+          "ref": "inputs.beta_window"
+        }
+      }
+    },
+    {
+      "id": "episodes",
+      "use": "metrics.drawdown_episodes_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.episodes_samples"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "trials": {
+      "ref": "steps.trials"
+    },
+    "subset": {
+      "ref": "steps.subset"
+    },
+    "transition": {
+      "ref": "steps.transition"
+    },
+    "hit": {
+      "ref": "steps.hit"
+    },
+    "beta": {
+      "ref": "steps.beta"
+    },
+    "episodes": {
+      "ref": "steps.episodes"
+    }
+  }
+}

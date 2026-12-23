@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "name": "exact_transforms_survival",
+  "inputs": {
+    "transform_values": "array",
+    "prime": "int64",
+    "root": "int64",
+    "binomial_values": "array",
+    "elements": "int64",
+    "rows": "records",
+    "observations": "records",
+    "scored_observations": "records"
+  },
+  "steps": [
+    {
+      "id": "transform",
+      "use": "math.number_theoretic_transform_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.transform_values"
+        },
+        "prime": {
+          "ref": "inputs.prime"
+        },
+        "root": {
+          "ref": "inputs.root"
+        },
+        "inverse": {
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "restore",
+      "use": "math.number_theoretic_transform_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "steps.transform"
+        },
+        "prime": {
+          "ref": "inputs.prime"
+        },
+        "root": {
+          "ref": "inputs.root"
+        },
+        "inverse": {
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "binomial",
+      "use": "math.binomial_transform_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.binomial_values"
+        },
+        "inverse": {
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "partitions",
+      "use": "math.set_partition_block_counts_int@1.0.0",
+      "with": {
+        "elements": {
+          "ref": "inputs.elements"
+        }
+      }
+    },
+    {
+      "id": "predictive",
+      "use": "probability.dirichlet_multinomial_count_probability_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "hazard",
+      "use": "metrics.nelson_aalen_hazard_int@1.0.0",
+      "with": {
+        "observations": {
+          "ref": "inputs.observations"
+        }
+      }
+    },
+    {
+      "id": "concordance",
+      "use": "metrics.harrell_survival_concordance_int@1.0.0",
+      "with": {
+        "observations": {
+          "ref": "inputs.scored_observations"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "transform": {
+      "ref": "steps.transform"
+    },
+    "restore": {
+      "ref": "steps.restore"
+    },
+    "binomial": {
+      "ref": "steps.binomial"
+    },
+    "partitions": {
+      "ref": "steps.partitions"
+    },
+    "predictive": {
+      "ref": "steps.predictive"
+    },
+    "hazard": {
+      "ref": "steps.hazard"
+    },
+    "concordance": {
+      "ref": "steps.concordance"
+    }
+  }
+}

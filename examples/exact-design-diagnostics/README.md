@@ -1,0 +1,2 @@
+# Exact design diagnostics
+Six transparent Loom steps over fictional saved inputs. Run python3 check.py /path/to/trusted/atomloom. The independent checker tries all six job orders and compares the optimal makespan; the hand oracle includes tie-split mass, exact range-wide crossing, superlinear-model warning and Latin-square column-only imbalance. No execution, assignment, experimentation, network or statistical inference.

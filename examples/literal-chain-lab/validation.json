@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "dataset": "saved_readings",
+  "revision": "v1",
+  "split": "validation",
+  "cases": [
+    {
+      "id": "v1",
+      "group": "lab_a",
+      "as_of_unix": 10,
+      "input": {
+        "value": {
+          "reading": "9223372036854775807",
+          "other": "17"
+        }
+      },
+      "expected": {
+        "result": 9223372036854775807
+      }
+    },
+    {
+      "id": "v2",
+      "group": "lab_b",
+      "as_of_unix": 20,
+      "input": {
+        "value": {
+          "reading": "-1",
+          "other": "29"
+        }
+      },
+      "expected": {
+        "result": -1
+      }
+    }
+  ]
+}

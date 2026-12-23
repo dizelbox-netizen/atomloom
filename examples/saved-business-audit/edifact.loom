@@ -1,0 +1,5 @@
+loom 1;
+formula inspect_saved_edifact;
+input text: string;
+let report = file.decode_edifact_segments@1.0.0(text=$inputs.text);
+output report=$steps.report;

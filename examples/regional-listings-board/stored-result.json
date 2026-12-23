@@ -1,0 +1,114 @@
+{
+  "state": {
+    "source": "synthetic",
+    "scope": "Учебный район",
+    "captured_at": 200,
+    "listings": [
+      {
+        "external_id": "01",
+        "title": "Учебный дом 01",
+        "price": {
+          "currency": "RUB",
+          "minor": 101
+        },
+        "status": "active",
+        "first_seen": 200,
+        "last_seen": 200,
+        "price_history": [
+          {
+            "at": 200,
+            "price": {
+              "currency": "RUB",
+              "minor": 101
+            }
+          }
+        ]
+      },
+      {
+        "external_id": "02",
+        "title": "Синтетика <пример> & \"кавычки\"",
+        "price": {
+          "currency": "RUB",
+          "minor": 9007199254740993
+        },
+        "status": "active",
+        "first_seen": 100,
+        "last_seen": 200,
+        "price_history": [
+          {
+            "at": 100,
+            "price": {
+              "currency": "RUB",
+              "minor": 9007199254740992
+            }
+          },
+          {
+            "at": 200,
+            "price": {
+              "currency": "RUB",
+              "minor": 9007199254740993
+            }
+          }
+        ]
+      },
+      {
+        "external_id": "03",
+        "title": "Учебный дом 03",
+        "price": {
+          "currency": "RUB",
+          "minor": 303
+        },
+        "status": "missing",
+        "first_seen": 100,
+        "last_seen": 100,
+        "price_history": [
+          {
+            "at": 100,
+            "price": {
+              "currency": "RUB",
+              "minor": 303
+            }
+          }
+        ]
+      },
+      {
+        "external_id": "04",
+        "title": "Учебный дом 04",
+        "price": {
+          "currency": "RUB",
+          "minor": 404
+        },
+        "status": "sold_confirmed",
+        "first_seen": 100,
+        "last_seen": 200,
+        "price_history": [
+          {
+            "at": 100,
+            "price": {
+              "currency": "RUB",
+              "minor": 404
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "events": [
+    {
+      "external_id": "01",
+      "kind": "new"
+    },
+    {
+      "external_id": "02",
+      "kind": "changed"
+    },
+    {
+      "external_id": "03",
+      "kind": "missing"
+    },
+    {
+      "external_id": "04",
+      "kind": "sold_confirmed"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 package std
 
 import (
+	"context"
 	"encoding/xml"
 	"io"
 	"strconv"
@@ -13,7 +14,14 @@ import (
 const wordMLNS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 func registerWordML(r *al.Registry) error {
-	return add(r, "wordml.direct_body_paragraphs", al.Ports{"text": al.String}, al.Records, wordMLDirectBody)
+	if err := add(r, "wordml.direct_body_paragraphs", al.Ports{"text": al.String}, al.Records, wordMLDirectBody); err != nil {
+		return err
+	}
+	return r.Register(al.Func{Descriptor: al.Spec{Name: "wordml.direct_body_table_cells", Version: "1.0.0",
+		Inputs: al.Ports{"text": al.String}, Output: al.Records, Effect: al.Pure},
+		Apply: func(ctx context.Context, in al.Inputs) (any, error) {
+			return wordMLParseBody(ctx, in["text"].(string), newWordMLTableState())
+		}})
 }
 
 const wordMLMC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -70,7 +78,16 @@ func wordMLMetadata(name, parent string, attrs map[xml.Name]string) bool {
 // The explicit language is document(body(p(r(t|tab|br|cr)* )*)*).
 // Formatting, embedded data and alternative text-bearing constructs are not traversed.
 func wordMLDirectBody(in al.Inputs) (any, error) {
-	raw := in["text"].(string)
+	return wordMLParseBody(context.Background(), in["text"].(string), nil)
+}
+
+// A nil table state retains the original paragraph-only grammar. The table
+// mode reuses that exact paragraph and metadata grammar and adds a strictly
+// bounded direct rectangular table grammar; no unsupported nodes are skipped.
+func wordMLParseBody(ctx context.Context, raw string, tables *wordMLTableState) (any, error) {
+	if ctx.Err() != nil {
+		return nil, al.Reject(al.Canceled)
+	}
 	if len(raw) > 256<<10 {
 		return nil, al.Reject(al.Limit)
 	}
@@ -83,7 +100,11 @@ func wordMLDirectBody(in al.Inputs) (any, error) {
 	var paragraph strings.Builder
 	rows := []any{}
 	root, body, tokens := false, false, 0
+	paragraphCount := 0
 	for {
+		if ctx.Err() != nil {
+			return nil, al.Reject(al.Canceled)
+		}
 		tok, e := d.Token()
 		if e == io.EOF {
 			break
@@ -101,6 +122,9 @@ func wordMLDirectBody(in al.Inputs) (any, error) {
 		}
 		switch v := tok.(type) {
 		case xml.StartElement:
+			if len(stack) >= 16 {
+				return nil, al.Reject(al.Limit)
+			}
 			if v.Name.Space != wordMLNS {
 				return nil, al.Reject(al.Invalid)
 			}
@@ -113,6 +137,13 @@ func wordMLDirectBody(in al.Inputs) (any, error) {
 				}
 				seen[a.Name] = true
 				if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
+					// encoding/xml resolves element/attribute namespaces, but does
+					// not reject all illegal namespace declarations. The new
+					// table profile checks reserved bindings before ignoring
+					// declaration metadata; preserve the legacy paragraph mode.
+					if tables != nil && !validWordMLTableNamespaceDecl(a) {
+						return nil, al.Reject(al.Invalid)
+					}
 					continue
 				}
 				attrs[a.Name] = a.Value
@@ -139,10 +170,11 @@ func wordMLDirectBody(in al.Inputs) (any, error) {
 				root = true
 			case parent == "document" && name == "body" && !body:
 				body = true
-			case parent == "body" && name == "p" && !finalSection:
-				if len(rows) >= 2048 {
+			case parent == "body" && name == "p" && !finalSection || tables != nil && parent == "tc" && name == "p":
+				if paragraphCount >= 2048 {
 					return nil, al.Reject(al.Limit)
 				}
+				paragraphCount++
 				paragraph.Reset()
 			case parent == "p" && name == "r":
 			case parent == "r" && name == "t":
@@ -151,6 +183,16 @@ func wordMLDirectBody(in al.Inputs) (any, error) {
 			case parent == "r" && (name == "br" || name == "cr"):
 				paragraph.WriteByte('\n')
 			default:
+				if tables != nil {
+					handled, meta, err := tables.start(name, parent, attrs, history, finalSection)
+					if err != nil {
+						return nil, err
+					}
+					if handled {
+						metadata = meta
+						break
+					}
+				}
 				if !wordMLMetadata(name, parent, attrs) || history[name] ||
 					name == "pPr" && history["r"] || name == "rPr" && parent == "r" && len(history) != 0 {
 					return nil, al.Reject(al.Invalid)
@@ -175,7 +217,18 @@ func wordMLDirectBody(in al.Inputs) (any, error) {
 				if paragraph.Len() > 16<<10 {
 					return nil, al.Reject(al.Limit)
 				}
-				rows = append(rows, al.Inputs{"index": int64(len(rows)), "text": paragraph.String()})
+				if tables == nil {
+					rows = append(rows, al.Inputs{"index": int64(len(rows)), "text": paragraph.String()})
+				} else if len(stack) >= 2 && stack[len(stack)-2].name == "tc" {
+					if err := tables.addParagraph(paragraph.String()); err != nil {
+						return nil, err
+					}
+				}
+			}
+			if tables != nil {
+				if err := tables.end(parent); err != nil {
+					return nil, err
+				}
 			}
 			stack = stack[:len(stack)-1]
 		case xml.CharData:
@@ -199,8 +252,14 @@ func wordMLDirectBody(in al.Inputs) (any, error) {
 			return nil, al.Reject(al.Invalid)
 		}
 	}
+	if ctx.Err() != nil {
+		return nil, al.Reject(al.Canceled)
+	}
 	if !root || !body || len(stack) != 0 {
 		return nil, al.Reject(al.Invalid)
+	}
+	if tables != nil {
+		return tables.cells, nil
 	}
 	return rows, nil
 }

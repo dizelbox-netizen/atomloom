@@ -1,0 +1,5 @@
+loom 1;
+formula review_saved_cbor;
+input data: string;
+let decoded = file.decode_cbor_value@1.0.0(data=$inputs.data);
+output decoded=$steps.decoded;

@@ -223,6 +223,20 @@
               <button id="studio-workspace-pair-open" type="button" disabled>Открыть формулу и входы</button>
               <p id="studio-workspace-pair-message" class="hint" role="status"></p>
             </fieldset>
+            <fieldset id="studio-evidence-import">
+              <legend>Открыть формулу из архива предпросмотра</legend>
+              <p class="hint">Архив должен быть сохранён кнопкой скачивания предпросмотра Studio. Проверка сверяет записанные хеши и компилирует только исходник на локальном Studio; не запускает формулу, не отправляет входы или старый результат.</p>
+              <label for="studio-evidence-file">Архив предпросмотра (.json, до 1 МиБ)</label>
+              <input id="studio-evidence-file" type="file" accept=".json,application/json">
+              <button id="studio-evidence-verify" type="button" disabled>Сверить архив и текущий план</button>
+              <button id="studio-evidence-cancel" type="button" disabled>Отменить проверку</button>
+              <button id="studio-evidence-open" type="button" disabled>Открыть формулу и входы из архива</button>
+              <p id="studio-evidence-message" class="hint" role="status" aria-live="polite"></p>
+              <details id="studio-evidence-historical" hidden>
+                <summary>Посмотреть сохранённый исторический результат (не результат нового запуска)</summary>
+                <pre id="studio-evidence-historical-text"></pre>
+              </details>
+            </fieldset>
           </details>
         </div>
         <form id="editor-form">
@@ -653,11 +667,17 @@
           </section>
           <p id="preview-if-help" class="hint">Только обычная формула с операциями и IF, без вложенных блоков. Для каждого IF показывается только выполненная ветвь и операция, без значения условия.</p>
           <p id="preview-values-help" class="hint">Только обычная формула без вложенных блоков. Значения могут содержать чувствительные данные; не запускайте с секретами. Показываются только значения результатов шагов, без маскирования.</p>
-          <p id="preview-live-help" class="hint">Watch top-level steps finish as one pure preview runs. A step can include parallel work; branches are not displayed separately.</p>
+          <p id="preview-live-help" class="hint">Один чистый Preview с журналом завершённых шагов и фактического входа/выхода из ветвей parallel. Пересечение времени ветвей не означает одновременную загрузку процессора.</p>
           <section id="live-preview" aria-labelledby="live-preview-heading" hidden>
             <h3 id="live-preview-heading">Ход предпросмотра</h3>
             <p id="live-preview-status" class="hint" role="status" aria-live="polite" aria-atomic="true"></p>
             <ol id="live-preview-steps"></ol>
+            <section id="live-parallel-preview" hidden aria-labelledby="live-parallel-heading">
+              <h4 id="live-parallel-heading">Фактическое выполнение ветвей parallel</h4>
+              <p class="hint">По плану ветви могут выполняться параллельно. Здесь показан только журнал этого запуска, а не зависимости графа.</p>
+              <p id="live-parallel-status" class="hint" role="status"></p>
+              <ol id="live-parallel-groups"></ol>
+            </section>
           </section>
           <p class="trace-option" id="preview-trace-option"><label><input id="preview-trace" type="checkbox" aria-describedby="preview-trace-help"> Show completed steps in Preview</label></p>
           <p id="preview-trace-help" class="hint">Shows actual logical step completions, not branch selections or native calls. Preview runs the pure formula once.</p>
@@ -798,6 +818,68 @@
             </form>
             <p id="schedule-preview-status" class="hint" role="status"></p>
             <pre id="schedule-preview-result" aria-label="Результат проверки расписания" hidden></pre>
+          </details>
+          <details id="studio-worker-service" lang="ru">
+            <summary>Подготовить расписание + Worker</summary>
+            <p class="hint">Две сохранённые рабочие области Studio: расписание и Worker. Сверяем точные байты и SHA-256 планов. Примеры входов проверяются по типам, но не исполняются; реальные начальное состояние и конфигурация вводятся ниже. Результат каждого слота должен быть объектом входов Worker; фактические данные проверяются при запуске, а не на этапе подготовки. Только проверка и скачивание приватного пакета. Запуск службы остаётся отдельной ручной командой.</p>
+            <form id="studio-worker-service-form">
+              <fieldset><legend>Формула расписания</legend>
+                <label for="studio-worker-service-schedule-file">Рабочая область JSON</label>
+                <input id="studio-worker-service-schedule-file" type="file" accept=".json,application/json" required>
+                <label for="studio-worker-service-schedule-sha">SHA-256 точных байтов файла</label>
+                <input id="studio-worker-service-schedule-sha" type="text" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+                <label for="studio-worker-service-schedule-plan">SHA-256 проверенного плана</label>
+                <input id="studio-worker-service-schedule-plan" type="text" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+              </fieldset>
+              <fieldset><legend>Формула Worker</legend>
+                <label for="studio-worker-service-worker-file">Рабочая область JSON</label>
+                <input id="studio-worker-service-worker-file" type="file" accept=".json,application/json" required>
+                <label for="studio-worker-service-worker-sha">SHA-256 точных байтов файла</label>
+                <input id="studio-worker-service-worker-sha" type="text" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+                <label for="studio-worker-service-worker-plan">SHA-256 проверенного плана</label>
+                <input id="studio-worker-service-worker-plan" type="text" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+              </fieldset>
+              <label for="studio-worker-service-initial">Начальное состояние (JSON объект)</label>
+              <textarea id="studio-worker-service-initial" rows="3" spellcheck="false" required>{}</textarea>
+              <label for="studio-worker-service-config">Конфигурация (JSON объект)</label>
+              <textarea id="studio-worker-service-config" rows="3" spellcheck="false" required>{}</textarea>
+              <label for="studio-worker-service-every">Интервал, секунд (1–2592000)</label>
+              <input id="studio-worker-service-every" type="number" min="1" max="2592000" step="1" value="2" required>
+              <label for="studio-worker-service-slots">Абсолютное число попыток расписания (1–32, включая ошибки)</label>
+              <input id="studio-worker-service-slots" type="number" min="1" max="32" step="1" value="2" required>
+              <label for="studio-worker-service-attempts">Попытки каждого Worker (1–16)</label>
+              <input id="studio-worker-service-attempts" type="number" min="1" max="16" step="1" value="2" required>
+              <label for="studio-worker-service-node">Локальный исполнитель</label>
+              <select id="studio-worker-service-node"><option value="local-a">local-a</option><option value="local-b">local-b</option></select>
+              <button type="submit" id="studio-worker-service-build">Проверить пакет без запуска</button>
+              <button type="button" id="studio-worker-service-cancel" disabled>Отменить подготовку</button>
+            </form>
+            <p id="studio-worker-service-status" role="status" class="hint"></p>
+            <section id="studio-worker-service-ready" hidden>
+              <pre id="studio-worker-service-contracts"></pre>
+              <button type="button" id="studio-worker-service-download" disabled>Скачать проверенный пакет JSON</button>
+              <p class="hint">Команды ниже не исполняются в Studio. Сначала сохраните пакет под указанным именем, затем в терминале проверьте его и самостоятельно выберите отдельный приватный каталог вместо ./private-service. Пакет содержит литералы, начальное состояние и конфигурацию; не добавляйте секреты и храните приватно. Совпадение SHA-256 не является подтверждением происхождения или разрешением запуска.</p>
+              <label for="studio-worker-service-commands">Ручные команды</label>
+              <textarea id="studio-worker-service-commands" rows="5" readonly spellcheck="false"></textarea>
+            </section>
+          </details>
+          <details id="service-status-viewer" lang="ru">
+            <summary>Посмотреть сохранённый снимок расписания + Worker</summary>
+            <p class="hint">Выберите точный приватный пакет и сохранённый JSON команды watch-worker-service-status, укажите независимо полученные SHA-256 обоих файлов. Только локальное чтение явно выбранных файлов при нажатии кнопки. Это сохранённые сведения, не монитор процесса, не проверка свежести и не разрешение запуска. Входы, результаты и содержимое пакета не отображаются.</p>
+            <form id="service-status-form">
+              <label for="service-status-package">Проверенный ранее пакет JSON (до 768 КиБ)</label>
+              <input id="service-status-package" type="file" accept=".json,application/json" required>
+              <label for="service-status-package-pin">SHA-256 пакета</label>
+              <input id="service-status-package-pin" type="text" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+              <label for="service-status-receipt">Сохранённый снимок JSON (до 64 КиБ)</label>
+              <input id="service-status-receipt" type="file" accept=".json,application/json" required>
+              <label for="service-status-receipt-pin">SHA-256 снимка</label>
+              <input id="service-status-receipt-pin" type="text" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+              <button type="submit">Открыть снимок без запуска</button>
+              <button id="service-status-clear" type="button">Очистить</button>
+            </form>
+            <p id="service-status-status" role="status" class="hint">Снимок ещё не открыт.</p>
+            <pre id="service-status-result" hidden aria-label="Сохранённое состояние расписания и Worker"></pre>
           </details>
           <details id="checkpoint-preflight">
             <summary>Проверить формулу для запуска с сохранением прогресса</summary>
@@ -990,6 +1072,145 @@ atomloom checkpoint-task-result --id RUN_ID --store PRIVATE_STORE --expect-plan 
             <p id="studio-locked-compare-status" class="hint" role="status"></p>
             <dl id="studio-locked-compare-result" aria-label="Результат сравнения контрактов" hidden></dl>
           </details>
+          <details id="app-admission-viewer">
+            <summary>Открыть отчёт о приёме запросов</summary>
+            <p class="hint">Нужен исходный JSON команды <code>compare-app-request-admission</code> и независимый SHA-256 этого файла. Studio покажет только итоги и номера проверок. Файл не отправляется; отчёт не доказывает совместимость API.</p>
+            <form id="app-admission-form">
+              <label for="app-admission-file">Файл отчёта (JSON, до 4 КиБ)</label>
+              <input id="app-admission-file" type="file" accept=".json,application/json" required>
+              <label for="app-admission-pin">Независимый SHA-256 файла отчёта</label>
+              <input id="app-admission-pin" type="text" required maxlength="64" minlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <button type="submit">Открыть отчёт</button>
+            </form>
+            <p id="app-admission-status" class="hint" role="status">Отчёт ещё не открыт.</p>
+            <div id="app-admission-result" hidden>
+              <dl id="app-admission-totals" aria-label="Итоги проверки входов"></dl>
+              <ol id="app-admission-outcomes" aria-label="Исходы по порядку проверок"></ol>
+            </div>
+          </details>
+          <details id="lab-literal-chain-panel" lang="ru">
+            <summary>Сгенерировать варианты формул по типам</summary>
+            <p class="hint" id="lab-literal-chain-help">Один или два типизированных входа, один выход, разрешённые чистые атомы и явные литералы. Lab только компилирует варианты, не запускает их и не оценивает качество. Количество ограничено; если предел превышен, частичных результатов не будет.</p>
+            <label for="lab-literal-chain-profile">Профиль типизированного поиска</label>
+            <select id="lab-literal-chain-profile">
+              <option value="chain" selected>Цепочка: один вход value</option>
+              <option value="expression">Выражение: два именованных входа</option>
+              <option value="grid">Сетка: два литерала формулы редактора</option>
+            </select>
+            <p class="hint">При смене профиля текущий текст цели не преобразуется: отредактируйте его или подставьте учебную цель, затем заново закрепите SHA-256.</p>
+            <section id="lab-grid-fields" hidden>
+              <p class="hint">Точная плоская JSON-формула из редактора, без преобразования .loom. Сначала инспектируйте её и отдельно закрепите исходник и план. Укажите контракт, затем выберите два реальные целочисленные литерала. Никаких тестов на этой стадии.</p>
+              <label for="lab-grid-base-pin">SHA-256 исходника JSON</label><input id="lab-grid-base-pin" maxlength="64" spellcheck="false">
+              <label for="lab-grid-plan">SHA-256 инспектированного плана</label><input id="lab-grid-plan" maxlength="64" spellcheck="false">
+              <button id="lab-grid-capture" type="button">Закрепить текущий JSON и проверенный план</button>
+              <button id="lab-grid-base-hash" type="button">Вычислить SHA-256 текущего JSON (без проверки плана)</button>
+              <label for="lab-grid-contract">Точный контракт (JSON)</label><textarea id="lab-grid-contract" rows="5" spellcheck="false"></textarea>
+              <label for="lab-grid-contract-pin">SHA-256 контракта</label><input id="lab-grid-contract-pin" maxlength="64" spellcheck="false">
+              <button id="lab-grid-contract-hash" type="button">Вычислить SHA-256 контракта</button>
+              <button id="lab-grid-inventory" type="button">Проверить и показать литералы без запуска</button>
+              <label for="lab-grid-slot-a">Первый литерал</label><select id="lab-grid-slot-a" disabled></select>
+              <label for="lab-grid-values-a">2–4 целых значения через запятую</label><input id="lab-grid-values-a" spellcheck="false">
+              <label for="lab-grid-slot-b">Второй литерал</label><select id="lab-grid-slot-b" disabled></select>
+              <label for="lab-grid-values-b">2–4 целых значения через запятую</label><input id="lab-grid-values-b" spellcheck="false">
+              <button id="lab-grid-request" type="button">Собрать точный запрос (до 8 вариантов)</button>
+              <p id="lab-grid-status" role="status" class="hint"></p>
+              <p class="hint">Учебные base.json, request.json и тесты находятся в examples/int-literal-grid-candidates. Скопируйте контракт из request.json, выберите scaled.right и shifted.right. Запрос ниже должен совпадать с выбранными параметрами; отдельно закрепите его SHA-256.</p>
+            </section>
+            <button id="lab-literal-chain-example" type="button">Подставить учебную цель</button>
+            <form id="lab-literal-chain-form">
+              <label for="lab-literal-chain-goal">Редактируемая цель (JSON, до 16 КиБ)</label>
+              <textarea id="lab-literal-chain-goal" rows="10" required spellcheck="false"></textarea>
+              <label for="lab-literal-chain-pin">SHA-256 точного текста цели (UTF-8)</label>
+              <input id="lab-literal-chain-pin" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <button id="lab-literal-chain-hash" type="button">Вычислить SHA-256 текущего текста</button>
+              <p class="hint">Можно ввести независимо сверенный SHA-256. Вычисленный локально хеш фиксирует только текущий текст, не его происхождение. Литералы могут содержать личные данные.</p>
+              <button id="lab-literal-chain-run" type="submit" aria-describedby="lab-literal-chain-help">Сгенерировать без выполнения</button>
+              <button id="lab-literal-chain-cancel" type="button" disabled>Отменить / очистить варианты</button>
+            </form>
+            <p id="lab-literal-chain-status" class="hint" role="status" aria-live="polite"></p>
+            <section id="lab-literal-chain-result" hidden aria-label="Варианты без оценки">
+              <p id="lab-literal-chain-count"></p>
+              <p id="lab-literal-chain-types"></p>
+              <p>SHA-256 каталога или плана исходника: <code id="lab-literal-chain-catalog"></code></p>
+              <label for="lab-literal-chain-choice">Выберите вариант самостоятельно</label>
+              <select id="lab-literal-chain-choice"></select>
+              <div id="lab-literal-chain-detail" hidden>
+                <p>SHA-256 формулы: <code id="lab-literal-chain-formula-pin"></code></p>
+                <p>SHA-256 плана: <code id="lab-literal-chain-plan"></code></p>
+                <p>Операции в порядке выполнения: <code id="lab-literal-chain-ops"></code></p>
+                <label for="lab-literal-chain-source">Точный исходник кандидата (JSON)</label>
+                <textarea id="lab-literal-chain-source" rows="8" readonly spellcheck="false"></textarea>
+                <button id="lab-literal-chain-open" type="button">Открыть в редакторе без запуска</button>
+                <p class="hint">Текущий редактор будет заменён только после подтверждения. Пример входов начнётся с пустого объекта; заполните реальные входы и используйте «Инспектировать формулу» или «Проверить типы» перед отдельным запуском. Оценивать кандидатов следует на независимых тестах.</p>
+              </div>
+              <details id="lab-literal-experiment-panel" lang="ru" hidden>
+                <summary>Сравнить гипотезы на сохранённых тестах</summary>
+                <p class="hint">Три отдельные стадии: проверка вариантов на размеченных данных, фиксация единственного выбранного плана, проверка этого плана на отдельно закреплённом наборе. Это подсчёт совпадений на указанных тестах, не доказательство прибыли или будущей точности.</p>
+                <p class="hint">Учебные JSON-файлы для цепочки находятся в examples/literal-chain-lab/studio-experiment, для выражения — в examples/literal-expression-lab. Подготовьте SHA-256 файла спецификации отдельно. Спецификация заранее фиксирует хеши обеих выборок и допустимые атомы. До явного запуска файлы не читаются. Точные выбранные байты передаются только локальному Studio при соответствующем явном действии. Фиксация проверяет хеши байтов и плана, а не подпись или происхождение артефакта.</p>
+                <form id="lab-literal-experiment-select-form">
+                  <label for="lab-literal-experiment-candidates">Выберите не менее двух скомпилированных гипотез</label>
+                  <select id="lab-literal-experiment-candidates" multiple size="4"></select>
+                  <label for="lab-literal-experiment-spec">Спецификация эксперимента (JSON, 32 КиБ)</label>
+                  <input id="lab-literal-experiment-spec" type="file" accept=".json,application/json" required>
+                  <label for="lab-literal-experiment-spec-pin">SHA-256 точного файла спецификации</label>
+                  <input id="lab-literal-experiment-spec-pin" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                  <label for="lab-literal-experiment-validation">Проверочные размеченные данные (JSON, 256 КиБ)</label>
+                  <input id="lab-literal-experiment-validation" type="file" accept=".json,application/json" required>
+                  <button type="submit" id="lab-literal-experiment-select">1. Сравнить выбранные гипотезы</button>
+                </form>
+                <section id="lab-literal-experiment-selection" hidden aria-label="Сравнение на проверочных данных">
+                  <p id="lab-literal-experiment-selection-summary"></p>
+                  <table aria-label="Точные результаты по гипотезам"><thead><tr><th>Вариант</th><th>Совпало</th><th>Не совпало</th><th>Ошибка</th></tr></thead><tbody id="lab-literal-experiment-scores"></tbody></table>
+                  <form id="lab-literal-experiment-freeze-form" hidden>
+                    <p>SHA-256 выбранного артефакта: <code id="lab-literal-experiment-artifact"></code></p>
+                    <p>SHA-256 плана: <code id="lab-literal-experiment-plan"></code></p>
+                    <button id="lab-literal-experiment-download" type="button">Сохранить артефакт</button>
+                    <label for="lab-literal-experiment-artifact-pin">Введите зафиксированный SHA-256 артефакта</label>
+                    <input id="lab-literal-experiment-artifact-pin" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                    <button type="submit" id="lab-literal-experiment-freeze">2. Проверить и зафиксировать выбранный план</button>
+                  </form>
+                  <form id="lab-literal-experiment-verify-form" hidden>
+                    <p>Закреплённый SHA-256 отложенного набора: <code id="lab-literal-experiment-holdout-pin"></code></p>
+                    <label for="lab-literal-experiment-holdout">Отложенные размеченные данные (JSON, 256 КиБ)</label>
+                    <input id="lab-literal-experiment-holdout" type="file" accept=".json,application/json" required disabled>
+                    <button type="submit" id="lab-literal-experiment-verify">3. Проверить только закреплённый план</button>
+                  </form>
+                  <p id="lab-literal-experiment-evaluation" role="status" hidden></p>
+                </section>
+                <button id="lab-literal-experiment-cancel" type="button" disabled>Отменить / очистить эксперимент</button>
+                <p id="lab-literal-experiment-status" class="hint" role="status" aria-live="polite"></p>
+                <p class="hint">При равенстве результатов выбора нет. Проверяется разделение по ID, группам, точным входам и времени; это не устанавливает статистическую независимость или происхождение данных. Формулы редактора не меняются.</p>
+              </details>
+            </section>
+          </details>
+          <details id="lab-resume-panel" lang="ru">
+            <summary>Продолжить сохранённый эксперимент Lab</summary>
+            <p class="hint">Откройте ранее скачанный артефакт выбора и введите SHA-256, записанный отдельно при выборе. Проверка компилирует закреплённый чистый план, не повторяет выбор и не запускает формулу. Хеш подтверждает совпадение байтов, а не происхождение или достоверность эксперимента.</p>
+            <form id="lab-resume-open-form">
+              <label for="lab-resume-artifact">Сохранённый артефакт эксперимента (JSON, 384 КиБ)</label>
+              <input id="lab-resume-artifact" type="file" accept=".json,application/json" required>
+              <label for="lab-resume-pin">Ранее записанный SHA-256 артефакта</label>
+              <input id="lab-resume-pin" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <button type="submit" id="lab-resume-open">1. Проверить закреплённый план без запуска</button>
+            </form>
+            <section id="lab-resume-ready" hidden>
+              <dl>
+                <dt>Выбранный вариант</dt><dd><code id="lab-resume-winner"></code></dd>
+                <dt>SHA-256 артефакта</dt><dd><code id="lab-resume-artifact-pin"></code></dd>
+                <dt>SHA-256 плана</dt><dd><code id="lab-resume-plan-pin"></code></dd>
+                <dt>SHA-256 отложенного набора</dt><dd><code id="lab-resume-holdout-pin"></code></dd>
+              </dl>
+              <form id="lab-resume-verify-form">
+                <label for="lab-resume-holdout">Отдельный отложенный набор (JSON, 256 КиБ)</label>
+                <input id="lab-resume-holdout" type="file" accept=".json,application/json" required disabled>
+                <button type="submit" id="lab-resume-verify" disabled>2. Проверить только закреплённый вариант</button>
+              </form>
+              <p id="lab-resume-evaluation" role="status" hidden></p>
+            </section>
+            <button type="button" id="lab-resume-cancel">Отменить / очистить</button>
+            <p id="lab-resume-status" class="hint" role="status" aria-live="polite"></p>
+            <p class="hint">Поддерживается артефакт точного сравнения ожидаемых ответов из Lab, не произвольный отчёт. Отложенная проверка не доказывает независимость данных. Редактор и публикация формул не меняются.</p>
+          </details>
           <details id="lab-replay-editor">
             <summary>Проверить формулу на сохранённом наборе тестов</summary>
             <p class="hint">Lab использует формулу из редактора, а не его пример входов. Выберите контракт и файл тестов в UTF-8. Введите два SHA-256 из доверенного источника: проверенного плана и точных байтов файла тестов. Никакого запуска до нажатия кнопки.</p>
@@ -1040,6 +1261,48 @@ atomloom checkpoint-task-result --id RUN_ID --store PRIVATE_STORE --expect-plan 
             </form>
             <p id="lab-materialization-status" class="hint" role="status"></p>
             <p id="lab-materialization-result" role="status" hidden></p>
+          </details>
+          <details id="lab-historical-panel" lang="ru">
+            <summary>Сравнить проверенную пару по историческим окнам</summary>
+            <p class="hint" id="lab-historical-help">Проверка не запускает формулы и не читает файл тестов. Запуск сверит все шесть файлов и передаст их локальной Studio. SHA-256 не доказывает происхождение, одобрение или даты.</p>
+            <form id="lab-historical-form" aria-describedby="lab-historical-help">
+              <fieldset id="lab-historical-fields">
+                <legend>Отдельные локальные файлы и ожидаемые SHA-256</legend>
+                <label for="lab-historical-frozen">Замороженный отчёт (до 8 КиБ)</label>
+                <input id="lab-historical-frozen" type="file" accept=".json" required>
+                <label for="lab-historical-frozen-pin">SHA-256 файла: замороженный отчёт</label>
+                <input id="lab-historical-frozen-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="lab-historical-contract">Контракт (до 64 КиБ)</label>
+                <input id="lab-historical-contract" type="file" accept=".json" required>
+                <label for="lab-historical-contract-pin">SHA-256 файла: контракт</label>
+                <input id="lab-historical-contract-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="lab-historical-windows">Метаданные окон (до 32 КиБ)</label>
+                <input id="lab-historical-windows" type="file" accept=".json" required>
+                <label for="lab-historical-windows-pin">SHA-256 файла: метаданные окон</label>
+                <input id="lab-historical-windows-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="lab-historical-cases">Тестовые случаи (до 256 КиБ)</label>
+                <input id="lab-historical-cases" type="file" accept=".json" required>
+                <label for="lab-historical-cases-pin">SHA-256 файла: тестовые случаи</label>
+                <input id="lab-historical-cases-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="lab-historical-incumbent">Текущая формула (до 256 КиБ)</label>
+                <input id="lab-historical-incumbent" type="file" accept=".loom,.json" required>
+                <label for="lab-historical-incumbent-pin">SHA-256 файла: текущая формула</label>
+                <input id="lab-historical-incumbent-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="lab-historical-incumbent-plan">SHA-256 плана: текущая формула</label>
+                <input id="lab-historical-incumbent-plan" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="lab-historical-candidate">Новая формула (до 256 КиБ)</label>
+                <input id="lab-historical-candidate" type="file" accept=".loom,.json" required>
+                <label for="lab-historical-candidate-pin">SHA-256 файла: новая формула</label>
+                <input id="lab-historical-candidate-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <label for="lab-historical-candidate-plan">SHA-256 плана: новая формула</label>
+                <input id="lab-historical-candidate-plan" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              </fieldset>
+              <button id="lab-historical-preflight" type="button" disabled>Проверить план и окна</button>
+              <button id="lab-historical-run" type="button" disabled>Запустить сравнение</button>
+              <button id="lab-historical-cancel" type="button" disabled>Отменить</button>
+            </form>
+            <p id="lab-historical-status" role="status" class="hint"></p>
+            <div id="lab-historical-result" hidden tabindex="-1"></div>
           </details>
           <details id="lab-behavior-viewer">
             <summary>Открыть отчёт Lab</summary>
@@ -1368,6 +1631,8 @@ atomloom checkpoint-task-result --id RUN_ID --store PRIVATE_STORE --expect-plan 
           </section>
           <button type="button" id="select-preview" hidden>Select preview JSON to copy</button>
           <button type="button" id="download-preview" hidden>Скачать результат JSON</button>
+          <button type="button" id="download-run-evidence" hidden disabled>Скачать архив предпросмотра (формула + данные + результат)</button>
+          <p id="run-evidence-status" class="hint" role="status" aria-live="polite"></p>
           <button type="button" id="download-preview-stock-svg" hidden>Скачать график (.svg)</button>
           <button type="button" id="download-preview-plain-text" hidden disabled>Скачать текстовый выход (.txt)</button>
           <button type="button" id="download-preview-png" hidden disabled>Скачать PNG</button>

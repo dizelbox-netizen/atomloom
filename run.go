@@ -278,7 +278,7 @@ func (p *Plan) executePlan(ctx context.Context, in Inputs, l Limits, opts execut
 		defer func() { cp.Steps = r.steps.Load(); cp.Bytes = r.bytes.Load(); cp.Retries = r.retries.Load() }()
 	}
 	out, err := p.run(ctx, in, r, "")
-	if (opts.journal != nil || opts.previewDetail != nil) && ctx.Err() != nil {
+	if (opts.journal != nil || opts.previewDetail != nil || opts.parallelTrace != nil) && ctx.Err() != nil {
 		return nil, Reject(Canceled)
 	}
 	if measured := opts.measured; err == nil && measured != nil {
@@ -340,7 +340,11 @@ func (p *Plan) run(ctx context.Context, in Inputs, r *execution, prefix string) 
 		if prefix == "" && (r.previewIF != nil || r.journal != nil || r.previewDetail != nil) {
 			topID = s.ID
 		}
-		y, err := r.execute(ctx, p.blocks[s.ID], prefix+s.ID, topID, resolve(s.With, v))
+		stepCtx := ctx
+		if trace := r.parallelTrace; trace != nil {
+			stepCtx = trace.stepContext(ctx, s.ID)
+		}
+		y, err := r.execute(stepCtx, p.blocks[s.ID], prefix+s.ID, topID, resolve(s.With, v))
 		if err != nil {
 			return nil, fault(CodeOf(err), "run", prefix+s.ID, "operation failed")
 		}

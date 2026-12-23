@@ -1,0 +1,119 @@
+{
+  "schema": 1,
+  "name": "exact_design_planning",
+  "inputs": {
+    "cover_level_counts": "array",
+    "audit_level_counts": "array",
+    "optimal_candidates": "array",
+    "optimal_count": "int64",
+    "crossings_quantiles": "array",
+    "crossings_scale": "int64",
+    "crossings_rows": "records",
+    "sum_distribution_left": "records",
+    "sum_distribution_right": "records",
+    "inventory_periods": "records",
+    "inventory_capacity": "int64",
+    "inventory_initial_stock": "int64",
+    "inventory_terminal_stock": "int64"
+  },
+  "steps": [
+    {
+      "id": "cover",
+      "use": "design.greedy_pairwise_cover_int@1.0.0",
+      "with": {
+        "level_counts": {
+          "ref": "inputs.cover_level_counts"
+        }
+      }
+    },
+    {
+      "id": "audit",
+      "use": "design.audit_pairwise_coverage_int@1.0.0",
+      "with": {
+        "level_counts": {
+          "ref": "inputs.audit_level_counts"
+        },
+        "rows": {
+          "ref": "steps.cover"
+        }
+      }
+    },
+    {
+      "id": "optimal",
+      "use": "design.d_optimal_subset_int@1.0.0",
+      "with": {
+        "candidates": {
+          "ref": "inputs.optimal_candidates"
+        },
+        "count": {
+          "ref": "inputs.optimal_count"
+        }
+      }
+    },
+    {
+      "id": "crossings",
+      "use": "metrics.quantile_forecast_consistency_int@1.0.0",
+      "with": {
+        "quantiles": {
+          "ref": "inputs.crossings_quantiles"
+        },
+        "scale": {
+          "ref": "inputs.crossings_scale"
+        },
+        "rows": {
+          "ref": "inputs.crossings_rows"
+        }
+      }
+    },
+    {
+      "id": "sum_distribution",
+      "use": "probability.weighted_sum_distribution_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.sum_distribution_left"
+        },
+        "right": {
+          "ref": "inputs.sum_distribution_right"
+        }
+      }
+    },
+    {
+      "id": "inventory",
+      "use": "optimization.minimum_cost_inventory_plan_int@1.0.0",
+      "with": {
+        "periods": {
+          "ref": "inputs.inventory_periods"
+        },
+        "capacity": {
+          "ref": "inputs.inventory_capacity"
+        },
+        "initial_stock": {
+          "ref": "inputs.inventory_initial_stock"
+        },
+        "terminal_stock": {
+          "ref": "inputs.inventory_terminal_stock"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "cover": {
+      "ref": "steps.cover"
+    },
+    "audit": {
+      "ref": "steps.audit"
+    },
+    "optimal": {
+      "ref": "steps.optimal"
+    },
+    "crossings": {
+      "ref": "steps.crossings"
+    },
+    "sum_distribution": {
+      "ref": "steps.sum_distribution"
+    },
+    "inventory": {
+      "ref": "steps.inventory"
+    }
+  }
+}

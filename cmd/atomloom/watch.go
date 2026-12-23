@@ -29,6 +29,8 @@ func watch(ctx context.Context, args []string, out io.Writer) error {
 	var every time.Duration
 	var dir, initial, config, addr, expectedPlan string
 	var once, status, inspect, inspectReport, result bool
+	var workerFile, workerPlan string
+	var workerAttempts int
 	var asOf, expectedSlot, expectedTick int64
 	seen := map[string]bool{}
 	for i := 2; i < len(args); i++ {
@@ -100,6 +102,19 @@ func watch(ctx context.Context, args []string, out io.Writer) error {
 			initial = value
 		case "--config":
 			config = value
+		case "--enqueue-worker":
+			workerFile = value
+		case "--expect-worker-plan":
+			if !formulaPin(value) {
+				return al.Reject(al.Invalid)
+			}
+			workerPlan = value
+		case "--worker-attempts":
+			n, e := intervalDecimal(value)
+			if e != nil || n < 1 || n > 16 {
+				return al.Reject(al.Invalid)
+			}
+			workerAttempts = int(n)
 		case "--pack":
 			data, e := read(value)
 			if e != nil {
@@ -118,6 +133,11 @@ func watch(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if result != seen["--expect-slot"] || result != seen["--expect-tick"] ||
 		result && (once || status || inspect || inspectReport || seen["--addr"] || expectedPlan == "" || !queueCLIPath(dir)) {
+		return al.Reject(al.Invalid)
+	}
+	routed := seen["--enqueue-worker"]
+	if routed != seen["--expect-worker-plan"] || routed != seen["--worker-attempts"] ||
+		routed && (!once || status || inspect || inspectReport || result || addr != "" || expectedPlan == "" || seen["--pack"] || !queueCLIPath(dir)) {
 		return al.Reject(al.Invalid)
 	}
 	if dir == "" || every <= 0 || once && status || addr != "" && (once || status) {
@@ -150,7 +170,17 @@ func watch(ctx context.Context, args []string, out io.Writer) error {
 	}
 	spec := jobs.Spec{ID: plan.FormulaName(), Every: every, Initial: initialData, Config: configData}
 	// Validate first so an invalid formula cannot create an on-disk state file.
-	prepared, err := jobs.NewCompiled(&al.Memory{}, plan, spec)
+	var workerDoc []byte
+	var prepared *jobs.Runner
+	if routed {
+		workerDoc, err = read(workerFile)
+		if err != nil {
+			return err
+		}
+		prepared, err = jobs.NewQueuedCompiled(&al.Memory{}, plan, spec, r.Snapshot(), queueCLIConfig(), workerDoc, workerPlan, workerAttempts)
+	} else {
+		prepared, err = jobs.NewCompiled(&al.Memory{}, plan, spec)
+	}
 	if err != nil {
 		return err
 	}
@@ -196,7 +226,12 @@ func watch(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	defer closeStore()
-	job, err := jobs.NewCompiled(store, plan, spec)
+	var job *jobs.Runner
+	if routed {
+		job, err = jobs.NewQueuedCompiled(store, plan, spec, r.Snapshot(), queueCLIConfig(), workerDoc, workerPlan, workerAttempts)
+	} else {
+		job, err = jobs.NewCompiled(store, plan, spec)
+	}
 	if err != nil {
 		return err
 	}

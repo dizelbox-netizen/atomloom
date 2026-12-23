@@ -1,0 +1,11 @@
+loom 1;
+formula walk_forward_windows;
+input start: int64;
+input end: int64;
+input train_width: int64;
+input validation_width: int64;
+input step: int64;
+input gap: int64;
+input expanding: bool;
+let folds = time.walk_forward_windows_int@1.0.0(start=$inputs.start,end=$inputs.end,train_width=$inputs.train_width,validation_width=$inputs.validation_width,step=$inputs.step,gap=$inputs.gap,expanding=$inputs.expanding);
+output folds=$steps.folds;

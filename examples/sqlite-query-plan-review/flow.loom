@@ -1,0 +1,12 @@
+loom 1;
+formula sqlite-query-plan-review;
+input baseline: records;
+input candidate: records;
+let old = sql.sqlite_query_plan_projection@1.0.0(rows=$inputs.baseline);
+let new = sql.sqlite_query_plan_projection@1.0.0(rows=$inputs.candidate);
+let old_labels = records.project@1.0.0(rows=$steps.old, columns=["kind","detail"]);
+let new_labels = records.project@1.0.0(rows=$steps.new, columns=["kind","detail"]);
+let changed = records.multiset_diff@1.0.0(before=$steps.old_labels, after=$steps.new_labels);
+output baseline = $steps.old;
+output candidate = $steps.new;
+output changed_labels = $steps.changed;

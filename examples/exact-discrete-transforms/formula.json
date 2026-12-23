@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "name": "exact_discrete_transforms",
+  "inputs": {
+    "subset_values": "array",
+    "subset_inverse": "bool",
+    "divisor_values": "array",
+    "divisor_inverse": "bool",
+    "chebyshev_coefficients": "array",
+    "smith_matrix": "array",
+    "modular_matrix": "array",
+    "modular_rhs": "array",
+    "modular_prime": "int64",
+    "differences_samples": "array"
+  },
+  "steps": [
+    {
+      "id": "subset",
+      "use": "math.subset_zeta_transform_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.subset_values"
+        },
+        "inverse": {
+          "ref": "inputs.subset_inverse"
+        }
+      }
+    },
+    {
+      "id": "divisor",
+      "use": "math.divisor_zeta_transform_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.divisor_values"
+        },
+        "inverse": {
+          "ref": "inputs.divisor_inverse"
+        }
+      }
+    },
+    {
+      "id": "chebyshev",
+      "use": "math.polynomial_chebyshev_coefficients_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.chebyshev_coefficients"
+        }
+      }
+    },
+    {
+      "id": "smith",
+      "use": "math.matrix_smith_invariants_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.smith_matrix"
+        }
+      }
+    },
+    {
+      "id": "modular",
+      "use": "math.modular_linear_system_prime_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.modular_matrix"
+        },
+        "rhs": {
+          "ref": "inputs.modular_rhs"
+        },
+        "prime": {
+          "ref": "inputs.modular_prime"
+        }
+      }
+    },
+    {
+      "id": "differences",
+      "use": "math.finite_difference_table_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.differences_samples"
+        }
+      }
+    },
+    {
+      "id": "subset_inverse",
+      "use": "math.subset_zeta_transform_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "steps.subset"
+        },
+        "inverse": {
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "divisor_inverse",
+      "use": "math.divisor_zeta_transform_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "steps.divisor"
+        },
+        "inverse": {
+          "value": true
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "subset": {
+      "ref": "steps.subset"
+    },
+    "divisor": {
+      "ref": "steps.divisor"
+    },
+    "chebyshev": {
+      "ref": "steps.chebyshev"
+    },
+    "smith": {
+      "ref": "steps.smith"
+    },
+    "modular": {
+      "ref": "steps.modular"
+    },
+    "differences": {
+      "ref": "steps.differences"
+    },
+    "subset_inverse": {
+      "ref": "steps.subset_inverse"
+    },
+    "divisor_inverse": {
+      "ref": "steps.divisor_inverse"
+    }
+  }
+}

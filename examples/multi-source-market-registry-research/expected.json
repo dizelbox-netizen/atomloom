@@ -1,0 +1,684 @@
+{
+  "before_at": 10,
+  "changed_prices": [
+    {
+      "after_price_minor": 500,
+      "before_price_minor": 100,
+      "id": "h1",
+      "source": "north"
+    },
+    {
+      "after_price_minor": 105,
+      "before_price_minor": 110,
+      "id": "h1",
+      "source": "south"
+    },
+    {
+      "after_price_minor": 100,
+      "before_price_minor": 120,
+      "id": "h2",
+      "source": "north"
+    }
+  ],
+  "comparable_reference": [
+    {
+      "cohort": "village",
+      "q1": 120,
+      "q3": 160,
+      "reference_count": 5
+    },
+    {
+      "cohort": "other",
+      "q1": 200,
+      "q3": 230,
+      "reference_count": 3
+    },
+    {
+      "cohort": "detached",
+      "q1": 210,
+      "q3": 210,
+      "reference_count": 1
+    }
+  ],
+  "comparable_review": [
+    {
+      "classification": "above_reference_band",
+      "cohort": "village",
+      "high_fence_times_2": 440,
+      "id": "h1",
+      "low_fence_times_2": 120,
+      "price_minor": 500,
+      "q1": 120,
+      "q3": 160,
+      "reference_count": 5,
+      "source": "north"
+    },
+    {
+      "classification": "inside_reference_band",
+      "cohort": "village",
+      "high_fence_times_2": 440,
+      "id": "h10",
+      "low_fence_times_2": 120,
+      "price_minor": 125,
+      "q1": 120,
+      "q3": 160,
+      "reference_count": 5,
+      "source": "north"
+    },
+    {
+      "classification": "inside_reference_band",
+      "cohort": "village",
+      "high_fence_times_2": 440,
+      "id": "h2",
+      "low_fence_times_2": 120,
+      "price_minor": 100,
+      "q1": 120,
+      "q3": 160,
+      "reference_count": 5,
+      "source": "north"
+    },
+    {
+      "classification": "inside_reference_band",
+      "cohort": "village",
+      "high_fence_times_2": 440,
+      "id": "h3",
+      "low_fence_times_2": 120,
+      "price_minor": 140,
+      "q1": 120,
+      "q3": 160,
+      "reference_count": 5,
+      "source": "north"
+    },
+    {
+      "classification": "inside_reference_band",
+      "cohort": "village",
+      "high_fence_times_2": 440,
+      "id": "h4",
+      "low_fence_times_2": 120,
+      "price_minor": 160,
+      "q1": 120,
+      "q3": 160,
+      "reference_count": 5,
+      "source": "north"
+    },
+    {
+      "classification": "inside_reference_band",
+      "cohort": "village",
+      "high_fence_times_2": 440,
+      "id": "h5",
+      "low_fence_times_2": 120,
+      "price_minor": 180,
+      "q1": 120,
+      "q3": 160,
+      "reference_count": 5,
+      "source": "south"
+    }
+  ],
+  "current_at": 20,
+  "current_entities": [
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h1",
+      "price_minor": 500,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h10",
+      "price_minor": 125,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "remote",
+      "id": "h11",
+      "price_minor": 99,
+      "source": "south"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h2",
+      "price_minor": 100,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h3",
+      "price_minor": 140,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h4",
+      "price_minor": 160,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h5",
+      "price_minor": 180,
+      "source": "south"
+    },
+    {
+      "at": 20,
+      "cohort": "other",
+      "id": "h6",
+      "price_minor": 200,
+      "source": "south"
+    }
+  ],
+  "current_source_agreement": [
+    {
+      "key": "h1",
+      "known_sources": [
+        "north",
+        "south"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [],
+      "null_sources": [],
+      "status": "disagrees"
+    },
+    {
+      "key": "h2",
+      "known_sources": [
+        "north"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "south"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h3",
+      "known_sources": [
+        "north"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "south"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h4",
+      "known_sources": [
+        "north"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "south"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h5",
+      "known_sources": [
+        "south"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "north"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h6",
+      "known_sources": [
+        "south"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "north"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h10",
+      "known_sources": [
+        "north"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "south"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h11",
+      "known_sources": [
+        "south"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "north"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    }
+  ],
+  "explicit_removal_evidence": [
+    {
+      "at": 20,
+      "evidence": "synthetic explicit source removal",
+      "id": "h7",
+      "source": "north"
+    }
+  ],
+  "new_entities": [
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h10",
+      "price_minor": 125,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "remote",
+      "id": "h11",
+      "price_minor": 99,
+      "source": "south"
+    }
+  ],
+  "next_registry": [
+    {
+      "at": 10,
+      "cohort": "other",
+      "id": "h8",
+      "price_minor": 220,
+      "source": "south"
+    },
+    {
+      "at": 10,
+      "cohort": "other",
+      "id": "h9",
+      "price_minor": 230,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h1",
+      "price_minor": 500,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h1",
+      "price_minor": 105,
+      "source": "south"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h2",
+      "price_minor": 100,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h3",
+      "price_minor": 140,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h4",
+      "price_minor": 160,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h5",
+      "price_minor": 180,
+      "source": "south"
+    },
+    {
+      "at": 20,
+      "cohort": "other",
+      "id": "h6",
+      "price_minor": 200,
+      "source": "south"
+    },
+    {
+      "at": 20,
+      "cohort": "village",
+      "id": "h10",
+      "price_minor": 125,
+      "source": "north"
+    },
+    {
+      "at": 20,
+      "cohort": "remote",
+      "id": "h11",
+      "price_minor": 99,
+      "source": "south"
+    }
+  ],
+  "paired_prices": [
+    {
+      "after_price_minor": 500,
+      "before_price_minor": 100,
+      "id": "h1",
+      "source": "north"
+    },
+    {
+      "after_price_minor": 105,
+      "before_price_minor": 110,
+      "id": "h1",
+      "source": "south"
+    },
+    {
+      "after_price_minor": 100,
+      "before_price_minor": 120,
+      "id": "h2",
+      "source": "north"
+    },
+    {
+      "after_price_minor": 140,
+      "before_price_minor": 140,
+      "id": "h3",
+      "source": "north"
+    },
+    {
+      "after_price_minor": 160,
+      "before_price_minor": 160,
+      "id": "h4",
+      "source": "north"
+    },
+    {
+      "after_price_minor": 180,
+      "before_price_minor": 180,
+      "id": "h5",
+      "source": "south"
+    },
+    {
+      "after_price_minor": 200,
+      "before_price_minor": 200,
+      "id": "h6",
+      "source": "south"
+    }
+  ],
+  "presence_without_explicit_removal": [
+    {
+      "key": "h1",
+      "scope": "north",
+      "state": "observed"
+    },
+    {
+      "key": "h10",
+      "scope": "north",
+      "state": "new"
+    },
+    {
+      "key": "h2",
+      "scope": "north",
+      "state": "observed"
+    },
+    {
+      "key": "h3",
+      "scope": "north",
+      "state": "observed"
+    },
+    {
+      "key": "h4",
+      "scope": "north",
+      "state": "observed"
+    },
+    {
+      "key": "h9",
+      "scope": "north",
+      "state": "not_observed_in_complete_scope"
+    },
+    {
+      "key": "h1",
+      "scope": "south",
+      "state": "observed"
+    },
+    {
+      "key": "h11",
+      "scope": "south",
+      "state": "new"
+    },
+    {
+      "key": "h5",
+      "scope": "south",
+      "state": "observed"
+    },
+    {
+      "key": "h6",
+      "scope": "south",
+      "state": "observed"
+    },
+    {
+      "key": "h8",
+      "scope": "south",
+      "state": "unverified"
+    }
+  ],
+  "price_delta_scores": [
+    {
+      "model": "after_minus_before",
+      "ordinal": 0,
+      "score": "400"
+    },
+    {
+      "model": "after_minus_before",
+      "ordinal": 1,
+      "score": "-5"
+    },
+    {
+      "model": "after_minus_before",
+      "ordinal": 2,
+      "score": "-20"
+    }
+  ],
+  "prior_entities": [
+    {
+      "at": 10,
+      "cohort": "village",
+      "id": "h1",
+      "price_minor": 100,
+      "source": "north"
+    },
+    {
+      "at": 10,
+      "cohort": "village",
+      "id": "h2",
+      "price_minor": 120,
+      "source": "north"
+    },
+    {
+      "at": 10,
+      "cohort": "village",
+      "id": "h3",
+      "price_minor": 140,
+      "source": "north"
+    },
+    {
+      "at": 10,
+      "cohort": "village",
+      "id": "h4",
+      "price_minor": 160,
+      "source": "north"
+    },
+    {
+      "at": 10,
+      "cohort": "village",
+      "id": "h5",
+      "price_minor": 180,
+      "source": "south"
+    },
+    {
+      "at": 10,
+      "cohort": "other",
+      "id": "h6",
+      "price_minor": 200,
+      "source": "south"
+    },
+    {
+      "at": 10,
+      "cohort": "detached",
+      "id": "h7",
+      "price_minor": 210,
+      "source": "north"
+    },
+    {
+      "at": 10,
+      "cohort": "other",
+      "id": "h8",
+      "price_minor": 220,
+      "source": "south"
+    },
+    {
+      "at": 10,
+      "cohort": "other",
+      "id": "h9",
+      "price_minor": 230,
+      "source": "north"
+    }
+  ],
+  "prior_source_agreement": [
+    {
+      "key": "h1",
+      "known_sources": [
+        "north",
+        "south"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [],
+      "null_sources": [],
+      "status": "disagrees"
+    },
+    {
+      "key": "h2",
+      "known_sources": [
+        "north"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "south"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h3",
+      "known_sources": [
+        "north"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "south"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h4",
+      "known_sources": [
+        "north"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "south"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h5",
+      "known_sources": [
+        "south"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "north"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h6",
+      "known_sources": [
+        "south"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "north"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h7",
+      "known_sources": [
+        "north"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "south"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h8",
+      "known_sources": [
+        "south"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "north"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    },
+    {
+      "key": "h9",
+      "known_sources": [
+        "north"
+      ],
+      "missing_field_sources": [],
+      "not_supplied_sources": [
+        "south"
+      ],
+      "null_sources": [],
+      "status": "insufficient"
+    }
+  ],
+  "unbenchmarked": [
+    {
+      "at": 20,
+      "cohort": "remote",
+      "id": "h11",
+      "price_minor": 99,
+      "source": "south"
+    },
+    {
+      "at": 20,
+      "cohort": "other",
+      "id": "h6",
+      "price_minor": 200,
+      "source": "south"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+loom 1;
+formula extract_saved_midi_notes;
+input data: string;
+let report = file.decode_midi_note_events@1.0.0(data=$inputs.data);
+output report=$steps.report;

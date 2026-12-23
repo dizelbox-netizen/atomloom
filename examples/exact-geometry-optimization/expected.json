@@ -1,0 +1,71 @@
+{
+  "lattice": {
+    "twice_area": "8",
+    "boundary_points": "8",
+    "interior_points": "1"
+  },
+  "clip": {
+    "kind": "segment",
+    "t_start": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "t_end": {
+      "numerator": "3",
+      "denominator": "4"
+    },
+    "start": {
+      "x": {
+        "numerator": "0",
+        "denominator": "1"
+      },
+      "y": {
+        "numerator": "1",
+        "denominator": "1"
+      }
+    },
+    "end": {
+      "x": {
+        "numerator": "2",
+        "denominator": "1"
+      },
+      "y": {
+        "numerator": "1",
+        "denominator": "1"
+      }
+    }
+  },
+  "overlap": {
+    "intersection_area": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "union_area": {
+      "numerator": "7",
+      "denominator": "1"
+    }
+  },
+  "bezier": {
+    "x": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "y": {
+      "numerator": "3",
+      "denominator": "2"
+    }
+  },
+  "huffman": {
+    "lengths": [
+      2,
+      2,
+      1
+    ],
+    "weighted_length": "9"
+  },
+  "subarray": {
+    "start": 1,
+    "end": 3,
+    "sum": "5"
+  }
+}

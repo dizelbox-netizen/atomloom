@@ -37,6 +37,16 @@ type FrozenShortlistConfirmation struct {
 // first encountered a case suite.
 func FreezeDraftShortlist(ctx context.Context, atoms al.Snapshot, contractRaw []byte, contractPin string,
 	incumbent ShortlistDocument, candidates []ShortlistDocument) (FrozenShortlist, error) {
+	return freezeDraftShortlist(ctx, atoms, contractRaw, contractPin, incumbent, candidates, nil)
+}
+
+type frozenShortlistCompiled struct {
+	contract DraftContract
+	plans    []*al.Plan
+}
+
+func freezeDraftShortlist(ctx context.Context, atoms al.Snapshot, contractRaw []byte, contractPin string,
+	incumbent ShortlistDocument, candidates []ShortlistDocument, prepared *frozenShortlistCompiled) (FrozenShortlist, error) {
 	fail := func(code al.Code) (FrozenShortlist, error) { return FrozenShortlist{}, al.Reject(code) }
 	if ctx == nil || !validDigest(contractPin) {
 		return fail(al.Invalid)
@@ -70,9 +80,17 @@ func FreezeDraftShortlist(ctx context.Context, atoms al.Snapshot, contractRaw []
 	}
 	out := FrozenShortlist{Schema: 1, Profile: "paired-shortlist-v1", Metric: "exact_paired_correctness", FamilyAdjustment: "bonferroni_all_candidates",
 		AlphaNumerator: 1, AlphaDenominator: 20, ContractSHA256: contractPin, Candidates: make([]FrozenShortlistDocument, 0, len(candidates))}
+	var plans []*al.Plan
+	if prepared != nil {
+		plans = make([]*al.Plan, 0, len(docs))
+	}
 	for i, doc := range docs {
-		if _, e = compileShortlistPlan(ctx, atoms, gate, doc); e != nil {
-			return fail(al.CodeOf(e))
+		p, err := compileShortlistPlan(ctx, atoms, gate, doc)
+		if err != nil {
+			return fail(al.CodeOf(err))
+		}
+		if prepared != nil {
+			plans = append(plans, p)
 		}
 		pin := FrozenShortlistDocument{SourceSHA256: doc.SourceSHA256, PlanSHA256: doc.PlanSHA256}
 		if i == 0 {
@@ -83,6 +101,9 @@ func FreezeDraftShortlist(ctx context.Context, atoms al.Snapshot, contractRaw []
 	}
 	if ctx.Err() != nil {
 		return fail(al.Canceled)
+	}
+	if prepared != nil {
+		*prepared = frozenShortlistCompiled{contract: contract, plans: plans}
 	}
 	return out, nil
 }

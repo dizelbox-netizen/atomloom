@@ -41,6 +41,25 @@ marker or expression evaluation.
   element in a copy. Removing the root and mutating missing locations are
   errors.
 
+- `json.leaf_paths@1.0.0` takes a typed JSON `document: object` and returns
+  ordered `{pointer,kind,value}` records for each present terminal value.
+  It recursively traverses nonempty objects (keys in byte-lexicographic
+  order) and arrays (numeric index order), emitting scalar values and empty
+  containers. An empty root object emits one row with pointer `""`,
+  kind `"object"`, value `{}`. Explicit null, empty arrays and empty objects
+  are distinct; missing paths produce no row. Signed int64 values retain
+  their exact type and value; dots in keys are literal, and slash/tilde
+  are escaped as above. It does not enumerate absent paths, match wildcard
+  schemas, reconstruct source lexical spelling, or access files or URLs.
+  Each output pointer can be passed to `json.pointer_get` on the original
+  typed document. Limits: normalized compact input 512 KiB, 16,384 total
+  visited nodes, 4,096 terminal rows, 32 path segments, 2,048 UTF-8 bytes
+  per escaped pointer, 512 KiB per `pointer_get` result envelope, and
+  1 MiB compact output. Any violation rejects the
+  whole operation; there is no partial inventory. The core JSON input
+  normalization applies before the atom, including its treatment of
+  isolated surrogate escapes. See [the editable report inventory](../examples/json-leaf-inventory).
+
 ```sh
 go run ./examples url-data json-paths
 ```
@@ -221,6 +240,67 @@ This decodes a header declaration only. It does not check the HTTP
 status, inspect or count actual body bytes, verify archive coverage,
 or fetch, reconstruct or reassemble anything. See the
 [saved Content-Range example](../examples/saved-content-range).
+
+## Read a saved HTTP Content-Type field
+
+`http.decode_content_type@1.0.0` accepts `values: array` containing
+exactly one captured field value, without a header name or line ending.
+It returns an object `{media_type, parameters}`, where the concrete
+type/subtype and parameter names are lowercase ASCII and parameter
+values are exact case-preserved token or decoded quoted strings.
+Parameters are keyed by name; order and original quoting are not retained.
+An absent parameter remains absent, while an empty quoted value is
+the empty string. Unknown token names, including literal starred names,
+are preserved without interpreting extensions or RFC 2231 continuations.
+
+This is a bounded ASCII subset of the HTTP media type syntax, not a
+general recipient, MIME parser, registry validation, or content negotiation
+implementation. It accepts HTTP token characters in a concrete media type
+with an unspaced slash, no asterisks in type/subtype, and semicolon-separated
+parameters with an unspaced equals sign. Only outer and separator SP/HTAB
+are accepted; quoted content allows ASCII SP and visible characters
+with quoted-pair decoding, not internal HTAB, non-ASCII or controls.
+Quoted commas/semicolons are data. Empty parameter segments or unquoted
+empty values, trailing separators,
+unquoted commas, duplicate parameter names even with identical values,
+multiple field values, wildcard ranges, and malformed values fail closed.
+Limits: 2,048 bytes including outer whitespace and 32 parameters. No partial
+output on error or cancellation.
+
+For an explicitly selected JSON-body policy, compose `http.decode_content_type`
+with object/string comparisons and a guarded `json.decode`. The
+[saved Content-Type JSON example](../examples/saved-content-type-json)
+requires an explicit UTF-8 charset as a caller policy; JSON in general is
+not required to declare this parameter. The atom only parses a declaration:
+it does not inspect bytes, sniff, transcode, authorize a recipient, or
+confirm that the declared charset or type matches the actual response.
+
+## Digest saved raw binary bytes without converting to text
+
+`digest.sha256_base64@1.0.0(data: string)` takes canonical padded standard
+Base64 of already supplied raw bytes, including arbitrary non-UTF-8 octets.
+It returns an object with `bytes` (decoded length as int64), `sha256`
+(lowercase hexadecimal of SHA-256 over the raw bytes), and
+`sha256_base64` (canonical padded Base64 of the same 32-byte digest).
+The empty string represents the empty byte sequence and is valid.
+The digest is not over the encoded Base64 text.
+
+Decoded input is capped at 256 KiB (262,144 bytes). Encoded size and
+padding-adjusted decoded size are checked before allocation; exact canonical
+re-encoding is checked after strict decoding. Whitespace, URL-safe alphabet,
+invalid or noncanonical padding, malformed data, oversized input and
+cancellation return no partial output. The atom does not return the
+underlying bytes or interpret their media type.
+
+The [saved binary response example](../examples/saved-binary-response-check)
+uses ordinary operators to construct an exact canonical single
+`sha-256=:BASE64_DIGEST:` string from that digest and compare it with a
+caller-supplied expected Content-Digest field and nonnegative byte count.
+The two mismatch flags remain independent. This is an exact caller policy,
+not a general structured-field parser or a claim that the supplied bytes
+are genuine HTTP content. No request is sent, no file opened, and no
+authentication, signature, provenance or safe processing is established
+by a matching hash.
 
 ## Read saved iCalendar busy periods
 

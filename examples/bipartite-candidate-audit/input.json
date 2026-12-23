@@ -1,0 +1,33 @@
+{
+  "left": [
+    "registry-01",
+    "registry-02",
+    "registry-03",
+    "registry-04"
+  ],
+  "right": [
+    "capture-01",
+    "capture-02",
+    "capture-03",
+    "capture-04"
+  ],
+  "edges": [
+    {
+      "left": "registry-01",
+      "right": "capture-01"
+    },
+    {
+      "left": "registry-01",
+      "right": "capture-02"
+    },
+    {
+      "left": "registry-02",
+      "right": "capture-02"
+    },
+    {
+      "left": "registry-03",
+      "right": "capture-03"
+    }
+  ],
+  "witness_limit": 2
+}

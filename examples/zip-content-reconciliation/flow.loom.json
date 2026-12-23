@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "name": "zip-content-reconciliation",
+  "inputs": {
+    "before": "string",
+    "after": "string"
+  },
+  "steps": [
+    {
+      "id": "before_manifest",
+      "use": "archive.zip_content_manifest@1.0.0",
+      "with": {
+        "data": {
+          "ref": "inputs.before"
+        }
+      }
+    },
+    {
+      "id": "after_manifest",
+      "use": "archive.zip_content_manifest@1.0.0",
+      "with": {
+        "data": {
+          "ref": "inputs.after"
+        }
+      }
+    },
+    {
+      "id": "changed",
+      "use": "records.snapshot_diff@1.0.0",
+      "with": {
+        "before": {
+          "ref": "steps.before_manifest"
+        },
+        "after": {
+          "ref": "steps.after_manifest"
+        },
+        "key": {
+          "value": "path"
+        }
+      }
+    },
+    {
+      "id": "declared_metadata",
+      "use": "archive.zip_metadata_changes@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.before"
+        },
+        "after": {
+          "ref": "inputs.after"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "before": {
+      "ref": "steps.before_manifest"
+    },
+    "after": {
+      "ref": "steps.after_manifest"
+    },
+    "changes": {
+      "ref": "steps.changed"
+    },
+    "declared_metadata_changes": {
+      "ref": "steps.declared_metadata"
+    }
+  }
+}

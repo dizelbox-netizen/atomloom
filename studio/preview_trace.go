@@ -45,3 +45,16 @@ func attachPreviewTrace(reply al.Inputs, trace *previewExecutionTrace, stepCount
 		delete(reply, "trace")
 	}
 }
+
+// This marker is an eligibility statement about the complete compiled plan,
+// including unexecuted branches. It is not a signature or execution receipt.
+func attachPurePreviewTraceMarker(reply al.Inputs, p *al.Plan) {
+	if reply["trace"] == nil || reply["outputs"] == nil || p.RequirePure() != nil || len(p.Capabilities()) != 0 {
+		return
+	}
+	reply["trace_pure"] = true
+	raw, err := json.Marshal(reply)
+	if err != nil || len(raw) > maxResponse {
+		delete(reply, "trace_pure")
+	}
+}

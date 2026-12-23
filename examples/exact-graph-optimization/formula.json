@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "name": "exact_graph_optimization",
+  "inputs": {
+    "tree_sum_node_count": "int64",
+    "tree_sum_edges": "records",
+    "resistance_node_count": "int64",
+    "resistance_edges": "records",
+    "resistance_source": "int64",
+    "resistance_target": "int64",
+    "coloring_node_count": "int64",
+    "coloring_edges": "records",
+    "clique_weights": "array",
+    "clique_edges": "records",
+    "cut_node_count": "int64",
+    "cut_edges": "records",
+    "feedback_weights": "array",
+    "feedback_edges": "records"
+  },
+  "steps": [
+    {
+      "id": "tree_sum",
+      "use": "math.weighted_spanning_tree_sum_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.tree_sum_node_count"
+        },
+        "edges": {
+          "ref": "inputs.tree_sum_edges"
+        }
+      }
+    },
+    {
+      "id": "resistance",
+      "use": "math.network_effective_resistance_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.resistance_node_count"
+        },
+        "edges": {
+          "ref": "inputs.resistance_edges"
+        },
+        "source": {
+          "ref": "inputs.resistance_source"
+        },
+        "target": {
+          "ref": "inputs.resistance_target"
+        }
+      }
+    },
+    {
+      "id": "coloring",
+      "use": "optimization.minimum_graph_coloring_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.coloring_node_count"
+        },
+        "edges": {
+          "ref": "inputs.coloring_edges"
+        }
+      }
+    },
+    {
+      "id": "clique",
+      "use": "optimization.maximum_weight_clique_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.clique_weights"
+        },
+        "edges": {
+          "ref": "inputs.clique_edges"
+        }
+      }
+    },
+    {
+      "id": "cut",
+      "use": "optimization.maximum_weight_cut_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.cut_node_count"
+        },
+        "edges": {
+          "ref": "inputs.cut_edges"
+        }
+      }
+    },
+    {
+      "id": "feedback",
+      "use": "optimization.minimum_feedback_vertex_set_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.feedback_weights"
+        },
+        "edges": {
+          "ref": "inputs.feedback_edges"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "tree_sum": {
+      "ref": "steps.tree_sum"
+    },
+    "resistance": {
+      "ref": "steps.resistance"
+    },
+    "coloring": {
+      "ref": "steps.coloring"
+    },
+    "clique": {
+      "ref": "steps.clique"
+    },
+    "cut": {
+      "ref": "steps.cut"
+    },
+    "feedback": {
+      "ref": "steps.feedback"
+    }
+  }
+}

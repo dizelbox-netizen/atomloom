@@ -1,0 +1,107 @@
+{
+  "permutation": {
+    "direction": 1,
+    "r_squared": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "extreme_permutations": 2,
+    "permutations": 6,
+    "p_value": {
+      "numerator": "1",
+      "denominator": "3"
+    }
+  },
+  "partial": {
+    "direction": 1,
+    "partial_r_squared": {
+      "numerator": "1",
+      "denominator": "1"
+    }
+  },
+  "loo": {
+    "valid_predictions": 3,
+    "mean_squared_error": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "rows": [
+      {
+        "omitted_ordinal": 0,
+        "prediction": {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        "residual": {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        "squared_error": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      },
+      {
+        "omitted_ordinal": 1,
+        "prediction": {
+          "numerator": "3",
+          "denominator": "1"
+        },
+        "residual": {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        "squared_error": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      },
+      {
+        "omitted_ordinal": 2,
+        "prediction": {
+          "numerator": "5",
+          "denominator": "1"
+        },
+        "residual": {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        "squared_error": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "concordance": {
+    "rater_count": 2,
+    "item_count": 3,
+    "concordance": {
+      "numerator": "1",
+      "denominator": "1"
+    }
+  },
+  "labels": {
+    "cost": "3",
+    "states": [
+      0,
+      0
+    ]
+  },
+  "regret": {
+    "action": 1,
+    "max_regret": "2",
+    "actions": [
+      {
+        "action": 0,
+        "max_regret": "3",
+        "worst_scenario": 1
+      },
+      {
+        "action": 1,
+        "max_regret": "2",
+        "worst_scenario": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,60 @@
+{
+  "matching": {
+    "pairs": [
+      {
+        "expected_index": 0,
+        "expected_tick": 100,
+        "observed_index": 1,
+        "observed_tick": 102,
+        "lag": 2
+      },
+      {
+        "expected_index": 1,
+        "expected_tick": 110,
+        "observed_index": 2,
+        "observed_tick": 111,
+        "lag": 1
+      },
+      {
+        "expected_index": 3,
+        "expected_tick": 130,
+        "observed_index": 3,
+        "observed_tick": 130,
+        "lag": 0
+      },
+      {
+        "expected_index": 4,
+        "expected_tick": 130,
+        "observed_index": 4,
+        "observed_tick": 130,
+        "lag": 0
+      },
+      {
+        "expected_index": 5,
+        "expected_tick": 140,
+        "observed_index": 5,
+        "observed_tick": 145,
+        "lag": 5
+      }
+    ],
+    "unmatched_expected": [
+      {
+        "index": 2,
+        "tick": 120
+      }
+    ],
+    "unmatched_observed": [
+      {
+        "index": 0,
+        "tick": 95
+      },
+      {
+        "index": 6,
+        "tick": 160
+      }
+    ]
+  },
+  "matched_count": 5,
+  "unmatched_expected_count": 1,
+  "unmatched_observed_count": 2
+}

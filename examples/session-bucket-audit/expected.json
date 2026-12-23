@@ -1,0 +1,37 @@
+{
+  "audit": [
+    {
+      "start": 1737960300,
+      "end": 1737961200,
+      "expected": 15,
+      "observed": 15,
+      "matched": 10,
+      "missing": 0,
+      "mismatched": 5,
+      "inside_session": false,
+      "complete": false
+    },
+    {
+      "start": 1737961200,
+      "end": 1737962100,
+      "expected": 15,
+      "observed": 15,
+      "matched": 15,
+      "missing": 0,
+      "mismatched": 0,
+      "inside_session": true,
+      "complete": true
+    },
+    {
+      "start": 1737962100,
+      "end": 1737963000,
+      "expected": 15,
+      "observed": 0,
+      "matched": 0,
+      "missing": 15,
+      "mismatched": 0,
+      "inside_session": true,
+      "complete": false
+    }
+  ]
+}

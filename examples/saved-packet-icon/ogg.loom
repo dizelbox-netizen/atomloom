@@ -1,0 +1,7 @@
+loom 1;
+formula saved_ogg;
+input bytes_base64:string;
+let decoded=file.decode_ogg_packets@1.0.0(bytes_base64=$inputs.bytes_base64);
+let encoded=file.encode_ogg_packets@1.0.0(stream=$steps.decoded);
+output stream=$steps.decoded;
+output bytes_base64=$steps.encoded;

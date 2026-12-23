@@ -1,0 +1,7 @@
+loom 1;
+formula inspect_base32_roundtrip;
+input data: string;
+let encoded = encoding.base32_encode_bytes@1.0.0(data=$inputs.data);
+let restored = encoding.base32_decode_bytes@1.0.0(text=$steps.encoded);
+output encoded=$steps.encoded;
+output restored=$steps.restored;

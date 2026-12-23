@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "dataset": "saved_readings",
+  "revision": "v1",
+  "validation_sha256": "de0359eaa8c8a7c58ce402234ef220f6fd65912d3583392d57db6e11336bb37e",
+  "holdout_sha256": "d53df98e15ab244dc077d29fddd17f36b30047b4ee4175127e58ec7c2a5ebce9",
+  "cutoff_unix": 100,
+  "min_correct": 2,
+  "contract": {
+    "description": "Read exact signed integer from a supplied fictional data row",
+    "inputs": {
+      "value": "object"
+    },
+    "outputs": {
+      "result": "int64"
+    },
+    "allow": [
+      "object.get_string@1.0.0",
+      "object.get_int64@1.0.0",
+      "integer.parse_decimal@1.0.0"
+    ]
+  }
+}

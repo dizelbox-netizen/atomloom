@@ -1,0 +1,132 @@
+{
+  "capacity_a": 5,
+  "capacity_b": 4,
+  "constraints": [
+    {
+      "bound": -2,
+      "from": 0,
+      "to": 1
+    },
+    {
+      "bound": -3,
+      "from": 1,
+      "to": 2
+    }
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 2
+    },
+    {
+      "from": 0,
+      "to": 3
+    },
+    {
+      "from": 1,
+      "to": 2
+    }
+  ],
+  "grid": [
+    [
+      true,
+      true,
+      false
+    ],
+    [
+      true,
+      true,
+      true
+    ],
+    [
+      false,
+      true,
+      true
+    ]
+  ],
+  "items": [
+    {
+      "a": 2,
+      "b": 3
+    },
+    {
+      "a": 3,
+      "b": 2
+    },
+    {
+      "a": 3,
+      "b": 1
+    },
+    {
+      "a": 2,
+      "b": 2
+    }
+  ],
+  "nodes": 4,
+  "placements": [
+    {
+      "node": 0,
+      "service": 0,
+      "units": 9223372036854775807
+    },
+    {
+      "node": 1,
+      "service": 0,
+      "units": 2
+    },
+    {
+      "node": 1,
+      "service": 1,
+      "units": 1
+    },
+    {
+      "node": 2,
+      "service": 1,
+      "units": 1
+    }
+  ],
+  "replica_nodes": 3,
+  "requests": [
+    {
+      "earliest": 1,
+      "latest": 2
+    },
+    {
+      "earliest": 1,
+      "latest": 1
+    },
+    {
+      "earliest": 2,
+      "latest": 3
+    },
+    {
+      "earliest": 3,
+      "latest": 3
+    }
+  ],
+  "required": [
+    3,
+    2
+  ],
+  "scenarios": [
+    [],
+    [
+      0
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "slots": [
+    {
+      "capacity": 1,
+      "tick": 1
+    },
+    {
+      "capacity": 2,
+      "tick": 2
+    }
+  ],
+  "variables": 3
+}

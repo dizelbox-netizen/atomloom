@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "name": "affine_calibration",
+  "inputs": {
+    "signal": "int64",
+    "correction": "int64"
+  },
+  "steps": [
+    {
+      "id": "scaled",
+      "use": "integer.multiply@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.signal"
+        },
+        "right": {
+          "value": 2
+        }
+      }
+    },
+    {
+      "id": "shifted",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.scaled"
+        },
+        "right": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "corrected",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.shifted"
+        },
+        "right": {
+          "ref": "inputs.correction"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "result": {
+      "ref": "steps.corrected"
+    }
+  }
+}

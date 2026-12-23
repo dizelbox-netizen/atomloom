@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "name": "exact_algebra_analysis",
+  "inputs": {
+    "roots_coefficients": "array",
+    "roots_lower": "int64",
+    "roots_upper": "int64",
+    "integral_coefficients": "array",
+    "integral_start": "object",
+    "integral_end": "object",
+    "characteristic_matrix": "array",
+    "nullspace_matrix": "array",
+    "ldlt_matrix": "array",
+    "least_squares_matrix": "array",
+    "least_squares_rhs": "array"
+  },
+  "steps": [
+    {
+      "id": "roots",
+      "use": "math.polynomial_real_root_count_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.roots_coefficients"
+        },
+        "lower": {
+          "ref": "inputs.roots_lower"
+        },
+        "upper": {
+          "ref": "inputs.roots_upper"
+        }
+      }
+    },
+    {
+      "id": "integral",
+      "use": "math.polynomial_integral_rational_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.integral_coefficients"
+        },
+        "start": {
+          "ref": "inputs.integral_start"
+        },
+        "end": {
+          "ref": "inputs.integral_end"
+        }
+      }
+    },
+    {
+      "id": "characteristic",
+      "use": "math.matrix_characteristic_polynomial_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.characteristic_matrix"
+        }
+      }
+    },
+    {
+      "id": "nullspace",
+      "use": "math.matrix_nullspace_basis_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.nullspace_matrix"
+        }
+      }
+    },
+    {
+      "id": "ldlt",
+      "use": "math.matrix_ldlt_positive_definite_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.ldlt_matrix"
+        }
+      }
+    },
+    {
+      "id": "least_squares",
+      "use": "math.matrix_least_squares_full_rank_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.least_squares_matrix"
+        },
+        "rhs": {
+          "ref": "inputs.least_squares_rhs"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "roots": {
+      "ref": "steps.roots"
+    },
+    "integral": {
+      "ref": "steps.integral"
+    },
+    "characteristic": {
+      "ref": "steps.characteristic"
+    },
+    "nullspace": {
+      "ref": "steps.nullspace"
+    },
+    "ldlt": {
+      "ref": "steps.ldlt"
+    },
+    "least_squares": {
+      "ref": "steps.least_squares"
+    }
+  }
+}

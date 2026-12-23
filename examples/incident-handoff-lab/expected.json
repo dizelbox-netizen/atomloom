@@ -1,0 +1,92 @@
+{
+  "cases": [
+    {
+      "case_key": [
+        "synthetic-01"
+      ],
+      "status": "measured",
+      "order_basis": "tick",
+      "through_last_event": {
+        "observed_events": 9,
+        "route": [
+          {
+            "team": "A",
+            "event_count": 2
+          },
+          {
+            "team": "B",
+            "event_count": 2
+          },
+          {
+            "team": "A",
+            "event_count": 1
+          },
+          {
+            "team": "C",
+            "event_count": 2
+          },
+          {
+            "team": "A",
+            "event_count": 2
+          }
+        ],
+        "transfers": 4,
+        "eligible_return_windows": 3,
+        "immediate_returns": 2,
+        "return_windows": [
+          {
+            "start_run": 0,
+            "from": "A",
+            "via": "B",
+            "back": "A"
+          },
+          {
+            "start_run": 2,
+            "from": "A",
+            "via": "C",
+            "back": "A"
+          }
+        ]
+      },
+      "through_first_resolution": {
+        "observed_events": 7,
+        "route": [
+          {
+            "team": "A",
+            "event_count": 2
+          },
+          {
+            "team": "B",
+            "event_count": 2
+          },
+          {
+            "team": "A",
+            "event_count": 1
+          },
+          {
+            "team": "C",
+            "event_count": 2
+          }
+        ],
+        "transfers": 3,
+        "eligible_return_windows": 2,
+        "immediate_returns": 1,
+        "return_windows": [
+          {
+            "start_run": 0,
+            "from": "A",
+            "via": "B",
+            "back": "A"
+          }
+        ],
+        "status": "observed",
+        "resolution_rank": 7,
+        "later_observed_events": 2,
+        "later_queued_events": 1
+      }
+    }
+  ],
+  "cases_seen": 1,
+  "cases_measured": 1,
+  "cases_order_ambiguous": 0
+}

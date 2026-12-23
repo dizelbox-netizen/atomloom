@@ -1,0 +1,5 @@
+loom 1;
+formula save_marc;
+input records:records;
+let encoded=file.encode_marc21_records@1.0.0(records=$inputs.records);
+output bytes_base64=$steps.encoded;

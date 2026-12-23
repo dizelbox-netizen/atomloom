@@ -103,6 +103,78 @@
           "error_code": "invalid_input"
         }
       ]
+    },
+    {
+      "operation": "url.audit_query_key_shape@1.0.0",
+      "behavior": "Counts decoded case-sensitive query-key occurrences under literal caller-provided rules; reports only count summary.",
+      "limits": "Bounded strict query parser, at most 128 rules and 256 occurrences, each literal key at most 1024 UTF-8 bytes; malformed escapes refused.",
+      "cases": [
+        {
+          "name": "decoded-duplicate-key",
+          "inputs": {
+            "query": "a=1&%61=2&B=x&unlisted=1",
+            "rules": [
+              {
+                "name": "a",
+                "min": 1,
+                "max": 1
+              },
+              {
+                "name": "B",
+                "min": 1,
+                "max": 1
+              },
+              {
+                "name": "c",
+                "min": 1,
+                "max": 1
+              }
+            ]
+          },
+          "expect": {
+            "within": 1,
+            "above": 1,
+            "below": 1,
+            "unlisted_occurrences": 1
+          }
+        },
+        {
+          "name": "malformed-escape",
+          "inputs": {
+            "query": "a=%ZZ",
+            "rules": []
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "url.compare_query_multisets@1.0.0",
+      "behavior": "Compares decoded literal key/value multiplicities ignoring order; not a signature canonicalizer or network request.",
+      "limits": "Inherited strict bounded query-pair decoder, malformed escapes refused, exposes only aggregate counts.",
+      "cases": [
+        {
+          "name": "decoded-multiset-counts",
+          "inputs": {
+            "before": "a=one&a=one&x=1",
+            "after": "%61=one&x=1&x=2"
+          },
+          "expect": {
+            "shared_occurrences": 2,
+            "before_only_occurrences": 1,
+            "after_only_occurrences": 1,
+            "equal_multisets": false
+          }
+        },
+        {
+          "name": "malformed-escape",
+          "inputs": {
+            "before": "x=%ZZ",
+            "after": ""
+          },
+          "error_code": "invalid_input"
+        }
+      ]
     }
   ]
 }

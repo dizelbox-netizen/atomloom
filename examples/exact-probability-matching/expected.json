@@ -1,0 +1,83 @@
+{
+  "multinomial": {
+    "count": 2,
+    "probability": {
+      "numerator": "1",
+      "denominator": "2"
+    }
+  },
+  "beta_binomial": [
+    {
+      "successes": 0,
+      "probability": {
+        "numerator": "1",
+        "denominator": "3"
+      }
+    },
+    {
+      "successes": 1,
+      "probability": {
+        "numerator": "1",
+        "denominator": "3"
+      }
+    },
+    {
+      "successes": 2,
+      "probability": {
+        "numerator": "1",
+        "denominator": "3"
+      }
+    }
+  ],
+  "expected_hit": [
+    {
+      "state": 0,
+      "expected_steps": {
+        "numerator": "2",
+        "denominator": "1"
+      }
+    },
+    {
+      "state": 1,
+      "expected_steps": {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    }
+  ],
+  "stationary": [
+    {
+      "state": 0,
+      "probability": {
+        "numerator": "2",
+        "denominator": "5"
+      }
+    },
+    {
+      "state": 1,
+      "probability": {
+        "numerator": "3",
+        "denominator": "5"
+      }
+    }
+  ],
+  "matching": {
+    "cardinality": 2,
+    "pairs": [
+      {
+        "left": 0,
+        "right": 1
+      },
+      {
+        "left": 1,
+        "right": 0
+      }
+    ]
+  },
+  "dominating": {
+    "weight": "2",
+    "ordinals": [
+      1
+    ]
+  }
+}
