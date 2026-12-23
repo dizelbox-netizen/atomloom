@@ -81,3 +81,46 @@ describe("DeckFullscreen: расширенный экран", () => {
     expect(screen.getByText("2 / 2")).toBeTruthy();
   });
 });
+
+describe("DeckFullscreen: живой документ (уточнение владельца 23.12)", () => {
+  const DOC = {
+    title: "Демо-документ",
+    kind: "document",
+    blocks: [
+      { t: "h", level: 1, text: "Раздел 1" },
+      { t: "p", text: "Абзац текста документа." },
+      { t: "table", rows: [["Имя", "Сумма"], ["Позиция 1", "200"]] },
+    ],
+  };
+
+  it("document-JSON открывается сплошным документом без слайдов", async () => {
+    render(<DeckFullscreen />);
+    openDeckFullscreen({ deck: DOC, title: "Демо-документ" });
+    await waitFor(() => expect(screen.getByTestId("deck-fullscreen")).toBeTruthy());
+    expect(screen.getByTestId("document-view")).toBeTruthy();
+    expect(screen.getByText("Раздел 1")).toBeTruthy();
+    expect(screen.getByText("Абзац текста документа.")).toBeTruthy();
+    expect(screen.getByText("Позиция 1")).toBeTruthy();
+    expect(screen.queryByText("1 / 1")).toBeNull();
+  });
+
+  it("Esc закрывает документ", async () => {
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true, get: () => null,
+    });
+    render(<DeckFullscreen />);
+    openDeckFullscreen({ deck: DOC, title: "Демо-документ" });
+    await waitFor(() => expect(screen.getByTestId("document-view")).toBeTruthy());
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByTestId("deck-fullscreen")).toBeNull();
+  });
+
+  it("после документа слайды открываются обычным вьюером", async () => {
+    render(<DeckFullscreen />);
+    openDeckFullscreen({ deck: DOC, title: "Демо-документ" });
+    await waitFor(() => expect(screen.getByTestId("document-view")).toBeTruthy());
+    openDeckFullscreen({ deck: DECK, title: "Демо" });
+    await waitFor(() => expect(screen.getByText("Слайд 1")).toBeTruthy());
+    expect(screen.queryByTestId("document-view")).toBeNull();
+  });
+});

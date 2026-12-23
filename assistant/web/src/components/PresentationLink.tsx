@@ -8,8 +8,14 @@
 import React from "react";
 import { openDeckFullscreen } from "./deckFullscreenEvent";
 import { normalizeDeck } from "./DeckBlock";
+import { normalizeDoc } from "./DocumentBlock";
 
-const PPTX_EXT_RE = /\.pptx(?:[?#]|$)/i;
+/** Просматриваемые офисные форматы (уточнение владельца 22.12 21:31:
+ *  презентации, документы Windows и таблицы) — слайды страниц отдаёт
+ *  /api/inbox/deck (LibreOffice-рендер на сервере). */
+const DECK_EXT_RE = /\.(pptx|doc|docx|rtf|odt|xls|xlsx|ods|csv|tsv)(?:[?#]|$)/i;
+const TABLE_EXT_RE = /\.(xls|xlsx|ods|csv|tsv)$/i;
+const DOC_EXT_RE = /\.(doc|docx|rtf|odt)$/i;
 
 /** Ссылка ведёт на файл презентации? (процент-кодирование кириллицы —
  *  decodeURIComponent, как в комментарии к hrefSafe). */
@@ -18,12 +24,19 @@ export function isPresentationHref(href: string): boolean {
   try {
     decoded = decodeURIComponent(href);
   } catch { /* невалидная последовательность — проверяем как есть */ }
-  return PPTX_EXT_RE.test(decoded);
+  return DECK_EXT_RE.test(decoded);
 }
 
 /** Имя файла — презентация? (для списка вложений задачи). */
 export function isPresentationFile(name: string): boolean {
-  return PPTX_EXT_RE.test(name);
+  return DECK_EXT_RE.test(name);
+}
+
+/** Иконка карточки по типу файла: слайды / таблица / документ. */
+export function deckIcon(name: string): string {
+  if (TABLE_EXT_RE.test(name)) return "📊";
+  if (DOC_EXT_RE.test(name)) return "📄";
+  return "🎞";
 }
 
 /** Имя файла из ссылки (для подписи карточки). */
@@ -62,9 +75,11 @@ export default function PresentationLink({ href, label }: {
       const res = await fetch(
         `/api/inbox/deck/${path.split("/").map(encodeURIComponent).join("/")}`);
       if (!res.ok) throw new Error(String(res.status));
-      const deck = normalizeDeck(await res.json());
-      if (!deck) throw new Error("bad deck");
-      openDeckFullscreen({ deck, title: deck.title });
+      const data = await res.json();
+      // Презентация — слайды; офисный файл — «живой» документ из блоков
+      // (уточнение владельца 23.12: word/excel не картинками).
+      if (!normalizeDeck(data) && !normalizeDoc(data)) throw new Error("bad deck");
+      openDeckFullscreen({ deck: data, title: data.title || name });
       setState("idle");
     } catch {
       setState("error");
@@ -75,10 +90,10 @@ export default function PresentationLink({ href, label }: {
     <span className="my-1 inline-flex max-w-full items-center gap-2 rounded-lg
       border border-edge bg-panel-2/40 px-2 py-1 text-[0.8125rem]"
       data-testid="presentation-link">
-      <span aria-hidden>🎞</span>
+      <span aria-hidden>{deckIcon(name)}</span>
       <span className="truncate" title={name}>{label || name}</span>
       <button onClick={open} disabled={state === "loading"}
-        title="Открыть презентацию на весь экран (листание стрелками)"
+        title="Открыть файл на весь экран (листание страниц стрелками)"
         className="shrink-0 rounded border border-accent/40 bg-accent/10 px-2
         py-0.5 hover:bg-accent/20 disabled:opacity-50">
         {state === "loading" ? "…" : "Просмотр"}

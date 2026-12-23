@@ -24,8 +24,21 @@ describe('isPresentationHref', () => {
     expect(isPresentationHref("/api/inbox/pptx-not.txt")).toBe(false);
   });
 
+  it("распознаёт документы и таблицы (уточнение 22.12 21:31)", () => {
+    expect(isPresentationHref("/api/inbox/report.docx")).toBe(true);
+    expect(isPresentationHref("/api/inbox/report.doc")).toBe(true);
+    expect(isPresentationHref("/api/inbox/report.xls")).toBe(true);
+    expect(isPresentationHref("/api/inbox/report.xlsx")).toBe(true);
+    expect(isPresentationHref("/api/inbox/report.csv")).toBe(true);
+    expect(isPresentationHref("/api/inbox/report.odt")).toBe(true);
+    expect(isPresentationHref("/api/inbox/report.rtf")).toBe(true);
+  });
+
   it("распознаёт файл презентации по имени вложения", () => {
     expect(isPresentationFile("демо-презентация.pptx")).toBe(true);
+    expect(isPresentationFile("реестр.xlsx")).toBe(true);
+    expect(isPresentationFile("акт.docx")).toBe(true);
+    expect(isPresentationFile("данные.csv")).toBe(true);
     expect(isPresentationFile("отчёт.pdf")).toBe(false);
   });
 });
@@ -88,5 +101,34 @@ describe('PresentationLink', () => {
     await userEvent.click(screen.getByText("Просмотр"));
     await waitFor(() => expect(screen.getByText("не удалось открыть")).toBeTruthy());
     expect(screen.getByText("Просмотр")).toBeTruthy();
+  });
+
+  it("офисный файл открывается как живой документ (уточнение владельца 23.12)", async () => {
+    const DOC_JSON = {
+      title: "demo-tablica.xlsx",
+      kind: "document",
+      blocks: [
+        { t: "h", level: 2, text: "Реестр" },
+        { t: "table", rows: [["Позиция", "Сумма"], ["Позиция 1", "200"]] },
+      ],
+    };
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => DOC_JSON,
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    let event: CustomEvent | null = null;
+    const listener = (e: Event) => { event = e as CustomEvent; }
+    window.addEventListener(DECK_FULLSCREEN_EVENT, listener);
+    try {
+      render(<PresentationLink href="/api/inbox/demo-tablica.xlsx" />);
+      await userEvent.click(screen.getByText("Просмотр"));
+      await waitFor(() => expect(event).not.toBeNull());
+      const detail = (event as CustomEvent).detail;
+      expect(detail.deck.kind).toBe("document");
+      expect(detail.title).toBe("demo-tablica.xlsx");
+    } finally {
+      window.removeEventListener(DECK_FULLSCREEN_EVENT, listener);
+    }
   });
 });

@@ -5,8 +5,10 @@ import { openTextViewer } from "./textViewerEvent";
 
 /** Текстовые типы артефактов — просмотр в текстовом вьюере (Sublime-стиль). */
 const TEXT_TYPES = new Set(["text", "json", "log"]);
-const TEXT_EXT_RE = /\.(txt|log|json|md|csv|tsv|ya?ml|py|ts|tsx|js|jsx|go|sh|toml|ini|cfg|html|css|sql)$/i;
-const PPTX_EXT_RE = /\.pptx$/i;
+const TEXT_EXT_RE = /\.(txt|log|json|md|ya?ml|py|ts|tsx|js|jsx|go|sh|toml|ini|cfg|html|css|sql)$/i;
+/** Слайдовый вьюер: презентации и офисные документы/таблицы (уточнение
+ *  владельца 22.12 21:31) — страницы рендерит /deck-роут артефакта. */
+const DECK_EXT_RE = /\.(pptx|doc|docx|rtf|odt|xls|xlsx|ods|csv|tsv)$/i;
 
 function isTextArtifact(a: TaskArtifact): boolean {
   if (a.type && TEXT_TYPES.has(a.type)) return true;
@@ -25,14 +27,19 @@ export default function TaskArtifacts({ taskId, artifacts, error, onRetry }: {
 
   const open = async (a: TaskArtifact) => {
     const name = a.name || a.note || a.id;
-    if (PPTX_EXT_RE.test(name) || PPTX_EXT_RE.test(a.path || "")) {
-      // Презентация — единый слайдовый вьюер (роут читает слайды .pptx).
+    if (DECK_EXT_RE.test(name) || DECK_EXT_RE.test(a.path || "")) {
+      // Презентация/документ/таблица — единый слайдовый вьюер (роут читает
+      // слайды .pptx или страницы офисного файла).
       const res = await fetch(
         `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(a.id)}/deck`);
       if (!res.ok) throw new Error(String(res.status));
-      const deck = await res.json();
-      if (!deck || !Array.isArray(deck.slides)) throw new Error("bad deck");
-      openDeckFullscreen({ deck, title: deck.title || name });
+      const data = await res.json();
+      // Презентация — слайды; офисный файл — «живой» документ из блоков
+      // (уточнение владельца 23.12: word/excel не картинками).
+      if (!data || !(Array.isArray(data.slides) || Array.isArray(data.blocks))) {
+        throw new Error("bad deck");
+      }
+      openDeckFullscreen({ deck: data, title: data.title || name });
       return;
     }
     openTextViewer({
@@ -57,7 +64,7 @@ export default function TaskArtifacts({ taskId, artifacts, error, onRetry }: {
           </a>
           {artifact.version != null && <span className="ml-2 text-muted">версия {artifact.version}</span>}
           {(TEXT_TYPES.has(artifact.type || "") || isTextArtifact(artifact)
-            || PPTX_EXT_RE.test(artifact.name || "") || PPTX_EXT_RE.test(artifact.path || "")) && (
+            || DECK_EXT_RE.test(artifact.name || "") || DECK_EXT_RE.test(artifact.path || "")) && (
             <ArtifactViewButton artifact={artifact} onOpen={open} />
           )}
           {artifact.note && artifact.note !== artifact.name && <div className="mt-0.5 break-words text-muted">{artifact.note}</div>}
@@ -84,7 +91,7 @@ function ArtifactViewButton({ artifact, onOpen }: {
   return (
     <span className="ml-2 inline-flex items-center gap-1">
       <button onClick={open} disabled={state === "loading"}
-        title="Просмотр (текстовый редактор или слайды)"
+        title="Просмотр (текстовый редактор, живой документ или слайды)"
         className="rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5
         hover:bg-accent/20 disabled:opacity-50">
         {state === "loading" ? "…" : "Просмотр"}

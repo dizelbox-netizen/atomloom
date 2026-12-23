@@ -4212,26 +4212,23 @@ def artifact_read_endpoint(task_id: str, artifact_id: str, raw: bool = False):
 
 @app.get("/api/tasks/{task_id}/artifacts/{artifact_id}/deck")
 def artifact_deck_endpoint(task_id: str, artifact_id: str):
-    """Слайды артефакта-презентации (.pptx) в формате deck-JSON — данные
-    для кнопки «Просмотр» у «Результаты и артефакты» (уточнение владельца
-    22.12). Файл отдаётся только изнутри state/ — как в raw-режиме выше."""
+    """Слайды артефакта-презентации или офисного документа/таблицы в
+    формате deck-JSON — данные для кнопки «Просмотр» у «Результаты и
+    артефакты» (уточнение владельца 22.12; расширение на doc/xls/csv —
+    уточнение 21:31). Файл отдаётся только изнутри state/ — как в
+    raw-режиме выше."""
     art = store.read_artifact(task_id, artifact_id)
     if not art:
         raise HTTPException(404, "artifact not found")
     p = art.get("path")
-    if not (p and Path(p).is_file() and str(p).lower().endswith(".pptx")):
-        raise HTTPException(404, "артефакт не является файлом .pptx")
+    from server.office_deck import OFFICE_EXTS, is_office_file
+    if not (p and Path(p).is_file()
+            and (str(p).lower().endswith(".pptx") or is_office_file(str(p)))):
+        raise HTTPException(404, "артефакт не является файлом .pptx или %s"
+                            % ", ".join(OFFICE_EXTS))
     if not Path(p).resolve().is_relative_to(config.STATE.resolve()):
         raise HTTPException(403, "файл артефакта вне state/ не отдаётся")
-    from server import pptx_deck
-    try:
-        deck = pptx_deck.pptx_to_deck(Path(p))
-    except ImportError:
-        raise HTTPException(501, "python-pptx недоступен в окружении сервера")
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    from server import pptx_render
-    return pptx_render.deck_with_images(deck, Path(p))
+    return _file_to_deck(Path(p))
 
 
 @app.get("/api/deck-render/{key}/{name}")
@@ -5580,21 +5577,43 @@ def inbox_links(item_id: str):
 
 @app.get("/api/inbox/deck/{file:path}")
 def inbox_file_deck(file: str):
-    """Слайды файла презентации (.pptx) в формате deck-JSON — данные для
-    кнопки «Просмотр» у ссылок на презентации (уточнение владельца 22.12).
+    """Слайды файла презентации или офисного документа/таблицы в формате
+    deck-JSON — данные для кнопки «Просмотр» у ссылок на файлы (уточнение
+    владельца 22.12; расширение на doc/xls/csv — уточнение 21:31).
     Чтение, owner-решения не требует; роут объявлен ДО catch-all
     /api/inbox/{file:path}, иначе он поглотит путь."""
-    if not file.lower().endswith(".pptx"):
-        raise HTTPException(404, "просмотр поддерживается для .pptx")
+    from server.office_deck import OFFICE_EXTS, is_office_file
+    if not (file.lower().endswith(".pptx") or is_office_file(file)):
+        raise HTTPException(404, "просмотр поддерживается для .pptx и %s"
+                            % ", ".join(OFFICE_EXTS))
     try:
         p = store.inbox_file_path(file)
     except ValueError:
         raise HTTPException(404, "file not found")
     if not p.is_file():
         raise HTTPException(404, "file not found")
+    return _file_to_deck(Path(p))
+
+
+def _file_to_deck(p: Path) -> dict:
+    """Deck-JSON для презентации или офисного документа/таблицы: .pptx
+    разбирается python-pptx (текстовый фолбэк + картинки рендера),
+    остальные офисные форматы — «живой» документ из блоков текста и таблиц
+    (уточнение владельца 23.12: word/excel — как текстовые, не картинками);
+    если разбор недоступен, PNG-слайды страниц (LibreOffice → PDF → PNG,
+    server/office_deck.py)."""
+    from server import office_deck
+    if not p.name.lower().endswith(".pptx"):
+        doc = office_deck.office_document(p)
+        if doc:
+            return doc
+        try:
+            return office_deck.office_to_deck(p)
+        except ValueError as e:
+            raise HTTPException(501, str(e))
     from server import pptx_deck
     try:
-        deck = pptx_deck.pptx_to_deck(Path(p))
+        deck = pptx_deck.pptx_to_deck(p)
     except ImportError:
         raise HTTPException(501, "python-pptx недоступен в окружении сервера")
     except ValueError as e:
@@ -5603,7 +5622,7 @@ def inbox_file_deck(file: str):
     # «упрощённый» — нужен вид с реальными стилями и фоном); при недоступности
     # рендера отдаётся текстовый deck как фолбэк.
     from server import pptx_render
-    return pptx_render.deck_with_images(deck, Path(p))
+    return pptx_render.deck_with_images(deck, p)
 
 
 @app.get("/api/inbox/{file:path}")
