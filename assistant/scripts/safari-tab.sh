@@ -89,16 +89,24 @@ on run argv
 				set agentWin to window id winId
 			end try
 		end if
-		-- 2) fallback: окно, чья вкладка совпадает по URL
+		-- 2) fallback: окно, чья вкладка совпадает по URL — только скрытое/
+		-- миниатюризированное. Фикс T4751: вкладка владельца с совпавшим
+		-- URL (домен задачи) иначе попадает в окно агента и перезатирается.
 		if agentWin is missing value then
 			repeat with w in windows
 				try
-					repeat with tb in tabs of w
-						if URL of tb contains substr then
-							set agentWin to w
-							exit repeat
-						end if
-					end repeat
+					set wHidden to false
+					try
+						set wHidden to (not (visible of w)) or (miniaturized of w)
+					end try
+					if wHidden then
+						repeat with tb in tabs of w
+							if URL of tb contains substr then
+								set agentWin to w
+								exit repeat
+							end if
+						end repeat
+					end if
 				end try
 				if agentWin is not missing value then exit repeat
 			end repeat
@@ -115,61 +123,83 @@ on run argv
 			return out
 		else if cmd is "close" then
 			set closed_n to 0
-			-- по реестру
+			-- по реестру. Фикс T4751 (23.12): Safari ПЕРЕИСПОЛЬЗУЕТ id окон —
+			-- протухший id в реестре может указывать на свежее окно владельца.
+			-- Закрываем по id ТОЛЬКО скрытое/миниатюризированное окно (свои
+			-- окна агент всегда прячет). Совпадение URL вкладки признаком
+			-- «своести» НЕ служит: у владельца может быть вкладка с тем же
+			-- доменом, что ключ задачи. Иначе — только чистим реестр.
 			if winId > 0 then
-				do shell script "rm -f " & quoted form of regfile
+				set owned to false
 				try
-					close (every window whose id is winId)
+					set owned to (not (visible of window id winId)) or (miniaturized of window id winId)
 				end try
-				-- T4289: фоновый Safari молча игнорирует close (проверено
-				-- пробой 22.12) — если окно ещё живо: activate -> close ->
-				-- вернуть фокус прежнему приложению
-				set stillThere to false
-				try
-					set w to window id winId
-					set stillThere to true
-				end try
-				if stillThere then
+				if owned then
+					do shell script "rm -f " & quoted form of regfile
 					try
-						activate
-						delay 0.2
 						close (every window whose id is winId)
 					end try
-					my restoreFront(frontApp)
+					-- T4289: фоновый Safari молча игнорирует close (проверено
+					-- пробой 22.12) — если окно ещё живо: activate -> close ->
+					-- вернуть фокус прежнему приложению
 					set stillThere to false
 					try
 						set w to window id winId
 						set stillThere to true
 					end try
+					if stillThere then
+						try
+							activate
+							delay 0.2
+							close (every window whose id is winId)
+						end try
+						my restoreFront(frontApp)
+						set stillThere to false
+						try
+							set w to window id winId
+							set stillThere to true
+						end try
+					end if
+					if stillThere then
+						-- зомби-окно (0 вкладок, safari-resource) закрыться не может —
+						-- прячем от владельца (T3689): миниатюризация + невидимость
+						try
+							set miniaturized of window id winId to true
+						end try
+						try
+							set visible of window id winId to false
+						end try
+						return "closed:" & closed_n & " hidden:1"
+					end if
+					set closed_n to closed_n + 1
+				else
+					-- id в реестре указывает не на наше окно — окно НЕ трогаем
+					do shell script "rm -f " & quoted form of regfile
 				end if
-				if stillThere then
-					-- зомби-окно (0 вкладок, safari-resource) закрыться не может —
-					-- прячем от владельца (T3689): миниатюризация + невидимость
-					try
-						set miniaturized of window id winId to true
-					end try
-					try
-						set visible of window id winId to false
-					end try
-					return "closed:" & closed_n & " hidden:1"
-				end if
-				set closed_n to closed_n + 1
 			end if
-			-- по URL (в т.ч. вкладки чужих окон с совпавшим URL)
+			-- по URL — ТОЛЬКО в скрытых/миниатюризированных окнах (окна агентов).
+			-- Фикс T4751: раньше обходились ВСЕ окна, и вкладка владельца,
+			-- совпавшая подстрокой ключа (домен задачи), закрывалась сама.
 			repeat 10 times
 				set found to false
 				repeat with w in windows
 					try
-						set idx to 0
-						repeat with tb in tabs of w
-							set idx to idx + 1
-							if URL of tb contains substr then
-								close (tab idx of w)
-								set closed_n to closed_n + 1
-								set found to true
-								exit repeat
-							end if
-						end repeat
+						set wHidden to false
+						try
+							set wHidden to (not (visible of w)) or (miniaturized of w)
+						end try
+						if wHidden then
+							set idx to 0
+							repeat with tb in tabs of w
+								set idx to idx + 1
+								if URL of tb contains substr then
+									close (tab idx of w)
+									set closed_n to closed_n + 1
+									set found to true
+									exit repeat
+								end if
+							end repeat
+						end if
 					end try
 				end repeat
 				if not found then exit repeat

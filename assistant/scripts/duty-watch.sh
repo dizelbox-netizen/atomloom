@@ -346,7 +346,16 @@ set blanks to {}
 tell application "Safari"
 repeat with i from (count of windows) to 1 by -1
 try
-if (count of tabs of window i) = 0 then set blanks to blanks & {id of window i}
+if (count of tabs of window i) = 0 then
+-- фикс T4751 (23.12): пустое ВИДИМОЕ окно может быть окном владельца
+-- (транзиент при перетаскивании вкладок) — закрываем только скрытые/
+-- миниатюризированные; окна агентов создаются скрытыми.
+set isHidden to false
+try
+set isHidden to (not (visible of window i)) or (miniaturized of window i)
+end try
+if isHidden then set blanks to blanks & {id of window i}
+end if
 end try
 end repeat
 end tell
@@ -377,7 +386,7 @@ AS
   [ -f "$f" ] || return 0
   local w; w=$(cat "$f" 2>/dev/null)
   [ -n "$w" ] || { rm -f "$f"; return 0; }
-  osascript - "$w" <<'AS' >/dev/null 2>&1 || true
+  local jres; jres=$(osascript - "$w" <<'AS' 2>/dev/null || true
 on run argv
   set wid to (item 1 of argv) as integer
   set prevApp to ""
@@ -385,6 +394,16 @@ on run argv
     tell application "System Events" to set prevApp to name of first application process whose frontmost is true
   end try
   tell application "Safari"
+    -- фикс T4751 (23.12): Safari переиспользует id окон — протухший id из
+    -- WIDFILE может указывать на СВЕЖЕЕ окно владельца. Закрываем только
+    -- скрытое/миниатюризированное окно (окна агентов создаются скрытыми).
+    set isHidden to false
+    try
+      set isHidden to (not (visible of window id wid)) or (miniaturized of window id wid)
+    end try
+    if not isHidden then
+      return "skip-visible"
+    end if
     try
       close (every window whose id is wid)
     end try
@@ -408,8 +427,13 @@ on run argv
   end if
 end run
 AS
+)
   rm -f "$f"
-  log "janitor: закрыто утёкшее окно агента (window id $w)"
+  if [[ "$jres" == *skip-visible* ]]; then
+    log "janitor: окно id $w из WIDFILE ВИДИМО — не закрываю (возможно, окно владельца, Safari переиспользует id)"
+  else
+    log "janitor: закрыто утёкшее окно агента (window id $w)"
+  fi
 }
 
 # Накопление базы знаний (поручение владельца 22.10 «накопился опыт»):
