@@ -1,0 +1,256 @@
+{
+  "schema": 1,
+  "name": "stream_observability56",
+  "inputs": {
+    "events": "records",
+    "lateness": "int64",
+    "origin": "int64",
+    "window_width": "int64",
+    "gap": "int64",
+    "slo_rows": "records",
+    "evaluations": "array",
+    "allowed_num": "int64",
+    "allowed_den": "int64",
+    "burn_width": "int64",
+    "rules": "records",
+    "categories": "records",
+    "top_width": "int64",
+    "top_k": "int64",
+    "counts_a": "records",
+    "counts_b": "records",
+    "cm_width": "int64",
+    "cm_depth": "int64",
+    "cm_seed": "string",
+    "query_keys": "array",
+    "mg_capacity": "int64"
+  },
+  "steps": [
+    {
+      "id": "windows",
+      "use": "records.replay_event_time_tumbling_windows_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.events"
+        },
+        "origin": {
+          "ref": "inputs.origin"
+        },
+        "width": {
+          "ref": "inputs.window_width"
+        },
+        "allowed_lateness": {
+          "ref": "inputs.lateness"
+        }
+      }
+    },
+    {
+      "id": "sessions",
+      "use": "records.replay_event_time_session_merges_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.events"
+        },
+        "gap": {
+          "ref": "inputs.gap"
+        },
+        "allowed_lateness": {
+          "ref": "inputs.lateness"
+        }
+      }
+    },
+    {
+      "id": "burn",
+      "use": "metrics.rolling_slo_burn_exact_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.slo_rows"
+        },
+        "evaluations": {
+          "ref": "inputs.evaluations"
+        },
+        "width": {
+          "ref": "inputs.burn_width"
+        },
+        "allowed_num": {
+          "ref": "inputs.allowed_num"
+        },
+        "allowed_den": {
+          "ref": "inputs.allowed_den"
+        }
+      }
+    },
+    {
+      "id": "multi_burn",
+      "use": "metrics.audit_multiwindow_slo_burn_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.slo_rows"
+        },
+        "evaluations": {
+          "ref": "inputs.evaluations"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        },
+        "allowed_num": {
+          "ref": "inputs.allowed_num"
+        },
+        "allowed_den": {
+          "ref": "inputs.allowed_den"
+        }
+      }
+    },
+    {
+      "id": "top",
+      "use": "metrics.rolling_weighted_top_categories_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.categories"
+        },
+        "evaluations": {
+          "ref": "inputs.evaluations"
+        },
+        "width": {
+          "ref": "inputs.top_width"
+        },
+        "k": {
+          "ref": "inputs.top_k"
+        }
+      }
+    },
+    {
+      "id": "cm_a",
+      "use": "metrics.build_count_min_sketch_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.counts_a"
+        },
+        "width": {
+          "ref": "inputs.cm_width"
+        },
+        "depth": {
+          "ref": "inputs.cm_depth"
+        },
+        "seed": {
+          "ref": "inputs.cm_seed"
+        }
+      }
+    },
+    {
+      "id": "cm_b",
+      "use": "metrics.build_count_min_sketch_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.counts_b"
+        },
+        "width": {
+          "ref": "inputs.cm_width"
+        },
+        "depth": {
+          "ref": "inputs.cm_depth"
+        },
+        "seed": {
+          "ref": "inputs.cm_seed"
+        }
+      }
+    },
+    {
+      "id": "cm_merge",
+      "use": "metrics.merge_count_min_sketches_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.cm_a"
+        },
+        "right": {
+          "ref": "steps.cm_b"
+        }
+      }
+    },
+    {
+      "id": "cm_query",
+      "use": "metrics.query_count_min_sketch_int@1.0.0",
+      "with": {
+        "sketch": {
+          "ref": "steps.cm_merge"
+        },
+        "keys": {
+          "ref": "inputs.query_keys"
+        }
+      }
+    },
+    {
+      "id": "mg_a",
+      "use": "metrics.summarize_weighted_misra_gries_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.counts_a"
+        },
+        "capacity": {
+          "ref": "inputs.mg_capacity"
+        }
+      }
+    },
+    {
+      "id": "mg_b",
+      "use": "metrics.summarize_weighted_misra_gries_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.counts_b"
+        },
+        "capacity": {
+          "ref": "inputs.mg_capacity"
+        }
+      }
+    },
+    {
+      "id": "mg_merge",
+      "use": "metrics.merge_weighted_misra_gries_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.mg_a"
+        },
+        "right": {
+          "ref": "steps.mg_b"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "windows": {
+      "ref": "steps.windows"
+    },
+    "sessions": {
+      "ref": "steps.sessions"
+    },
+    "burn": {
+      "ref": "steps.burn"
+    },
+    "multi_burn": {
+      "ref": "steps.multi_burn"
+    },
+    "top": {
+      "ref": "steps.top"
+    },
+    "cm_a": {
+      "ref": "steps.cm_a"
+    },
+    "cm_b": {
+      "ref": "steps.cm_b"
+    },
+    "cm_merge": {
+      "ref": "steps.cm_merge"
+    },
+    "cm_query": {
+      "ref": "steps.cm_query"
+    },
+    "mg_a": {
+      "ref": "steps.mg_a"
+    },
+    "mg_b": {
+      "ref": "steps.mg_b"
+    },
+    "mg_merge": {
+      "ref": "steps.mg_merge"
+    }
+  }
+}

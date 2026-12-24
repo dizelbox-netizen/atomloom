@@ -1,0 +1,193 @@
+{
+  "schema": 1,
+  "name": "combinatorial_lab",
+  "inputs": {
+    "standard_shape": "array",
+    "semi_shape": "array",
+    "semi_alphabet": "int64",
+    "rsk_permutation": "array",
+    "inversions_multiset": "array",
+    "rooks_board": "array",
+    "orbits_degree": "int64",
+    "orbits_generators": "array",
+    "cycle_degree": "int64",
+    "cycle_generators": "array",
+    "color_degree": "int64",
+    "color_generators": "array",
+    "color_counts": "array",
+    "matroid_ground_size": "int64",
+    "matroid_bases": "array",
+    "greedy_ground_size": "int64",
+    "greedy_bases": "array",
+    "greedy_weights": "array",
+    "intersection_ground_size": "int64",
+    "intersection_left_bases": "array",
+    "intersection_right_bases": "array"
+  },
+  "steps": [
+    {
+      "id": "standard",
+      "use": "math.standard_young_tableau_count_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.standard_shape"
+        }
+      }
+    },
+    {
+      "id": "semi",
+      "use": "math.semistandard_young_tableau_count_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.semi_shape"
+        },
+        "alphabet": {
+          "ref": "inputs.semi_alphabet"
+        }
+      }
+    },
+    {
+      "id": "rsk",
+      "use": "math.robinson_schensted_permutation_tableaux_int@1.0.0",
+      "with": {
+        "permutation": {
+          "ref": "inputs.rsk_permutation"
+        }
+      }
+    },
+    {
+      "id": "inversions",
+      "use": "math.multiset_inversion_distribution_int@1.0.0",
+      "with": {
+        "multiset": {
+          "ref": "inputs.inversions_multiset"
+        }
+      }
+    },
+    {
+      "id": "rooks",
+      "use": "math.forbidden_board_rook_polynomial_int@1.0.0",
+      "with": {
+        "board": {
+          "ref": "inputs.rooks_board"
+        }
+      }
+    },
+    {
+      "id": "orbits",
+      "use": "math.generated_permutation_group_orbits_int@1.0.0",
+      "with": {
+        "degree": {
+          "ref": "inputs.orbits_degree"
+        },
+        "generators": {
+          "ref": "inputs.orbits_generators"
+        }
+      }
+    },
+    {
+      "id": "cycle",
+      "use": "math.generated_permutation_group_cycle_index_int@1.0.0",
+      "with": {
+        "degree": {
+          "ref": "inputs.cycle_degree"
+        },
+        "generators": {
+          "ref": "inputs.cycle_generators"
+        }
+      }
+    },
+    {
+      "id": "color",
+      "use": "math.fixed_content_coloring_orbits_int@1.0.0",
+      "with": {
+        "degree": {
+          "ref": "inputs.color_degree"
+        },
+        "generators": {
+          "ref": "inputs.color_generators"
+        },
+        "counts": {
+          "ref": "inputs.color_counts"
+        }
+      }
+    },
+    {
+      "id": "matroid",
+      "use": "math.matroid_base_family_axiom_rank_int@1.0.0",
+      "with": {
+        "ground_size": {
+          "ref": "inputs.matroid_ground_size"
+        },
+        "bases": {
+          "ref": "inputs.matroid_bases"
+        }
+      }
+    },
+    {
+      "id": "greedy",
+      "use": "optimization.matroid_maximum_weight_basis_int@1.0.0",
+      "with": {
+        "ground_size": {
+          "ref": "inputs.greedy_ground_size"
+        },
+        "bases": {
+          "ref": "inputs.greedy_bases"
+        },
+        "weights": {
+          "ref": "inputs.greedy_weights"
+        }
+      }
+    },
+    {
+      "id": "intersection",
+      "use": "optimization.matroid_maximum_common_independent_set_int@1.0.0",
+      "with": {
+        "ground_size": {
+          "ref": "inputs.intersection_ground_size"
+        },
+        "left_bases": {
+          "ref": "inputs.intersection_left_bases"
+        },
+        "right_bases": {
+          "ref": "inputs.intersection_right_bases"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "standard": {
+      "ref": "steps.standard"
+    },
+    "semi": {
+      "ref": "steps.semi"
+    },
+    "rsk": {
+      "ref": "steps.rsk"
+    },
+    "inversions": {
+      "ref": "steps.inversions"
+    },
+    "rooks": {
+      "ref": "steps.rooks"
+    },
+    "orbits": {
+      "ref": "steps.orbits"
+    },
+    "cycle": {
+      "ref": "steps.cycle"
+    },
+    "color": {
+      "ref": "steps.color"
+    },
+    "matroid": {
+      "ref": "steps.matroid"
+    },
+    "greedy": {
+      "ref": "steps.greedy"
+    },
+    "intersection": {
+      "ref": "steps.intersection"
+    }
+  }
+}

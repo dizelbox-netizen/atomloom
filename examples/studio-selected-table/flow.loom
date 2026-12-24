@@ -1,0 +1,6 @@
+loom 1;
+formula selected_output_table;
+input rows: records;
+# Keep typed values exactly; order the two artificial rows by label.
+let sorted = records.sort_by@1.0.0(rows=$inputs.rows,key="id");
+output next = $steps.sorted;

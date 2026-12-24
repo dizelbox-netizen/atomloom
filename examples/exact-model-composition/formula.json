@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "name": "exact_model_composition",
+  "inputs": {
+    "series": "array",
+    "points": "records",
+    "control_points": "records",
+    "numerator": "int64",
+    "denominator": "int64",
+    "initial_weights": "array",
+    "transition_weights": "array",
+    "steps": "int64",
+    "rewards": "array",
+    "weights": "array",
+    "payoffs": "array",
+    "spatial_points": "records",
+    "bounds": "array"
+  },
+  "steps": [
+    {
+      "id": "haar",
+      "use": "math.integer_haar_lifting_transform_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.series"
+        },
+        "inverse": {
+          "value": false
+        }
+      }
+    },
+    {
+      "id": "restore",
+      "use": "math.integer_haar_lifting_transform_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "steps.haar"
+        },
+        "inverse": {
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "newton",
+      "use": "math.newton_divided_difference_coefficients_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        }
+      }
+    },
+    {
+      "id": "split",
+      "use": "math.bezier_subdivide_rational_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.control_points"
+        },
+        "numerator": {
+          "ref": "inputs.numerator"
+        },
+        "denominator": {
+          "ref": "inputs.denominator"
+        }
+      }
+    },
+    {
+      "id": "reward",
+      "use": "probability.markov_finite_horizon_reward_int@1.0.0",
+      "with": {
+        "initial_weights": {
+          "ref": "inputs.initial_weights"
+        },
+        "transition_weights": {
+          "ref": "inputs.transition_weights"
+        },
+        "steps": {
+          "ref": "inputs.steps"
+        },
+        "rewards": {
+          "ref": "inputs.rewards"
+        }
+      }
+    },
+    {
+      "id": "information",
+      "use": "metrics.expected_value_of_perfect_information_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.weights"
+        },
+        "payoffs": {
+          "ref": "inputs.payoffs"
+        }
+      }
+    },
+    {
+      "id": "semivariogram",
+      "use": "metrics.spatial_semivariogram_bins_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.spatial_points"
+        },
+        "upper_squared": {
+          "ref": "inputs.bounds"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "haar": {
+      "ref": "steps.haar"
+    },
+    "restore": {
+      "ref": "steps.restore"
+    },
+    "newton": {
+      "ref": "steps.newton"
+    },
+    "split": {
+      "ref": "steps.split"
+    },
+    "reward": {
+      "ref": "steps.reward"
+    },
+    "information": {
+      "ref": "steps.information"
+    },
+    "semivariogram": {
+      "ref": "steps.semivariogram"
+    }
+  }
+}

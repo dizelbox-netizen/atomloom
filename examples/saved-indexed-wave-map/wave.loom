@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input audio:object;
+let data=file.encode_wave_pcm8_samples@1.0.0(audio=$inputs.audio);
+let decoded=file.decode_wave_pcm8_samples@1.0.0(data=$steps.data);
+output data=$steps.data;
+output audio=$steps.decoded;

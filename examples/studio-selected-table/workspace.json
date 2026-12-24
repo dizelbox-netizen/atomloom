@@ -1,0 +1,6 @@
+{
+  "format": "atomloom.studio.workspace",
+  "version": 1,
+  "formula": "loom 1;\nformula selected_output_table;\ninput rows: records;\n# Keep typed values exactly; order the two artificial rows by label.\nlet sorted = records.sort_by@1.0.0(rows=$inputs.rows,key=\"id\");\noutput next = $steps.sorted;\n",
+  "inputs": "{\n  \"rows\": [\n    {\n      \"id\": \"second\",\n      \"exact\": 9223372036854775807,\n      \"blank_or_null\": null,\n      \"nested\": {\n        \"k\": 2\n      },\n      \"present_only_second\": \"set\",\n      \"active\": false\n    },\n    {\n      \"id\": \"first\",\n      \"exact\": -9223372036854775808,\n      \"blank_or_null\": \"\",\n      \"nested\": [\n        1,\n        2\n      ],\n      \"active\": true\n    }\n  ]\n}\n"
+}

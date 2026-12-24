@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input data:string;
+let text=encoding.z85_encode_bytes@1.0.0(data=$inputs.data);
+let decoded=encoding.z85_decode_bytes@1.0.0(text=$steps.text);
+output text=$steps.text;
+output data=$steps.decoded;

@@ -1,0 +1,181 @@
+{
+  "schema": 1,
+  "name": "planar_wave143",
+  "inputs": {
+    "intersection_left": "array",
+    "intersection_right": "array",
+    "coverage_polygons": "array",
+    "noding_segments": "array",
+    "walks_vertices": "array",
+    "walks_edges": "array",
+    "clip_polygon": "array",
+    "clip_segment": "array",
+    "visibility_polygon": "array",
+    "nesting_rings": "array",
+    "nesting_queries": "array",
+    "boolean_polygons": "array",
+    "boolean_operation": "string",
+    "grid_polygon": "array",
+    "grid_x_boundaries": "array",
+    "grid_y_boundaries": "array",
+    "triangulation_polygon": "array",
+    "rectangles_grid": "array"
+  },
+  "steps": [
+    {
+      "id": "intersection",
+      "use": "math.simple_planar_polygon_intersection_area_exact_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.intersection_left"
+        },
+        "right": {
+          "ref": "inputs.intersection_right"
+        }
+      }
+    },
+    {
+      "id": "coverage",
+      "use": "math.simple_planar_polygon_coverage_depth_areas_int@1.0.0",
+      "with": {
+        "polygons": {
+          "ref": "inputs.coverage_polygons"
+        }
+      }
+    },
+    {
+      "id": "noding",
+      "use": "math.node_planar_segment_arrangement_with_provenance_int@1.0.0",
+      "with": {
+        "segments": {
+          "ref": "inputs.noding_segments"
+        }
+      }
+    },
+    {
+      "id": "walks",
+      "use": "math.audit_noded_planar_graph_boundary_walks_int@1.0.0",
+      "with": {
+        "vertices": {
+          "ref": "inputs.walks_vertices"
+        },
+        "edges": {
+          "ref": "inputs.walks_edges"
+        }
+      }
+    },
+    {
+      "id": "clip",
+      "use": "math.classify_segment_intervals_in_simple_planar_polygon_int@1.0.0",
+      "with": {
+        "polygon": {
+          "ref": "inputs.clip_polygon"
+        },
+        "segment": {
+          "ref": "inputs.clip_segment"
+        }
+      }
+    },
+    {
+      "id": "visibility",
+      "use": "math.construct_simple_planar_polygon_vertex_visibility_graph_int@1.0.0",
+      "with": {
+        "polygon": {
+          "ref": "inputs.visibility_polygon"
+        }
+      }
+    },
+    {
+      "id": "nesting",
+      "use": "math.classify_nested_planar_rings_parity_regions_int@1.0.0",
+      "with": {
+        "rings": {
+          "ref": "inputs.nesting_rings"
+        },
+        "queries": {
+          "ref": "inputs.nesting_queries"
+        }
+      }
+    },
+    {
+      "id": "boolean",
+      "use": "math.extract_planar_polygon_boolean_boundary_edges_int@1.0.0",
+      "with": {
+        "polygons": {
+          "ref": "inputs.boolean_polygons"
+        },
+        "operation": {
+          "ref": "inputs.boolean_operation"
+        }
+      }
+    },
+    {
+      "id": "grid",
+      "use": "math.measure_simple_planar_polygon_grid_cell_fractions_int@1.0.0",
+      "with": {
+        "polygon": {
+          "ref": "inputs.grid_polygon"
+        },
+        "x_boundaries": {
+          "ref": "inputs.grid_x_boundaries"
+        },
+        "y_boundaries": {
+          "ref": "inputs.grid_y_boundaries"
+        }
+      }
+    },
+    {
+      "id": "triangulation",
+      "use": "math.minimum_squared_diagonal_simple_polygon_triangulation_int@1.0.0",
+      "with": {
+        "polygon": {
+          "ref": "inputs.triangulation_polygon"
+        }
+      }
+    },
+    {
+      "id": "rectangles",
+      "use": "optimization.minimum_disjoint_occupied_grid_rectangle_partition_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.rectangles_grid"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "intersection": {
+      "ref": "steps.intersection"
+    },
+    "coverage": {
+      "ref": "steps.coverage"
+    },
+    "noding": {
+      "ref": "steps.noding"
+    },
+    "walks": {
+      "ref": "steps.walks"
+    },
+    "clip": {
+      "ref": "steps.clip"
+    },
+    "visibility": {
+      "ref": "steps.visibility"
+    },
+    "nesting": {
+      "ref": "steps.nesting"
+    },
+    "boolean": {
+      "ref": "steps.boolean"
+    },
+    "grid": {
+      "ref": "steps.grid"
+    },
+    "triangulation": {
+      "ref": "steps.triangulation"
+    },
+    "rectangles": {
+      "ref": "steps.rectangles"
+    }
+  }
+}

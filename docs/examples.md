@@ -63,8 +63,8 @@ The example host registers extra operations unavailable to the plain CLI.
 | static-table-report | Render a typed read-only table fragment with literal text and exact integers. | No page or browser effects; all data becomes escaped text. |
 | state-transition-audit | Reconstruct operational state spans and dwell time, then report an undeclared transition. | Synthetic timeline; no policy enforcement or dispatch. |
 | location-pair-review | Find unambiguous cross-source coordinate pairs and consult approximate distances. | Known spherical distance and deliberately ambiguous example records. |
-| telemetry-freshness | Distinguish missing data from expired observations. | [One bundle replays local JSON and HTML routes](../examples/freshness-board/README.md). |
-| weighted-capacity | Break weighted demand into constant intervals and locate capacity violations. | Synthetic integer workloads; also exercised in a [locked capacity app](../examples/workbench-capacity-app/README.md). |
+| telemetry-freshness | Distinguish missing data from expired observations. | [Local JSON and HTML route replay checker](../examples/freshness-board/smoke.py). |
+| weighted-capacity | Break weighted demand into constant intervals and locate capacity violations. | Synthetic integer workloads; also exercised in a [locked capacity app checker](../examples/workbench-capacity-app/verify.sh). |
 | scheduled-capacity | Compare weighted demand with a changing capacity schedule. | Maintenance and staffing example with exact integrated deficits. |
 | robust-integer-summary | Report robust spread and exact weighted percentiles without expanding samples. | Synthetic signed values and large integer weights. |
 | imported-workbench-plan | Import typed CSV, report schema drift, and compute ready batches and exact critical path. | Synthetic graph analysis only; no tasks are dispatched. |

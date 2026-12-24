@@ -1,0 +1,152 @@
+{
+  "events": [
+    {
+      "kind": "event",
+      "key": "service-a",
+      "at": 0,
+      "value": 3
+    },
+    {
+      "kind": "event",
+      "key": "service-a",
+      "at": 10,
+      "value": 7
+    },
+    {
+      "kind": "watermark",
+      "at": 6
+    },
+    {
+      "kind": "event",
+      "key": "service-a",
+      "at": 5,
+      "value": -2
+    },
+    {
+      "kind": "event",
+      "key": "service-b",
+      "at": 11,
+      "value": 1
+    },
+    {
+      "kind": "watermark",
+      "at": 18
+    },
+    {
+      "kind": "event",
+      "key": "service-a",
+      "at": 5,
+      "value": 99
+    }
+  ],
+  "lateness": 3,
+  "origin": 0,
+  "window_width": 10,
+  "gap": 5,
+  "slo_rows": [
+    {
+      "at": 0,
+      "total": 10,
+      "failed": 2
+    },
+    {
+      "at": 5,
+      "total": 10,
+      "failed": 1
+    },
+    {
+      "at": 11,
+      "total": 5,
+      "failed": 0
+    },
+    {
+      "at": 11,
+      "total": 5,
+      "failed": 3
+    }
+  ],
+  "evaluations": [
+    5,
+    11,
+    21
+  ],
+  "allowed_num": 1,
+  "allowed_den": 20,
+  "burn_width": 5,
+  "rules": [
+    {
+      "id": "burn",
+      "short_width": 5,
+      "long_width": 12,
+      "threshold_num": 2,
+      "threshold_den": 1,
+      "minimum_total": 10
+    },
+    {
+      "id": "low-volume",
+      "short_width": 5,
+      "long_width": 12,
+      "threshold_num": 1,
+      "threshold_den": 1,
+      "minimum_total": 11
+    }
+  ],
+  "categories": [
+    {
+      "at": 0,
+      "key": "timeouts",
+      "count": 2
+    },
+    {
+      "at": 5,
+      "key": "timeouts",
+      "count": 3
+    },
+    {
+      "at": 5,
+      "key": "invalid",
+      "count": 3
+    },
+    {
+      "at": 11,
+      "key": "invalid",
+      "count": 2
+    }
+  ],
+  "top_width": 12,
+  "top_k": 2,
+  "counts_a": [
+    {
+      "key": "timeouts",
+      "count": 3
+    },
+    {
+      "key": "invalid",
+      "count": 2
+    },
+    {
+      "key": "other",
+      "count": 1
+    }
+  ],
+  "counts_b": [
+    {
+      "key": "timeouts",
+      "count": 2
+    },
+    {
+      "key": "quota",
+      "count": 4
+    }
+  ],
+  "cm_width": 4,
+  "cm_depth": 3,
+  "cm_seed": "saved-seed",
+  "query_keys": [
+    "timeouts",
+    "invalid",
+    "quota",
+    "missing"
+  ],
+  "mg_capacity": 2
+}

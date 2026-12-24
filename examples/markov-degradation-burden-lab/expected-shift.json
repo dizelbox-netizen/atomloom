@@ -1,0 +1,384 @@
+{
+  "baseline_occupation": {
+    "state_count": 2,
+    "target_state": 1,
+    "transitions": 5,
+    "observed_positions": 6,
+    "distribution": [
+      {
+        "count": 0,
+        "probability": {
+          "numerator": "177147",
+          "denominator": "400000"
+        }
+      },
+      {
+        "count": 1,
+        "probability": {
+          "numerator": "2187",
+          "denominator": "25000"
+        }
+      },
+      {
+        "count": 2,
+        "probability": {
+          "numerator": "34587",
+          "denominator": "400000"
+        }
+      },
+      {
+        "count": 3,
+        "probability": {
+          "numerator": "4181",
+          "denominator": "50000"
+        }
+      },
+      {
+        "count": 4,
+        "probability": {
+          "numerator": "31617",
+          "denominator": "400000"
+        }
+      },
+      {
+        "count": 5,
+        "probability": {
+          "numerator": "729",
+          "denominator": "10000"
+        }
+      },
+      {
+        "count": 6,
+        "probability": {
+          "numerator": "59049",
+          "denominator": "400000"
+        }
+      }
+    ],
+    "expected_count": {
+      "numerator": "25971",
+      "denominator": "12500"
+    }
+  },
+  "baseline_first_hit": [
+    {
+      "step": 0,
+      "first_hit": {
+        "numerator": "1",
+        "denominator": "4"
+      },
+      "cumulative_hit": {
+        "numerator": "1",
+        "denominator": "4"
+      }
+    },
+    {
+      "step": 1,
+      "first_hit": {
+        "numerator": "3",
+        "denominator": "40"
+      },
+      "cumulative_hit": {
+        "numerator": "13",
+        "denominator": "40"
+      }
+    },
+    {
+      "step": 2,
+      "first_hit": {
+        "numerator": "27",
+        "denominator": "400"
+      },
+      "cumulative_hit": {
+        "numerator": "157",
+        "denominator": "400"
+      }
+    },
+    {
+      "step": 3,
+      "first_hit": {
+        "numerator": "243",
+        "denominator": "4000"
+      },
+      "cumulative_hit": {
+        "numerator": "1813",
+        "denominator": "4000"
+      }
+    },
+    {
+      "step": 4,
+      "first_hit": {
+        "numerator": "2187",
+        "denominator": "40000"
+      },
+      "cumulative_hit": {
+        "numerator": "20317",
+        "denominator": "40000"
+      }
+    },
+    {
+      "step": 5,
+      "first_hit": {
+        "numerator": "19683",
+        "denominator": "400000"
+      },
+      "cumulative_hit": {
+        "numerator": "222853",
+        "denominator": "400000"
+      }
+    }
+  ],
+  "baseline_horizon_hit": [
+    {
+      "step": 5,
+      "first_hit": {
+        "numerator": "19683",
+        "denominator": "400000"
+      },
+      "cumulative_hit": {
+        "numerator": "222853",
+        "denominator": "400000"
+      }
+    }
+  ],
+  "baseline_high_burden_bins": [
+    {
+      "count": 4,
+      "probability": {
+        "numerator": "31617",
+        "denominator": "400000"
+      }
+    },
+    {
+      "count": 5,
+      "probability": {
+        "numerator": "729",
+        "denominator": "10000"
+      }
+    },
+    {
+      "count": 6,
+      "probability": {
+        "numerator": "59049",
+        "denominator": "400000"
+      }
+    }
+  ],
+  "baseline_no_degradation": [
+    {
+      "count": 0,
+      "probability": {
+        "numerator": "177147",
+        "denominator": "400000"
+      }
+    }
+  ],
+  "baseline_all_degradation": [
+    {
+      "count": 6,
+      "probability": {
+        "numerator": "59049",
+        "denominator": "400000"
+      }
+    }
+  ],
+  "baseline_reward_mean": {
+    "numerator": "25971",
+    "denominator": "12500"
+  },
+  "baseline_mean_check": true,
+  "candidate_occupation": {
+    "state_count": 2,
+    "target_state": 1,
+    "transitions": 5,
+    "observed_positions": 6,
+    "distribution": [
+      {
+        "count": 0,
+        "probability": {
+          "numerator": "24",
+          "denominator": "3125"
+        }
+      },
+      {
+        "count": 1,
+        "probability": {
+          "numerator": "68",
+          "denominator": "625"
+        }
+      },
+      {
+        "count": 2,
+        "probability": {
+          "numerator": "1274",
+          "denominator": "3125"
+        }
+      },
+      {
+        "count": 3,
+        "probability": {
+          "numerator": "1213",
+          "denominator": "3125"
+        }
+      },
+      {
+        "count": 4,
+        "probability": {
+          "numerator": "517",
+          "denominator": "6250"
+        }
+      },
+      {
+        "count": 5,
+        "probability": {
+          "numerator": "61",
+          "denominator": "12500"
+        }
+      },
+      {
+        "count": 6,
+        "probability": {
+          "numerator": "1",
+          "denominator": "12500"
+        }
+      }
+    ],
+    "expected_count": {
+      "numerator": "6111",
+      "denominator": "2500"
+    }
+  },
+  "candidate_first_hit": [
+    {
+      "step": 0,
+      "first_hit": {
+        "numerator": "1",
+        "denominator": "4"
+      },
+      "cumulative_hit": {
+        "numerator": "1",
+        "denominator": "4"
+      }
+    },
+    {
+      "step": 1,
+      "first_hit": {
+        "numerator": "9",
+        "denominator": "20"
+      },
+      "cumulative_hit": {
+        "numerator": "7",
+        "denominator": "10"
+      }
+    },
+    {
+      "step": 2,
+      "first_hit": {
+        "numerator": "9",
+        "denominator": "50"
+      },
+      "cumulative_hit": {
+        "numerator": "22",
+        "denominator": "25"
+      }
+    },
+    {
+      "step": 3,
+      "first_hit": {
+        "numerator": "9",
+        "denominator": "125"
+      },
+      "cumulative_hit": {
+        "numerator": "119",
+        "denominator": "125"
+      }
+    },
+    {
+      "step": 4,
+      "first_hit": {
+        "numerator": "18",
+        "denominator": "625"
+      },
+      "cumulative_hit": {
+        "numerator": "613",
+        "denominator": "625"
+      }
+    },
+    {
+      "step": 5,
+      "first_hit": {
+        "numerator": "36",
+        "denominator": "3125"
+      },
+      "cumulative_hit": {
+        "numerator": "3101",
+        "denominator": "3125"
+      }
+    }
+  ],
+  "candidate_horizon_hit": [
+    {
+      "step": 5,
+      "first_hit": {
+        "numerator": "36",
+        "denominator": "3125"
+      },
+      "cumulative_hit": {
+        "numerator": "3101",
+        "denominator": "3125"
+      }
+    }
+  ],
+  "candidate_high_burden_bins": [
+    {
+      "count": 4,
+      "probability": {
+        "numerator": "517",
+        "denominator": "6250"
+      }
+    },
+    {
+      "count": 5,
+      "probability": {
+        "numerator": "61",
+        "denominator": "12500"
+      }
+    },
+    {
+      "count": 6,
+      "probability": {
+        "numerator": "1",
+        "denominator": "12500"
+      }
+    }
+  ],
+  "candidate_no_degradation": [
+    {
+      "count": 0,
+      "probability": {
+        "numerator": "24",
+        "denominator": "3125"
+      }
+    }
+  ],
+  "candidate_all_degradation": [
+    {
+      "count": 6,
+      "probability": {
+        "numerator": "1",
+        "denominator": "12500"
+      }
+    }
+  ],
+  "candidate_reward_mean": {
+    "numerator": "6111",
+    "denominator": "2500"
+  },
+  "candidate_mean_check": true,
+  "mean_same": false,
+  "distribution_same": false,
+  "high_burden_bins_same": false,
+  "horizon_first_hit_same": false,
+  "mean_hides_distribution_difference": false,
+  "both_mean_checks": true
+}

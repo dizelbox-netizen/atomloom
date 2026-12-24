@@ -1,0 +1,27 @@
+{
+  "data": [
+    "MTIzNDU2Nzg=",
+    "QUJDRGFiY2Q=",
+    "MDAwMHp6eno="
+  ],
+  "parity": 2,
+  "loss_scenario": [
+    null,
+    "QUJDRGFiY2Q=",
+    "MDAwMHp6eno=",
+    "wSKI+fkasE8=",
+    null
+  ],
+  "data_count": 3,
+  "word": "MTIzNDU2Nzg=",
+  "index": 1,
+  "reviewed_leaf": "QUJDRGFiY2Q=",
+  "trusted_root": "9ee9e3ac7041080b0134a27b4eab98bae6816a3c88b15a8848e152e4f6a9c955",
+  "matches_reference_base64": "YWJjZGVmZ2hBQkNERUZHSGFiY2RlZmdoIQ==",
+  "matches_target_base64": "eGFiY2RlZmdoQUJDREVGR0hhYmNkZWZnaA==",
+  "matches_block_size": 8,
+  "chunks_data_base64": "ByZFZIOiweD/Hj1ce5q52PcWNVRzkrHQ7w4tTGuKqcjnBiVEY4KhwN/+HTxbepm41/YVNFNykbDP7g0sS2qJqMfmBSRDYoGgv979HDtaeZi31vUUM1JxkK/O7QwrSmmIp8blBCNCYYCfvt38GzpZeJe21fQTMlFwj67N7AsqSWiHpsXkAyJBYH+evdz7GjlYd5a11PMSMVBvjq3M6wopSGeGpcTjAiFAX36dvNv6GThXdpW00/IRME9ujazL6gkoR2aFpMPiASA/Xn2cu9r5GDdWdZSz0vEQL05tjKvK6QgnRmWEo8LhAB8+XXybutn4FzZVdJOy0fAPLk1si6rJ6AcmRWSDosHg/x49XHuaudj3FjVUc5Kx0O8OLUxriqnI5wYlRGOCocDf/h08W3qZuNf2FTRTcpGwz+4NLEtqiajH5gUkQ2KBoL/e/Rw7WnmYt9b1FDNScZCvzu0MK0ppiKfG5QQjQmGAn77d/Bs6WXiXttX0EzJRcI+uzewLKkloh6bF5AMiQWB/nr3c+xo5WHc=",
+  "chunks_min_size": 32,
+  "chunks_max_size": 64,
+  "chunks_mask_bits": 4
+}

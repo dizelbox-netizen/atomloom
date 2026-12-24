@@ -1,0 +1,7 @@
+loom 1;
+formula saved_posix_pax_extended_records;
+input records: records;
+let text=file.encode_posix_pax_extended_records@1.0.0(records=$inputs.records);
+let back=file.decode_posix_pax_extended_records@1.0.0(text=$steps.text);
+output text=$steps.text;
+output records=$steps.back;

@@ -1,0 +1,217 @@
+{
+  "schema": 1,
+  "name": "expression_wave142",
+  "inputs": {
+    "gradient_model": "object",
+    "gradient_point": "array",
+    "hessian_model": "object",
+    "hessian_point": "array",
+    "hessian_direction": "array",
+    "taylor_model": "object",
+    "taylor_point": "array",
+    "taylor_direction": "array",
+    "taylor_order": "int64",
+    "polynomial_model": "object",
+    "identity_left": "object",
+    "identity_right": "object",
+    "interval_model": "object",
+    "interval_box": "array",
+    "affine_model": "object",
+    "affine_box": "array",
+    "contract_model": "object",
+    "contract_box": "array",
+    "contract_target": "array",
+    "contract_iterations": "int64",
+    "bernstein_model": "object",
+    "bernstein_box": "array",
+    "interval_gradient_model": "object",
+    "interval_gradient_box": "array",
+    "branch_model": "object",
+    "branch_box": "array",
+    "branch_leaf_limit": "int64"
+  },
+  "steps": [
+    {
+      "id": "gradient",
+      "use": "math.evaluate_rational_expression_dag_reverse_gradient_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.gradient_model"
+        },
+        "point": {
+          "ref": "inputs.gradient_point"
+        }
+      }
+    },
+    {
+      "id": "hessian",
+      "use": "math.evaluate_rational_expression_dag_hessian_vector_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.hessian_model"
+        },
+        "point": {
+          "ref": "inputs.hessian_point"
+        },
+        "direction": {
+          "ref": "inputs.hessian_direction"
+        }
+      }
+    },
+    {
+      "id": "taylor",
+      "use": "math.evaluate_rational_expression_dag_directional_taylor_jet_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.taylor_model"
+        },
+        "point": {
+          "ref": "inputs.taylor_point"
+        },
+        "direction": {
+          "ref": "inputs.taylor_direction"
+        },
+        "order": {
+          "ref": "inputs.taylor_order"
+        }
+      }
+    },
+    {
+      "id": "polynomial",
+      "use": "math.expand_multivariate_expression_dag_sparse_polynomial_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.polynomial_model"
+        }
+      }
+    },
+    {
+      "id": "identity",
+      "use": "math.audit_rational_expression_dag_cross_product_identity_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.identity_left"
+        },
+        "right": {
+          "ref": "inputs.identity_right"
+        }
+      }
+    },
+    {
+      "id": "interval",
+      "use": "math.enclose_rational_expression_dag_interval_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.interval_model"
+        },
+        "box": {
+          "ref": "inputs.interval_box"
+        }
+      }
+    },
+    {
+      "id": "affine",
+      "use": "math.enclose_polynomial_expression_dag_correlated_affine_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.affine_model"
+        },
+        "box": {
+          "ref": "inputs.affine_box"
+        }
+      }
+    },
+    {
+      "id": "contract",
+      "use": "math.contract_rational_expression_dag_root_range_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.contract_model"
+        },
+        "box": {
+          "ref": "inputs.contract_box"
+        },
+        "target": {
+          "ref": "inputs.contract_target"
+        },
+        "iterations": {
+          "ref": "inputs.contract_iterations"
+        }
+      }
+    },
+    {
+      "id": "bernstein",
+      "use": "math.multivariate_expression_dag_tensor_bernstein_bounds_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.bernstein_model"
+        },
+        "box": {
+          "ref": "inputs.bernstein_box"
+        }
+      }
+    },
+    {
+      "id": "interval_gradient",
+      "use": "math.enclose_rational_expression_dag_gradient_box_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.interval_gradient_model"
+        },
+        "box": {
+          "ref": "inputs.interval_gradient_box"
+        }
+      }
+    },
+    {
+      "id": "branch",
+      "use": "optimization.certify_bounded_expression_box_range_sample_gaps_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.branch_model"
+        },
+        "box": {
+          "ref": "inputs.branch_box"
+        },
+        "leaf_limit": {
+          "ref": "inputs.branch_leaf_limit"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "gradient": {
+      "ref": "steps.gradient"
+    },
+    "hessian": {
+      "ref": "steps.hessian"
+    },
+    "taylor": {
+      "ref": "steps.taylor"
+    },
+    "polynomial": {
+      "ref": "steps.polynomial"
+    },
+    "identity": {
+      "ref": "steps.identity"
+    },
+    "interval": {
+      "ref": "steps.interval"
+    },
+    "affine": {
+      "ref": "steps.affine"
+    },
+    "contract": {
+      "ref": "steps.contract"
+    },
+    "bernstein": {
+      "ref": "steps.bernstein"
+    },
+    "interval_gradient": {
+      "ref": "steps.interval_gradient"
+    },
+    "branch": {
+      "ref": "steps.branch"
+    }
+  }
+}

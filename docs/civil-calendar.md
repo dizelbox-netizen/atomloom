@@ -35,12 +35,14 @@ explicit exclusions into `{date, ordinal}` rows in a half-open date
 window. The ordinal belongs to the original series: skipping a holiday
 does not extend the series or renumber later occurrences. Weekly rules
 use ISO weekdays and require the anchor date to match the rule.
-[The local maintenance example](../examples/local-maintenance-recurrence/README.md)
-lists the exact limits and tests a year boundary. This is a typed date
+The [local recurrence checker source](../examples/local-maintenance-recurrence/check.py)
+describes the year-boundary oracle; its companion formula and input are not
+in this source snapshot. The [recurrence tests](../std/civil_recurrence_test.go)
+cover the atom directly. This is a typed date
 projection, not an iCalendar parser, calendar connection, or job schedule.
 
 To get a portable file, the
-[offline maintenance iCalendar example](../examples/recurring-maintenance-ics/README.md)
+[offline maintenance iCalendar formula](../examples/recurring-maintenance-ics/flow.loom)
 produces UTC-stamped all-day events with a caller-selected series
 namespace and exact CRLF text. It does not import, open, or create events
 in a calendar application. Its 643-byte sample and its native JSON

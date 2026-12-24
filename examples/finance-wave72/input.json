@@ -1,0 +1,136 @@
+{
+  "periods": [
+    {
+      "begin": 100,
+      "end": 120,
+      "flow": 10
+    },
+    {
+      "begin": 120,
+      "end": 137,
+      "flow": 5
+    }
+  ],
+  "initial": 100,
+  "final": 137,
+  "horizon": 2,
+  "flows": [
+    {
+      "tick": 1,
+      "amount": 10
+    },
+    {
+      "tick": 2,
+      "amount": 5
+    }
+  ],
+  "rows": [
+    {
+      "portfolio_weight": 6,
+      "benchmark_weight": 5,
+      "portfolio_return": 2,
+      "benchmark_return": 1
+    },
+    {
+      "portfolio_weight": 4,
+      "benchmark_weight": 5,
+      "portfolio_return": 1,
+      "benchmark_return": 0
+    }
+  ],
+  "scale": 10,
+  "returns": [
+    [
+      0,
+      2
+    ],
+    [
+      2,
+      0
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "portfolio_weights": [
+    6,
+    4
+  ],
+  "losses": [
+    [
+      3,
+      1
+    ],
+    [
+      1,
+      3
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "scenario_weights": [
+    1,
+    1,
+    1
+  ],
+  "tail_numerator": 1,
+  "tail_denominator": 2,
+  "portfolio": [
+    1,
+    3,
+    2
+  ],
+  "benchmark": [
+    0,
+    1,
+    2
+  ],
+  "samples": [
+    -2,
+    0,
+    4
+  ],
+  "target": 0,
+  "cashflows": [
+    {
+      "tick": 1,
+      "amount": 11
+    },
+    {
+      "tick": 2,
+      "amount": 121
+    }
+  ],
+  "yield_numerator": 1,
+  "yield_denominator": 10,
+  "side": "buy",
+  "planned_quantity": 3,
+  "decision_price": 10,
+  "final_price": 11,
+  "fills": [
+    {
+      "quantity": 2,
+      "price": 11,
+      "fee": 1
+    }
+  ],
+  "starting_weights": [
+    5,
+    5
+  ],
+  "gross_returns": [
+    12,
+    8
+  ],
+  "target_weights": [
+    5,
+    5
+  ],
+  "cost_numerator": 1,
+  "cost_denominator": 100,
+  "units": 4,
+  "minimum_mean": 1
+}

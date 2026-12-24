@@ -1,0 +1,35 @@
+{
+  "sample": [
+    {
+      "value": 4,
+      "p_numerator": 4,
+      "p_denominator": 8
+    },
+    {
+      "value": 3,
+      "p_numerator": 6,
+      "p_denominator": 8
+    }
+  ],
+  "baseline_joint": [
+    [
+      4,
+      3
+    ],
+    [
+      3,
+      6
+    ]
+  ],
+  "candidate_joint": [
+    [
+      4,
+      3
+    ],
+    [
+      3,
+      6
+    ]
+  ],
+  "scale": 8
+}

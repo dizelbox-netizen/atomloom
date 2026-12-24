@@ -1,0 +1,329 @@
+{
+  "documents": [
+    {
+      "id": "A",
+      "tokens": [
+        "edge",
+        "alpha",
+        "beta",
+        "note"
+      ]
+    },
+    {
+      "id": "A-copy",
+      "tokens": [
+        "edge",
+        "alpha",
+        "beta",
+        "copy"
+      ]
+    },
+    {
+      "id": "B",
+      "tokens": [
+        "contrary",
+        "alpha",
+        "beta",
+        "note"
+      ]
+    },
+    {
+      "id": "C",
+      "tokens": [
+        "unknown",
+        "countercheck",
+        "note"
+      ]
+    },
+    {
+      "id": "D",
+      "tokens": [
+        "note",
+        "edge",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "E",
+      "tokens": [
+        "edge",
+        "beta",
+        "gamma",
+        "edge",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "G",
+      "tokens": [
+        "edge",
+        "beta",
+        "gamma",
+        "note"
+      ]
+    },
+    {
+      "id": "H",
+      "tokens": [
+        "path",
+        "alpha",
+        "gamma",
+        "note"
+      ]
+    }
+  ],
+  "citations": [
+    {
+      "id": "q-a",
+      "document": "A",
+      "start": 0,
+      "end": 3,
+      "tokens": [
+        "edge",
+        "alpha",
+        "beta"
+      ]
+    },
+    {
+      "id": "q-copy",
+      "document": "A-copy",
+      "start": 0,
+      "end": 3,
+      "tokens": [
+        "edge",
+        "alpha",
+        "beta"
+      ]
+    },
+    {
+      "id": "q-b",
+      "document": "B",
+      "start": 0,
+      "end": 3,
+      "tokens": [
+        "contrary",
+        "alpha",
+        "beta"
+      ]
+    },
+    {
+      "id": "q-c",
+      "document": "C",
+      "start": 0,
+      "end": 2,
+      "tokens": [
+        "unknown",
+        "countercheck"
+      ]
+    },
+    {
+      "id": "q-d",
+      "document": "D",
+      "start": 0,
+      "end": 3,
+      "tokens": [
+        "edge",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "q-e",
+      "document": "E",
+      "start": 1,
+      "end": 4,
+      "tokens": [
+        "edge",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "q-f",
+      "document": "F",
+      "start": 0,
+      "end": 3,
+      "tokens": [
+        "edge",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "q-g",
+      "document": "G",
+      "start": 0,
+      "end": 3,
+      "tokens": [
+        "edge",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "q-h",
+      "document": "H",
+      "start": 0,
+      "end": 3,
+      "tokens": [
+        "path",
+        "alpha",
+        "gamma"
+      ]
+    }
+  ],
+  "annotations": [
+    {
+      "citation_id": "q-a",
+      "document": "A",
+      "family": "family-1",
+      "claim": "fictional-path-review",
+      "requirement": "first-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-copy",
+      "document": "A-copy",
+      "family": "family-1",
+      "claim": "fictional-path-review",
+      "requirement": "first-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-b",
+      "document": "B",
+      "family": "family-2",
+      "claim": "fictional-path-review",
+      "requirement": "first-link",
+      "status": "contradict"
+    },
+    {
+      "citation_id": "q-c",
+      "document": "C",
+      "family": "family-3",
+      "claim": "fictional-path-review",
+      "requirement": "countercheck",
+      "status": "unknown"
+    },
+    {
+      "citation_id": "q-d",
+      "document": "D",
+      "family": "family-4",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-e",
+      "document": "E",
+      "family": "family-5",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-f",
+      "document": "F",
+      "family": "family-6",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-g",
+      "document": "G",
+      "family": "family-7",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-h",
+      "document": "H",
+      "family": "family-8",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "status": "support"
+    }
+  ],
+  "claims": [
+    {
+      "id": "fictional-path-review",
+      "requirements": [
+        "first-link",
+        "second-link",
+        "countercheck"
+      ]
+    }
+  ],
+  "fact_links": [
+    {
+      "citation_id": "q-a",
+      "document": "A",
+      "claim": "fictional-path-review",
+      "requirement": "first-link",
+      "subject": "alpha",
+      "predicate": "edge",
+      "object": "beta"
+    },
+    {
+      "citation_id": "q-g",
+      "document": "G",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "subject": "beta",
+      "predicate": "edge",
+      "object": "gamma"
+    },
+    {
+      "citation_id": "q-h",
+      "document": "H",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "subject": "alpha",
+      "predicate": "path",
+      "object": "gamma"
+    },
+    {
+      "citation_id": "q-d",
+      "document": "D",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "subject": "beta",
+      "predicate": "edge",
+      "object": "gamma"
+    },
+    {
+      "citation_id": "q-b",
+      "document": "B",
+      "claim": "fictional-path-review",
+      "requirement": "first-link",
+      "subject": "alpha",
+      "predicate": "edge",
+      "object": "beta"
+    }
+  ],
+  "rules": [
+    {
+      "id": "compose_edges",
+      "kind": "compose",
+      "left": "edge",
+      "right": "edge",
+      "output": "path"
+    }
+  ],
+  "target": {
+    "subject": "alpha",
+    "predicate": "path",
+    "object": "gamma"
+  },
+  "forbidden": [
+    {
+      "subject": "alpha",
+      "predicate": "path",
+      "object": "gamma"
+    }
+  ]
+}

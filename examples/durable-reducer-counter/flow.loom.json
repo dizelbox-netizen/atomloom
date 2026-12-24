@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "name": "durable_counter",
+  "inputs": {"state":"object","request":"object"},
+  "steps": [
+    {"id":"before","use":"object.get_int64@1.0.0","with":{"object":{"ref":"inputs.state"},"field":{"value":"count"}}},
+    {"id":"delta","use":"object.get_int64@1.0.0","with":{"object":{"ref":"inputs.request"},"field":{"value":"delta"}}},
+    {"id":"after","use":"integer.add@1.0.0","with":{"left":{"ref":"steps.before"},"right":{"ref":"steps.delta"}}},
+    {"id":"next","use":"object.set_int64@1.0.0","with":{"object":{"ref":"inputs.state"},"field":{"value":"count"},"value":{"ref":"steps.after"}}}
+  ],
+  "outputs":{"state":{"ref":"steps.next"},"result":{"ref":"steps.after"}}
+}

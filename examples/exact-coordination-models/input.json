@@ -1,0 +1,192 @@
+{
+  "grid": [
+    [
+      true,
+      true,
+      true
+    ],
+    [
+      true,
+      true,
+      true
+    ]
+  ],
+  "start_a": [
+    0,
+    0
+  ],
+  "start_b": [
+    0,
+    2
+  ],
+  "goal_a": [
+    0,
+    2
+  ],
+  "goal_b": [
+    0,
+    0
+  ],
+  "jobs": [
+    {
+      "duration": 2,
+      "weight": 1
+    },
+    {
+      "duration": 1,
+      "weight": 8
+    },
+    {
+      "duration": 3,
+      "weight": 3
+    }
+  ],
+  "arcs": [
+    {
+      "from": 0,
+      "to": 1
+    }
+  ],
+  "observations": [
+    {
+      "transaction": 0,
+      "key": 1,
+      "kind": "write"
+    },
+    {
+      "transaction": 1,
+      "key": 1,
+      "kind": "read"
+    },
+    {
+      "transaction": 2,
+      "key": 2,
+      "kind": "write"
+    },
+    {
+      "transaction": 1,
+      "key": 2,
+      "kind": "read"
+    }
+  ],
+  "available": [
+    1,
+    1
+  ],
+  "claims": [
+    {
+      "allocated": [
+        1,
+        1
+      ],
+      "maximum": [
+        2,
+        2
+      ]
+    },
+    {
+      "allocated": [
+        1,
+        0
+      ],
+      "maximum": [
+        3,
+        1
+      ]
+    },
+    {
+      "allocated": [
+        0,
+        1
+      ],
+      "maximum": [
+        1,
+        2
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "parent": -1,
+      "leaf": -1
+    },
+    {
+      "parent": 0,
+      "leaf": -1
+    },
+    {
+      "parent": 0,
+      "leaf": -1
+    },
+    {
+      "parent": 1,
+      "leaf": 0
+    },
+    {
+      "parent": 1,
+      "leaf": 1
+    },
+    {
+      "parent": 2,
+      "leaf": 2
+    },
+    {
+      "parent": 2,
+      "leaf": 3
+    }
+  ],
+  "costs": [
+    [
+      null,
+      2,
+      9,
+      4
+    ],
+    [
+      5,
+      null,
+      1,
+      5
+    ],
+    [
+      6,
+      4,
+      null,
+      2
+    ],
+    [
+      1,
+      8,
+      4,
+      null
+    ]
+  ],
+  "node_count": 4,
+  "edges": [
+    {
+      "left": 0,
+      "right": 1,
+      "weight": 2
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "weight": 1
+    },
+    {
+      "left": 2,
+      "right": 3,
+      "weight": 2
+    },
+    {
+      "left": 3,
+      "right": 0,
+      "weight": 3
+    },
+    {
+      "left": 0,
+      "right": 2,
+      "weight": 2
+    }
+  ]
+}

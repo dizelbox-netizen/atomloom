@@ -1,0 +1,247 @@
+{
+  "keys": {
+    "keys": [
+      [
+        "order",
+        "item"
+      ]
+    ],
+    "prime_fields": [
+      "order",
+      "item"
+    ]
+  },
+  "normal": {
+    "keys": [
+      [
+        "order",
+        "item"
+      ]
+    ],
+    "prime_fields": [
+      "order",
+      "item"
+    ],
+    "second_normal_form": false,
+    "third_normal_form": false,
+    "bcnf": false,
+    "second_witness": {
+      "lhs": [
+        "order"
+      ],
+      "rhs": "customer",
+      "key": [
+        "order",
+        "item"
+      ]
+    },
+    "third_witness": {
+      "lhs": [
+        "order"
+      ],
+      "rhs": "customer"
+    },
+    "bcnf_witness": {
+      "lhs": [
+        "order"
+      ],
+      "rhs": "customer"
+    }
+  },
+  "projection": [
+    {
+      "lhs": [
+        "order"
+      ],
+      "rhs": "city"
+    }
+  ],
+  "lossless": {
+    "lossless": true,
+    "witness_component": 3,
+    "merges": 4
+  },
+  "preservation": {
+    "preserved": true,
+    "rules": [
+      {
+        "rule_ordinal": 0,
+        "preserved": true,
+        "reachable": [
+          "order",
+          "customer",
+          "city"
+        ]
+      },
+      {
+        "rule_ordinal": 1,
+        "preserved": true,
+        "reachable": [
+          "customer",
+          "city"
+        ]
+      },
+      {
+        "rule_ordinal": 2,
+        "preserved": true,
+        "reachable": [
+          "item",
+          "price"
+        ]
+      }
+    ]
+  },
+  "bcnf": {
+    "components": [
+      [
+        "customer",
+        "city"
+      ],
+      [
+        "order",
+        "customer"
+      ],
+      [
+        "item",
+        "price"
+      ],
+      [
+        "order",
+        "item"
+      ]
+    ],
+    "splits": [
+      {
+        "parent": [
+          "order",
+          "item",
+          "customer",
+          "city",
+          "price"
+        ],
+        "determinant": [
+          "order"
+        ],
+        "dependent": [
+          "customer",
+          "city"
+        ],
+        "left": [
+          "order",
+          "customer",
+          "city"
+        ],
+        "right": [
+          "order",
+          "item",
+          "price"
+        ]
+      },
+      {
+        "parent": [
+          "order",
+          "customer",
+          "city"
+        ],
+        "determinant": [
+          "customer"
+        ],
+        "dependent": [
+          "city"
+        ],
+        "left": [
+          "customer",
+          "city"
+        ],
+        "right": [
+          "order",
+          "customer"
+        ]
+      },
+      {
+        "parent": [
+          "order",
+          "item",
+          "price"
+        ],
+        "determinant": [
+          "item"
+        ],
+        "dependent": [
+          "price"
+        ],
+        "left": [
+          "item",
+          "price"
+        ],
+        "right": [
+          "order",
+          "item"
+        ]
+      }
+    ]
+  },
+  "third": {
+    "components": [
+      [
+        "order",
+        "customer"
+      ],
+      [
+        "customer",
+        "city"
+      ],
+      [
+        "item",
+        "price"
+      ],
+      [
+        "order",
+        "item"
+      ]
+    ],
+    "cover": [
+      {
+        "lhs": [
+          "order"
+        ],
+        "rhs": "customer"
+      },
+      {
+        "lhs": [
+          "item"
+        ],
+        "rhs": "price"
+      },
+      {
+        "lhs": [
+          "customer"
+        ],
+        "rhs": "city"
+      }
+    ],
+    "added_key_component": true
+  },
+  "mvd": {
+    "satisfied": false,
+    "source_distinct_count": 4,
+    "required_distinct_count": 8,
+    "missing_count": 4,
+    "missing_witness": {
+      "a": 0,
+      "b": 0,
+      "c": 1
+    }
+  },
+  "join": {
+    "lossless": false,
+    "source_distinct_count": 4,
+    "join_distinct_count": 8,
+    "spurious_count": 4,
+    "spurious_witness": {
+      "a": 0,
+      "b": 0,
+      "c": 1
+    }
+  }
+}

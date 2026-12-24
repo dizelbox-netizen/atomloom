@@ -36,6 +36,6 @@ both be read; bare CR is not a newline. The subset is not arbitrary INI
 compatibility. The [independent Python test](../examples/ini-literal-interchange/check.py)
 uses the standard library with interpolation disabled and case preservation.
 
-The [two-snapshot summary](../examples/ini-snapshot-summary/README.md)
+The [two-snapshot summary formula](../examples/ini-snapshot-summary/flow.loom)
 juxtaposes exact `(section, key)` identities and returns only counts of added,
 removed, changed and unchanged settings. It never applies either snapshot.

@@ -1,0 +1,92 @@
+{
+  "sampling": {
+    "sample_count": 2,
+    "estimated_total": {
+      "numerator": "4",
+      "denominator": "1"
+    },
+    "estimated_variance": {
+      "numerator": "68",
+      "denominator": "1"
+    },
+    "variance_nonnegative": true
+  },
+  "censored_order": {
+    "left_count": 3,
+    "right_count": 3,
+    "left_earlier_event": 3,
+    "right_earlier_event": 1,
+    "tied_time": 2,
+    "unresolved_order": 3,
+    "comparable_pairs": 4,
+    "score_left_earlier": 2
+  },
+  "nonadditivity": {
+    "row_count": 3,
+    "column_count": 3,
+    "additive_residual_ss": {
+      "numerator": "70",
+      "denominator": "3"
+    },
+    "nonadditivity_ss": {
+      "numerator": "2042041",
+      "denominator": "114996"
+    },
+    "remaining_ss": {
+      "numerator": "213733",
+      "denominator": "38332"
+    },
+    "remaining_df": 3,
+    "f_statistic": {
+      "numerator": "2042041",
+      "denominator": "213733"
+    }
+  },
+  "occupation": {
+    "state_count": 2,
+    "target_state": 1,
+    "transitions": 3,
+    "observed_positions": 4,
+    "distribution": [
+      {
+        "count": 0,
+        "probability": {
+          "numerator": "1",
+          "denominator": "96"
+        }
+      },
+      {
+        "count": 1,
+        "probability": {
+          "numerator": "61",
+          "denominator": "288"
+        }
+      },
+      {
+        "count": 2,
+        "probability": {
+          "numerator": "31",
+          "denominator": "54"
+        }
+      },
+      {
+        "count": 3,
+        "probability": {
+          "numerator": "31",
+          "denominator": "162"
+        }
+      },
+      {
+        "count": 4,
+        "probability": {
+          "numerator": "1",
+          "denominator": "81"
+        }
+      }
+    ],
+    "expected_count": {
+      "numerator": "5141",
+      "denominator": "2592"
+    }
+  }
+}

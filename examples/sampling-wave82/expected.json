@@ -1,0 +1,114 @@
+{
+  "rejective": {
+    "first": [
+      "5/11",
+      "8/11",
+      "9/11"
+    ],
+    "joint": [
+      [
+        "5/11",
+        "2/11",
+        "3/11"
+      ],
+      [
+        "2/11",
+        "8/11",
+        "6/11"
+      ],
+      [
+        "3/11",
+        "6/11",
+        "9/11"
+      ]
+    ]
+  },
+  "pps": {
+    "first": [
+      "1/2",
+      "1/2",
+      "1"
+    ],
+    "joint": [
+      [
+        "1/2",
+        "0",
+        "1/2"
+      ],
+      [
+        "0",
+        "1/2",
+        "1/2"
+      ],
+      [
+        "1/2",
+        "1/2",
+        "1"
+      ]
+    ]
+  },
+  "twostage": {
+    "population_total": "14",
+    "estimated_total": "4",
+    "design_variance": "52"
+  },
+  "hh": {
+    "estimated_total": "8",
+    "estimated_variance": "0"
+  },
+  "difference": {
+    "estimated_total": "24",
+    "estimated_variance": "0"
+  },
+  "calibration": {
+    "weights": [
+      "2",
+      "2",
+      "2"
+    ],
+    "chi_square_distance": "3"
+  },
+  "rr": {
+    "corrected_prevalence": "5/6",
+    "model_yes_probability": "1/2",
+    "model_variance": "5/72"
+  },
+  "aoptimal": {
+    "selected": [
+      0,
+      2
+    ],
+    "objective": "3"
+  },
+  "coptimal": {
+    "selected": [
+      0,
+      2
+    ],
+    "objective": "1"
+  },
+  "lhs": {
+    "rows": 2,
+    "dimensions": 1,
+    "centered_l2_discrepancy_squared": "1/48"
+  },
+  "oa": {
+    "balanced": true,
+    "expected_count": "1",
+    "projections": [
+      {
+        "columns": [
+          0,
+          1
+        ],
+        "counts": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "max_absolute_imbalance": "0"
+      }
+    ]
+  }
+}

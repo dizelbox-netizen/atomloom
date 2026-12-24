@@ -1,0 +1,87 @@
+{
+  "siegel_rows": [
+    {
+      "x": 0,
+      "y": 0
+    },
+    {
+      "x": 1,
+      "y": 2
+    },
+    {
+      "x": 2,
+      "y": 4
+    },
+    {
+      "x": 3,
+      "y": 30
+    },
+    {
+      "x": 4,
+      "y": 8
+    }
+  ],
+  "replacement_values": [
+    2,
+    4,
+    6,
+    10,
+    20
+  ],
+  "replacement_replacements": 1,
+  "replacement_numerator": 1,
+  "replacement_denominator": 2,
+  "replacement_support_lower": 0,
+  "replacement_support_upper": 30,
+  "cluster_randomization_clusters": [
+    {
+      "treated": true,
+      "values": [
+        4,
+        6
+      ]
+    },
+    {
+      "treated": false,
+      "values": [
+        1
+      ]
+    },
+    {
+      "treated": true,
+      "values": [
+        8
+      ]
+    },
+    {
+      "treated": false,
+      "values": [
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "cuped_rows": [
+    {
+      "treated": false,
+      "pre": 0,
+      "post": 1
+    },
+    {
+      "treated": false,
+      "pre": 1,
+      "post": 3
+    },
+    {
+      "treated": true,
+      "pre": 2,
+      "post": 7
+    },
+    {
+      "treated": true,
+      "pre": 3,
+      "post": 8
+    }
+  ]
+}

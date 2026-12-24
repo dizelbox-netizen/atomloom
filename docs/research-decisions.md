@@ -16,7 +16,7 @@ functionality. Each direction must pass its own local acceptance test.
 
 The local Lab now exercises three separate layers:
 
-- [Backward search](../examples/backward-expression/README.md) constructs
+- [Backward search smoke checker](../examples/backward-expression/smoke.py) constructs
   a bounded tree from a requested type, reviewed catalog entries, and
   hand-authored outcomes. Exact plan pins and independently held-out
   cases test the selected tree rather than imply general correctness.
@@ -24,17 +24,17 @@ The local Lab now exercises three separate layers:
   records symbolic data dependencies from operations that actually ran.
   It excludes a well-typed wrong outcome and a variant below the minimum
   support before selecting an explicitly reviewed draft.
-- [Pinned handoff](../examples/evaluated-worker-handoff/README.md) exercises
+- [Pinned handoff verifier](../examples/evaluated-worker-handoff/verify.py) exercises
   selection and activation as separate local steps. A valid draft or matching
   receipt never grants permission or promotes the plan by itself.
 
 For replay with more than one source, the
-[two-history agreement formula](../examples/cutoff-source-agreement/README.md)
+[two-history agreement formula](../examples/cutoff-source-agreement/flow.loom)
 runs the availability and freshness checks on each history before comparing
 them. The example shows how a late release and a later revision change the
 answer only at their own cutoffs. Its report exposes agreement and which
 sources supplied evidence, not the readings. This checks the logic on
-supplied timestamps; it does not authenticate them.
+supplied timestamps; it does not authenticate them. The [synthetic input](../examples/cutoff-source-agreement/input.json) is included; the [full checker](../examples/cutoff-source-agreement/check.py) also requires a workspace.json that is not present in this checkout.
 
 There is no automatic library growth across arbitrary user tasks, no
 learned model provider in these proofs, and no exhaustive general-purpose

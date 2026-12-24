@@ -1,0 +1,673 @@
+{
+  "intersection": {
+    "left_area": "5",
+    "right_area": "4",
+    "intersection_area": "2",
+    "union_area": "7"
+  },
+  "coverage": {
+    "depth_areas": [
+      {
+        "depth": 1,
+        "area": "23/6"
+      },
+      {
+        "depth": 2,
+        "area": "31/12"
+      },
+      {
+        "depth": 3,
+        "area": "2"
+      }
+    ],
+    "union_area": "101/12",
+    "slabs": 6
+  },
+  "noding": {
+    "vertices": [
+      [
+        "0",
+        "-1"
+      ],
+      [
+        "0",
+        "0"
+      ],
+      [
+        "0",
+        "2"
+      ],
+      [
+        "0",
+        "3"
+      ],
+      [
+        "1",
+        "0"
+      ],
+      [
+        "3/2",
+        "1/2"
+      ],
+      [
+        "2",
+        "0"
+      ],
+      [
+        "2",
+        "1"
+      ],
+      [
+        "3",
+        "-1"
+      ],
+      [
+        "3",
+        "0"
+      ],
+      [
+        "3",
+        "2"
+      ],
+      [
+        "4",
+        "0"
+      ]
+    ],
+    "edges": [
+      [
+        0,
+        4
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        1,
+        4
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        2,
+        5
+      ],
+      [
+        3,
+        7
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        4,
+        6
+      ],
+      [
+        5,
+        6
+      ],
+      [
+        5,
+        7
+      ],
+      [
+        6,
+        8
+      ],
+      [
+        6,
+        9
+      ],
+      [
+        7,
+        9
+      ],
+      [
+        7,
+        10
+      ],
+      [
+        9,
+        11
+      ]
+    ],
+    "owners": [
+      [
+        2
+      ],
+      [
+        4
+      ],
+      [
+        0
+      ],
+      [
+        4
+      ],
+      [
+        3
+      ],
+      [
+        5
+      ],
+      [
+        2
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        3
+      ],
+      [
+        2
+      ],
+      [
+        3
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        5
+      ],
+      [
+        2
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  "walks": {
+    "walks": [
+      {
+        "vertices": [
+          0,
+          4,
+          1,
+          2,
+          3,
+          7,
+          10,
+          7,
+          9,
+          11,
+          9,
+          6,
+          8,
+          6,
+          4
+        ],
+        "signed_area": "-9/2"
+      },
+      {
+        "vertices": [
+          1,
+          4,
+          5,
+          2
+        ],
+        "signed_area": "7/4"
+      },
+      {
+        "vertices": [
+          2,
+          5,
+          7,
+          3
+        ],
+        "signed_area": "7/4"
+      },
+      {
+        "vertices": [
+          4,
+          6,
+          5
+        ],
+        "signed_area": "1/4"
+      },
+      {
+        "vertices": [
+          5,
+          6,
+          9,
+          7
+        ],
+        "signed_area": "3/4"
+      }
+    ],
+    "components": 1,
+    "bounded_faces_euler": 4
+  },
+  "clip": {
+    "intervals": [
+      {
+        "from": "0",
+        "to": "1/5",
+        "classification": "outside"
+      },
+      {
+        "from": "1/5",
+        "to": "2/5",
+        "classification": "inside"
+      },
+      {
+        "from": "2/5",
+        "to": "1",
+        "classification": "outside"
+      }
+    ],
+    "boundary_parameters": [
+      "1/5",
+      "2/5"
+    ]
+  },
+  "visibility": {
+    "edges": [
+      {
+        "a": 0,
+        "b": 1,
+        "distance_squared": "9"
+      },
+      {
+        "a": 0,
+        "b": 2,
+        "distance_squared": "10"
+      },
+      {
+        "a": 0,
+        "b": 3,
+        "distance_squared": "2"
+      },
+      {
+        "a": 0,
+        "b": 4,
+        "distance_squared": "10"
+      },
+      {
+        "a": 0,
+        "b": 5,
+        "distance_squared": "9"
+      },
+      {
+        "a": 1,
+        "b": 2,
+        "distance_squared": "1"
+      },
+      {
+        "a": 1,
+        "b": 3,
+        "distance_squared": "5"
+      },
+      {
+        "a": 2,
+        "b": 3,
+        "distance_squared": "4"
+      },
+      {
+        "a": 3,
+        "b": 4,
+        "distance_squared": "4"
+      },
+      {
+        "a": 3,
+        "b": 5,
+        "distance_squared": "5"
+      },
+      {
+        "a": 4,
+        "b": 5,
+        "distance_squared": "1"
+      }
+    ]
+  },
+  "nesting": {
+    "rings": [
+      {
+        "parent": 2,
+        "depth": 1,
+        "area": "16"
+      },
+      {
+        "parent": 0,
+        "depth": 2,
+        "area": "4"
+      },
+      {
+        "parent": null,
+        "depth": 0,
+        "area": "36"
+      },
+      {
+        "parent": null,
+        "depth": 0,
+        "area": "4"
+      }
+    ],
+    "parity_area": "28",
+    "queries": [
+      {
+        "classification": "boundary",
+        "containing_rings": [],
+        "boundary_rings": [
+          2
+        ]
+      },
+      {
+        "classification": "boundary",
+        "containing_rings": [
+          2
+        ],
+        "boundary_rings": [
+          0
+        ]
+      },
+      {
+        "classification": "boundary",
+        "containing_rings": [
+          0,
+          2
+        ],
+        "boundary_rings": [
+          1
+        ]
+      },
+      {
+        "classification": "inside",
+        "containing_rings": [
+          0,
+          1,
+          2
+        ],
+        "boundary_rings": []
+      },
+      {
+        "classification": "boundary",
+        "containing_rings": [
+          2
+        ],
+        "boundary_rings": [
+          0
+        ]
+      },
+      {
+        "classification": "outside",
+        "containing_rings": [],
+        "boundary_rings": []
+      },
+      {
+        "classification": "inside",
+        "containing_rings": [
+          3
+        ],
+        "boundary_rings": []
+      }
+    ]
+  },
+  "boolean": {
+    "vertices": [
+      [
+        "0",
+        "0"
+      ],
+      [
+        "0",
+        "3"
+      ],
+      [
+        "1",
+        "0"
+      ],
+      [
+        "1",
+        "1"
+      ],
+      [
+        "1",
+        "2"
+      ],
+      [
+        "1",
+        "3"
+      ],
+      [
+        "3",
+        "0"
+      ],
+      [
+        "3",
+        "1"
+      ],
+      [
+        "3",
+        "2"
+      ]
+    ],
+    "boundary_edges": [
+      {
+        "from": 1,
+        "to": 0,
+        "left_polygons": [
+          0
+        ],
+        "right_polygons": [],
+        "source_edges": [
+          5
+        ]
+      },
+      {
+        "from": 0,
+        "to": 2,
+        "left_polygons": [
+          0
+        ],
+        "right_polygons": [],
+        "source_edges": [
+          0
+        ]
+      },
+      {
+        "from": 5,
+        "to": 1,
+        "left_polygons": [
+          0
+        ],
+        "right_polygons": [],
+        "source_edges": [
+          4
+        ]
+      },
+      {
+        "from": 2,
+        "to": 3,
+        "left_polygons": [
+          0
+        ],
+        "right_polygons": [
+          0,
+          1
+        ],
+        "source_edges": [
+          9
+        ]
+      },
+      {
+        "from": 3,
+        "to": 7,
+        "left_polygons": [
+          1
+        ],
+        "right_polygons": [
+          0,
+          1
+        ],
+        "source_edges": [
+          2
+        ]
+      },
+      {
+        "from": 4,
+        "to": 5,
+        "left_polygons": [
+          0
+        ],
+        "right_polygons": [],
+        "source_edges": [
+          3
+        ]
+      },
+      {
+        "from": 8,
+        "to": 4,
+        "left_polygons": [
+          1
+        ],
+        "right_polygons": [],
+        "source_edges": [
+          8
+        ]
+      },
+      {
+        "from": 7,
+        "to": 8,
+        "left_polygons": [
+          1
+        ],
+        "right_polygons": [],
+        "source_edges": [
+          7
+        ]
+      }
+    ]
+  },
+  "grid": {
+    "cells": [
+      {
+        "row": 0,
+        "column": 0,
+        "area": "1",
+        "fraction": "1/2"
+      },
+      {
+        "row": 0,
+        "column": 1,
+        "area": "1",
+        "fraction": "1"
+      },
+      {
+        "row": 0,
+        "column": 2,
+        "area": "1",
+        "fraction": "1/2"
+      },
+      {
+        "row": 1,
+        "column": 0,
+        "area": "1",
+        "fraction": "1/2"
+      },
+      {
+        "row": 1,
+        "column": 1,
+        "area": "0",
+        "fraction": "0"
+      },
+      {
+        "row": 1,
+        "column": 2,
+        "area": "0",
+        "fraction": "0"
+      },
+      {
+        "row": 2,
+        "column": 0,
+        "area": "1",
+        "fraction": "1/4"
+      },
+      {
+        "row": 2,
+        "column": 1,
+        "area": "0",
+        "fraction": "0"
+      },
+      {
+        "row": 2,
+        "column": 2,
+        "area": "0",
+        "fraction": "0"
+      }
+    ],
+    "covered_area": "5",
+    "polygon_area": "5"
+  },
+  "triangulation": {
+    "triangles": [
+      [
+        0,
+        3,
+        5
+      ],
+      [
+        0,
+        1,
+        3
+      ],
+      [
+        1,
+        2,
+        3
+      ],
+      [
+        3,
+        4,
+        5
+      ]
+    ],
+    "diagonals": [
+      [
+        0,
+        3
+      ],
+      [
+        1,
+        3
+      ],
+      [
+        3,
+        5
+      ]
+    ],
+    "cost_squared_sum": "12"
+  },
+  "rectangles": {
+    "count": 3,
+    "rectangles": [
+      [
+        0,
+        0,
+        1,
+        2
+      ],
+      [
+        1,
+        0,
+        2,
+        1
+      ],
+      [
+        1,
+        1,
+        3,
+        3
+      ]
+    ]
+  }
+}

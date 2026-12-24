@@ -1,0 +1,529 @@
+{
+  "schema": 1,
+  "name": "synthetic_registry_cdc_lab",
+  "inputs": {
+    "writer_schema": "records",
+    "reader_schema": "records",
+    "previous": "records",
+    "frontiers": "records",
+    "declarations": "records",
+    "batches": "records",
+    "transactions": "records",
+    "source_labels": "records",
+    "top_k": "int64"
+  },
+  "steps": [
+    {
+      "id": "compatibility",
+      "use": "schema.audit_stable_field_id_compatibility@1.0.0",
+      "with": {
+        "old": {
+          "ref": "inputs.writer_schema"
+        },
+        "new": {
+          "ref": "inputs.reader_schema"
+        }
+      }
+    },
+    {
+      "id": "coverage",
+      "use": "records.audit_partition_commit_batches_int@1.0.0",
+      "with": {
+        "frontiers": {
+          "ref": "inputs.frontiers"
+        },
+        "transactions": {
+          "ref": "inputs.declarations"
+        },
+        "batches": {
+          "ref": "inputs.batches"
+        }
+      }
+    },
+    {
+      "id": "coverage_valid",
+      "use": "object.get_bool@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.coverage"
+        },
+        "field": {
+          "value": "valid"
+        }
+      }
+    },
+    {
+      "id": "committed",
+      "use": "records.where_bool@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.declarations"
+        },
+        "field": {
+          "value": "committed"
+        },
+        "equals": {
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "declared_tx_ids",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.committed"
+        },
+        "columns": {
+          "value": [
+            "tx"
+          ]
+        }
+      }
+    },
+    {
+      "id": "event_tx_ids",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.transactions"
+        },
+        "columns": {
+          "value": [
+            "tx"
+          ]
+        }
+      }
+    },
+    {
+      "id": "declared_sorted",
+      "use": "records.sort_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.declared_tx_ids"
+        },
+        "key": {
+          "value": "tx"
+        }
+      }
+    },
+    {
+      "id": "events_sorted",
+      "use": "records.sort_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.event_tx_ids"
+        },
+        "key": {
+          "value": "tx"
+        }
+      }
+    },
+    {
+      "id": "tx_ids_match",
+      "use": "logic.equal_records@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.declared_sorted"
+        },
+        "b": {
+          "ref": "steps.events_sorted"
+        }
+      }
+    },
+    {
+      "id": "batch_gate",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.coverage_valid"
+        },
+        "b": {
+          "ref": "steps.tx_ids_match"
+        }
+      }
+    },
+    {
+      "id": "migrated",
+      "use": "records.migrate_stable_field_id_rows@1.0.0",
+      "with": {
+        "writer": {
+          "ref": "inputs.writer_schema"
+        },
+        "reader": {
+          "ref": "inputs.reader_schema"
+        },
+        "rows": {
+          "ref": "inputs.previous"
+        }
+      }
+    },
+    {
+      "id": "baseline",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.migrated"
+        },
+        "field": {
+          "value": "rows"
+        }
+      }
+    },
+    {
+      "id": "baseline_sorted",
+      "use": "records.sort_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.baseline"
+        },
+        "key": {
+          "value": "id"
+        }
+      }
+    },
+    {
+      "id": "enveloped",
+      "use": "records.pack_extra_fields@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.baseline_sorted"
+        },
+        "fields": {
+          "value": [
+            "id",
+            "version"
+          ]
+        },
+        "extras_field": {
+          "value": "value"
+        }
+      }
+    },
+    {
+      "id": "replayed",
+      "use": "records.replay_versioned_before_image_transactions_int@1.0.0",
+      "with": {
+        "when": {
+          "ref": "steps.batch_gate"
+        },
+        "base": {
+          "ref": "steps.enveloped"
+        },
+        "transactions": {
+          "ref": "inputs.transactions"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "versioned_state",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.replayed"
+        },
+        "field": {
+          "value": "state"
+        }
+      }
+    },
+    {
+      "id": "receipts",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.replayed"
+        },
+        "field": {
+          "value": "receipts"
+        }
+      }
+    },
+    {
+      "id": "flattened",
+      "use": "records.unpack_extra_fields@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.versioned_state"
+        },
+        "extras_field": {
+          "value": "value"
+        }
+      }
+    },
+    {
+      "id": "validated",
+      "use": "records.migrate_stable_field_id_rows@1.0.0",
+      "with": {
+        "writer": {
+          "ref": "inputs.reader_schema"
+        },
+        "reader": {
+          "ref": "inputs.reader_schema"
+        },
+        "rows": {
+          "ref": "steps.flattened"
+        }
+      }
+    },
+    {
+      "id": "registry",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.validated"
+        },
+        "field": {
+          "value": "rows"
+        }
+      }
+    },
+    {
+      "id": "changes",
+      "use": "records.snapshot_diff@1.0.0",
+      "with": {
+        "before": {
+          "ref": "steps.baseline_sorted"
+        },
+        "after": {
+          "ref": "steps.registry"
+        },
+        "key": {
+          "value": "id"
+        }
+      }
+    },
+    {
+      "id": "net_unchanged",
+      "use": "records.difference_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.registry"
+        },
+        "exclude": {
+          "ref": "steps.changes"
+        },
+        "key": {
+          "value": "id"
+        }
+      }
+    },
+    {
+      "id": "base_counts",
+      "use": "records.multiset_diff@1.0.0",
+      "with": {
+        "before": {
+          "value": []
+        },
+        "after": {
+          "ref": "steps.baseline_sorted"
+        }
+      }
+    },
+    {
+      "id": "base_bag",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.base_counts"
+        },
+        "columns": {
+          "value": {
+            "row": "row",
+            "count": "delta"
+          }
+        }
+      }
+    },
+    {
+      "id": "change_counts",
+      "use": "records.multiset_diff@1.0.0",
+      "with": {
+        "before": {
+          "ref": "steps.baseline_sorted"
+        },
+        "after": {
+          "ref": "steps.registry"
+        }
+      }
+    },
+    {
+      "id": "signed_delta",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.change_counts"
+        },
+        "columns": {
+          "value": {
+            "row": "row",
+            "count": "delta"
+          }
+        }
+      }
+    },
+    {
+      "id": "reconciled_bag",
+      "use": "records.apply_signed_bag_multiplicity_delta_int@1.0.0",
+      "with": {
+        "base": {
+          "ref": "steps.base_bag"
+        },
+        "delta": {
+          "ref": "steps.signed_delta"
+        }
+      }
+    },
+    {
+      "id": "group_change",
+      "use": "records.incremental_bag_group_extrema_delta_int@1.0.0",
+      "with": {
+        "base": {
+          "ref": "steps.base_bag"
+        },
+        "delta": {
+          "ref": "steps.signed_delta"
+        },
+        "group_field": {
+          "value": "source"
+        },
+        "value_field": {
+          "value": "price"
+        }
+      }
+    },
+    {
+      "id": "house_support_change",
+      "use": "records.incremental_distinct_projection_support_int@1.0.0",
+      "with": {
+        "base": {
+          "ref": "steps.base_bag"
+        },
+        "delta": {
+          "ref": "steps.signed_delta"
+        },
+        "fields": {
+          "value": [
+            "house"
+          ]
+        }
+      }
+    },
+    {
+      "id": "top_change",
+      "use": "records.incremental_bag_top_k_membership_int@1.0.0",
+      "with": {
+        "base": {
+          "ref": "steps.base_bag"
+        },
+        "delta": {
+          "ref": "steps.signed_delta"
+        },
+        "score_field": {
+          "value": "price"
+        },
+        "k": {
+          "ref": "inputs.top_k"
+        }
+      }
+    },
+    {
+      "id": "label_counts",
+      "use": "records.multiset_diff@1.0.0",
+      "with": {
+        "before": {
+          "value": []
+        },
+        "after": {
+          "ref": "inputs.source_labels"
+        }
+      }
+    },
+    {
+      "id": "label_bag",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.label_counts"
+        },
+        "columns": {
+          "value": {
+            "row": "row",
+            "count": "delta"
+          }
+        }
+      }
+    },
+    {
+      "id": "source_label_change",
+      "use": "records.incremental_bag_left_outer_join_delta_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.base_bag"
+        },
+        "left_delta": {
+          "ref": "steps.signed_delta"
+        },
+        "right": {
+          "ref": "steps.label_bag"
+        },
+        "right_delta": {
+          "value": []
+        },
+        "left_key": {
+          "value": "source"
+        },
+        "right_key": {
+          "value": "source"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "compatibility": {
+      "ref": "steps.compatibility"
+    },
+    "coverage": {
+      "ref": "steps.coverage"
+    },
+    "migrated": {
+      "ref": "steps.migrated"
+    },
+    "receipts": {
+      "ref": "steps.receipts"
+    },
+    "versioned_state": {
+      "ref": "steps.versioned_state"
+    },
+    "registry": {
+      "ref": "steps.registry"
+    },
+    "changes": {
+      "ref": "steps.changes"
+    },
+    "net_unchanged": {
+      "ref": "steps.net_unchanged"
+    },
+    "signed_delta": {
+      "ref": "steps.signed_delta"
+    },
+    "reconciled_bag": {
+      "ref": "steps.reconciled_bag"
+    },
+    "group_change": {
+      "ref": "steps.group_change"
+    },
+    "house_support_change": {
+      "ref": "steps.house_support_change"
+    },
+    "top_change": {
+      "ref": "steps.top_change"
+    },
+    "source_label_change": {
+      "ref": "steps.source_label_change"
+    }
+  }
+}

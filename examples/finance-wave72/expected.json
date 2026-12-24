@@ -1,0 +1,136 @@
+{
+  "twr": {
+    "time_weighted_return": "21/100",
+    "periods": [
+      {
+        "ordinal": 0,
+        "period_return": "1/10",
+        "chained_factor": "11/10"
+      },
+      {
+        "ordinal": 1,
+        "period_return": "1/10",
+        "chained_factor": "121/100"
+      }
+    ]
+  },
+  "dietz": {
+    "net_gain": "22",
+    "weighted_capital": "105",
+    "modified_dietz_return": "22/105"
+  },
+  "brinson": {
+    "portfolio_return": "4/25",
+    "benchmark_return": "1/20",
+    "active_return": "11/100",
+    "allocation": "1/100",
+    "selection": "1/10",
+    "interaction": "0",
+    "groups": [
+      {
+        "ordinal": 0,
+        "allocation": "1/200",
+        "selection": "1/20",
+        "interaction": "1/100"
+      },
+      {
+        "ordinal": 1,
+        "allocation": "1/200",
+        "selection": "1/20",
+        "interaction": "-1/100"
+      }
+    ]
+  },
+  "variance": {
+    "portfolio_mean": "1",
+    "sample_variance": "1/25",
+    "assets": [
+      {
+        "ordinal": 0,
+        "asset_mean": "1",
+        "covariance_with_portfolio": "1/5",
+        "variance_contribution": "3/25",
+        "variance_share": "3"
+      },
+      {
+        "ordinal": 1,
+        "asset_mean": "1",
+        "covariance_with_portfolio": "-1/5",
+        "variance_contribution": "-2/25",
+        "variance_share": "-2"
+      }
+    ]
+  },
+  "shortfall": {
+    "boundary_loss": "4",
+    "boundary_group_fraction": "3/4",
+    "expected_shortfall": "4",
+    "components": [
+      {
+        "ordinal": 0,
+        "expected_tail_loss_contribution": "2"
+      },
+      {
+        "ordinal": 1,
+        "expected_tail_loss_contribution": "2"
+      }
+    ]
+  },
+  "tracking": {
+    "mean_active_return": "1",
+    "tracking_error_squared": "1",
+    "information_ratio_squared": "1",
+    "information_ratio_sign": 1
+  },
+  "moments": {
+    "below": 1,
+    "equal": 1,
+    "above": 1,
+    "lower_first": "2/3",
+    "lower_second": "4/3",
+    "upper_first": "4/3",
+    "upper_second": "16/3",
+    "omega": "2"
+  },
+  "cashflow": {
+    "present_value": "110",
+    "macaulay_duration": "21/11",
+    "modified_duration": "210/121",
+    "convexity": "6200/1331"
+  },
+  "execution": {
+    "filled_quantity": 2,
+    "unfilled_quantity": 1,
+    "fill_slippage": "2",
+    "opportunity_cost": "1",
+    "fees": "1",
+    "total_shortfall": "4",
+    "shortfall_fraction": "2/15"
+  },
+  "turnover": {
+    "one_way_turnover": "1/10",
+    "hypothetical_cost_fraction": "1/1000",
+    "assets": [
+      {
+        "ordinal": 0,
+        "drifted_weight": "3/5",
+        "target_minus_drift": "-1/10"
+      },
+      {
+        "ordinal": 1,
+        "drifted_weight": "2/5",
+        "target_minus_drift": "1/10"
+      }
+    ]
+  },
+  "grid": {
+    "candidate_count": 5,
+    "feasible_count": 5,
+    "weights_units": [
+      2,
+      2
+    ],
+    "sample_mean": "1",
+    "sample_variance": "0"
+  }
+}

@@ -1,0 +1,345 @@
+{
+  "identifiers_identifiers": [
+    {
+      "kind": "isbn10",
+      "value": "0000000000"
+    },
+    {
+      "kind": "isbn13",
+      "value": "9780000000002"
+    },
+    {
+      "kind": "issn",
+      "value": "0000-0000"
+    },
+    {
+      "kind": "orcid",
+      "value": "0000-0000-0000-0001"
+    },
+    {
+      "kind": "orcid",
+      "value": "0000-0000-0000-0002"
+    },
+    {
+      "kind": "isbn10",
+      "value": "bad"
+    }
+  ],
+  "indices_counts": [
+    6,
+    4,
+    4,
+    1,
+    0
+  ],
+  "age_works": [
+    {
+      "id": "a",
+      "year": 2020
+    },
+    {
+      "id": "b",
+      "year": 2022
+    },
+    {
+      "id": "c",
+      "year": null
+    },
+    {
+      "id": "d",
+      "year": 2026
+    }
+  ],
+  "age_citations": [
+    {
+      "citing": "b",
+      "cited": "a"
+    },
+    {
+      "citing": "a",
+      "cited": "b"
+    },
+    {
+      "citing": "d",
+      "cited": "a"
+    },
+    {
+      "citing": "c",
+      "cited": "a"
+    },
+    {
+      "citing": "z",
+      "cited": "a"
+    }
+  ],
+  "age_cutoff_year": 2024,
+  "age_age_starts": [
+    0,
+    2,
+    5
+  ],
+  "credit_papers": [
+    {
+      "id": "x",
+      "authors": [
+        "u",
+        "v"
+      ],
+      "citations": 5
+    },
+    {
+      "id": "y",
+      "authors": [
+        "u"
+      ],
+      "citations": 2
+    },
+    {
+      "id": "z",
+      "authors": [
+        "v",
+        "w",
+        "u"
+      ],
+      "citations": 7
+    }
+  ],
+  "normalize_reference": [
+    {
+      "id": "r1",
+      "field": "A",
+      "year": 2020,
+      "citations": 2
+    },
+    {
+      "id": "r2",
+      "field": "A",
+      "year": 2020,
+      "citations": 6
+    },
+    {
+      "id": "r3",
+      "field": "B",
+      "year": 2020,
+      "citations": 0
+    }
+  ],
+  "normalize_targets": [
+    {
+      "id": "t1",
+      "field": "A",
+      "year": 2020,
+      "citations": 6
+    },
+    {
+      "id": "t2",
+      "field": "B",
+      "year": 2020,
+      "citations": 1
+    },
+    {
+      "id": "t3",
+      "field": "C",
+      "year": 2024,
+      "citations": 7
+    }
+  ],
+  "cocitation_papers": [
+    {
+      "id": "p1",
+      "references": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    {
+      "id": "p2",
+      "references": [
+        "b",
+        "c"
+      ]
+    },
+    {
+      "id": "p3",
+      "references": [
+        "a"
+      ]
+    },
+    {
+      "id": "p4",
+      "references": []
+    }
+  ],
+  "coupling_papers": [
+    {
+      "id": "p1",
+      "references": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    {
+      "id": "p2",
+      "references": [
+        "b",
+        "c"
+      ]
+    },
+    {
+      "id": "p3",
+      "references": [
+        "a"
+      ]
+    },
+    {
+      "id": "p4",
+      "references": []
+    }
+  ],
+  "overlap_works": [
+    {
+      "id": "a",
+      "authors": [
+        "u",
+        "v"
+      ]
+    },
+    {
+      "id": "b",
+      "authors": [
+        "u",
+        "w"
+      ]
+    },
+    {
+      "id": "c",
+      "authors": [
+        "z"
+      ]
+    },
+    {
+      "id": "d",
+      "authors": null
+    }
+  ],
+  "overlap_citations": [
+    {
+      "citing": "a",
+      "cited": "b"
+    },
+    {
+      "citing": "b",
+      "cited": "c"
+    },
+    {
+      "citing": "a",
+      "cited": "d"
+    },
+    {
+      "citing": "a",
+      "cited": "unknown"
+    }
+  ],
+  "diversity_categories": [
+    "a",
+    "b",
+    "c"
+  ],
+  "diversity_distances": [
+    [
+      0,
+      2,
+      7
+    ],
+    [
+      2,
+      0,
+      3
+    ],
+    [
+      7,
+      3,
+      0
+    ]
+  ],
+  "diversity_observations": [
+    "a",
+    "b",
+    "b",
+    "c"
+  ],
+  "disruption_papers": [
+    {
+      "id": "f",
+      "references": [
+        "r1",
+        "r2"
+      ],
+      "year": 2020
+    },
+    {
+      "id": "a",
+      "references": [
+        "f"
+      ],
+      "year": 2021
+    },
+    {
+      "id": "b",
+      "references": [
+        "r1",
+        "f"
+      ],
+      "year": 2022
+    },
+    {
+      "id": "c",
+      "references": [
+        "r2"
+      ],
+      "year": 2023
+    },
+    {
+      "id": "d",
+      "references": [],
+      "year": 2023
+    },
+    {
+      "id": "e",
+      "references": [
+        "f"
+      ],
+      "year": 2024
+    }
+  ],
+  "disruption_focal": "f",
+  "disruption_end_year": 2023,
+  "review_reviews": [
+    {
+      "id": "r1",
+      "studies": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "id": "r2",
+      "studies": [
+        "b",
+        "c"
+      ]
+    },
+    {
+      "id": "r3",
+      "studies": null
+    },
+    {
+      "id": "r4",
+      "studies": [
+        "a"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,253 @@
+{
+  "schema": 1,
+  "name": "workflow_wave118",
+  "inputs": {
+    "align_labels": "array",
+    "align_arcs": "records",
+    "align_observed": "array",
+    "align_extra_cost": "int64",
+    "align_missing_cost": "int64",
+    "align_substitute_cost": "int64",
+    "branches_costs": "array",
+    "branches_requirements": "records",
+    "branches_choices": "records",
+    "branches_required": "array",
+    "comp_node_count": "int64",
+    "comp_arcs": "records",
+    "comp_completed": "array",
+    "comp_compensatable": "array",
+    "retry_attempts": "records",
+    "retry_backoff": "records",
+    "retry_earliest": "int64",
+    "retry_deadline": "int64",
+    "idem_attempts": "records",
+    "checkpoint_costs": "array",
+    "checkpoint_arcs": "records",
+    "checkpoint_nonrepeatable": "array",
+    "checkpoint_checkpoints": "records",
+    "checkpoint_targets": "array",
+    "join_branches": "array",
+    "join_quorum": "int64",
+    "join_events": "records",
+    "bounds_expression": "object",
+    "acquire_capacity": "array",
+    "acquire_requests": "array",
+    "trace_alphabet": "array",
+    "trace_dependent": "records",
+    "trace_left": "array",
+    "trace_right": "array",
+    "distribution_expression": "object",
+    "distribution_scale": "int64"
+  },
+  "steps": [
+    {
+      "id": "align",
+      "use": "workflow.minimum_dag_trace_edit_alignment_int@1.0.0",
+      "with": {
+        "labels": {
+          "ref": "inputs.align_labels"
+        },
+        "arcs": {
+          "ref": "inputs.align_arcs"
+        },
+        "observed": {
+          "ref": "inputs.align_observed"
+        },
+        "extra_cost": {
+          "ref": "inputs.align_extra_cost"
+        },
+        "missing_cost": {
+          "ref": "inputs.align_missing_cost"
+        },
+        "substitute_cost": {
+          "ref": "inputs.align_substitute_cost"
+        }
+      }
+    },
+    {
+      "id": "branches",
+      "use": "workflow.enumerate_constrained_branch_presence_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.branches_costs"
+        },
+        "requirements": {
+          "ref": "inputs.branches_requirements"
+        },
+        "choices": {
+          "ref": "inputs.branches_choices"
+        },
+        "required": {
+          "ref": "inputs.branches_required"
+        }
+      }
+    },
+    {
+      "id": "comp",
+      "use": "workflow.reverse_compensation_closure_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.comp_node_count"
+        },
+        "arcs": {
+          "ref": "inputs.comp_arcs"
+        },
+        "completed": {
+          "ref": "inputs.comp_completed"
+        },
+        "compensatable": {
+          "ref": "inputs.comp_compensatable"
+        }
+      }
+    },
+    {
+      "id": "retry",
+      "use": "workflow.audit_recorded_retry_lifecycle_int@1.0.0",
+      "with": {
+        "attempts": {
+          "ref": "inputs.retry_attempts"
+        },
+        "backoff": {
+          "ref": "inputs.retry_backoff"
+        },
+        "earliest": {
+          "ref": "inputs.retry_earliest"
+        },
+        "deadline": {
+          "ref": "inputs.retry_deadline"
+        }
+      }
+    },
+    {
+      "id": "idem",
+      "use": "workflow.audit_idempotency_attempt_evidence@1.0.0",
+      "with": {
+        "attempts": {
+          "ref": "inputs.idem_attempts"
+        }
+      }
+    },
+    {
+      "id": "checkpoint",
+      "use": "workflow.minimum_checkpoint_replay_closure_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.checkpoint_costs"
+        },
+        "arcs": {
+          "ref": "inputs.checkpoint_arcs"
+        },
+        "nonrepeatable": {
+          "ref": "inputs.checkpoint_nonrepeatable"
+        },
+        "checkpoints": {
+          "ref": "inputs.checkpoint_checkpoints"
+        },
+        "targets": {
+          "ref": "inputs.checkpoint_targets"
+        }
+      }
+    },
+    {
+      "id": "join",
+      "use": "workflow.audit_recorded_quorum_join_int@1.0.0",
+      "with": {
+        "branches": {
+          "ref": "inputs.join_branches"
+        },
+        "quorum": {
+          "ref": "inputs.join_quorum"
+        },
+        "events": {
+          "ref": "inputs.join_events"
+        }
+      }
+    },
+    {
+      "id": "bounds",
+      "use": "workflow.structured_virtual_workflow_bounds_int@1.0.0",
+      "with": {
+        "expression": {
+          "ref": "inputs.bounds_expression"
+        }
+      }
+    },
+    {
+      "id": "acquire",
+      "use": "workflow.explore_ordered_resource_acquisition_int@1.0.0",
+      "with": {
+        "capacity": {
+          "ref": "inputs.acquire_capacity"
+        },
+        "requests": {
+          "ref": "inputs.acquire_requests"
+        }
+      }
+    },
+    {
+      "id": "trace",
+      "use": "workflow.compare_dependency_projected_traces@1.0.0",
+      "with": {
+        "alphabet": {
+          "ref": "inputs.trace_alphabet"
+        },
+        "dependent": {
+          "ref": "inputs.trace_dependent"
+        },
+        "left": {
+          "ref": "inputs.trace_left"
+        },
+        "right": {
+          "ref": "inputs.trace_right"
+        }
+      }
+    },
+    {
+      "id": "distribution",
+      "use": "workflow.finite_independent_outcome_work_distribution_int@1.0.0",
+      "with": {
+        "expression": {
+          "ref": "inputs.distribution_expression"
+        },
+        "scale": {
+          "ref": "inputs.distribution_scale"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "align": {
+      "ref": "steps.align"
+    },
+    "branches": {
+      "ref": "steps.branches"
+    },
+    "comp": {
+      "ref": "steps.comp"
+    },
+    "retry": {
+      "ref": "steps.retry"
+    },
+    "idem": {
+      "ref": "steps.idem"
+    },
+    "checkpoint": {
+      "ref": "steps.checkpoint"
+    },
+    "join": {
+      "ref": "steps.join"
+    },
+    "bounds": {
+      "ref": "steps.bounds"
+    },
+    "acquire": {
+      "ref": "steps.acquire"
+    },
+    "trace": {
+      "ref": "steps.trace"
+    },
+    "distribution": {
+      "ref": "steps.distribution"
+    }
+  }
+}

@@ -127,8 +127,7 @@ returns a structured cancellation, with no later outputs.
 
 This depends on trusted Go code cooperating with its context; it does not
 preempt arbitrary code, retry, wait for a durable event, or isolate an
-operation from its process. The [two-format example](../examples/text-step-timeout/README.md)
-verifies identical compiled identity and exact results.
+operation from its process. The [timeout canonical-parity Go test](../textdsl/timeout_test.go) checks compiled identity and results. The [portable JSON fixture](../examples/text-step-timeout/flow.loom.json) remains available; its companion authored flow.loom is not present in this checkout.
 
 ### Bounded retry and a fallback operation
 
@@ -149,10 +148,7 @@ temporary primary failure. Both exact-version operations must have the same
 named input kinds and output kind; an invalid input, canceled step or other
 non-temporary failure is not swallowed. The stock text CLI remains pure.
 
-The [two-format example](../examples/text-step-recovery/README.md) compares
-compiled plan hashes and exact outputs through the built CLI. Synthetic Go
-handlers separately exercise the temporary-error behavior without contacting
-a service.
+The [recovery canonical-parity and temporary-error Go tests](../textdsl/recovery_test.go) compare compiled plans and exercise synthetic temporary-error behavior without contacting a service. The [portable JSON fixture](../examples/text-step-recovery/flow.loom.json) remains available; its companion authored flow.loom is not present in this checkout.
 
 ### Reuse a pure result within one execution
 
@@ -174,9 +170,7 @@ A full cache bypasses new entries, and simultaneous cold calls may both
 run. Nothing is written to disk, restored from checkpoints or shared
 between separate executions.
 
-The [stock CLI example](../examples/text-step-cache/README.md) checks
-two-format parity. Native counter tests prove reuse; result parity by
-itself does not demonstrate faster execution.
+The [cache canonical-parity test](../textdsl/cache_test.go) checks two-format semantics. The [portable cache fixture](../examples/text-step-cache/flow.loom.json) remains available; its authored counterpart is not present in this checkout. [Native counter tests](../control_cache_test.go) check reuse; result parity by itself does not demonstrate faster execution.
 
 
 ## Accumulate a result across records with FOLD
@@ -193,8 +187,7 @@ IDs are allowed. An empty input returns the initial state. Failure or
 cancellation returns no partial accumulator. At a durable prefix
 checkpoint FOLD is one formula step, not a series of saved item states.
 
-The [pure stocktake example](../examples/pure-fold/README.md) runs through
-the native CLI with exact signed integer values.
+The [authored FOLD stocktake formula](../examples/pure-fold/stocktake.loom) has a [synthetic input](../examples/pure-fold/input.json) and [expected output](../examples/pure-fold/expected.json) with exact signed integer values; see also the [FOLD Go tests](../textdsl/fold_test.go).
 
 ## Keep each accumulator state with SCAN
 
@@ -207,8 +200,7 @@ an array containing a separate snapshot after each item, without an
 initial-state entry. Empty records return `[]`. It retains at most 512 KiB
 of encoded states and processes at most 4,096 records under ordinary run
 limits. Failure or cancellation returns no partial array. This is not
-a streaming or durable per-item checkpoint interface. The [running
-stocktake example](../examples/pure-scan/README.md) verifies exact results.
+a streaming or durable per-item checkpoint interface. The [authored SCAN stocktake formula](../examples/pure-scan/stocktake.loom) includes [expected running states](../examples/pure-scan/expected.json); see the [SCAN Go tests](../textdsl/scan_test.go).
 
 ## Stop at the first matching record with FIND
 
@@ -221,7 +213,7 @@ first true result. It returns `{found:true,index,item}` with a zero-based
 integer index and the original record, or `{found:false,index:null,item:null}`
 if there is no match. It accepts up to 4,096 records. Records after the
 match are not passed to the predicate; any failure before the match
-rejects the run. See [the exact example](../examples/pure-find/README.md).
+rejects the run. See the [authored FIND formula](../examples/pure-find/first-high.loom), [expected result](../examples/pure-find/expected.json), and [FIND Go tests](../textdsl/find_test.go).
 
 ## Transform rows in input order
 
@@ -237,7 +229,7 @@ rows or silently omit rejected ones. Empty input calls nothing. At most
 4,096 rows are accepted at execution, and the normalized output array
 is capped at 1 MiB. A failure, cancellation or overflow yields no
 partial array. Text and portable JSON preserve the same compiled
-semantics. See the [exact CSV example](../examples/pure-transform/README.md).
+semantics. See the [synthetic CSV acceptance checker](../examples/pure-transform/check.py).
 
 ## One document with local formulas
 

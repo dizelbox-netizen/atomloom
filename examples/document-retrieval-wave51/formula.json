@@ -1,0 +1,199 @@
+{
+  "schema": 1,
+  "name": "document_retrieval51",
+  "inputs": {
+    "documents": "records",
+    "phrases_query": "array",
+    "ordered_query": "array",
+    "unordered_query": "array",
+    "bm25_weights": "records",
+    "bm25_k1_num": "int64",
+    "bm25_k1_den": "int64",
+    "bm25_b_num": "int64",
+    "bm25_b_den": "int64",
+    "fusion_rankings": "records",
+    "fusion_rank_constant": "int64",
+    "rbp_relevance": "array",
+    "rbp_p_num": "int64",
+    "rbp_p_den": "int64",
+    "err_grades": "array",
+    "err_max_grade": "int64",
+    "ap_bounds_labels": "array",
+    "shingles_shingle_size": "int64"
+  },
+  "steps": [
+    {
+      "id": "index",
+      "use": "records.build_positional_token_index@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.documents"
+        }
+      }
+    },
+    {
+      "id": "phrases",
+      "use": "records.query_exact_phrase_positions@1.0.0",
+      "with": {
+        "index": {
+          "ref": "steps.index"
+        },
+        "query": {
+          "ref": "inputs.phrases_query"
+        }
+      }
+    },
+    {
+      "id": "ordered",
+      "use": "records.query_ordered_token_minimum_windows@1.0.0",
+      "with": {
+        "index": {
+          "ref": "steps.index"
+        },
+        "query": {
+          "ref": "inputs.ordered_query"
+        }
+      }
+    },
+    {
+      "id": "unordered",
+      "use": "records.query_unordered_token_minimum_windows@1.0.0",
+      "with": {
+        "index": {
+          "ref": "steps.index"
+        },
+        "query": {
+          "ref": "inputs.unordered_query"
+        }
+      }
+    },
+    {
+      "id": "bm25",
+      "use": "records.rank_bm25_explicit_idf_int@1.0.0",
+      "with": {
+        "index": {
+          "ref": "steps.index"
+        },
+        "weights": {
+          "ref": "inputs.bm25_weights"
+        },
+        "k1_num": {
+          "ref": "inputs.bm25_k1_num"
+        },
+        "k1_den": {
+          "ref": "inputs.bm25_k1_den"
+        },
+        "b_num": {
+          "ref": "inputs.bm25_b_num"
+        },
+        "b_den": {
+          "ref": "inputs.bm25_b_den"
+        }
+      }
+    },
+    {
+      "id": "fusion",
+      "use": "records.fuse_partial_reciprocal_ranks_int@1.0.0",
+      "with": {
+        "rankings": {
+          "ref": "inputs.fusion_rankings"
+        },
+        "rank_constant": {
+          "ref": "inputs.fusion_rank_constant"
+        }
+      }
+    },
+    {
+      "id": "rbp",
+      "use": "metrics.rank_biased_precision_int@1.0.0",
+      "with": {
+        "relevance": {
+          "ref": "inputs.rbp_relevance"
+        },
+        "p_num": {
+          "ref": "inputs.rbp_p_num"
+        },
+        "p_den": {
+          "ref": "inputs.rbp_p_den"
+        }
+      }
+    },
+    {
+      "id": "err",
+      "use": "metrics.expected_reciprocal_rank_int@1.0.0",
+      "with": {
+        "grades": {
+          "ref": "inputs.err_grades"
+        },
+        "max_grade": {
+          "ref": "inputs.err_max_grade"
+        }
+      }
+    },
+    {
+      "id": "ap_bounds",
+      "use": "metrics.average_precision_unjudged_bounds_int@1.0.0",
+      "with": {
+        "labels": {
+          "ref": "inputs.ap_bounds_labels"
+        }
+      }
+    },
+    {
+      "id": "shingles",
+      "use": "records.compare_document_shingle_jaccard_int@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.documents"
+        },
+        "shingle_size": {
+          "ref": "inputs.shingles_shingle_size"
+        }
+      }
+    },
+    {
+      "id": "passages",
+      "use": "records.find_document_shared_contiguous_passage_int@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.documents"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "index": {
+      "ref": "steps.index"
+    },
+    "phrases": {
+      "ref": "steps.phrases"
+    },
+    "ordered": {
+      "ref": "steps.ordered"
+    },
+    "unordered": {
+      "ref": "steps.unordered"
+    },
+    "bm25": {
+      "ref": "steps.bm25"
+    },
+    "fusion": {
+      "ref": "steps.fusion"
+    },
+    "rbp": {
+      "ref": "steps.rbp"
+    },
+    "err": {
+      "ref": "steps.err"
+    },
+    "ap_bounds": {
+      "ref": "steps.ap_bounds"
+    },
+    "shingles": {
+      "ref": "steps.shingles"
+    },
+    "passages": {
+      "ref": "steps.passages"
+    }
+  }
+}

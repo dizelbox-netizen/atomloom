@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input records:records;
+let text=file.encode_rfc7464_json_sequence@1.0.0(records=$inputs.records);
+let rows=file.decode_rfc7464_json_sequence@1.0.0(text=$steps.text);
+output text=$steps.text;
+output records=$steps.rows;

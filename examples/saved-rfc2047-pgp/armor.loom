@@ -1,0 +1,7 @@
+loom 1;
+formula saved_openpgp_message_armor_crc24;
+input data: string;
+let text=file.encode_openpgp_message_armor_crc24@1.0.0(data=$inputs.data);
+let decoded=file.decode_openpgp_message_armor_crc24@1.0.0(text=$steps.text);
+output text=$steps.text;
+output data=$steps.decoded;

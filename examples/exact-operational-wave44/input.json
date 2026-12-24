@@ -1,0 +1,158 @@
+{
+  "feedback_node_count": 3,
+  "feedback_arcs": [
+    {
+      "from": 0,
+      "to": 1,
+      "weight": 5
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "weight": 3
+    },
+    {
+      "from": 2,
+      "to": 0,
+      "weight": 1
+    }
+  ],
+  "intervals_intervals": [
+    {
+      "start": 0,
+      "end": 4,
+      "weight": 5
+    },
+    {
+      "start": 1,
+      "end": 3,
+      "weight": 6
+    },
+    {
+      "start": 2,
+      "end": 5,
+      "weight": 7
+    },
+    {
+      "start": 3,
+      "end": 6,
+      "weight": 4
+    }
+  ],
+  "intervals_capacity": 2,
+  "super_strings": [
+    [
+      1,
+      2,
+      3
+    ],
+    [
+      3,
+      1
+    ],
+    [
+      2,
+      3
+    ],
+    [
+      1,
+      2,
+      1
+    ]
+  ],
+  "setup_jobs": [
+    {
+      "duration": 2,
+      "weight": 4
+    },
+    {
+      "duration": 1,
+      "weight": 2
+    },
+    {
+      "duration": 3,
+      "weight": 1
+    }
+  ],
+  "setup_initial_setup": [
+    4,
+    0,
+    1
+  ],
+  "setup_setup": [
+    [
+      0,
+      5,
+      1
+    ],
+    [
+      2,
+      0,
+      4
+    ],
+    [
+      4,
+      1,
+      0
+    ]
+  ],
+  "labels_unary": [
+    [
+      0,
+      3
+    ],
+    [
+      2,
+      -1
+    ],
+    [
+      null,
+      1
+    ]
+  ],
+  "labels_edges": [
+    {
+      "left": 0,
+      "right": 1,
+      "weight": 4
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "weight": 1
+    },
+    {
+      "left": 2,
+      "right": 0,
+      "weight": 2
+    }
+  ],
+  "path_costs": [
+    [
+      null,
+      2,
+      1,
+      null
+    ],
+    [
+      null,
+      null,
+      2,
+      4
+    ],
+    [
+      null,
+      1,
+      null,
+      2
+    ],
+    [
+      null,
+      null,
+      null,
+      null
+    ]
+  ],
+  "path_start": 0,
+  "path_end": 3
+}

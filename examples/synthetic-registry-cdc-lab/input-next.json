@@ -1,0 +1,226 @@
+{
+  "writer_schema": [
+    {
+      "id": 1,
+      "name": "id",
+      "kind": "string",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 2,
+      "name": "version",
+      "kind": "int64",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 3,
+      "name": "source",
+      "kind": "string",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 4,
+      "name": "house",
+      "kind": "string",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 5,
+      "name": "price",
+      "kind": "int64",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 7,
+      "name": "unit",
+      "kind": "string",
+      "required": true,
+      "nullable": false,
+      "has_default": true,
+      "default": "synthetic_tick"
+    }
+  ],
+  "reader_schema": [
+    {
+      "id": 1,
+      "name": "id",
+      "kind": "string",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 2,
+      "name": "version",
+      "kind": "int64",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 3,
+      "name": "source",
+      "kind": "string",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 4,
+      "name": "house",
+      "kind": "string",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 5,
+      "name": "price",
+      "kind": "int64",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 7,
+      "name": "unit",
+      "kind": "string",
+      "required": true,
+      "nullable": false,
+      "has_default": true,
+      "default": "synthetic_tick"
+    }
+  ],
+  "previous": [
+    {
+      "id": "A:1",
+      "version": 2,
+      "source": "A",
+      "house": "house-1",
+      "price": 90,
+      "unit": "synthetic_tick"
+    },
+    {
+      "id": "B:1",
+      "version": 1,
+      "source": "B",
+      "house": "house-1",
+      "price": 110,
+      "unit": "synthetic_tick"
+    },
+    {
+      "id": "B:2",
+      "version": 1,
+      "source": "B",
+      "house": "house-3",
+      "price": 130,
+      "unit": "synthetic_tick"
+    },
+    {
+      "id": "B:3",
+      "version": 1,
+      "source": "B",
+      "house": "house-4",
+      "price": 200,
+      "unit": "synthetic_tick"
+    }
+  ],
+  "frontiers": [
+    {
+      "partition": "A",
+      "start": 12,
+      "end": 12
+    },
+    {
+      "partition": "B",
+      "start": 21,
+      "end": 23
+    }
+  ],
+  "declarations": [
+    {
+      "tx": "batch-2",
+      "partitions": [
+        "B"
+      ],
+      "committed": true
+    }
+  ],
+  "batches": [
+    {
+      "tx": "batch-2",
+      "partition": "B",
+      "start": 21,
+      "end": 23,
+      "committed": true
+    }
+  ],
+  "transactions": [
+    {
+      "tx": "batch-2",
+      "events": [
+        {
+          "id": "B:2",
+          "before": {
+            "version": 1,
+            "value": {
+              "source": "B",
+              "house": "house-3",
+              "price": 130,
+              "unit": "synthetic_tick"
+            }
+          },
+          "after": {
+            "version": 2,
+            "value": {
+              "source": "B",
+              "house": "house-3",
+              "price": 125,
+              "unit": "synthetic_tick"
+            }
+          }
+        },
+        {
+          "id": "B:3",
+          "before": {
+            "version": 1,
+            "value": {
+              "source": "B",
+              "house": "house-4",
+              "price": 200,
+              "unit": "synthetic_tick"
+            }
+          },
+          "after": null
+        }
+      ]
+    }
+  ],
+  "source_labels": [
+    {
+      "source": "A",
+      "label": "Fictional source A"
+    }
+  ],
+  "top_k": 2
+}

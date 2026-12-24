@@ -1,0 +1,7 @@
+loom 1;
+formula saved_rfc4571_frames;
+input frames: records;
+let data = file.encode_rfc4571_frames@1.0.0(frames = $inputs.frames);
+let back = file.decode_rfc4571_frames@1.0.0(data = $steps.data);
+output data = $steps.data;
+output frames = $steps.back;

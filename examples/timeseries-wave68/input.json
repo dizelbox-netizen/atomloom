@@ -1,0 +1,104 @@
+{
+  "left": [
+    0,
+    1,
+    3
+  ],
+  "right": [
+    0,
+    2,
+    3
+  ],
+  "radius": 1,
+  "samples": [
+    0,
+    0,
+    2,
+    2,
+    0,
+    0
+  ],
+  "tolerance": 0,
+  "theiler": 0,
+  "minimum_run": 2,
+  "increments": [
+    -1,
+    1,
+    -1,
+    1
+  ],
+  "lags": [
+    2,
+    3
+  ],
+  "seasonal_samples": [
+    0,
+    2,
+    2,
+    4,
+    4,
+    6
+  ],
+  "period": 2,
+  "segments": 3,
+  "minimum_size": 2,
+  "ar_samples": [
+    0,
+    1,
+    3,
+    7,
+    15
+  ],
+  "order": 1,
+  "coefficients": [
+    4,
+    3,
+    -1
+  ],
+  "denominator": 12,
+  "kalman_samples": [
+    0,
+    2,
+    1
+  ],
+  "transition": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "process_variance": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "observation_variance": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "initial_mean": 0,
+  "initial_variance": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "hp_samples": [
+    0,
+    3,
+    0
+  ],
+  "lambda": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "dfa_samples": [
+    0,
+    1,
+    0,
+    1,
+    0,
+    1,
+    0,
+    1
+  ],
+  "scales": [
+    3,
+    4
+  ]
+}

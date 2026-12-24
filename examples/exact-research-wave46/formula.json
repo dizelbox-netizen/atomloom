@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "name": "research_wave46",
+  "inputs": {
+    "influence_rows": "records",
+    "decision_rows": "records",
+    "decision_threshold": "int64",
+    "decision_scale": "int64",
+    "agreement_pairs": "records",
+    "partial_auc_rows": "records",
+    "partial_auc_fpr_numerator": "int64",
+    "partial_auc_fpr_denominator": "int64",
+    "hotelling_observations": "array",
+    "hotelling_null_mean": "array",
+    "decomposition_rows": "records"
+  },
+  "steps": [
+    {
+      "id": "influence",
+      "use": "metrics.simple_linear_influence_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.influence_rows"
+        }
+      }
+    },
+    {
+      "id": "decision",
+      "use": "metrics.decision_curve_net_benefit_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.decision_rows"
+        },
+        "threshold": {
+          "ref": "inputs.decision_threshold"
+        },
+        "scale": {
+          "ref": "inputs.decision_scale"
+        }
+      }
+    },
+    {
+      "id": "agreement",
+      "use": "metrics.bland_altman_proportional_bias_int@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "inputs.agreement_pairs"
+        }
+      }
+    },
+    {
+      "id": "partial_auc",
+      "use": "metrics.binary_partial_roc_auc_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.partial_auc_rows"
+        },
+        "fpr_numerator": {
+          "ref": "inputs.partial_auc_fpr_numerator"
+        },
+        "fpr_denominator": {
+          "ref": "inputs.partial_auc_fpr_denominator"
+        }
+      }
+    },
+    {
+      "id": "hotelling",
+      "use": "metrics.one_sample_hotelling_t_squared_int@1.0.0",
+      "with": {
+        "observations": {
+          "ref": "inputs.hotelling_observations"
+        },
+        "null_mean": {
+          "ref": "inputs.hotelling_null_mean"
+        }
+      }
+    },
+    {
+      "id": "decomposition",
+      "use": "metrics.oaxaca_blinder_two_group_linear_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.decomposition_rows"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "influence": {
+      "ref": "steps.influence"
+    },
+    "decision": {
+      "ref": "steps.decision"
+    },
+    "agreement": {
+      "ref": "steps.agreement"
+    },
+    "partial_auc": {
+      "ref": "steps.partial_auc"
+    },
+    "hotelling": {
+      "ref": "steps.hotelling"
+    },
+    "decomposition": {
+      "ref": "steps.decomposition"
+    }
+  }
+}

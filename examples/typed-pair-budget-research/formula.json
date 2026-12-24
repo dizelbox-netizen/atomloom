@@ -1,0 +1,310 @@
+{
+  "schema": 1,
+  "name": "typed_pair_budget_research",
+  "inputs": {
+    "signatures": "records",
+    "initial_sources": "array",
+    "source_candidates": "records",
+    "target": "string",
+    "targets": "array",
+    "max_nodes": "int64",
+    "authored_plan": "object",
+    "mutation_step": "int64",
+    "cut_selected": "array"
+  },
+  "steps": [
+    {
+      "id": "initial_closure",
+      "use": "logic.derive_typed_signature_closure@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.signatures"
+        },
+        "sources": {
+          "ref": "inputs.initial_sources"
+        }
+      }
+    },
+    {
+      "id": "missing_source",
+      "use": "optimization.minimum_typed_source_addition_cost_int@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.signatures"
+        },
+        "sources": {
+          "ref": "inputs.initial_sources"
+        },
+        "targets": {
+          "ref": "inputs.targets"
+        },
+        "candidates": {
+          "ref": "inputs.source_candidates"
+        }
+      }
+    },
+    {
+      "id": "source_found",
+      "use": "object.get_bool@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.missing_source"
+        },
+        "field": {
+          "value": "found"
+        }
+      }
+    },
+    {
+      "id": "selected_additions",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "when": {
+          "ref": "steps.source_found"
+        },
+        "object": {
+          "ref": "steps.missing_source"
+        },
+        "field": {
+          "value": "additions"
+        }
+      },
+      "control": {
+        "op": "assert"
+      }
+    },
+    {
+      "id": "ready_sources",
+      "use": "array.union@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.initial_sources"
+        },
+        "right": {
+          "ref": "steps.selected_additions"
+        }
+      }
+    },
+    {
+      "id": "ready_closure",
+      "use": "logic.derive_typed_signature_closure@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.signatures"
+        },
+        "sources": {
+          "ref": "steps.ready_sources"
+        }
+      }
+    },
+    {
+      "id": "tree",
+      "use": "optimization.minimum_typed_expression_tree_cost_int@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.signatures"
+        },
+        "sources": {
+          "ref": "steps.ready_sources"
+        },
+        "target": {
+          "ref": "inputs.target"
+        },
+        "max_nodes": {
+          "ref": "inputs.max_nodes"
+        }
+      }
+    },
+    {
+      "id": "shared",
+      "use": "optimization.minimum_shared_typed_construction_cost_int@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.signatures"
+        },
+        "sources": {
+          "ref": "steps.ready_sources"
+        },
+        "targets": {
+          "ref": "inputs.targets"
+        }
+      }
+    },
+    {
+      "id": "tree_counts",
+      "use": "logic.count_typed_expression_trees_by_size@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.signatures"
+        },
+        "sources": {
+          "ref": "steps.ready_sources"
+        },
+        "target": {
+          "ref": "inputs.target"
+        },
+        "max_nodes": {
+          "ref": "inputs.max_nodes"
+        }
+      }
+    },
+    {
+      "id": "share_authored",
+      "use": "logic.share_identical_typed_expression_nodes@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.signatures"
+        },
+        "plan": {
+          "ref": "inputs.authored_plan"
+        }
+      }
+    },
+    {
+      "id": "plan_inputs",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.share_authored"
+        },
+        "field": {
+          "value": "inputs"
+        }
+      }
+    },
+    {
+      "id": "plan_steps",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.share_authored"
+        },
+        "field": {
+          "value": "steps"
+        }
+      }
+    },
+    {
+      "id": "plan_outputs",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.share_authored"
+        },
+        "field": {
+          "value": "outputs"
+        }
+      }
+    },
+    {
+      "id": "plan_a",
+      "use": "object.set_array@1.0.0",
+      "with": {
+        "object": {
+          "value": {}
+        },
+        "field": {
+          "value": "inputs"
+        },
+        "value": {
+          "ref": "steps.plan_inputs"
+        }
+      }
+    },
+    {
+      "id": "plan_b",
+      "use": "object.set_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.plan_a"
+        },
+        "field": {
+          "value": "steps"
+        },
+        "value": {
+          "ref": "steps.plan_steps"
+        }
+      }
+    },
+    {
+      "id": "normalized_plan",
+      "use": "object.set_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.plan_b"
+        },
+        "field": {
+          "value": "outputs"
+        },
+        "value": {
+          "ref": "steps.plan_outputs"
+        }
+      }
+    },
+    {
+      "id": "mutation",
+      "use": "logic.enumerate_typed_node_rebinding_mutations@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.signatures"
+        },
+        "plan": {
+          "ref": "steps.normalized_plan"
+        },
+        "step": {
+          "ref": "inputs.mutation_step"
+        }
+      }
+    },
+    {
+      "id": "cut",
+      "use": "logic.inspect_typed_subgraph_cut_interface@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.signatures"
+        },
+        "plan": {
+          "ref": "steps.normalized_plan"
+        },
+        "selected": {
+          "ref": "inputs.cut_selected"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "initial_closure": {
+      "ref": "steps.initial_closure"
+    },
+    "missing_source": {
+      "ref": "steps.missing_source"
+    },
+    "ready_sources": {
+      "ref": "steps.ready_sources"
+    },
+    "ready_closure": {
+      "ref": "steps.ready_closure"
+    },
+    "tree": {
+      "ref": "steps.tree"
+    },
+    "shared": {
+      "ref": "steps.shared"
+    },
+    "tree_counts": {
+      "ref": "steps.tree_counts"
+    },
+    "share_authored": {
+      "ref": "steps.share_authored"
+    },
+    "normalized_plan": {
+      "ref": "steps.normalized_plan"
+    },
+    "mutation": {
+      "ref": "steps.mutation"
+    },
+    "cut": {
+      "ref": "steps.cut"
+    }
+  }
+}

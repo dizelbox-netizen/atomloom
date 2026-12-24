@@ -1,0 +1,320 @@
+{
+  "options": [
+    {
+      "id": "one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4,
+      "feasible": true,
+      "cost": "23",
+      "states": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "2"
+      ]
+    },
+    {
+      "id": "slow-two",
+      "capacity": 2,
+      "max_change": 1,
+      "fixed_cost": 8,
+      "feasible": true,
+      "cost": "23",
+      "states": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "2"
+      ]
+    },
+    {
+      "id": "three",
+      "capacity": 3,
+      "max_change": 2,
+      "fixed_cost": 15,
+      "feasible": true,
+      "cost": "15",
+      "states": [
+        0,
+        2,
+        0,
+        0
+      ],
+      "purchased": [
+        "3",
+        "0",
+        "2"
+      ]
+    },
+    {
+      "id": "two",
+      "capacity": 2,
+      "max_change": 2,
+      "fixed_cost": 12,
+      "feasible": true,
+      "cost": "15",
+      "states": [
+        0,
+        2,
+        0,
+        0
+      ],
+      "purchased": [
+        "3",
+        "0",
+        "2"
+      ]
+    },
+    {
+      "id": "zero",
+      "capacity": 0,
+      "max_change": 0,
+      "fixed_cost": 0,
+      "feasible": true,
+      "cost": "31",
+      "states": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "purchased": [
+        "1",
+        "2",
+        "2"
+      ]
+    }
+  ],
+  "feasible": [
+    {
+      "id": "one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4,
+      "feasible": true,
+      "cost": "23",
+      "states": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "2"
+      ],
+      "operating_cost": 23,
+      "total_cost": 27
+    },
+    {
+      "id": "slow-two",
+      "capacity": 2,
+      "max_change": 1,
+      "fixed_cost": 8,
+      "feasible": true,
+      "cost": "23",
+      "states": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "2"
+      ],
+      "operating_cost": 23,
+      "total_cost": 31
+    },
+    {
+      "id": "three",
+      "capacity": 3,
+      "max_change": 2,
+      "fixed_cost": 15,
+      "feasible": true,
+      "cost": "15",
+      "states": [
+        0,
+        2,
+        0,
+        0
+      ],
+      "purchased": [
+        "3",
+        "0",
+        "2"
+      ],
+      "operating_cost": 15,
+      "total_cost": 30
+    },
+    {
+      "id": "two",
+      "capacity": 2,
+      "max_change": 2,
+      "fixed_cost": 12,
+      "feasible": true,
+      "cost": "15",
+      "states": [
+        0,
+        2,
+        0,
+        0
+      ],
+      "purchased": [
+        "3",
+        "0",
+        "2"
+      ],
+      "operating_cost": 15,
+      "total_cost": 27
+    },
+    {
+      "id": "zero",
+      "capacity": 0,
+      "max_change": 0,
+      "fixed_cost": 0,
+      "feasible": true,
+      "cost": "31",
+      "states": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "purchased": [
+        "1",
+        "2",
+        "2"
+      ],
+      "operating_cost": 31,
+      "total_cost": 31
+    }
+  ],
+  "infeasible": [],
+  "frontier": [
+    {
+      "id": "one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4,
+      "feasible": true,
+      "cost": "23",
+      "states": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "2"
+      ],
+      "operating_cost": 23,
+      "total_cost": 27
+    },
+    {
+      "id": "two",
+      "capacity": 2,
+      "max_change": 2,
+      "fixed_cost": 12,
+      "feasible": true,
+      "cost": "15",
+      "states": [
+        0,
+        2,
+        0,
+        0
+      ],
+      "purchased": [
+        "3",
+        "0",
+        "2"
+      ],
+      "operating_cost": 15,
+      "total_cost": 27
+    },
+    {
+      "id": "zero",
+      "capacity": 0,
+      "max_change": 0,
+      "fixed_cost": 0,
+      "feasible": true,
+      "cost": "31",
+      "states": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "purchased": [
+        "1",
+        "2",
+        "2"
+      ],
+      "operating_cost": 31,
+      "total_cost": 31
+    }
+  ],
+  "eligible": [
+    {
+      "id": "one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4,
+      "feasible": true,
+      "cost": "23",
+      "states": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "2"
+      ],
+      "operating_cost": 23,
+      "total_cost": 27
+    }
+  ],
+  "shortlist": [
+    {
+      "id": "one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4,
+      "feasible": true,
+      "cost": "23",
+      "states": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "2"
+      ],
+      "operating_cost": 23,
+      "total_cost": 27
+    }
+  ],
+  "shortlist_count": 1,
+  "decision": "review_shortlist"
+}

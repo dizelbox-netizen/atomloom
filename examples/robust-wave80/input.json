@@ -1,0 +1,84 @@
+{
+  "intervals": [
+    {
+      "lower": 0,
+      "upper": 1
+    },
+    {
+      "lower": 3,
+      "upper": 5
+    }
+  ],
+  "interval_pairs": [
+    {
+      "x_lower": 0,
+      "x_upper": 1,
+      "y_lower": 0,
+      "y_upper": 1
+    },
+    {
+      "x_lower": 2,
+      "x_upper": 3,
+      "y_lower": 1,
+      "y_upper": 2
+    }
+  ],
+  "groups": [
+    [
+      1,
+      2
+    ],
+    [
+      3,
+      5
+    ],
+    [
+      7,
+      8
+    ]
+  ],
+  "samples": [
+    0,
+    1,
+    2,
+    8
+  ],
+  "points": [
+    [
+      0,
+      0
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      5,
+      5
+    ]
+  ],
+  "mcd_keep": 3,
+  "line_pairs": [
+    {
+      "x": 0,
+      "y": 0
+    },
+    {
+      "x": 1,
+      "y": 1
+    },
+    {
+      "x": 2,
+      "y": 0
+    }
+  ],
+  "lts_keep": 2,
+  "tau_numerator": 1,
+  "tau_denominator": 2,
+  "tolerance": 0,
+  "delete_count": 1
+}

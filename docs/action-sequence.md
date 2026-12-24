@@ -2,7 +2,7 @@
 
 A sequence is an ordered list of self-contained formulas. Each stage has its own inputs, effect profile and verification output. A later stage can consume an earlier result. Its permissions remain independent. For instance, a browser can verify an item, then a separate API can record the result.
 
-Start with the [worked example](../examples/action-sequence/README.md). Its two documents can also run independently under the browser and HTTP action runners. The CLI and Python methods here support local planning and offline replay. Live execution requires a trusted Go host.
+Start with the [worked sequence](../examples/action-sequence/sequence.json) and its [saved reply fixture](../examples/action-sequence/replies.json). Its two documents can also run independently under the browser and HTTP action runners. The CLI and Python methods here support local planning and offline replay. Live execution requires a trusted Go host.
 
 ## Sequence and replies
 

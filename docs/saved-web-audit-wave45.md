@@ -1,0 +1,12 @@
+# Saved web evidence audits (wave 45)
+
+Six pure independent atoms operate on saved evidence. JSON inputs use the strict integer-only AtomLoom decoder (256 KiB, no duplicate keys); malformed supported fields fail wholly, not partially. These atoms do not issue requests, follow links, mutate documents, or infer live protocol/browser state.
+
+* `http.audit_saved_connection_option_coverage`: saved ordered headers, string name/value. Splits Connection fields by comma with optional SP/HTAB, validates ASCII tokens and folds case. One row per option in occurrence order, 1-based ordinal, exact case-insensitive saved field count and repeat indicator; at most 256 headers/options. No hop-by-hop forwarding or HTTP conformance decision.
+* `api.project_saved_graphql_directive_argument_shapes`: saved object with directives, each named uniquely with args array. Each argument's name, ordinal within directive, outer type kind, default field presence and non-null marker. 128 directives, 256 total args. No nested type/default syntax parsing or introspection request; duplicate identifiers rejected.
+* `api.project_saved_jsonapi_pagination_link_shapes`: top-level links object; projects first, last, prev, next in that fixed order when declared. Null, string and object-with-href supported; meta presence only, no target echoed or resolved. Validates nonempty bounded clean target text, not URL semantics.
+* `openapi.project_named_numeric_bound_presence`: named inline type:number schema in 3.0/3.1 components. Strict exact integer JSON subset; projects minimum, maximum, multipleOf, dialect-specific exclusive bounds (3.0 booleans or 3.1 integers), null when absent. Rejects nonpositive multipleOf and wrong field kinds. Not a range consistency or schema validator; no ref resolution.
+* `html.project_authored_aria_pressed_states`: saved HTML traversal, 1-based element ordinal, literal true/false/mixed/undefined, native button tag and exactly declared button role. At most 128 observations. Does not compute accessibility tree, interact or infer toggle behavior.
+* `xml.project_selected_leaf_qname_shapes`: bounded XML tree, selects exact expanded element name, leaf-only; trims XML whitespace and splits literal ASCII QName subset (prefix optional). 256 projections. Prefix and local are lexical tokens, not namespace resolution; rejects nested matched nodes and non-ASCII name syntax.
+
+The editable example runs only the six saved inputs independently, returns exact structured evidence, and neither sends network calls nor writes external state.

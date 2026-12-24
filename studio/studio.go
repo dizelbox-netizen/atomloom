@@ -55,6 +55,7 @@ type graphView struct {
 }
 
 type local struct {
+	projectLab            *projectLab
 	snapshot              al.Snapshot
 	slots                 chan struct{}
 	houseContractPlan     *al.Plan
@@ -69,6 +70,7 @@ func Serve(ctx context.Context, l net.Listener, snapshot al.Snapshot) error {
 	// A missing entry in a custom Studio registry disables a sidecar only.
 	housePlan, _ := (al.Compiler{Atoms: snapshot}).CompileJSON([]byte(housepolygonregistry.Formula()))
 	wb := &local{snapshot: snapshot, slots: make(chan struct{}, 2), houseContractPlan: housePlan}
+	wb.projectLab = newProjectLab(ctx, snapshot, wb.slots)
 	configurePublicProperty(wb)
 	return apphost.ServeHandler(ctx, l, wb)
 }
@@ -90,6 +92,8 @@ func (wb *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wb.kirovHouses(w, r)
 	case "/public-property", "/public-property.js", "/api/public-property":
 		wb.handlePublicProperty(w, r)
+	case "/lab-cookbook", "/lab-cookbook.js", "/lab-cookbook.css", "/lab-cookbook-data.json":
+		serveLabCookbookAsset(w, r)
 	case "/", "/studio.js", "/studio.css":
 		serveEditorAsset(w, r)
 	case "/api/studio-build":
@@ -149,6 +153,21 @@ func (wb *local) handleAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		respondError(w, 400, al.Reject(al.Invalid))
 		return
+	}
+	action, _ := m["action"].(string)
+	if r.URL.Path == "/api/authoring" && (action == "event_worker_review" || strings.HasPrefix(action, "lab_project_")) {
+		if err := checkStructuredSampleOuterJSON(b); err != nil {
+			definitionImportError(w, 400, al.CodeOf(err))
+			return
+		}
+	}
+	if r.URL.Path == "/api/preview" {
+		if _, present := m["sample_fragments"]; present {
+			if err := checkStructuredSampleOuterJSON(b); err != nil {
+				respondError(w, 400, err)
+				return
+			}
+		}
 	}
 	switch r.URL.Path {
 	case "/api/authoring":
@@ -228,6 +247,10 @@ func (wb *local) compilePreviewDocument(source string) (*al.Plan, bool, error) {
 }
 
 func (wb *local) preview(w http.ResponseWriter, r *http.Request, m al.Inputs) {
+	if _, present := m["sample_fragments"]; present {
+		wb.structuredSampleFragments(w, r, m)
+		return
+	}
 	if _, present := m[kirovBatchSamplePin]; present {
 		wb.previewKirovBatchSample(w, r, m)
 		return

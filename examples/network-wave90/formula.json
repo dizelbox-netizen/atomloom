@@ -1,0 +1,217 @@
+{
+  "schema": 1,
+  "name": "network_science_lab",
+  "inputs": {
+    "between_node_count": "int64",
+    "between_edges": "records",
+    "harmonic_node_count": "int64",
+    "harmonic_edges": "records",
+    "katz_node_count": "int64",
+    "katz_edges": "records",
+    "katz_alpha_numerator": "int64",
+    "katz_alpha_denominator": "int64",
+    "pagerank_node_count": "int64",
+    "pagerank_edges": "records",
+    "pagerank_damping_numerator": "int64",
+    "pagerank_damping_denominator": "int64",
+    "modularity_node_count": "int64",
+    "modularity_edges": "records",
+    "modularity_labels": "array",
+    "greedy_node_count": "int64",
+    "greedy_edges": "records",
+    "cut_node_count": "int64",
+    "cut_edges": "records",
+    "truss_node_count": "int64",
+    "truss_edges": "records",
+    "triad_node_count": "int64",
+    "triad_edges": "records",
+    "burt_node_count": "int64",
+    "burt_edges": "records",
+    "assort_node_count": "int64",
+    "assort_edges": "records"
+  },
+  "steps": [
+    {
+      "id": "between",
+      "use": "graph.undirected_shortest_path_betweenness_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.between_node_count"
+        },
+        "edges": {
+          "ref": "inputs.between_edges"
+        }
+      }
+    },
+    {
+      "id": "harmonic",
+      "use": "graph.undirected_harmonic_distance_profile_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.harmonic_node_count"
+        },
+        "edges": {
+          "ref": "inputs.harmonic_edges"
+        }
+      }
+    },
+    {
+      "id": "katz",
+      "use": "graph.undirected_katz_centrality_exact_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.katz_node_count"
+        },
+        "edges": {
+          "ref": "inputs.katz_edges"
+        },
+        "alpha_numerator": {
+          "ref": "inputs.katz_alpha_numerator"
+        },
+        "alpha_denominator": {
+          "ref": "inputs.katz_alpha_denominator"
+        }
+      }
+    },
+    {
+      "id": "pagerank",
+      "use": "graph.directed_pagerank_exact_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.pagerank_node_count"
+        },
+        "edges": {
+          "ref": "inputs.pagerank_edges"
+        },
+        "damping_numerator": {
+          "ref": "inputs.pagerank_damping_numerator"
+        },
+        "damping_denominator": {
+          "ref": "inputs.pagerank_damping_denominator"
+        }
+      }
+    },
+    {
+      "id": "modularity",
+      "use": "graph.undirected_partition_modularity_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.modularity_node_count"
+        },
+        "edges": {
+          "ref": "inputs.modularity_edges"
+        },
+        "labels": {
+          "ref": "inputs.modularity_labels"
+        }
+      }
+    },
+    {
+      "id": "greedy",
+      "use": "graph.undirected_greedy_modularity_merge_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.greedy_node_count"
+        },
+        "edges": {
+          "ref": "inputs.greedy_edges"
+        }
+      }
+    },
+    {
+      "id": "cut",
+      "use": "graph.undirected_minimum_normalized_cut_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.cut_node_count"
+        },
+        "edges": {
+          "ref": "inputs.cut_edges"
+        }
+      }
+    },
+    {
+      "id": "truss",
+      "use": "graph.undirected_edge_truss_numbers_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.truss_node_count"
+        },
+        "edges": {
+          "ref": "inputs.truss_edges"
+        }
+      }
+    },
+    {
+      "id": "triad",
+      "use": "graph.directed_induced_triad_census_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.triad_node_count"
+        },
+        "edges": {
+          "ref": "inputs.triad_edges"
+        }
+      }
+    },
+    {
+      "id": "burt",
+      "use": "graph.undirected_burt_constraint_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.burt_node_count"
+        },
+        "edges": {
+          "ref": "inputs.burt_edges"
+        }
+      }
+    },
+    {
+      "id": "assort",
+      "use": "graph.undirected_degree_assortativity_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.assort_node_count"
+        },
+        "edges": {
+          "ref": "inputs.assort_edges"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "between": {
+      "ref": "steps.between"
+    },
+    "harmonic": {
+      "ref": "steps.harmonic"
+    },
+    "katz": {
+      "ref": "steps.katz"
+    },
+    "pagerank": {
+      "ref": "steps.pagerank"
+    },
+    "modularity": {
+      "ref": "steps.modularity"
+    },
+    "greedy": {
+      "ref": "steps.greedy"
+    },
+    "cut": {
+      "ref": "steps.cut"
+    },
+    "truss": {
+      "ref": "steps.truss"
+    },
+    "triad": {
+      "ref": "steps.triad"
+    },
+    "burt": {
+      "ref": "steps.burt"
+    },
+    "assort": {
+      "ref": "steps.assort"
+    }
+  }
+}

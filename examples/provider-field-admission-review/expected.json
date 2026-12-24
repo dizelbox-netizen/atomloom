@@ -1,0 +1,276 @@
+{
+  "schema_review": [
+    {
+      "ordinal": 7,
+      "row": {
+        "key": "h4",
+        "source": "A",
+        "price_minor": "invalid"
+      },
+      "issues": [
+        {
+          "field": "price_minor",
+          "code": "type"
+        }
+      ]
+    },
+    {
+      "ordinal": 8,
+      "row": {
+        "source": "A",
+        "extra": true
+      },
+      "issues": [
+        {
+          "field": "key",
+          "code": "missing"
+        },
+        {
+          "field": "extra",
+          "code": "extra"
+        }
+      ]
+    }
+  ],
+  "collision_groups": [
+    {
+      "key": [
+        "h3",
+        "A"
+      ],
+      "ordinals": [
+        4,
+        5
+      ]
+    }
+  ],
+  "duplicate_review": [
+    {
+      "key": "h3",
+      "source": "A",
+      "price_minor": 3,
+      "status": "listed"
+    },
+    {
+      "key": "h3",
+      "source": "A",
+      "price_minor": 4,
+      "status": "listed"
+    }
+  ],
+  "unique_rows": [
+    {
+      "key": "h1",
+      "source": "A",
+      "price_minor": 100,
+      "status": "listed"
+    },
+    {
+      "key": "h1",
+      "source": "B",
+      "price_minor": 120,
+      "status": null
+    },
+    {
+      "key": "h2",
+      "source": "A",
+      "price_minor": 0
+    },
+    {
+      "key": "h2",
+      "source": "B",
+      "status": ""
+    },
+    {
+      "key": "h3",
+      "source": "B",
+      "price_minor": 5,
+      "status": "reported-removed"
+    }
+  ],
+  "resolution_candidates": [
+    {
+      "key": "h1",
+      "fields": [
+        {
+          "field": "price_minor",
+          "source": "A",
+          "value": 100,
+          "state": "value",
+          "eligible_count": 2,
+          "disagrees": true
+        },
+        {
+          "field": "status",
+          "source": "B",
+          "value": null,
+          "state": "null",
+          "eligible_count": 2,
+          "disagrees": true
+        }
+      ]
+    },
+    {
+      "key": "h2",
+      "fields": [
+        {
+          "field": "price_minor",
+          "source": "A",
+          "value": 0,
+          "state": "value",
+          "eligible_count": 1,
+          "disagrees": false
+        },
+        {
+          "field": "status",
+          "source": "B",
+          "value": "",
+          "state": "value",
+          "eligible_count": 1,
+          "disagrees": false
+        }
+      ]
+    },
+    {
+      "key": "h3",
+      "fields": [
+        {
+          "field": "price_minor",
+          "source": "B",
+          "value": 5,
+          "state": "value",
+          "eligible_count": 1,
+          "disagrees": false
+        },
+        {
+          "field": "status",
+          "source": "B",
+          "value": "reported-removed",
+          "state": "value",
+          "eligible_count": 1,
+          "disagrees": false
+        }
+      ]
+    }
+  ],
+  "field_provenance": [
+    {
+      "key": "h1",
+      "field": "price_minor",
+      "source": "A",
+      "value": 100,
+      "state": "value",
+      "eligible_count": 2,
+      "disagrees": true
+    },
+    {
+      "key": "h1",
+      "field": "status",
+      "source": "B",
+      "value": null,
+      "state": "null",
+      "eligible_count": 2,
+      "disagrees": true
+    },
+    {
+      "key": "h2",
+      "field": "price_minor",
+      "source": "A",
+      "value": 0,
+      "state": "value",
+      "eligible_count": 1,
+      "disagrees": false
+    },
+    {
+      "key": "h2",
+      "field": "status",
+      "source": "B",
+      "value": "",
+      "state": "value",
+      "eligible_count": 1,
+      "disagrees": false
+    },
+    {
+      "key": "h3",
+      "field": "price_minor",
+      "source": "B",
+      "value": 5,
+      "state": "value",
+      "eligible_count": 1,
+      "disagrees": false
+    },
+    {
+      "key": "h3",
+      "field": "status",
+      "source": "B",
+      "value": "reported-removed",
+      "state": "value",
+      "eligible_count": 1,
+      "disagrees": false
+    }
+  ],
+  "disagreement_review": [
+    {
+      "key": "h1",
+      "field": "price_minor",
+      "source": "A",
+      "value": 100,
+      "state": "value",
+      "eligible_count": 2,
+      "disagrees": true
+    },
+    {
+      "key": "h1",
+      "field": "status",
+      "source": "B",
+      "value": null,
+      "state": "null",
+      "eligible_count": 2,
+      "disagrees": true
+    }
+  ],
+  "missing_review": [],
+  "null_review": [
+    {
+      "key": "h1",
+      "field": "status",
+      "source": "B",
+      "value": null,
+      "state": "null",
+      "eligible_count": 2,
+      "disagrees": true
+    }
+  ],
+  "price_review": [
+    {
+      "key": "h2",
+      "field": "price_minor",
+      "source": "A",
+      "value": 0,
+      "state": "value",
+      "eligible_count": 1,
+      "disagrees": false
+    }
+  ],
+  "status_review": [
+    {
+      "key": "h2",
+      "field": "status",
+      "source": "B",
+      "value": "",
+      "state": "value",
+      "eligible_count": 1,
+      "disagrees": false
+    }
+  ],
+  "schema_reject_count": 2,
+  "duplicate_row_count": 2,
+  "disagreement_field_count": 2,
+  "missing_field_count": 0,
+  "null_field_count": 1,
+  "invalid_price_count": 1,
+  "invalid_status_count": 1,
+  "unique_row_count": 5,
+  "needs_review": true,
+  "decision": "manual_review_required"
+}

@@ -1,0 +1,161 @@
+{
+  "spline": [
+    {
+      "left": 0,
+      "right": 1,
+      "a": {
+        "numerator": "0",
+        "denominator": "1"
+      },
+      "b": {
+        "numerator": "3",
+        "denominator": "2"
+      },
+      "c": {
+        "numerator": "0",
+        "denominator": "1"
+      },
+      "d": {
+        "numerator": "-1",
+        "denominator": "2"
+      }
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "a": {
+        "numerator": "1",
+        "denominator": "1"
+      },
+      "b": {
+        "numerator": "0",
+        "denominator": "1"
+      },
+      "c": {
+        "numerator": "-3",
+        "denominator": "2"
+      },
+      "d": {
+        "numerator": "1",
+        "denominator": "2"
+      }
+    }
+  ],
+  "tensor": [
+    [
+      "3",
+      "6"
+    ],
+    [
+      "4",
+      "8"
+    ]
+  ],
+  "iterations_result": [
+    {
+      "iteration": 0,
+      "values": [
+        {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      ],
+      "residual_squared": {
+        "numerator": "18",
+        "denominator": "1"
+      }
+    },
+    {
+      "iteration": 1,
+      "values": [
+        {
+          "numerator": "3",
+          "denominator": "2"
+        },
+        {
+          "numerator": "3",
+          "denominator": "2"
+        }
+      ],
+      "residual_squared": {
+        "numerator": "9",
+        "denominator": "2"
+      }
+    },
+    {
+      "iteration": 2,
+      "values": [
+        {
+          "numerator": "3",
+          "denominator": "4"
+        },
+        {
+          "numerator": "3",
+          "denominator": "4"
+        }
+      ],
+      "residual_squared": {
+        "numerator": "9",
+        "denominator": "8"
+      }
+    }
+  ],
+  "circle": {
+    "center": {
+      "x": {
+        "numerator": "1",
+        "denominator": "1"
+      },
+      "y": {
+        "numerator": "1",
+        "denominator": "1"
+      }
+    },
+    "radius_squared": {
+      "numerator": "2",
+      "denominator": "1"
+    }
+  },
+  "tetra": {
+    "weights": [
+      {
+        "numerator": "1",
+        "denominator": "2"
+      },
+      {
+        "numerator": "1",
+        "denominator": "2"
+      },
+      {
+        "numerator": "0",
+        "denominator": "1"
+      },
+      {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    ],
+    "inside_or_boundary": true,
+    "signed_six_volume": "8"
+  },
+  "tail": {
+    "mean": {
+      "numerator": "9",
+      "denominator": "5"
+    },
+    "mass": {
+      "numerator": "5",
+      "denominator": "2"
+    },
+    "cutoff": 5,
+    "cutoff_used_mass": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "total_weight": "5"
+  }
+}

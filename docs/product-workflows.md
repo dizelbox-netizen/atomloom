@@ -28,16 +28,16 @@ the last known source reference and photo references.
   to all records or permission to bypass restrictions. Stop a collection
   on access challenges; don't turn them into apparently complete scans.
 
-The [column-mapping form](../examples/listing-recipe/README.md)
+The column-mapping form ([recipe](../examples/listing-recipe/recipe.json))
 compiles a preview formula from explicit field choices without manual
-formula syntax. The [HTML workflow](../examples/listings-html-workflow/README.md)
+formula syntax. The [HTML workflow formula](../examples/listings-html-workflow/flow.loom.json)
 extracts nested fields per card, converts exact amounts, then reconciles
-a captured snapshot as one formula. The [saved HTML layout profile](../examples/listing-html-profile/README.md) lets the operator choose a reviewed profile and scope without editing selectors. A separate [controlled HTTP test](../examples/listing-page-capture/README.md)
+a captured snapshot as one formula. The saved HTML layout profile ([local fixture check](../examples/listing-html-profile/smoke.py)) lets the operator choose a reviewed profile and scope without editing selectors. A separate [controlled HTTP test source](../examples/listing-page-capture/capture_test.go)
 proves actual HTML and raster transfer, including keeping valid listing
 observations when an optional thumbnail fails. These are separate from
 any approved marketplace connector.
 
-The [local photo view](../examples/property-photo-preview/README.md) renders
+The local photo view ([test source](../examples/property-photo-preview/smoke.py)) renders
 only independently pinned PNG bytes that match both a listing ID and its
 reviewed image reference. The dedicated read-only page cannot load a remote
 URL; a missing or stale image shows a placeholder. The ordinary registry
@@ -49,16 +49,16 @@ open the [editable Studio formula](http://127.0.0.1:7071/#kirov-same-listing-pho
 Provide the same source-qualified listing ID on both sides and an explicit
 polygon. You can supply two local HTML files and two JPEGs for one Preview;
 the files are not saved to the workspace or registry. For a scripted
-caller, use the [locked JSON method](../examples/kirov-same-listing-photo-api/README.md).
+caller, use the [locked JSON method manifest](../examples/kirov-same-listing-photo-api/app.json).
 The result compares original JPEG bytes and prepared PNG bytes; it does
 not infer sale, chronology or current availability.
 
 The [local listing registry example](../examples/regional-listing-history/smoke.py)
 imports five successive snapshots in separate CLI processes and keeps
 the exact committed history across restarts. The
-[synthetic dashboard](../examples/regional-listings-board/README.md)
+[synthetic dashboard manifest](../examples/regional-listings-board/app.json)
 displays the same typed result format without reading live sources or
-retrieving photos. The [CSV formula](../examples/listing-csv-workflow/README.md)
+retrieving photos. The [CSV formula](../examples/listing-csv-workflow/flow.loom.json)
 is the visible four-atom composition from a reviewed export to a state
 and event update. It does not grant source access. For an existing registry,
 `property-report --store DIR --app MANIFEST --lock FILE SHA256` reads the
@@ -86,7 +86,7 @@ revision. It must not merge, change project rules, or treat externally
 supplied booleans as authentication. In dry run, record the reason and
 proposed action only. See [GitLab's approvals API](https://docs.gitlab.com/api/merge_request_approvals/).
 
-The [inbox formula](../examples/mr-inbox-formula/flow.loom) deliberately
+The [inbox formula](../examples/mr-inbox-formula/flow.loom.json) deliberately
 contains no approval effect: it extracts one unambiguous same-origin MR
 link from supplied structured links, binds its project and ID to the
 host-verified observation, and only then calls the eligibility atom.
@@ -119,12 +119,12 @@ disallowed origin do not become ready, and a matching scope with missing
 evidence does not become an observation. This is an intake check, not a
 web search or factual provenance attestation.
 
-The [author-supplied hypothesis laboratory](../examples/experiment-hypotheses/README.md)
+The author-supplied hypothesis laboratory ([synthetic check](../examples/experiment-hypotheses/smoke.py))
 now freezes selection on one declared split and evaluates only the
 winner on independently committed holdout bytes. Its included failing
 regime demonstrates no retrospective reselection.
 
-The [scored maintenance laboratory](../examples/scored-maintenance-lab/README.md)
+The scored maintenance laboratory ([synthetic check](../examples/scored-maintenance-lab/smoke.py))
 adds a separately pinned scoring formula. Two hypotheses with equal
 accuracy rank differently when a missed alert costs more than a false
 alarm. The chosen hypothesis fails the separately declared holdout

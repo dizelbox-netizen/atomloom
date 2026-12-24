@@ -1,0 +1,442 @@
+{
+  "invariant_model": {
+    "state_count": 4,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 3
+      },
+      {
+        "from": 1,
+        "symbol": 1,
+        "to": 2
+      },
+      {
+        "from": 3,
+        "symbol": 1,
+        "to": 3
+      }
+    ]
+  },
+  "invariant_invariant": [
+    0,
+    1,
+    2
+  ],
+  "milestones_model": {
+    "state_count": 4,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 3
+      },
+      {
+        "from": 1,
+        "symbol": 1,
+        "to": 2
+      },
+      {
+        "from": 3,
+        "symbol": 1,
+        "to": 3
+      }
+    ]
+  },
+  "milestones_milestones": [
+    1,
+    2
+  ],
+  "milestones_forbidden": [
+    3
+  ],
+  "inclusion_left": {
+    "state_count": 4,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 3
+      },
+      {
+        "from": 1,
+        "symbol": 1,
+        "to": 2
+      },
+      {
+        "from": 3,
+        "symbol": 1,
+        "to": 3
+      }
+    ]
+  },
+  "inclusion_right": {
+    "state_count": 3,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 1,
+        "symbol": 0,
+        "to": 2
+      },
+      {
+        "from": 2,
+        "symbol": 1,
+        "to": 2
+      }
+    ]
+  },
+  "opacity_model": {
+    "state_count": 4,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 3
+      },
+      {
+        "from": 1,
+        "symbol": 1,
+        "to": 2
+      },
+      {
+        "from": 3,
+        "symbol": 1,
+        "to": 3
+      }
+    ]
+  },
+  "opacity_secret": [
+    3
+  ],
+  "simulation_left": {
+    "state_count": 4,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 3
+      },
+      {
+        "from": 1,
+        "symbol": 1,
+        "to": 2
+      },
+      {
+        "from": 3,
+        "symbol": 1,
+        "to": 3
+      }
+    ]
+  },
+  "simulation_right": {
+    "state_count": 3,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 1,
+        "symbol": 0,
+        "to": 2
+      },
+      {
+        "from": 2,
+        "symbol": 1,
+        "to": 2
+      }
+    ]
+  },
+  "weak_model": {
+    "state_count": 3,
+    "alphabet_size": 1,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": -1,
+        "to": 1
+      },
+      {
+        "from": 1,
+        "symbol": 0,
+        "to": 2
+      },
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 2
+      }
+    ]
+  },
+  "diamonds_model": {
+    "state_count": 3,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 0,
+        "symbol": 1,
+        "to": 2
+      },
+      {
+        "from": 1,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 2,
+        "symbol": 0,
+        "to": 2
+      },
+      {
+        "from": 2,
+        "symbol": 1,
+        "to": 2
+      }
+    ]
+  },
+  "diamonds_action_pairs": [
+    {
+      "first": 0,
+      "second": 1
+    }
+  ],
+  "monitor_model": {
+    "state_count": 3,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 0,
+        "symbol": 1,
+        "to": 2
+      },
+      {
+        "from": 1,
+        "symbol": 0,
+        "to": 2
+      },
+      {
+        "from": 1,
+        "symbol": 1,
+        "to": 1
+      },
+      {
+        "from": 2,
+        "symbol": 0,
+        "to": 2
+      },
+      {
+        "from": 2,
+        "symbol": 1,
+        "to": 2
+      }
+    ]
+  },
+  "monitor_prefix": [
+    0
+  ],
+  "fault_model": {
+    "state_count": 4,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 3
+      },
+      {
+        "from": 1,
+        "symbol": 1,
+        "to": 2
+      },
+      {
+        "from": 3,
+        "symbol": 1,
+        "to": 3
+      }
+    ]
+  },
+  "fault_fault_states": [
+    3
+  ],
+  "fault_delay": 1,
+  "homing_next": [
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      2,
+      2
+    ]
+  ],
+  "homing_outputs": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      0
+    ]
+  ],
+  "nonblocking_model": {
+    "state_count": 4,
+    "alphabet_size": 2,
+    "initial": [
+      0
+    ],
+    "accepting": [
+      2
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 1
+      },
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 3
+      },
+      {
+        "from": 1,
+        "symbol": 1,
+        "to": 2
+      },
+      {
+        "from": 3,
+        "symbol": 1,
+        "to": 3
+      }
+    ]
+  }
+}

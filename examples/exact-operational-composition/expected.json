@@ -1,0 +1,90 @@
+{
+  "connector": {
+    "feasible": true,
+    "weight_decimal": "6",
+    "selected": [
+      0,
+      1,
+      4
+    ]
+  },
+  "partition": {
+    "peak_decimal": "4",
+    "rows": [
+      {
+        "ordinal": 0,
+        "group": 0,
+        "balance_decimal": "4"
+      },
+      {
+        "ordinal": 1,
+        "group": 1,
+        "balance_decimal": "3"
+      },
+      {
+        "ordinal": 2,
+        "group": 1,
+        "balance_decimal": "-2"
+      },
+      {
+        "ordinal": 3,
+        "group": 0,
+        "balance_decimal": "0"
+      },
+      {
+        "ordinal": 4,
+        "group": 0,
+        "balance_decimal": "1"
+      }
+    ]
+  },
+  "precedence": [
+    {
+      "arc_ordinal": 0,
+      "gap_decimal": "-1",
+      "violated": true
+    },
+    {
+      "arc_ordinal": 1,
+      "gap_decimal": "0",
+      "violated": false
+    },
+    {
+      "arc_ordinal": 2,
+      "gap_decimal": "2",
+      "violated": false
+    }
+  ],
+  "hausdorff": {
+    "first_to_second": {
+      "distance_decimal": "2",
+      "from_ordinal": 3,
+      "nearest_ordinal": 2
+    },
+    "second_to_first": {
+      "distance_decimal": "2",
+      "from_ordinal": 2,
+      "nearest_ordinal": 3
+    }
+  },
+  "matching": {
+    "weight_decimal": "14",
+    "pairs": [
+      {
+        "left": 0,
+        "right": 4
+      },
+      {
+        "left": 1,
+        "right": 3
+      }
+    ]
+  },
+  "nested": {
+    "length": 6,
+    "span": {
+      "start": 1,
+      "end": 7
+    }
+  }
+}

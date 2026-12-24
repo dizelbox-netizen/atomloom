@@ -1,0 +1,10 @@
+loom 1;
+formula donor;
+input u: int64;
+input v: int64;
+let a = integer.add@1.0.0(left=$inputs.u,right=-2);
+let b = integer.add@1.0.0(left=$inputs.v,right=4);
+let root = integer.multiply@1.0.0(left=$steps.a,right=$steps.b);
+let unrelated = integer.add@1.0.0(left=$inputs.v,right=10);
+output result=$steps.root;
+output ignored=$steps.unrelated;

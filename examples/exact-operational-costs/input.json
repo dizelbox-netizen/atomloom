@@ -1,0 +1,117 @@
+{
+  "node_count": 4,
+  "edges": [
+    {
+      "left": 0,
+      "right": 3,
+      "weight": 4
+    },
+    {
+      "left": 0,
+      "right": 2,
+      "weight": 2
+    },
+    {
+      "left": 1,
+      "right": 3,
+      "weight": 5
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "weight": 1
+    }
+  ],
+  "weights": [
+    8,
+    4,
+    3,
+    2,
+    1
+  ],
+  "max_length": 3,
+  "ranges": [
+    {
+      "start": 0,
+      "end": 3
+    },
+    {
+      "start": 4,
+      "end": 7
+    },
+    {
+      "start": 7,
+      "end": 9
+    },
+    {
+      "start": 14,
+      "end": 19
+    },
+    {
+      "start": 21,
+      "end": 23
+    }
+  ],
+  "extra_budget": 3,
+  "events": [
+    {
+      "key": 4,
+      "delta": -1
+    },
+    {
+      "key": 4,
+      "delta": 3
+    },
+    {
+      "key": 2,
+      "delta": 1
+    },
+    {
+      "key": 4,
+      "delta": -2
+    },
+    {
+      "key": 4,
+      "delta": -2
+    },
+    {
+      "key": 4,
+      "delta": -1
+    },
+    {
+      "key": 2,
+      "delta": 5
+    }
+  ],
+  "arcs": [
+    {
+      "from": 0,
+      "to": 1
+    },
+    {
+      "from": 1,
+      "to": 0
+    },
+    {
+      "from": 0,
+      "to": 1
+    },
+    {
+      "from": 1,
+      "to": 1
+    },
+    {
+      "from": 1,
+      "to": 2
+    }
+  ],
+  "deltas": [
+    -4,
+    10,
+    -3,
+    -9,
+    5
+  ],
+  "capacity": 6,
+  "initial": 2
+}

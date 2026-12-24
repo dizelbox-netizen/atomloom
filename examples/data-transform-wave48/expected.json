@@ -1,0 +1,1247 @@
+{
+  "fallback": [
+    {
+      "key": "empty",
+      "field": "active",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "candidates": [
+        {
+          "source": "A",
+          "reason": "unsupplied_row",
+          "value": null,
+          "rank": 0
+        },
+        {
+          "source": "C",
+          "reason": "unsupplied_row",
+          "value": null,
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "empty",
+      "field": "price",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "candidates": [
+        {
+          "source": "A",
+          "reason": "unsupplied_row",
+          "value": null,
+          "rank": 0
+        },
+        {
+          "source": "B",
+          "reason": "unsupplied_row",
+          "value": null,
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "empty",
+      "field": "status",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "candidates": [
+        {
+          "source": "B",
+          "reason": "unsupplied_row",
+          "value": null,
+          "rank": 0
+        },
+        {
+          "source": "A",
+          "reason": "unsupplied_row",
+          "value": null,
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "joint",
+      "field": "active",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": false
+      },
+      "candidates": [
+        {
+          "source": "A",
+          "reason": "eligible_value",
+          "value": false,
+          "rank": 0
+        },
+        {
+          "source": "C",
+          "reason": "unsupplied_row",
+          "value": null,
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "joint",
+      "field": "price",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": 1
+      },
+      "candidates": [
+        {
+          "source": "A",
+          "reason": "eligible_value",
+          "value": 1,
+          "rank": 0
+        },
+        {
+          "source": "B",
+          "reason": "eligible_value",
+          "value": 1,
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "joint",
+      "field": "status",
+      "baseline": {
+        "state": "value",
+        "source": "B",
+        "value": "x"
+      },
+      "candidates": [
+        {
+          "source": "B",
+          "reason": "eligible_value",
+          "value": "x",
+          "rank": 0
+        },
+        {
+          "source": "A",
+          "reason": "eligible_value",
+          "value": "x",
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "mixed",
+      "field": "active",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": false
+      },
+      "candidates": [
+        {
+          "source": "A",
+          "reason": "eligible_value",
+          "value": false,
+          "rank": 0
+        },
+        {
+          "source": "C",
+          "reason": "eligible_value",
+          "value": true,
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "mixed",
+      "field": "price",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": 0
+      },
+      "candidates": [
+        {
+          "source": "A",
+          "reason": "eligible_value",
+          "value": 0,
+          "rank": 0
+        },
+        {
+          "source": "B",
+          "reason": "eligible_value",
+          "value": 9,
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "mixed",
+      "field": "status",
+      "baseline": {
+        "state": "value",
+        "source": "B",
+        "value": ""
+      },
+      "candidates": [
+        {
+          "source": "B",
+          "reason": "eligible_value",
+          "value": "",
+          "rank": 0
+        },
+        {
+          "source": "A",
+          "reason": "eligible_value",
+          "value": "different",
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "б",
+      "field": "active",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "candidates": [
+        {
+          "source": "A",
+          "reason": "missing_field",
+          "value": null,
+          "rank": 0
+        },
+        {
+          "source": "C",
+          "reason": "unsupplied_row",
+          "value": null,
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "б",
+      "field": "price",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "candidates": [
+        {
+          "source": "A",
+          "reason": "skipped_null",
+          "value": null,
+          "rank": 0
+        },
+        {
+          "source": "B",
+          "reason": "missing_field",
+          "value": null,
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "key": "б",
+      "field": "status",
+      "baseline": {
+        "state": "null",
+        "source": "B",
+        "value": null
+      },
+      "candidates": [
+        {
+          "source": "B",
+          "reason": "eligible_null",
+          "value": null,
+          "rank": 0
+        },
+        {
+          "source": "A",
+          "reason": "eligible_value",
+          "value": "x",
+          "rank": 1
+        }
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "scenario": "none",
+      "key": "empty",
+      "field": "active",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "none",
+      "key": "empty",
+      "field": "price",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "none",
+      "key": "empty",
+      "field": "status",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "none",
+      "key": "joint",
+      "field": "active",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": false
+      },
+      "after": {
+        "state": "value",
+        "source": "A",
+        "value": false
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 1
+    },
+    {
+      "scenario": "none",
+      "key": "joint",
+      "field": "price",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": 1
+      },
+      "after": {
+        "state": "value",
+        "source": "A",
+        "value": 1
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 2
+    },
+    {
+      "scenario": "none",
+      "key": "joint",
+      "field": "status",
+      "baseline": {
+        "state": "value",
+        "source": "B",
+        "value": "x"
+      },
+      "after": {
+        "state": "value",
+        "source": "B",
+        "value": "x"
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 2
+    },
+    {
+      "scenario": "none",
+      "key": "mixed",
+      "field": "active",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": false
+      },
+      "after": {
+        "state": "value",
+        "source": "A",
+        "value": false
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 2
+    },
+    {
+      "scenario": "none",
+      "key": "mixed",
+      "field": "price",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": 0
+      },
+      "after": {
+        "state": "value",
+        "source": "A",
+        "value": 0
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 2
+    },
+    {
+      "scenario": "none",
+      "key": "mixed",
+      "field": "status",
+      "baseline": {
+        "state": "value",
+        "source": "B",
+        "value": ""
+      },
+      "after": {
+        "state": "value",
+        "source": "B",
+        "value": ""
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 2
+    },
+    {
+      "scenario": "none",
+      "key": "б",
+      "field": "active",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "none",
+      "key": "б",
+      "field": "price",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "none",
+      "key": "б",
+      "field": "status",
+      "baseline": {
+        "state": "null",
+        "source": "B",
+        "value": null
+      },
+      "after": {
+        "state": "null",
+        "source": "B",
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 2
+    },
+    {
+      "scenario": "A-out",
+      "key": "empty",
+      "field": "active",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "A-out",
+      "key": "empty",
+      "field": "price",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "A-out",
+      "key": "empty",
+      "field": "status",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "A-out",
+      "key": "joint",
+      "field": "active",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": false
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": true,
+      "provenance_changed": true,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "A-out",
+      "key": "joint",
+      "field": "price",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": 1
+      },
+      "after": {
+        "state": "value",
+        "source": "B",
+        "value": 1
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": true,
+      "eligible_count": 1
+    },
+    {
+      "scenario": "A-out",
+      "key": "joint",
+      "field": "status",
+      "baseline": {
+        "state": "value",
+        "source": "B",
+        "value": "x"
+      },
+      "after": {
+        "state": "value",
+        "source": "B",
+        "value": "x"
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 1
+    },
+    {
+      "scenario": "A-out",
+      "key": "mixed",
+      "field": "active",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": false
+      },
+      "after": {
+        "state": "value",
+        "source": "C",
+        "value": true
+      },
+      "value_or_state_changed": true,
+      "provenance_changed": true,
+      "eligible_count": 1
+    },
+    {
+      "scenario": "A-out",
+      "key": "mixed",
+      "field": "price",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": 0
+      },
+      "after": {
+        "state": "value",
+        "source": "B",
+        "value": 9
+      },
+      "value_or_state_changed": true,
+      "provenance_changed": true,
+      "eligible_count": 1
+    },
+    {
+      "scenario": "A-out",
+      "key": "mixed",
+      "field": "status",
+      "baseline": {
+        "state": "value",
+        "source": "B",
+        "value": ""
+      },
+      "after": {
+        "state": "value",
+        "source": "B",
+        "value": ""
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 1
+    },
+    {
+      "scenario": "A-out",
+      "key": "б",
+      "field": "active",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "A-out",
+      "key": "б",
+      "field": "price",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "A-out",
+      "key": "б",
+      "field": "status",
+      "baseline": {
+        "state": "null",
+        "source": "B",
+        "value": null
+      },
+      "after": {
+        "state": "null",
+        "source": "B",
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 1
+    },
+    {
+      "scenario": "all",
+      "key": "empty",
+      "field": "active",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "empty",
+      "field": "price",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "empty",
+      "field": "status",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "joint",
+      "field": "active",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": false
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": true,
+      "provenance_changed": true,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "joint",
+      "field": "price",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": 1
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": true,
+      "provenance_changed": true,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "joint",
+      "field": "status",
+      "baseline": {
+        "state": "value",
+        "source": "B",
+        "value": "x"
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": true,
+      "provenance_changed": true,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "mixed",
+      "field": "active",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": false
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": true,
+      "provenance_changed": true,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "mixed",
+      "field": "price",
+      "baseline": {
+        "state": "value",
+        "source": "A",
+        "value": 0
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": true,
+      "provenance_changed": true,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "mixed",
+      "field": "status",
+      "baseline": {
+        "state": "value",
+        "source": "B",
+        "value": ""
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": true,
+      "provenance_changed": true,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "б",
+      "field": "active",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "б",
+      "field": "price",
+      "baseline": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": false,
+      "provenance_changed": false,
+      "eligible_count": 0
+    },
+    {
+      "scenario": "all",
+      "key": "б",
+      "field": "status",
+      "baseline": {
+        "state": "null",
+        "source": "B",
+        "value": null
+      },
+      "after": {
+        "state": "missing",
+        "source": null,
+        "value": null
+      },
+      "value_or_state_changed": true,
+      "provenance_changed": true,
+      "eligible_count": 0
+    }
+  ],
+  "tuple": [
+    {
+      "key": "empty",
+      "selected_fields": [
+        {
+          "field": "active",
+          "state": "missing",
+          "source": null,
+          "value": null
+        },
+        {
+          "field": "price",
+          "state": "missing",
+          "source": null,
+          "value": null
+        },
+        {
+          "field": "status",
+          "state": "missing",
+          "source": null,
+          "value": null
+        }
+      ],
+      "complete": false,
+      "matching_sources": [],
+      "source_witnesses": [
+        {
+          "source": "A",
+          "matching_fields": [],
+          "mismatching_fields": [],
+          "unavailable_fields": [
+            "active",
+            "price",
+            "status"
+          ]
+        },
+        {
+          "source": "B",
+          "matching_fields": [],
+          "mismatching_fields": [],
+          "unavailable_fields": [
+            "active",
+            "price",
+            "status"
+          ]
+        },
+        {
+          "source": "C",
+          "matching_fields": [],
+          "mismatching_fields": [],
+          "unavailable_fields": [
+            "active",
+            "price",
+            "status"
+          ]
+        }
+      ],
+      "jointly_witnessed": false
+    },
+    {
+      "key": "joint",
+      "selected_fields": [
+        {
+          "field": "active",
+          "state": "value",
+          "source": "A",
+          "value": false
+        },
+        {
+          "field": "price",
+          "state": "value",
+          "source": "A",
+          "value": 1
+        },
+        {
+          "field": "status",
+          "state": "value",
+          "source": "B",
+          "value": "x"
+        }
+      ],
+      "complete": true,
+      "matching_sources": [
+        "A"
+      ],
+      "source_witnesses": [
+        {
+          "source": "A",
+          "matching_fields": [
+            "active",
+            "price",
+            "status"
+          ],
+          "mismatching_fields": [],
+          "unavailable_fields": []
+        },
+        {
+          "source": "B",
+          "matching_fields": [
+            "price",
+            "status"
+          ],
+          "mismatching_fields": [],
+          "unavailable_fields": [
+            "active"
+          ]
+        },
+        {
+          "source": "C",
+          "matching_fields": [],
+          "mismatching_fields": [],
+          "unavailable_fields": [
+            "active",
+            "price",
+            "status"
+          ]
+        }
+      ],
+      "jointly_witnessed": true
+    },
+    {
+      "key": "mixed",
+      "selected_fields": [
+        {
+          "field": "active",
+          "state": "value",
+          "source": "A",
+          "value": false
+        },
+        {
+          "field": "price",
+          "state": "value",
+          "source": "A",
+          "value": 0
+        },
+        {
+          "field": "status",
+          "state": "value",
+          "source": "B",
+          "value": ""
+        }
+      ],
+      "complete": true,
+      "matching_sources": [],
+      "source_witnesses": [
+        {
+          "source": "A",
+          "matching_fields": [
+            "active",
+            "price"
+          ],
+          "mismatching_fields": [
+            "status"
+          ],
+          "unavailable_fields": []
+        },
+        {
+          "source": "B",
+          "matching_fields": [
+            "status"
+          ],
+          "mismatching_fields": [
+            "price"
+          ],
+          "unavailable_fields": [
+            "active"
+          ]
+        },
+        {
+          "source": "C",
+          "matching_fields": [],
+          "mismatching_fields": [
+            "active"
+          ],
+          "unavailable_fields": [
+            "price",
+            "status"
+          ]
+        }
+      ],
+      "jointly_witnessed": false
+    },
+    {
+      "key": "б",
+      "selected_fields": [
+        {
+          "field": "active",
+          "state": "missing",
+          "source": null,
+          "value": null
+        },
+        {
+          "field": "price",
+          "state": "missing",
+          "source": null,
+          "value": null
+        },
+        {
+          "field": "status",
+          "state": "null",
+          "source": "B",
+          "value": null
+        }
+      ],
+      "complete": false,
+      "matching_sources": [],
+      "source_witnesses": [
+        {
+          "source": "A",
+          "matching_fields": [],
+          "mismatching_fields": [
+            "status"
+          ],
+          "unavailable_fields": [
+            "active",
+            "price"
+          ]
+        },
+        {
+          "source": "B",
+          "matching_fields": [
+            "status"
+          ],
+          "mismatching_fields": [],
+          "unavailable_fields": [
+            "active",
+            "price"
+          ]
+        },
+        {
+          "source": "C",
+          "matching_fields": [],
+          "mismatching_fields": [],
+          "unavailable_fields": [
+            "active",
+            "price",
+            "status"
+          ]
+        }
+      ],
+      "jointly_witnessed": false
+    }
+  ],
+  "coverage": [
+    {
+      "field": "active",
+      "source": "A",
+      "unsupplied_row": 1,
+      "missing_field": 1,
+      "skipped_null": 0,
+      "eligible_null": 0,
+      "eligible_value": 2,
+      "selected_count": 2,
+      "same_as_selected_count": 2,
+      "different_from_selected_count": 0
+    },
+    {
+      "field": "active",
+      "source": "C",
+      "unsupplied_row": 3,
+      "missing_field": 0,
+      "skipped_null": 0,
+      "eligible_null": 0,
+      "eligible_value": 1,
+      "selected_count": 0,
+      "same_as_selected_count": 0,
+      "different_from_selected_count": 1
+    },
+    {
+      "field": "price",
+      "source": "A",
+      "unsupplied_row": 1,
+      "missing_field": 0,
+      "skipped_null": 1,
+      "eligible_null": 0,
+      "eligible_value": 2,
+      "selected_count": 2,
+      "same_as_selected_count": 2,
+      "different_from_selected_count": 0
+    },
+    {
+      "field": "price",
+      "source": "B",
+      "unsupplied_row": 1,
+      "missing_field": 1,
+      "skipped_null": 0,
+      "eligible_null": 0,
+      "eligible_value": 2,
+      "selected_count": 0,
+      "same_as_selected_count": 1,
+      "different_from_selected_count": 1
+    },
+    {
+      "field": "status",
+      "source": "B",
+      "unsupplied_row": 1,
+      "missing_field": 0,
+      "skipped_null": 0,
+      "eligible_null": 1,
+      "eligible_value": 2,
+      "selected_count": 3,
+      "same_as_selected_count": 3,
+      "different_from_selected_count": 0
+    },
+    {
+      "field": "status",
+      "source": "A",
+      "unsupplied_row": 1,
+      "missing_field": 0,
+      "skipped_null": 0,
+      "eligible_null": 0,
+      "eligible_value": 3,
+      "selected_count": 0,
+      "same_as_selected_count": 1,
+      "different_from_selected_count": 2
+    }
+  ]
+}

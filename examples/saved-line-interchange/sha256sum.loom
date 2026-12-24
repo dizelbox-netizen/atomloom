@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input records:records;
+let text=file.encode_sha256sum_manifest@1.0.0(records=$inputs.records);
+let rows=file.decode_sha256sum_manifest@1.0.0(text=$steps.text);
+output text=$steps.text;
+output records=$steps.rows;

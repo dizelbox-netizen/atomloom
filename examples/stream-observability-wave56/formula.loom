@@ -1,0 +1,59 @@
+loom 1;
+formula stream_observability56;
+input events: records;
+input lateness: int64;
+input origin: int64;
+input window_width: int64;
+input gap: int64;
+input slo_rows: records;
+input evaluations: array;
+input allowed_num: int64;
+input allowed_den: int64;
+input burn_width: int64;
+input rules: records;
+input categories: records;
+input top_width: int64;
+input top_k: int64;
+input counts_a: records;
+input counts_b: records;
+input cm_width: int64;
+input cm_depth: int64;
+input cm_seed: string;
+input query_keys: array;
+input mg_capacity: int64;
+let windows = records.replay_event_time_tumbling_windows_int@1.0.0(events = $inputs.events, origin = $inputs.origin, width = $inputs.window_width, allowed_lateness = $inputs.lateness);
+let sessions = records.replay_event_time_session_merges_int@1.0.0(events = $inputs.events, gap = $inputs.gap, allowed_lateness = $inputs.lateness);
+let burn = metrics.rolling_slo_burn_exact_int@1.0.0(rows = $inputs.slo_rows, evaluations = $inputs.evaluations, width = $inputs.burn_width, allowed_num = $inputs.allowed_num, allowed_den = $inputs.allowed_den);
+let multi_burn = metrics.audit_multiwindow_slo_burn_int@1.0.0(rows = $inputs.slo_rows, evaluations = $inputs.evaluations, rules = $inputs.rules, allowed_num = $inputs.allowed_num, allowed_den = $inputs.allowed_den);
+let top = metrics.rolling_weighted_top_categories_int@1.0.0(rows = $inputs.categories, evaluations = $inputs.evaluations, width = $inputs.top_width, k = $inputs.top_k);
+let cm_a = metrics.build_count_min_sketch_int@1.0.0(rows = $inputs.counts_a, width = $inputs.cm_width, depth = $inputs.cm_depth, seed = $inputs.cm_seed);
+let cm_b = metrics.build_count_min_sketch_int@1.0.0(rows = $inputs.counts_b, width = $inputs.cm_width, depth = $inputs.cm_depth, seed = $inputs.cm_seed);
+let cm_merge = metrics.merge_count_min_sketches_int@1.0.0(left = $steps.cm_a, right = $steps.cm_b);
+let cm_query = metrics.query_count_min_sketch_int@1.0.0(sketch = $steps.cm_merge, keys = $inputs.query_keys);
+let mg_a = metrics.summarize_weighted_misra_gries_int@1.0.0(rows = $inputs.counts_a, capacity = $inputs.mg_capacity);
+let mg_b = metrics.summarize_weighted_misra_gries_int@1.0.0(rows = $inputs.counts_b, capacity = $inputs.mg_capacity);
+let mg_merge = metrics.merge_weighted_misra_gries_int@1.0.0(left = $steps.mg_a, right = $steps.mg_b);
+output windows = $steps.windows;
+
+output sessions = $steps.sessions;
+
+output burn = $steps.burn;
+
+output multi_burn = $steps.multi_burn;
+
+output top = $steps.top;
+
+output cm_a = $steps.cm_a;
+
+output cm_b = $steps.cm_b;
+
+output cm_merge = $steps.cm_merge;
+
+output cm_query = $steps.cm_query;
+
+output mg_a = $steps.mg_a;
+
+output mg_b = $steps.mg_b;
+
+output mg_merge = $steps.mg_merge;
+

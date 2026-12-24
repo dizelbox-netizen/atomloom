@@ -1,0 +1,200 @@
+{
+  "r0": {
+    "suffix_array": [
+      1,
+      3,
+      5,
+      0,
+      2,
+      4,
+      6
+    ],
+    "lcp": [
+      0,
+      3,
+      1,
+      0,
+      0,
+      2,
+      0
+    ]
+  },
+  "r1": {
+    "matches": [
+      {
+        "start": 0,
+        "end": 1,
+        "pattern": 0
+      },
+      {
+        "start": 0,
+        "end": 3,
+        "pattern": 1
+      },
+      {
+        "start": 0,
+        "end": 3,
+        "pattern": 3
+      },
+      {
+        "start": 2,
+        "end": 3,
+        "pattern": 0
+      },
+      {
+        "start": 2,
+        "end": 5,
+        "pattern": 1
+      },
+      {
+        "start": 2,
+        "end": 5,
+        "pattern": 3
+      },
+      {
+        "start": 4,
+        "end": 5,
+        "pattern": 0
+      },
+      {
+        "start": 5,
+        "end": 6,
+        "pattern": 2
+      }
+    ]
+  },
+  "r2": {
+    "lengths": [
+      1,
+      4,
+      3,
+      null,
+      null,
+      null
+    ]
+  },
+  "r3": {
+    "part_count": 2,
+    "end_offsets": [
+      1,
+      4
+    ]
+  },
+  "r4": {
+    "matches": [
+      {
+        "start": 0,
+        "end": 1,
+        "distance": 1
+      },
+      {
+        "start": 0,
+        "end": 2,
+        "distance": 1
+      },
+      {
+        "start": 0,
+        "end": 3,
+        "distance": 1
+      },
+      {
+        "start": 1,
+        "end": 3,
+        "distance": 1
+      },
+      {
+        "start": 2,
+        "end": 3,
+        "distance": 1
+      }
+    ]
+  },
+  "r5": {
+    "last": "ббаа",
+    "primary": 0
+  },
+  "r6": {
+    "text": "абаб"
+  },
+  "r7": {
+    "conflict_free": true,
+    "nonterminals": [
+      {
+        "nonterminal": "A",
+        "nullable": true,
+        "first": [
+          "a"
+        ],
+        "follow": [
+          "b"
+        ]
+      },
+      {
+        "nonterminal": "S",
+        "nullable": false,
+        "first": [
+          "a",
+          "b"
+        ],
+        "follow": [
+          "$"
+        ]
+      }
+    ],
+    "conflicts": []
+  },
+  "r8": {
+    "parse_count": "5",
+    "witness": [
+      {
+        "production": 0,
+        "start": 0,
+        "end": 4
+      },
+      {
+        "production": 1,
+        "start": 0,
+        "end": 1
+      },
+      {
+        "production": 0,
+        "start": 1,
+        "end": 4
+      },
+      {
+        "production": 1,
+        "start": 1,
+        "end": 2
+      },
+      {
+        "production": 0,
+        "start": 2,
+        "end": 4
+      },
+      {
+        "production": 1,
+        "start": 2,
+        "end": 3
+      },
+      {
+        "production": 1,
+        "start": 3,
+        "end": 4
+      }
+    ]
+  },
+  "r9": {
+    "merged": true,
+    "text": "A😀BC",
+    "conflicts": []
+  },
+  "r10": {
+    "matches": [
+      {
+        "left_start": 1,
+        "right_start": 0,
+        "length": 3
+      }
+    ]
+  }
+}

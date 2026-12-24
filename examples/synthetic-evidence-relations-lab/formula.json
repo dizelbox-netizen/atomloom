@@ -1,0 +1,345 @@
+{
+  "schema": 1,
+  "name": "synthetic_evidence_relations_lab",
+  "inputs": {
+    "documents": "records",
+    "citations": "records",
+    "annotations": "records",
+    "claims": "records",
+    "fact_links": "records",
+    "rules": "records",
+    "forbidden": "records",
+    "target": "object"
+  },
+  "steps": [
+    {
+      "id": "citation_audit",
+      "use": "records.audit_saved_token_citation_offsets@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.documents"
+        },
+        "citations": {
+          "ref": "inputs.citations"
+        }
+      }
+    },
+    {
+      "id": "citation_rows",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.citation_audit"
+        },
+        "field": {
+          "value": "citations"
+        }
+      }
+    },
+    {
+      "id": "verified_citations",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.citation_rows"
+        },
+        "field": {
+          "value": "state"
+        },
+        "equals": {
+          "value": "verified"
+        }
+      }
+    },
+    {
+      "id": "verified_annotations",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.annotations"
+        },
+        "right": {
+          "ref": "steps.verified_citations"
+        },
+        "left_keys": {
+          "value": [
+            "citation_id",
+            "document"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "id",
+            "document"
+          ]
+        }
+      }
+    },
+    {
+      "id": "held_annotations",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.annotations"
+        },
+        "right": {
+          "ref": "steps.verified_citations"
+        },
+        "left_keys": {
+          "value": [
+            "citation_id",
+            "document"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "id",
+            "document"
+          ]
+        }
+      }
+    },
+    {
+      "id": "all_declared_rows",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.annotations"
+        },
+        "columns": {
+          "value": [
+            "claim",
+            "requirement",
+            "document",
+            "family",
+            "status"
+          ]
+        }
+      }
+    },
+    {
+      "id": "all_declared_coverage",
+      "use": "records.audit_declared_claim_evidence_family_coverage@1.0.0",
+      "with": {
+        "claims": {
+          "ref": "inputs.claims"
+        },
+        "evidence": {
+          "ref": "steps.all_declared_rows"
+        }
+      }
+    },
+    {
+      "id": "verified_evidence_rows",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.verified_annotations"
+        },
+        "columns": {
+          "value": [
+            "claim",
+            "requirement",
+            "document",
+            "family",
+            "status"
+          ]
+        }
+      }
+    },
+    {
+      "id": "verified_citation_coverage",
+      "use": "records.audit_declared_claim_evidence_family_coverage@1.0.0",
+      "with": {
+        "claims": {
+          "ref": "inputs.claims"
+        },
+        "evidence": {
+          "ref": "steps.verified_evidence_rows"
+        }
+      }
+    },
+    {
+      "id": "verified_support",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.verified_annotations"
+        },
+        "field": {
+          "value": "status"
+        },
+        "equals": {
+          "value": "support"
+        }
+      }
+    },
+    {
+      "id": "admitted_fact_links",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.fact_links"
+        },
+        "right": {
+          "ref": "steps.verified_support"
+        },
+        "left_keys": {
+          "value": [
+            "citation_id",
+            "document",
+            "claim",
+            "requirement"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "citation_id",
+            "document",
+            "claim",
+            "requirement"
+          ]
+        }
+      }
+    },
+    {
+      "id": "excluded_fact_links",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.fact_links"
+        },
+        "right": {
+          "ref": "steps.verified_support"
+        },
+        "left_keys": {
+          "value": [
+            "citation_id",
+            "document",
+            "claim",
+            "requirement"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "citation_id",
+            "document",
+            "claim",
+            "requirement"
+          ]
+        }
+      }
+    },
+    {
+      "id": "declared_base",
+      "use": "records.project@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.admitted_fact_links"
+        },
+        "columns": {
+          "value": [
+            "subject",
+            "predicate",
+            "object"
+          ]
+        }
+      }
+    },
+    {
+      "id": "closure",
+      "use": "records.derive_declared_binary_relation_closure@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "steps.declared_base"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        }
+      }
+    },
+    {
+      "id": "minimal_supports",
+      "use": "records.enumerate_minimal_relation_fact_supports@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "steps.declared_base"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        },
+        "target": {
+          "ref": "inputs.target"
+        }
+      }
+    },
+    {
+      "id": "inconsistency_core",
+      "use": "records.find_deletion_minimal_relation_inconsistency_core@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "steps.declared_base"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        },
+        "forbidden": {
+          "ref": "inputs.forbidden"
+        }
+      }
+    },
+    {
+      "id": "repair_suggestion",
+      "use": "records.minimum_relation_fact_deletion_repair@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "steps.declared_base"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        },
+        "forbidden": {
+          "ref": "inputs.forbidden"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "citation_audit": {
+      "ref": "steps.citation_audit"
+    },
+    "verified_annotations": {
+      "ref": "steps.verified_annotations"
+    },
+    "held_annotations": {
+      "ref": "steps.held_annotations"
+    },
+    "all_declared_coverage": {
+      "ref": "steps.all_declared_coverage"
+    },
+    "verified_citation_coverage": {
+      "ref": "steps.verified_citation_coverage"
+    },
+    "admitted_fact_links": {
+      "ref": "steps.admitted_fact_links"
+    },
+    "excluded_fact_links": {
+      "ref": "steps.excluded_fact_links"
+    },
+    "declared_base": {
+      "ref": "steps.declared_base"
+    },
+    "closure": {
+      "ref": "steps.closure"
+    },
+    "minimal_supports": {
+      "ref": "steps.minimal_supports"
+    },
+    "inconsistency_core": {
+      "ref": "steps.inconsistency_core"
+    },
+    "repair_suggestion": {
+      "ref": "steps.repair_suggestion"
+    }
+  }
+}

@@ -1,0 +1,195 @@
+{
+  "schema": 1,
+  "name": "geometry69",
+  "inputs": {
+    "i0_points": "records",
+    "i1_points": "records",
+    "i2_left": "records",
+    "i2_right": "records",
+    "i3_polygon": "records",
+    "i3_sites": "records",
+    "i3_site": "int64",
+    "i4_left": "records",
+    "i4_right": "records",
+    "i5_vertex_count": "int64",
+    "i5_faces": "array",
+    "i6_vertex_count": "int64",
+    "i6_faces": "array",
+    "i7_vertex_count": "int64",
+    "i7_faces": "array",
+    "i8_vertices": "records",
+    "i9_vertices": "records",
+    "i9_faces": "array",
+    "i9_values": "array",
+    "i9_queries": "records"
+  },
+  "steps": [
+    {
+      "id": "r0",
+      "use": "math.triangulate_simple_planar_polygon_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.i0_points"
+        }
+      }
+    },
+    {
+      "id": "r1",
+      "use": "math.minimum_enclosing_planar_circle_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.i1_points"
+        }
+      }
+    },
+    {
+      "id": "r2",
+      "use": "math.convex_planar_minkowski_sum_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.i2_left"
+        },
+        "right": {
+          "ref": "inputs.i2_right"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "use": "math.clip_planar_voronoi_cell_int@1.0.0",
+      "with": {
+        "polygon": {
+          "ref": "inputs.i3_polygon"
+        },
+        "sites": {
+          "ref": "inputs.i3_sites"
+        },
+        "site": {
+          "ref": "inputs.i3_site"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "use": "math.synchronized_planar_path_closest_approach_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.i4_left"
+        },
+        "right": {
+          "ref": "inputs.i4_right"
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "use": "math.audit_triangle_mesh_edge_incidence_int@1.0.0",
+      "with": {
+        "vertex_count": {
+          "ref": "inputs.i5_vertex_count"
+        },
+        "faces": {
+          "ref": "inputs.i5_faces"
+        }
+      }
+    },
+    {
+      "id": "r6",
+      "use": "math.orient_triangle_mesh_faces_int@1.0.0",
+      "with": {
+        "vertex_count": {
+          "ref": "inputs.i6_vertex_count"
+        },
+        "faces": {
+          "ref": "inputs.i6_faces"
+        }
+      }
+    },
+    {
+      "id": "oriented_faces",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r6"
+        },
+        "field": {
+          "value": "faces"
+        }
+      }
+    },
+    {
+      "id": "r7",
+      "use": "math.audit_triangle_mesh_vertex_links_int@1.0.0",
+      "with": {
+        "vertex_count": {
+          "ref": "inputs.i7_vertex_count"
+        },
+        "faces": {
+          "ref": "inputs.i7_faces"
+        }
+      }
+    },
+    {
+      "id": "r8",
+      "use": "math.closed_oriented_mesh_volume_centroid_int@1.0.0",
+      "with": {
+        "vertices": {
+          "ref": "inputs.i8_vertices"
+        },
+        "faces": {
+          "ref": "steps.oriented_faces"
+        }
+      }
+    },
+    {
+      "id": "r9",
+      "use": "math.sample_planar_triangle_mesh_affine_int@1.0.0",
+      "with": {
+        "vertices": {
+          "ref": "inputs.i9_vertices"
+        },
+        "faces": {
+          "ref": "inputs.i9_faces"
+        },
+        "values": {
+          "ref": "inputs.i9_values"
+        },
+        "queries": {
+          "ref": "inputs.i9_queries"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "r0": {
+      "ref": "steps.r0"
+    },
+    "r1": {
+      "ref": "steps.r1"
+    },
+    "r2": {
+      "ref": "steps.r2"
+    },
+    "r3": {
+      "ref": "steps.r3"
+    },
+    "r4": {
+      "ref": "steps.r4"
+    },
+    "r5": {
+      "ref": "steps.r5"
+    },
+    "r6": {
+      "ref": "steps.r6"
+    },
+    "r7": {
+      "ref": "steps.r7"
+    },
+    "r8": {
+      "ref": "steps.r8"
+    },
+    "r9": {
+      "ref": "steps.r9"
+    }
+  }
+}

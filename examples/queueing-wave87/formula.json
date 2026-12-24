@@ -1,0 +1,227 @@
+{
+  "schema": 1,
+  "name": "queueing_lab",
+  "inputs": {
+    "stationary_birth_rates": "array",
+    "stationary_death_rates": "array",
+    "absorb_birth_rates": "array",
+    "absorb_death_rates": "array",
+    "engset_sources": "int64",
+    "engset_servers": "int64",
+    "engset_arrival_rate": "int64",
+    "engset_service_rate": "int64",
+    "mg1_service": "records",
+    "mg1_arrival_numerator": "int64",
+    "mg1_arrival_denominator": "int64",
+    "fcfs_jobs": "records",
+    "fcfs_servers": "int64",
+    "fcfs_waiting_capacity": "int64",
+    "ps_jobs": "records",
+    "envelope_cumulative": "array",
+    "conv_left": "array",
+    "conv_right": "array",
+    "deconv_left": "array",
+    "deconv_right": "array",
+    "drr_queues": "array",
+    "drr_quanta": "array"
+  },
+  "steps": [
+    {
+      "id": "stationary",
+      "use": "queue.birth_death_stationary_int@1.0.0",
+      "with": {
+        "birth_rates": {
+          "ref": "inputs.stationary_birth_rates"
+        },
+        "death_rates": {
+          "ref": "inputs.stationary_death_rates"
+        }
+      }
+    },
+    {
+      "id": "absorb",
+      "use": "queue.birth_death_endpoint_absorption_int@1.0.0",
+      "with": {
+        "birth_rates": {
+          "ref": "inputs.absorb_birth_rates"
+        },
+        "death_rates": {
+          "ref": "inputs.absorb_death_rates"
+        }
+      }
+    },
+    {
+      "id": "engset",
+      "use": "queue.engset_finite_source_blocking_int@1.0.0",
+      "with": {
+        "sources": {
+          "ref": "inputs.engset_sources"
+        },
+        "servers": {
+          "ref": "inputs.engset_servers"
+        },
+        "arrival_rate": {
+          "ref": "inputs.engset_arrival_rate"
+        },
+        "service_rate": {
+          "ref": "inputs.engset_service_rate"
+        }
+      }
+    },
+    {
+      "id": "mg1",
+      "use": "queue.mg1_pollaczek_khinchin_int@1.0.0",
+      "with": {
+        "service": {
+          "ref": "inputs.mg1_service"
+        },
+        "arrival_numerator": {
+          "ref": "inputs.mg1_arrival_numerator"
+        },
+        "arrival_denominator": {
+          "ref": "inputs.mg1_arrival_denominator"
+        }
+      }
+    },
+    {
+      "id": "fcfs",
+      "use": "queue.replay_fcfs_patience_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.fcfs_jobs"
+        },
+        "servers": {
+          "ref": "inputs.fcfs_servers"
+        },
+        "waiting_capacity": {
+          "ref": "inputs.fcfs_waiting_capacity"
+        }
+      }
+    },
+    {
+      "id": "ps",
+      "use": "queue.replay_processor_sharing_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.ps_jobs"
+        }
+      }
+    },
+    {
+      "id": "envelope",
+      "use": "network.empirical_arrival_envelope_int@1.0.0",
+      "with": {
+        "cumulative": {
+          "ref": "inputs.envelope_cumulative"
+        }
+      }
+    },
+    {
+      "id": "conv",
+      "use": "network.finite_min_plus_convolution_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.conv_left"
+        },
+        "right": {
+          "ref": "inputs.conv_right"
+        }
+      }
+    },
+    {
+      "id": "deconv",
+      "use": "network.finite_min_plus_deconvolution_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.deconv_left"
+        },
+        "right": {
+          "ref": "inputs.deconv_right"
+        }
+      }
+    },
+    {
+      "id": "drr",
+      "use": "queue.replay_deficit_round_robin_packets_int@1.0.0",
+      "with": {
+        "queues": {
+          "ref": "inputs.drr_queues"
+        },
+        "quanta": {
+          "ref": "inputs.drr_quanta"
+        }
+      }
+    },
+    {
+      "id": "arrival_curve",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.envelope"
+        },
+        "field": {
+          "value": "envelope"
+        }
+      }
+    },
+    {
+      "id": "service_curve",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.conv"
+        },
+        "field": {
+          "value": "values"
+        }
+      }
+    },
+    {
+      "id": "deviation",
+      "use": "network.finite_curve_deviations_int@1.0.0",
+      "with": {
+        "arrival": {
+          "ref": "steps.arrival_curve"
+        },
+        "service": {
+          "ref": "steps.service_curve"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "stationary": {
+      "ref": "steps.stationary"
+    },
+    "absorb": {
+      "ref": "steps.absorb"
+    },
+    "engset": {
+      "ref": "steps.engset"
+    },
+    "mg1": {
+      "ref": "steps.mg1"
+    },
+    "fcfs": {
+      "ref": "steps.fcfs"
+    },
+    "ps": {
+      "ref": "steps.ps"
+    },
+    "envelope": {
+      "ref": "steps.envelope"
+    },
+    "conv": {
+      "ref": "steps.conv"
+    },
+    "deconv": {
+      "ref": "steps.deconv"
+    },
+    "drr": {
+      "ref": "steps.drr"
+    },
+    "deviation": {
+      "ref": "steps.deviation"
+    }
+  }
+}

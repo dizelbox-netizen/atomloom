@@ -1,0 +1,124 @@
+{
+  "compile": {
+    "transitions": [
+      [
+        1,
+        2
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        3,
+        3
+      ],
+      [
+        3,
+        3
+      ]
+    ],
+    "accepting": [
+      false,
+      false,
+      true,
+      false
+    ],
+    "start": 0
+  },
+  "compare": {
+    "equivalent": false,
+    "left_subset_of_right": false,
+    "right_subset_of_left": true,
+    "left_only": [
+      1
+    ],
+    "right_only": null
+  },
+  "completion": {
+    "prefix_state": 1,
+    "prefix_accepted": false,
+    "extendable": true,
+    "suffix": [
+      1
+    ],
+    "accepting_state": 2
+  },
+  "counts": {
+    "length_counts": [
+      {
+        "length": 0,
+        "count": "0"
+      },
+      {
+        "length": 1,
+        "count": "1"
+      },
+      {
+        "length": 2,
+        "count": "1"
+      },
+      {
+        "length": 3,
+        "count": "1"
+      },
+      {
+        "length": 4,
+        "count": "1"
+      },
+      {
+        "length": 5,
+        "count": "1"
+      },
+      {
+        "length": 6,
+        "count": "1"
+      }
+    ],
+    "total_count": "6"
+  },
+  "finite": {
+    "finite": false,
+    "count": null,
+    "maximum_length": null,
+    "pumping": {
+      "state": 1,
+      "prefix": [
+        0
+      ],
+      "loop": [
+        0
+      ],
+      "suffix": [
+        1
+      ]
+    }
+  },
+  "rank": {
+    "accepted": true,
+    "rank": "0",
+    "length_count": "1"
+  },
+  "unrank": {
+    "exists": true,
+    "word": [
+      0,
+      0,
+      1
+    ],
+    "length_count": "1"
+  },
+  "prefix_free": {
+    "prefix_free": true,
+    "shorter": null,
+    "longer": null
+  },
+  "sync": {
+    "synchronizable": true,
+    "word": [
+      1,
+      0
+    ],
+    "state": 3
+  }
+}

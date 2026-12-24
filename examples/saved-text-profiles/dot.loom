@@ -1,0 +1,7 @@
+loom 1;
+formula saved_dot;
+input text:string;
+let decoded=file.decode_dot_directed_graph@1.0.0(text=$inputs.text);
+let encoded=file.encode_dot_directed_graph@1.0.0(graph=$steps.decoded);
+output graph=$steps.decoded;
+output text=$steps.encoded;

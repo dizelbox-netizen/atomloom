@@ -1,0 +1,46 @@
+{
+  "experiment": {
+    "schema": 1,
+    "dataset": "maintenance",
+    "revision": "v1",
+    "validation_sha256": "3ff2f7f90fcb4202fd394dbb32ab2392aa752e13b76be0155342e0f391f6c177",
+    "holdout_sha256": "d0ed36a7792e388ec80559fa8f02e00f7fb96720efc9f96636450d2be5dabd83",
+    "cutoff_unix": 100,
+    "validation_min_mean": 7,
+    "holdout_min_mean": 8,
+    "contract": {
+      "description": "Alert triage with independent sensor cohorts",
+      "inputs": {
+        "serial": "int64",
+        "heat": "int64",
+        "gradient": "int64"
+      },
+      "outputs": {
+        "alert": "bool"
+      },
+      "allow": [
+        "logic.greater@1.0.0"
+      ]
+    },
+    "scorer": {
+      "sha256": "1d71d28797186af8d9cf88037afa60b7a1a0ccb640b16cd12eed155a275eb5a0",
+      "plan_sha256": "57ea5b40d5514c6c1d8abf87433c9731a76d9efdfc1e2683adf249758071db43",
+      "allow": [
+        "object.get_bool@1.0.0",
+        "logic.equal_bool@1.0.0",
+        "integer.add@1.0.0",
+        "integer.multiply@1.0.0"
+      ]
+    }
+  },
+  "validation_budget": {
+    "native_calls": 4,
+    "step_budget_used": 4,
+    "output_byte_budget_used": 78
+  },
+  "holdout_budget": {
+    "native_calls": 4,
+    "step_budget_used": 4,
+    "output_byte_budget_used": 78
+  }
+}

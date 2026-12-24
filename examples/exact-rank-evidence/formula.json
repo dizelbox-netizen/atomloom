@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "name": "exact_rank_evidence",
+  "inputs": {
+    "left": "array",
+    "right": "array",
+    "groups": "array",
+    "counts": "array",
+    "blocks": "array"
+  },
+  "steps": [
+    {
+      "id": "brunner",
+      "use": "metrics.brunner_munzel_statistic_squared_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        }
+      }
+    },
+    {
+      "id": "kruskal",
+      "use": "metrics.kruskal_wallis_rank_statistic_int@1.0.0",
+      "with": {
+        "groups": {
+          "ref": "inputs.groups"
+        }
+      }
+    },
+    {
+      "id": "fleiss",
+      "use": "metrics.fleiss_kappa_int@1.0.0",
+      "with": {
+        "counts": {
+          "ref": "inputs.counts"
+        }
+      }
+    },
+    {
+      "id": "page",
+      "use": "metrics.page_ordered_rank_statistic_int@1.0.0",
+      "with": {
+        "blocks": {
+          "ref": "inputs.blocks"
+        }
+      }
+    },
+    {
+      "id": "trend",
+      "use": "metrics.jonckheere_terpstra_ordered_int@1.0.0",
+      "with": {
+        "groups": {
+          "ref": "inputs.groups"
+        }
+      }
+    },
+    {
+      "id": "quade",
+      "use": "metrics.quade_matched_rank_statistic_int@1.0.0",
+      "with": {
+        "blocks": {
+          "ref": "inputs.blocks"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "brunner": {
+      "ref": "steps.brunner"
+    },
+    "kruskal": {
+      "ref": "steps.kruskal"
+    },
+    "fleiss": {
+      "ref": "steps.fleiss"
+    },
+    "page": {
+      "ref": "steps.page"
+    },
+    "trend": {
+      "ref": "steps.trend"
+    },
+    "quade": {
+      "ref": "steps.quade"
+    }
+  }
+}

@@ -1,0 +1,133 @@
+{
+  "cuts": {
+    "connected_pairs": 6,
+    "articulations": [
+      {
+        "id": "C",
+        "separated_surviving_pairs": 2
+      }
+    ],
+    "bridges": [
+      {
+        "from": "C",
+        "to": "D",
+        "separated_pairs": 3
+      }
+    ]
+  },
+  "cores": [
+    {
+      "id": "A",
+      "core": 2
+    },
+    {
+      "id": "B",
+      "core": 2
+    },
+    {
+      "id": "C",
+      "core": 2
+    },
+    {
+      "id": "D",
+      "core": 1
+    },
+    {
+      "id": "E",
+      "core": 0
+    }
+  ],
+  "colors": {
+    "bipartite": false,
+    "colors": [],
+    "odd_cycle": [
+      "B",
+      "A",
+      "C",
+      "B"
+    ]
+  },
+  "euler": {
+    "status": "trail",
+    "trail": [
+      "C",
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "odd_vertices": [
+      "C",
+      "D"
+    ]
+  },
+  "chains": {
+    "chain_count": 2,
+    "chains": [
+      [
+        "A",
+        "C",
+        "E"
+      ],
+      [
+        "B",
+        "D"
+      ]
+    ]
+  },
+  "schedules": 10,
+  "cover": {
+    "left_cover": [
+      "L2"
+    ],
+    "right_cover": [
+      "R1"
+    ],
+    "cover_size": 2,
+    "matching": [
+      {
+        "left": "L1",
+        "right": "R1"
+      },
+      {
+        "left": "L2",
+        "right": "R2"
+      }
+    ]
+  },
+  "dominators": [
+    {
+      "id": "A",
+      "reachable": true,
+      "immediate_dominator": null
+    },
+    {
+      "id": "B",
+      "reachable": true,
+      "immediate_dominator": "A"
+    },
+    {
+      "id": "C",
+      "reachable": true,
+      "immediate_dominator": "A"
+    },
+    {
+      "id": "D",
+      "reachable": true,
+      "immediate_dominator": "A"
+    },
+    {
+      "id": "E",
+      "reachable": false,
+      "immediate_dominator": null
+    }
+  ],
+  "width": {
+    "width": 3,
+    "antichain": [
+      "B",
+      "C",
+      "E"
+    ]
+  }
+}

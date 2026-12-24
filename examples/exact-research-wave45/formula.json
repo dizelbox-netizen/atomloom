@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "name": "research_wave45",
+  "inputs": {
+    "richness_counts": "array",
+    "spatial_values": "array",
+    "spatial_edges": "records",
+    "lack_rows": "records",
+    "quadrants_pairs": "records",
+    "negative_binomial_successes": "int64",
+    "negative_binomial_failures": "int64",
+    "negative_binomial_p_numerator": "int64",
+    "negative_binomial_p_denominator": "int64",
+    "dispersion_counts": "array"
+  },
+  "steps": [
+    {
+      "id": "richness",
+      "use": "metrics.chao1_bias_corrected_richness_int@1.0.0",
+      "with": {
+        "counts": {
+          "ref": "inputs.richness_counts"
+        }
+      }
+    },
+    {
+      "id": "spatial",
+      "use": "metrics.moran_spatial_autocorrelation_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.spatial_values"
+        },
+        "edges": {
+          "ref": "inputs.spatial_edges"
+        }
+      }
+    },
+    {
+      "id": "lack",
+      "use": "metrics.linear_lack_of_fit_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.lack_rows"
+        }
+      }
+    },
+    {
+      "id": "quadrants",
+      "use": "metrics.blomqvist_median_quadrant_int@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "inputs.quadrants_pairs"
+        }
+      }
+    },
+    {
+      "id": "negative_binomial",
+      "use": "probability.negative_binomial_failure_pmf_int@1.0.0",
+      "with": {
+        "successes": {
+          "ref": "inputs.negative_binomial_successes"
+        },
+        "failures": {
+          "ref": "inputs.negative_binomial_failures"
+        },
+        "p_numerator": {
+          "ref": "inputs.negative_binomial_p_numerator"
+        },
+        "p_denominator": {
+          "ref": "inputs.negative_binomial_p_denominator"
+        }
+      }
+    },
+    {
+      "id": "dispersion",
+      "use": "metrics.fano_dispersion_index_int@1.0.0",
+      "with": {
+        "counts": {
+          "ref": "inputs.dispersion_counts"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "richness": {
+      "ref": "steps.richness"
+    },
+    "spatial": {
+      "ref": "steps.spatial"
+    },
+    "lack": {
+      "ref": "steps.lack"
+    },
+    "quadrants": {
+      "ref": "steps.quadrants"
+    },
+    "negative_binomial": {
+      "ref": "steps.negative_binomial"
+    },
+    "dispersion": {
+      "ref": "steps.dispersion"
+    }
+  }
+}

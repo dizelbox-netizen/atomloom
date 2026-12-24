@@ -1,0 +1,213 @@
+{
+  "schema": 1,
+  "name": "planning_wave105",
+  "inputs": {
+    "support_tasks": "records",
+    "support_capacity": "array",
+    "overtime_tasks": "records",
+    "overtime_base": "array",
+    "overtime_extra": "array",
+    "overtime_rates": "array",
+    "early_jobs": "records",
+    "early_horizon": "int64",
+    "open_durations": "array",
+    "blocking_durations": "array",
+    "regret_durations": "array",
+    "regret_weights": "array",
+    "batch_jobs": "records",
+    "batch_capacity": "int64",
+    "batch_initial_setup": "array",
+    "batch_setup": "array",
+    "periodic_tasks": "records",
+    "replan_tasks": "records",
+    "replan_capacity": "array",
+    "replan_baseline": "array",
+    "replan_weights": "array",
+    "replan_frozen": "array",
+    "conflict_tasks": "records",
+    "conflict_capacity": "array",
+    "restart_jobs": "records",
+    "restart_slot_costs": "array"
+  },
+  "steps": [
+    {
+      "id": "support",
+      "use": "optimization.enumerate_resource_calendar_start_support_int@1.0.0",
+      "with": {
+        "tasks": {
+          "ref": "inputs.support_tasks"
+        },
+        "capacity": {
+          "ref": "inputs.support_capacity"
+        }
+      }
+    },
+    {
+      "id": "overtime",
+      "use": "optimization.minimum_resource_calendar_overtime_cost_int@1.0.0",
+      "with": {
+        "tasks": {
+          "ref": "inputs.overtime_tasks"
+        },
+        "base": {
+          "ref": "inputs.overtime_base"
+        },
+        "extra": {
+          "ref": "inputs.overtime_extra"
+        },
+        "rates": {
+          "ref": "inputs.overtime_rates"
+        }
+      }
+    },
+    {
+      "id": "early",
+      "use": "optimization.minimum_weighted_earliness_tardiness_calendar_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.early_jobs"
+        },
+        "horizon": {
+          "ref": "inputs.early_horizon"
+        }
+      }
+    },
+    {
+      "id": "open",
+      "use": "optimization.minimum_open_shop_makespan_int@1.0.0",
+      "with": {
+        "durations": {
+          "ref": "inputs.open_durations"
+        }
+      }
+    },
+    {
+      "id": "blocking",
+      "use": "optimization.minimum_blocking_flow_shop_permutation_makespan_int@1.0.0",
+      "with": {
+        "durations": {
+          "ref": "inputs.blocking_durations"
+        }
+      }
+    },
+    {
+      "id": "regret",
+      "use": "optimization.minimum_job_sequence_scenario_regret_int@1.0.0",
+      "with": {
+        "durations": {
+          "ref": "inputs.regret_durations"
+        },
+        "weights": {
+          "ref": "inputs.regret_weights"
+        }
+      }
+    },
+    {
+      "id": "batch",
+      "use": "optimization.minimum_family_batch_changeover_completion_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.batch_jobs"
+        },
+        "capacity": {
+          "ref": "inputs.batch_capacity"
+        },
+        "initial_setup": {
+          "ref": "inputs.batch_initial_setup"
+        },
+        "setup": {
+          "ref": "inputs.batch_setup"
+        }
+      }
+    },
+    {
+      "id": "periodic",
+      "use": "optimization.find_periodic_phase_collision_free_int@1.0.0",
+      "with": {
+        "tasks": {
+          "ref": "inputs.periodic_tasks"
+        }
+      }
+    },
+    {
+      "id": "replan",
+      "use": "optimization.minimum_replanning_start_deviation_int@1.0.0",
+      "with": {
+        "tasks": {
+          "ref": "inputs.replan_tasks"
+        },
+        "capacity": {
+          "ref": "inputs.replan_capacity"
+        },
+        "baseline": {
+          "ref": "inputs.replan_baseline"
+        },
+        "weights": {
+          "ref": "inputs.replan_weights"
+        },
+        "frozen": {
+          "ref": "inputs.replan_frozen"
+        }
+      }
+    },
+    {
+      "id": "conflict",
+      "use": "optimization.find_deletion_minimal_calendar_task_conflict_int@1.0.0",
+      "with": {
+        "tasks": {
+          "ref": "inputs.conflict_tasks"
+        },
+        "capacity": {
+          "ref": "inputs.conflict_capacity"
+        }
+      }
+    },
+    {
+      "id": "restart",
+      "use": "optimization.minimum_preemptive_slot_restart_cost_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.restart_jobs"
+        },
+        "slot_costs": {
+          "ref": "inputs.restart_slot_costs"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "support": {
+      "ref": "steps.support"
+    },
+    "overtime": {
+      "ref": "steps.overtime"
+    },
+    "early": {
+      "ref": "steps.early"
+    },
+    "open": {
+      "ref": "steps.open"
+    },
+    "blocking": {
+      "ref": "steps.blocking"
+    },
+    "regret": {
+      "ref": "steps.regret"
+    },
+    "batch": {
+      "ref": "steps.batch"
+    },
+    "periodic": {
+      "ref": "steps.periodic"
+    },
+    "replan": {
+      "ref": "steps.replan"
+    },
+    "conflict": {
+      "ref": "steps.conflict"
+    },
+    "restart": {
+      "ref": "steps.restart"
+    }
+  }
+}

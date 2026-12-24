@@ -1,0 +1,7 @@
+loom 1;
+formula saved_bed3_intervals_int;
+input rows: records;
+let text=file.encode_bed3_intervals_int@1.0.0(rows=$inputs.rows);
+let back=file.decode_bed3_intervals_int@1.0.0(text=$steps.text);
+output text=$steps.text;
+output rows=$steps.back;

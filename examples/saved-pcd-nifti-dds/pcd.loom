@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input cloud:object;
+let text=file.encode_pcd_ascii_xyz_int@1.0.0(cloud=$inputs.cloud);
+let decoded=file.decode_pcd_ascii_xyz_int@1.0.0(text=$steps.text);
+output text=$steps.text;
+output cloud=$steps.decoded;

@@ -1,0 +1,224 @@
+{
+  "schema": 1,
+  "name": "mining_wave78",
+  "inputs": {
+    "attribute_count": "int64",
+    "objects": "array",
+    "alphabet_size": "int64",
+    "sequences": "array",
+    "minimum_support": "int64",
+    "maximum_length": "int64",
+    "maximum_gap": "int64",
+    "rows": "records",
+    "subgroup_minimum_support": "int64",
+    "maximum_terms": "int64",
+    "limit": "int64",
+    "query": "array",
+    "contrast": "array",
+    "dbscan_points": "array",
+    "radius_squared": "int64",
+    "minimum_points": "int64",
+    "lof_points": "array",
+    "k": "int64",
+    "node_count": "int64",
+    "edges": "records",
+    "depth_points": "array",
+    "queries": "array"
+  },
+  "steps": [
+    {
+      "id": "concept",
+      "use": "mining.formal_concept_lattice_int@1.0.0",
+      "with": {
+        "attribute_count": {
+          "ref": "inputs.attribute_count"
+        },
+        "objects": {
+          "ref": "inputs.objects"
+        }
+      }
+    },
+    {
+      "id": "basis",
+      "use": "mining.canonical_pseudo_intent_basis_int@1.0.0",
+      "with": {
+        "attribute_count": {
+          "ref": "inputs.attribute_count"
+        },
+        "objects": {
+          "ref": "inputs.objects"
+        }
+      }
+    },
+    {
+      "id": "sequential",
+      "use": "mining.frequent_gapped_subsequences_int@1.0.0",
+      "with": {
+        "alphabet_size": {
+          "ref": "inputs.alphabet_size"
+        },
+        "sequences": {
+          "ref": "inputs.sequences"
+        },
+        "minimum_support": {
+          "ref": "inputs.minimum_support"
+        },
+        "maximum_length": {
+          "ref": "inputs.maximum_length"
+        },
+        "maximum_gap": {
+          "ref": "inputs.maximum_gap"
+        }
+      }
+    },
+    {
+      "id": "absent",
+      "use": "mining.minimal_absent_token_words_int@1.0.0",
+      "with": {
+        "alphabet_size": {
+          "ref": "inputs.alphabet_size"
+        },
+        "sequences": {
+          "ref": "inputs.sequences"
+        },
+        "maximum_length": {
+          "ref": "inputs.maximum_length"
+        }
+      }
+    },
+    {
+      "id": "motifs",
+      "use": "mining.maximal_equal_support_contiguous_motifs_int@1.0.0",
+      "with": {
+        "alphabet_size": {
+          "ref": "inputs.alphabet_size"
+        },
+        "sequences": {
+          "ref": "inputs.sequences"
+        },
+        "minimum_support": {
+          "ref": "inputs.minimum_support"
+        },
+        "maximum_length": {
+          "ref": "inputs.maximum_length"
+        }
+      }
+    },
+    {
+      "id": "subgroup",
+      "use": "mining.categorical_subgroup_wracc_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "minimum_support": {
+          "ref": "inputs.subgroup_minimum_support"
+        },
+        "maximum_terms": {
+          "ref": "inputs.maximum_terms"
+        },
+        "limit": {
+          "ref": "inputs.limit"
+        }
+      }
+    },
+    {
+      "id": "distinguish",
+      "use": "mining.minimal_empirical_distinguishing_sets_int@1.0.0",
+      "with": {
+        "query": {
+          "ref": "inputs.query"
+        },
+        "contrast": {
+          "ref": "inputs.contrast"
+        }
+      }
+    },
+    {
+      "id": "dbscan",
+      "use": "mining.dbscan_core_border_components_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.dbscan_points"
+        },
+        "radius_squared": {
+          "ref": "inputs.radius_squared"
+        },
+        "minimum_points": {
+          "ref": "inputs.minimum_points"
+        }
+      }
+    },
+    {
+      "id": "lof",
+      "use": "mining.local_outlier_factor_squared_dissimilarity_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.lof_points"
+        },
+        "k": {
+          "ref": "inputs.k"
+        }
+      }
+    },
+    {
+      "id": "graphlet",
+      "use": "mining.induced_undirected_four_graphlet_census_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.node_count"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        }
+      }
+    },
+    {
+      "id": "depth",
+      "use": "mining.planar_closed_halfspace_depth_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.depth_points"
+        },
+        "queries": {
+          "ref": "inputs.queries"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "concept": {
+      "ref": "steps.concept"
+    },
+    "basis": {
+      "ref": "steps.basis"
+    },
+    "sequential": {
+      "ref": "steps.sequential"
+    },
+    "absent": {
+      "ref": "steps.absent"
+    },
+    "motifs": {
+      "ref": "steps.motifs"
+    },
+    "subgroup": {
+      "ref": "steps.subgroup"
+    },
+    "distinguish": {
+      "ref": "steps.distinguish"
+    },
+    "dbscan": {
+      "ref": "steps.dbscan"
+    },
+    "lof": {
+      "ref": "steps.lof"
+    },
+    "graphlet": {
+      "ref": "steps.graphlet"
+    },
+    "depth": {
+      "ref": "steps.depth"
+    }
+  }
+}

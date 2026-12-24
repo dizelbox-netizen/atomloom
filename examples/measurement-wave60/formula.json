@@ -1,0 +1,138 @@
+{
+  "schema": 1,
+  "name": "measurement_wave60",
+  "inputs": {
+    "measurements": "array",
+    "coefficients": "array",
+    "covariance": "array",
+    "rows": "records",
+    "lower": "int64",
+    "upper": "int64",
+    "samples": "array",
+    "groups": "array",
+    "pairs": "records",
+    "lambda_numerator": "int64",
+    "lambda_denominator": "int64"
+  },
+  "steps": [
+    {
+      "id": "cross",
+      "use": "metrics.crossed_gauge_random_effects_int@1.0.0",
+      "with": {
+        "measurements": {
+          "ref": "inputs.measurements"
+        }
+      }
+    },
+    {
+      "id": "nested",
+      "use": "metrics.nested_gauge_random_effects_int@1.0.0",
+      "with": {
+        "measurements": {
+          "ref": "inputs.measurements"
+        }
+      }
+    },
+    {
+      "id": "uncertainty",
+      "use": "metrics.linear_covariance_uncertainty_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.coefficients"
+        },
+        "covariance": {
+          "ref": "inputs.covariance"
+        }
+      }
+    },
+    {
+      "id": "guard",
+      "use": "metrics.guarded_tolerance_decisions_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "lower": {
+          "ref": "inputs.lower"
+        },
+        "upper": {
+          "ref": "inputs.upper"
+        }
+      }
+    },
+    {
+      "id": "capability",
+      "use": "metrics.process_capability_squared_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "lower": {
+          "ref": "inputs.lower"
+        },
+        "upper": {
+          "ref": "inputs.upper"
+        }
+      }
+    },
+    {
+      "id": "mandel",
+      "use": "metrics.mandel_interlaboratory_diagnostics_int@1.0.0",
+      "with": {
+        "groups": {
+          "ref": "inputs.groups"
+        }
+      }
+    },
+    {
+      "id": "cochran",
+      "use": "metrics.cochran_variance_concentration_int@1.0.0",
+      "with": {
+        "groups": {
+          "ref": "inputs.groups"
+        }
+      }
+    },
+    {
+      "id": "deming",
+      "use": "metrics.deming_fit_algebraic_int@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "inputs.pairs"
+        },
+        "lambda_numerator": {
+          "ref": "inputs.lambda_numerator"
+        },
+        "lambda_denominator": {
+          "ref": "inputs.lambda_denominator"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "cross": {
+      "ref": "steps.cross"
+    },
+    "nested": {
+      "ref": "steps.nested"
+    },
+    "uncertainty": {
+      "ref": "steps.uncertainty"
+    },
+    "guard": {
+      "ref": "steps.guard"
+    },
+    "capability": {
+      "ref": "steps.capability"
+    },
+    "mandel": {
+      "ref": "steps.mandel"
+    },
+    "cochran": {
+      "ref": "steps.cochran"
+    },
+    "deming": {
+      "ref": "steps.deming"
+    }
+  }
+}

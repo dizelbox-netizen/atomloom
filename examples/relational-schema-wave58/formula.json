@@ -1,0 +1,172 @@
+{
+  "schema": 1,
+  "name": "relational_schema_wave58",
+  "inputs": {
+    "fields": "array",
+    "rules": "records",
+    "components": "array",
+    "selected": "array",
+    "observation_fields": "array",
+    "rows": "records",
+    "determinant": "array",
+    "dependent": "array",
+    "observation_components": "array"
+  },
+  "steps": [
+    {
+      "id": "keys",
+      "use": "schema.enumerate_candidate_keys_fd@1.0.0",
+      "with": {
+        "fields": {
+          "ref": "inputs.fields"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        }
+      }
+    },
+    {
+      "id": "normal",
+      "use": "schema.audit_normal_forms_fd@1.0.0",
+      "with": {
+        "fields": {
+          "ref": "inputs.fields"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        }
+      }
+    },
+    {
+      "id": "projection",
+      "use": "schema.project_fd_minimal_determinants@1.0.0",
+      "with": {
+        "fields": {
+          "ref": "inputs.fields"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        },
+        "selected": {
+          "ref": "inputs.selected"
+        }
+      }
+    },
+    {
+      "id": "lossless",
+      "use": "schema.audit_lossless_fd_decomposition@1.0.0",
+      "with": {
+        "fields": {
+          "ref": "inputs.fields"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        },
+        "components": {
+          "ref": "inputs.components"
+        }
+      }
+    },
+    {
+      "id": "preservation",
+      "use": "schema.audit_fd_dependency_preservation@1.0.0",
+      "with": {
+        "fields": {
+          "ref": "inputs.fields"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        },
+        "components": {
+          "ref": "inputs.components"
+        }
+      }
+    },
+    {
+      "id": "bcnf",
+      "use": "schema.decompose_bcnf_fd@1.0.0",
+      "with": {
+        "fields": {
+          "ref": "inputs.fields"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        }
+      }
+    },
+    {
+      "id": "third",
+      "use": "schema.synthesize_3nf_fd@1.0.0",
+      "with": {
+        "fields": {
+          "ref": "inputs.fields"
+        },
+        "rules": {
+          "ref": "inputs.rules"
+        }
+      }
+    },
+    {
+      "id": "mvd",
+      "use": "records.audit_multivalued_dependency@1.0.0",
+      "with": {
+        "fields": {
+          "ref": "inputs.observation_fields"
+        },
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "determinant": {
+          "ref": "inputs.determinant"
+        },
+        "dependent": {
+          "ref": "inputs.dependent"
+        }
+      }
+    },
+    {
+      "id": "join",
+      "use": "records.audit_join_dependency@1.0.0",
+      "with": {
+        "fields": {
+          "ref": "inputs.observation_fields"
+        },
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "components": {
+          "ref": "inputs.observation_components"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "keys": {
+      "ref": "steps.keys"
+    },
+    "normal": {
+      "ref": "steps.normal"
+    },
+    "projection": {
+      "ref": "steps.projection"
+    },
+    "lossless": {
+      "ref": "steps.lossless"
+    },
+    "preservation": {
+      "ref": "steps.preservation"
+    },
+    "bcnf": {
+      "ref": "steps.bcnf"
+    },
+    "third": {
+      "ref": "steps.third"
+    },
+    "mvd": {
+      "ref": "steps.mvd"
+    },
+    "join": {
+      "ref": "steps.join"
+    }
+  }
+}

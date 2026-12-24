@@ -1,0 +1,42 @@
+{
+  "separation": {
+    "separated": true
+  },
+  "backdoor": {
+    "sets": [],
+    "excluded_descendants": [
+      2
+    ]
+  },
+  "frontdoor": {
+    "mediators_on_directed_paths": true,
+    "intercepts_all_directed_paths": true,
+    "exposure_mediator_backdoor_blocked": true,
+    "mediator_outcome_backdoor_blocked_by_exposure": true,
+    "criterion_met": true
+  },
+  "equivalence": {
+    "same_skeleton": true,
+    "same_unshielded_colliders": true,
+    "equivalent": true
+  },
+  "instrument_check": {
+    "instrument_and_conditioning_nondescendants": true,
+    "graphically_connected_to_exposure": true,
+    "outcome_separated_after_removing_exposure_outgoing": true,
+    "criterion_met": true
+  },
+  "bayes": {
+    "evidence_probability": "1/2",
+    "conditional_probability": "3/4"
+  },
+  "counterfactual": {
+    "evidence_probability": "1/4",
+    "conditional_probability": "1"
+  },
+  "empirical": {
+    "independent": true,
+    "strata": 2,
+    "first_witness": null
+  }
+}

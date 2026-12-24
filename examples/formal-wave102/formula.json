@@ -1,0 +1,197 @@
+{
+  "schema": 1,
+  "name": "formal_wave102",
+  "inputs": {
+    "invariant_model": "object",
+    "invariant_invariant": "array",
+    "milestones_model": "object",
+    "milestones_milestones": "array",
+    "milestones_forbidden": "array",
+    "inclusion_left": "object",
+    "inclusion_right": "object",
+    "opacity_model": "object",
+    "opacity_secret": "array",
+    "simulation_left": "object",
+    "simulation_right": "object",
+    "weak_model": "object",
+    "diamonds_model": "object",
+    "diamonds_action_pairs": "records",
+    "monitor_model": "object",
+    "monitor_prefix": "array",
+    "fault_model": "object",
+    "fault_fault_states": "array",
+    "fault_delay": "int64",
+    "homing_next": "array",
+    "homing_outputs": "array",
+    "nonblocking_model": "object"
+  },
+  "steps": [
+    {
+      "id": "invariant",
+      "use": "logic.audit_finite_inductive_invariant@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.invariant_model"
+        },
+        "invariant": {
+          "ref": "inputs.invariant_invariant"
+        }
+      }
+    },
+    {
+      "id": "milestones",
+      "use": "logic.shortest_ordered_milestone_trace@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.milestones_model"
+        },
+        "milestones": {
+          "ref": "inputs.milestones_milestones"
+        },
+        "forbidden": {
+          "ref": "inputs.milestones_forbidden"
+        }
+      }
+    },
+    {
+      "id": "inclusion",
+      "use": "logic.shortest_nfa_inclusion_counterexample@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.inclusion_left"
+        },
+        "right": {
+          "ref": "inputs.inclusion_right"
+        }
+      }
+    },
+    {
+      "id": "opacity",
+      "use": "logic.shortest_nfa_current_state_disclosure@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.opacity_model"
+        },
+        "secret": {
+          "ref": "inputs.opacity_secret"
+        }
+      }
+    },
+    {
+      "id": "simulation",
+      "use": "logic.greatest_cross_model_forward_simulation@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.simulation_left"
+        },
+        "right": {
+          "ref": "inputs.simulation_right"
+        }
+      }
+    },
+    {
+      "id": "weak",
+      "use": "logic.refine_tau_weak_bisimulation@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.weak_model"
+        }
+      }
+    },
+    {
+      "id": "diamonds",
+      "use": "logic.audit_partial_action_commutation_diamonds@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.diamonds_model"
+        },
+        "action_pairs": {
+          "ref": "inputs.diamonds_action_pairs"
+        }
+      }
+    },
+    {
+      "id": "monitor",
+      "use": "logic.classify_dfa_monitor_prefix_verdict@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.monitor_model"
+        },
+        "prefix": {
+          "ref": "inputs.monitor_prefix"
+        }
+      }
+    },
+    {
+      "id": "fault",
+      "use": "logic.find_bounded_fault_observation_ambiguity@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.fault_model"
+        },
+        "fault_states": {
+          "ref": "inputs.fault_fault_states"
+        },
+        "delay": {
+          "ref": "inputs.fault_delay"
+        }
+      }
+    },
+    {
+      "id": "homing",
+      "use": "logic.shortest_mealy_homing_word_int@1.0.0",
+      "with": {
+        "next": {
+          "ref": "inputs.homing_next"
+        },
+        "outputs": {
+          "ref": "inputs.homing_outputs"
+        }
+      }
+    },
+    {
+      "id": "nonblocking",
+      "use": "logic.audit_reachable_nonblocking_model@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.nonblocking_model"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "invariant": {
+      "ref": "steps.invariant"
+    },
+    "milestones": {
+      "ref": "steps.milestones"
+    },
+    "inclusion": {
+      "ref": "steps.inclusion"
+    },
+    "opacity": {
+      "ref": "steps.opacity"
+    },
+    "simulation": {
+      "ref": "steps.simulation"
+    },
+    "weak": {
+      "ref": "steps.weak"
+    },
+    "diamonds": {
+      "ref": "steps.diamonds"
+    },
+    "monitor": {
+      "ref": "steps.monitor"
+    },
+    "fault": {
+      "ref": "steps.fault"
+    },
+    "homing": {
+      "ref": "steps.homing"
+    },
+    "nonblocking": {
+      "ref": "steps.nonblocking"
+    }
+  }
+}

@@ -1,0 +1,632 @@
+{
+  "windows": {
+    "observations": [
+      {
+        "ordinal": 0,
+        "key": "service-a",
+        "start": "0",
+        "end": "10",
+        "state": "on_time"
+      },
+      {
+        "ordinal": 1,
+        "key": "service-a",
+        "start": "10",
+        "end": "20",
+        "state": "on_time"
+      },
+      {
+        "ordinal": 3,
+        "key": "service-a",
+        "start": "0",
+        "end": "10",
+        "state": "on_time"
+      },
+      {
+        "ordinal": 4,
+        "key": "service-b",
+        "start": "10",
+        "end": "20",
+        "state": "on_time"
+      },
+      {
+        "ordinal": 6,
+        "key": "service-a",
+        "start": "0",
+        "end": "10",
+        "state": "too_late"
+      }
+    ],
+    "finalized": [
+      {
+        "key": "service-a",
+        "start": "0",
+        "end": "10",
+        "close_at": "13",
+        "count": 2,
+        "sum": "1",
+        "watermark_ordinal": 5,
+        "watermark": 18
+      }
+    ],
+    "open": [
+      {
+        "key": "service-a",
+        "start": "10",
+        "end": "20",
+        "close_at": "23",
+        "count": 1,
+        "sum": "7"
+      },
+      {
+        "key": "service-b",
+        "start": "10",
+        "end": "20",
+        "close_at": "23",
+        "count": 1,
+        "sum": "1"
+      }
+    ],
+    "last_watermark": 18
+  },
+  "sessions": {
+    "observations": [
+      {
+        "ordinal": 0,
+        "key": "service-a",
+        "first": 0,
+        "last": 0,
+        "state": "on_time",
+        "session_id": 0,
+        "merged_session_ids": []
+      },
+      {
+        "ordinal": 1,
+        "key": "service-a",
+        "first": 10,
+        "last": 10,
+        "state": "on_time",
+        "session_id": 1,
+        "merged_session_ids": []
+      },
+      {
+        "ordinal": 3,
+        "key": "service-a",
+        "first": 0,
+        "last": 10,
+        "state": "late_accepted",
+        "session_id": 0,
+        "merged_session_ids": [
+          0,
+          1
+        ]
+      },
+      {
+        "ordinal": 4,
+        "key": "service-b",
+        "first": 11,
+        "last": 11,
+        "state": "on_time",
+        "session_id": 4,
+        "merged_session_ids": []
+      },
+      {
+        "ordinal": 6,
+        "key": "service-a",
+        "first": 5,
+        "last": 5,
+        "state": "too_late",
+        "session_id": null,
+        "merged_session_ids": []
+      }
+    ],
+    "finalized": [
+      {
+        "key": "service-a",
+        "session_id": 0,
+        "first": 0,
+        "last": 10,
+        "close_at": "18",
+        "count": 3,
+        "sum": "8",
+        "watermark_ordinal": 5,
+        "watermark": 18
+      }
+    ],
+    "open": [
+      {
+        "key": "service-b",
+        "session_id": 4,
+        "first": 11,
+        "last": 11,
+        "close_at": "19",
+        "count": 1,
+        "sum": "1"
+      }
+    ],
+    "last_watermark": 18
+  },
+  "burn": [
+    {
+      "start_exclusive": "0",
+      "total": "10",
+      "failed": "1",
+      "failure_ratio": {
+        "numerator": "1",
+        "denominator": "10"
+      },
+      "burn_ratio": {
+        "numerator": "2",
+        "denominator": "1"
+      },
+      "remaining_failure_budget": {
+        "numerator": "-1",
+        "denominator": "2"
+      },
+      "ordinal": 0,
+      "evaluation": 5
+    },
+    {
+      "start_exclusive": "6",
+      "total": "10",
+      "failed": "3",
+      "failure_ratio": {
+        "numerator": "3",
+        "denominator": "10"
+      },
+      "burn_ratio": {
+        "numerator": "6",
+        "denominator": "1"
+      },
+      "remaining_failure_budget": {
+        "numerator": "-5",
+        "denominator": "2"
+      },
+      "ordinal": 1,
+      "evaluation": 11
+    },
+    {
+      "start_exclusive": "16",
+      "total": "0",
+      "failed": "0",
+      "failure_ratio": null,
+      "burn_ratio": null,
+      "remaining_failure_budget": {
+        "numerator": "0",
+        "denominator": "1"
+      },
+      "ordinal": 2,
+      "evaluation": 21
+    }
+  ],
+  "multi_burn": [
+    {
+      "ordinal": 0,
+      "evaluation": 5,
+      "rule": "burn",
+      "active": true,
+      "state": "active",
+      "short": {
+        "start_exclusive": "0",
+        "total": "10",
+        "failed": "1",
+        "failure_ratio": {
+          "numerator": "1",
+          "denominator": "10"
+        },
+        "burn_ratio": {
+          "numerator": "2",
+          "denominator": "1"
+        },
+        "remaining_failure_budget": {
+          "numerator": "-1",
+          "denominator": "2"
+        }
+      },
+      "long": {
+        "start_exclusive": "-7",
+        "total": "20",
+        "failed": "3",
+        "failure_ratio": {
+          "numerator": "3",
+          "denominator": "20"
+        },
+        "burn_ratio": {
+          "numerator": "3",
+          "denominator": "1"
+        },
+        "remaining_failure_budget": {
+          "numerator": "-2",
+          "denominator": "1"
+        }
+      }
+    },
+    {
+      "ordinal": 0,
+      "evaluation": 5,
+      "rule": "low-volume",
+      "active": null,
+      "state": "insufficient",
+      "short": {
+        "start_exclusive": "0",
+        "total": "10",
+        "failed": "1",
+        "failure_ratio": {
+          "numerator": "1",
+          "denominator": "10"
+        },
+        "burn_ratio": {
+          "numerator": "2",
+          "denominator": "1"
+        },
+        "remaining_failure_budget": {
+          "numerator": "-1",
+          "denominator": "2"
+        }
+      },
+      "long": {
+        "start_exclusive": "-7",
+        "total": "20",
+        "failed": "3",
+        "failure_ratio": {
+          "numerator": "3",
+          "denominator": "20"
+        },
+        "burn_ratio": {
+          "numerator": "3",
+          "denominator": "1"
+        },
+        "remaining_failure_budget": {
+          "numerator": "-2",
+          "denominator": "1"
+        }
+      }
+    },
+    {
+      "ordinal": 1,
+      "evaluation": 11,
+      "rule": "burn",
+      "active": true,
+      "state": "active",
+      "short": {
+        "start_exclusive": "6",
+        "total": "10",
+        "failed": "3",
+        "failure_ratio": {
+          "numerator": "3",
+          "denominator": "10"
+        },
+        "burn_ratio": {
+          "numerator": "6",
+          "denominator": "1"
+        },
+        "remaining_failure_budget": {
+          "numerator": "-5",
+          "denominator": "2"
+        }
+      },
+      "long": {
+        "start_exclusive": "-1",
+        "total": "30",
+        "failed": "6",
+        "failure_ratio": {
+          "numerator": "1",
+          "denominator": "5"
+        },
+        "burn_ratio": {
+          "numerator": "4",
+          "denominator": "1"
+        },
+        "remaining_failure_budget": {
+          "numerator": "-9",
+          "denominator": "2"
+        }
+      }
+    },
+    {
+      "ordinal": 1,
+      "evaluation": 11,
+      "rule": "low-volume",
+      "active": null,
+      "state": "insufficient",
+      "short": {
+        "start_exclusive": "6",
+        "total": "10",
+        "failed": "3",
+        "failure_ratio": {
+          "numerator": "3",
+          "denominator": "10"
+        },
+        "burn_ratio": {
+          "numerator": "6",
+          "denominator": "1"
+        },
+        "remaining_failure_budget": {
+          "numerator": "-5",
+          "denominator": "2"
+        }
+      },
+      "long": {
+        "start_exclusive": "-1",
+        "total": "30",
+        "failed": "6",
+        "failure_ratio": {
+          "numerator": "1",
+          "denominator": "5"
+        },
+        "burn_ratio": {
+          "numerator": "4",
+          "denominator": "1"
+        },
+        "remaining_failure_budget": {
+          "numerator": "-9",
+          "denominator": "2"
+        }
+      }
+    },
+    {
+      "ordinal": 2,
+      "evaluation": 21,
+      "rule": "burn",
+      "active": null,
+      "state": "insufficient",
+      "short": {
+        "start_exclusive": "16",
+        "total": "0",
+        "failed": "0",
+        "failure_ratio": null,
+        "burn_ratio": null,
+        "remaining_failure_budget": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      },
+      "long": {
+        "start_exclusive": "9",
+        "total": "10",
+        "failed": "3",
+        "failure_ratio": {
+          "numerator": "3",
+          "denominator": "10"
+        },
+        "burn_ratio": {
+          "numerator": "6",
+          "denominator": "1"
+        },
+        "remaining_failure_budget": {
+          "numerator": "-5",
+          "denominator": "2"
+        }
+      }
+    },
+    {
+      "ordinal": 2,
+      "evaluation": 21,
+      "rule": "low-volume",
+      "active": null,
+      "state": "insufficient",
+      "short": {
+        "start_exclusive": "16",
+        "total": "0",
+        "failed": "0",
+        "failure_ratio": null,
+        "burn_ratio": null,
+        "remaining_failure_budget": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      },
+      "long": {
+        "start_exclusive": "9",
+        "total": "10",
+        "failed": "3",
+        "failure_ratio": {
+          "numerator": "3",
+          "denominator": "10"
+        },
+        "burn_ratio": {
+          "numerator": "6",
+          "denominator": "1"
+        },
+        "remaining_failure_budget": {
+          "numerator": "-5",
+          "denominator": "2"
+        }
+      }
+    }
+  ],
+  "top": [
+    {
+      "ordinal": 0,
+      "evaluation": 5,
+      "start_exclusive": "-7",
+      "distinct": 2,
+      "total": "8",
+      "top": [
+        {
+          "key": "timeouts",
+          "count": "5"
+        },
+        {
+          "key": "invalid",
+          "count": "3"
+        }
+      ]
+    },
+    {
+      "ordinal": 1,
+      "evaluation": 11,
+      "start_exclusive": "-1",
+      "distinct": 2,
+      "total": "10",
+      "top": [
+        {
+          "key": "invalid",
+          "count": "5"
+        },
+        {
+          "key": "timeouts",
+          "count": "5"
+        }
+      ]
+    },
+    {
+      "ordinal": 2,
+      "evaluation": 21,
+      "start_exclusive": "9",
+      "distinct": 1,
+      "total": "2",
+      "top": [
+        {
+          "key": "invalid",
+          "count": "2"
+        }
+      ]
+    }
+  ],
+  "cm_a": {
+    "width": 4,
+    "depth": 3,
+    "seed": "saved-seed",
+    "total": "6",
+    "counters": [
+      [
+        "2",
+        "0",
+        "1",
+        "3"
+      ],
+      [
+        "0",
+        "4",
+        "2",
+        "0"
+      ],
+      [
+        "3",
+        "2",
+        "0",
+        "1"
+      ]
+    ]
+  },
+  "cm_b": {
+    "width": 4,
+    "depth": 3,
+    "seed": "saved-seed",
+    "total": "6",
+    "counters": [
+      [
+        "0",
+        "0",
+        "0",
+        "6"
+      ],
+      [
+        "0",
+        "2",
+        "4",
+        "0"
+      ],
+      [
+        "2",
+        "0",
+        "4",
+        "0"
+      ]
+    ]
+  },
+  "cm_merge": {
+    "width": 4,
+    "depth": 3,
+    "seed": "saved-seed",
+    "total": "12",
+    "counters": [
+      [
+        "2",
+        "0",
+        "1",
+        "9"
+      ],
+      [
+        "0",
+        "6",
+        "6",
+        "0"
+      ],
+      [
+        "5",
+        "2",
+        "4",
+        "1"
+      ]
+    ]
+  },
+  "cm_query": [
+    {
+      "ordinal": 0,
+      "key": "timeouts",
+      "estimate": "5"
+    },
+    {
+      "ordinal": 1,
+      "key": "invalid",
+      "estimate": "2"
+    },
+    {
+      "ordinal": 2,
+      "key": "quota",
+      "estimate": "4"
+    },
+    {
+      "ordinal": 3,
+      "key": "missing",
+      "estimate": "0"
+    }
+  ],
+  "mg_a": {
+    "capacity": 2,
+    "total": "6",
+    "decrements": "1",
+    "counters": [
+      {
+        "key": "invalid",
+        "count": "1"
+      },
+      {
+        "key": "timeouts",
+        "count": "2"
+      }
+    ]
+  },
+  "mg_b": {
+    "capacity": 2,
+    "total": "6",
+    "decrements": "0",
+    "counters": [
+      {
+        "key": "quota",
+        "count": "4"
+      },
+      {
+        "key": "timeouts",
+        "count": "2"
+      }
+    ]
+  },
+  "mg_merge": {
+    "capacity": 2,
+    "total": "12",
+    "decrements": "2",
+    "counters": [
+      {
+        "key": "quota",
+        "count": "3"
+      },
+      {
+        "key": "timeouts",
+        "count": "3"
+      }
+    ]
+  }
+}

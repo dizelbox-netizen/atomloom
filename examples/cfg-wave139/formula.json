@@ -1,0 +1,261 @@
+{
+  "schema": 1,
+  "name": "cfg_wave139",
+  "inputs": {
+    "frontier_graph": "object",
+    "frontier_definitions": "array",
+    "loops_graph": "object",
+    "control_graph": "object",
+    "control_exit": "int64",
+    "ssa_graph": "object",
+    "ssa_variables": "int64",
+    "ssa_definitions": "array",
+    "ssa_uses": "array",
+    "sccp_graph": "object",
+    "sccp_domain": "int64",
+    "sccp_definitions": "array",
+    "sccp_branches": "array",
+    "available_graph": "object",
+    "available_expressions": "int64",
+    "available_gen": "array",
+    "available_kill": "array",
+    "copies_graph": "object",
+    "copies_variables": "int64",
+    "copies_assignments": "array",
+    "matched_nodes": "int64",
+    "matched_start": "int64",
+    "matched_goal": "int64",
+    "matched_max_stack": "int64",
+    "matched_edges": "array",
+    "andersen_variables": "int64",
+    "andersen_objects": "int64",
+    "andersen_constraints": "array",
+    "allocation_registers": "int64",
+    "allocation_variables": "array",
+    "allocation_interference": "array",
+    "allocation_copies": "array",
+    "interval_graph": "object",
+    "interval_domain": "array",
+    "interval_initial": "array",
+    "interval_saturate": "bool",
+    "interval_transfers": "array",
+    "interval_guards": "array"
+  },
+  "steps": [
+    {
+      "id": "frontier",
+      "use": "logic.compute_cfg_iterated_dominance_frontier_phi_sites_int@1.0.0",
+      "with": {
+        "graph": {
+          "ref": "inputs.frontier_graph"
+        },
+        "definitions": {
+          "ref": "inputs.frontier_definitions"
+        }
+      }
+    },
+    {
+      "id": "loops",
+      "use": "logic.audit_cfg_natural_loop_backedge_regions_int@1.0.0",
+      "with": {
+        "graph": {
+          "ref": "inputs.loops_graph"
+        }
+      }
+    },
+    {
+      "id": "control",
+      "use": "logic.compute_cfg_exit_control_dependence_int@1.0.0",
+      "with": {
+        "graph": {
+          "ref": "inputs.control_graph"
+        },
+        "exit": {
+          "ref": "inputs.control_exit"
+        }
+      }
+    },
+    {
+      "id": "ssa",
+      "use": "logic.audit_declared_ssa_definition_use_dominance_int@1.0.0",
+      "with": {
+        "graph": {
+          "ref": "inputs.ssa_graph"
+        },
+        "variables": {
+          "ref": "inputs.ssa_variables"
+        },
+        "definitions": {
+          "ref": "inputs.ssa_definitions"
+        },
+        "uses": {
+          "ref": "inputs.ssa_uses"
+        }
+      }
+    },
+    {
+      "id": "sccp",
+      "use": "logic.finite_ssa_sparse_conditional_constant_propagation_int@1.0.0",
+      "with": {
+        "graph": {
+          "ref": "inputs.sccp_graph"
+        },
+        "domain": {
+          "ref": "inputs.sccp_domain"
+        },
+        "definitions": {
+          "ref": "inputs.sccp_definitions"
+        },
+        "branches": {
+          "ref": "inputs.sccp_branches"
+        }
+      }
+    },
+    {
+      "id": "available",
+      "use": "logic.analyze_cfg_available_expression_must_int@1.0.0",
+      "with": {
+        "graph": {
+          "ref": "inputs.available_graph"
+        },
+        "expressions": {
+          "ref": "inputs.available_expressions"
+        },
+        "gen": {
+          "ref": "inputs.available_gen"
+        },
+        "kill": {
+          "ref": "inputs.available_kill"
+        }
+      }
+    },
+    {
+      "id": "copies",
+      "use": "logic.analyze_cfg_copy_equivalence_must_int@1.0.0",
+      "with": {
+        "graph": {
+          "ref": "inputs.copies_graph"
+        },
+        "variables": {
+          "ref": "inputs.copies_variables"
+        },
+        "assignments": {
+          "ref": "inputs.copies_assignments"
+        }
+      }
+    },
+    {
+      "id": "matched",
+      "use": "logic.shortest_bounded_matched_call_return_path_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.matched_nodes"
+        },
+        "start": {
+          "ref": "inputs.matched_start"
+        },
+        "goal": {
+          "ref": "inputs.matched_goal"
+        },
+        "max_stack": {
+          "ref": "inputs.matched_max_stack"
+        },
+        "edges": {
+          "ref": "inputs.matched_edges"
+        }
+      }
+    },
+    {
+      "id": "andersen",
+      "use": "logic.solve_declared_andersen_points_to_fixedpoint_int@1.0.0",
+      "with": {
+        "variables": {
+          "ref": "inputs.andersen_variables"
+        },
+        "objects": {
+          "ref": "inputs.andersen_objects"
+        },
+        "constraints": {
+          "ref": "inputs.andersen_constraints"
+        }
+      }
+    },
+    {
+      "id": "allocation",
+      "use": "optimization.minimum_cost_register_assignment_copy_coalescing_int@1.0.0",
+      "with": {
+        "registers": {
+          "ref": "inputs.allocation_registers"
+        },
+        "variables": {
+          "ref": "inputs.allocation_variables"
+        },
+        "interference": {
+          "ref": "inputs.allocation_interference"
+        },
+        "copies": {
+          "ref": "inputs.allocation_copies"
+        }
+      }
+    },
+    {
+      "id": "interval",
+      "use": "logic.finite_bounded_cfg_interval_fixpoint_int@1.0.0",
+      "with": {
+        "graph": {
+          "ref": "inputs.interval_graph"
+        },
+        "domain": {
+          "ref": "inputs.interval_domain"
+        },
+        "initial": {
+          "ref": "inputs.interval_initial"
+        },
+        "saturate": {
+          "ref": "inputs.interval_saturate"
+        },
+        "transfers": {
+          "ref": "inputs.interval_transfers"
+        },
+        "guards": {
+          "ref": "inputs.interval_guards"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "frontier": {
+      "ref": "steps.frontier"
+    },
+    "loops": {
+      "ref": "steps.loops"
+    },
+    "control": {
+      "ref": "steps.control"
+    },
+    "ssa": {
+      "ref": "steps.ssa"
+    },
+    "sccp": {
+      "ref": "steps.sccp"
+    },
+    "available": {
+      "ref": "steps.available"
+    },
+    "copies": {
+      "ref": "steps.copies"
+    },
+    "matched": {
+      "ref": "steps.matched"
+    },
+    "andersen": {
+      "ref": "steps.andersen"
+    },
+    "allocation": {
+      "ref": "steps.allocation"
+    },
+    "interval": {
+      "ref": "steps.interval"
+    }
+  }
+}

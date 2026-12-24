@@ -1,0 +1,48 @@
+{
+  "demand": [
+    1,
+    2,
+    2
+  ],
+  "prices": [
+    4,
+    -3,
+    7
+  ],
+  "initial": 0,
+  "terminal": 0,
+  "scenarios": [
+    {
+      "id": "zero",
+      "capacity": 0,
+      "max_change": 0,
+      "fixed_cost": 0
+    },
+    {
+      "id": "one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4
+    },
+    {
+      "id": "two",
+      "capacity": 2,
+      "max_change": 2,
+      "fixed_cost": 12
+    },
+    {
+      "id": "three",
+      "capacity": 3,
+      "max_change": 2,
+      "fixed_cost": 15
+    },
+    {
+      "id": "slow-two",
+      "capacity": 2,
+      "max_change": 1,
+      "fixed_cost": 8
+    }
+  ],
+  "fixed_budget": 15,
+  "total_budget": 20
+}

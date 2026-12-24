@@ -1,0 +1,172 @@
+{
+  "schema": 1,
+  "name": "robust_wave80",
+  "inputs": {
+    "intervals": "records",
+    "interval_pairs": "records",
+    "groups": "array",
+    "samples": "array",
+    "points": "array",
+    "mcd_keep": "int64",
+    "line_pairs": "records",
+    "lts_keep": "int64",
+    "tau_numerator": "int64",
+    "tau_denominator": "int64",
+    "tolerance": "int64",
+    "delete_count": "int64"
+  },
+  "steps": [
+    {
+      "id": "variance",
+      "use": "metrics.sharp_interval_sample_variance_bounds_int@1.0.0",
+      "with": {
+        "intervals": {
+          "ref": "inputs.intervals"
+        }
+      }
+    },
+    {
+      "id": "covariance",
+      "use": "metrics.sharp_interval_sample_covariance_bounds_int@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "inputs.interval_pairs"
+        }
+      }
+    },
+    {
+      "id": "kendall",
+      "use": "metrics.finite_interval_kendall_tau_a_bounds_int@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "inputs.interval_pairs"
+        }
+      }
+    },
+    {
+      "id": "mom",
+      "use": "metrics.explicit_group_median_of_means_int@1.0.0",
+      "with": {
+        "groups": {
+          "ref": "inputs.groups"
+        }
+      }
+    },
+    {
+      "id": "scales",
+      "use": "metrics.unscaled_robust_pair_distance_scales_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        }
+      }
+    },
+    {
+      "id": "mcd",
+      "use": "metrics.minimum_covariance_determinant_subset_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        },
+        "keep": {
+          "ref": "inputs.mcd_keep"
+        }
+      }
+    },
+    {
+      "id": "lts",
+      "use": "metrics.least_trimmed_squares_line_int@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "inputs.line_pairs"
+        },
+        "keep": {
+          "ref": "inputs.lts_keep"
+        }
+      }
+    },
+    {
+      "id": "quantile",
+      "use": "metrics.affine_quantile_regression_exact_int@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "inputs.line_pairs"
+        },
+        "tau_numerator": {
+          "ref": "inputs.tau_numerator"
+        },
+        "tau_denominator": {
+          "ref": "inputs.tau_denominator"
+        }
+      }
+    },
+    {
+      "id": "minimax",
+      "use": "metrics.minimax_absolute_residual_line_int@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "inputs.line_pairs"
+        }
+      }
+    },
+    {
+      "id": "consensus",
+      "use": "metrics.observed_pair_consensus_line_int@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "inputs.line_pairs"
+        },
+        "tolerance": {
+          "ref": "inputs.tolerance"
+        }
+      }
+    },
+    {
+      "id": "deletion",
+      "use": "metrics.delete_k_sample_variance_envelope_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "delete_count": {
+          "ref": "inputs.delete_count"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "variance": {
+      "ref": "steps.variance"
+    },
+    "covariance": {
+      "ref": "steps.covariance"
+    },
+    "kendall": {
+      "ref": "steps.kendall"
+    },
+    "mom": {
+      "ref": "steps.mom"
+    },
+    "scales": {
+      "ref": "steps.scales"
+    },
+    "mcd": {
+      "ref": "steps.mcd"
+    },
+    "lts": {
+      "ref": "steps.lts"
+    },
+    "quantile": {
+      "ref": "steps.quantile"
+    },
+    "minimax": {
+      "ref": "steps.minimax"
+    },
+    "consensus": {
+      "ref": "steps.consensus"
+    },
+    "deletion": {
+      "ref": "steps.deletion"
+    }
+  }
+}

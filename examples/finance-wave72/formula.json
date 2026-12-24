@@ -1,0 +1,246 @@
+{
+  "schema": 1,
+  "name": "finance_wave72",
+  "inputs": {
+    "periods": "records",
+    "initial": "int64",
+    "final": "int64",
+    "horizon": "int64",
+    "flows": "records",
+    "rows": "records",
+    "scale": "int64",
+    "returns": "array",
+    "portfolio_weights": "array",
+    "losses": "array",
+    "scenario_weights": "array",
+    "tail_numerator": "int64",
+    "tail_denominator": "int64",
+    "portfolio": "array",
+    "benchmark": "array",
+    "samples": "array",
+    "target": "int64",
+    "cashflows": "records",
+    "yield_numerator": "int64",
+    "yield_denominator": "int64",
+    "side": "string",
+    "planned_quantity": "int64",
+    "decision_price": "int64",
+    "final_price": "int64",
+    "fills": "records",
+    "starting_weights": "array",
+    "gross_returns": "array",
+    "target_weights": "array",
+    "cost_numerator": "int64",
+    "cost_denominator": "int64",
+    "units": "int64",
+    "minimum_mean": "int64"
+  },
+  "steps": [
+    {
+      "id": "twr",
+      "use": "finance.boundary_time_weighted_return_int@1.0.0",
+      "with": {
+        "periods": {
+          "ref": "inputs.periods"
+        }
+      }
+    },
+    {
+      "id": "dietz",
+      "use": "finance.modified_dietz_return_int@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.initial"
+        },
+        "final": {
+          "ref": "inputs.final"
+        },
+        "horizon": {
+          "ref": "inputs.horizon"
+        },
+        "flows": {
+          "ref": "inputs.flows"
+        }
+      }
+    },
+    {
+      "id": "brinson",
+      "use": "finance.brinson_fachler_attribution_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        }
+      }
+    },
+    {
+      "id": "variance",
+      "use": "finance.portfolio_variance_contributions_int@1.0.0",
+      "with": {
+        "returns": {
+          "ref": "inputs.returns"
+        },
+        "weights": {
+          "ref": "inputs.portfolio_weights"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        }
+      }
+    },
+    {
+      "id": "shortfall",
+      "use": "finance.scenario_shortfall_contributions_int@1.0.0",
+      "with": {
+        "losses": {
+          "ref": "inputs.losses"
+        },
+        "weights": {
+          "ref": "inputs.scenario_weights"
+        },
+        "tail_numerator": {
+          "ref": "inputs.tail_numerator"
+        },
+        "tail_denominator": {
+          "ref": "inputs.tail_denominator"
+        }
+      }
+    },
+    {
+      "id": "tracking",
+      "use": "finance.active_tracking_risk_int@1.0.0",
+      "with": {
+        "portfolio": {
+          "ref": "inputs.portfolio"
+        },
+        "benchmark": {
+          "ref": "inputs.benchmark"
+        }
+      }
+    },
+    {
+      "id": "moments",
+      "use": "finance.target_partial_moments_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "target": {
+          "ref": "inputs.target"
+        }
+      }
+    },
+    {
+      "id": "cashflow",
+      "use": "finance.periodic_cashflow_duration_convexity_int@1.0.0",
+      "with": {
+        "cashflows": {
+          "ref": "inputs.cashflows"
+        },
+        "yield_numerator": {
+          "ref": "inputs.yield_numerator"
+        },
+        "yield_denominator": {
+          "ref": "inputs.yield_denominator"
+        }
+      }
+    },
+    {
+      "id": "execution",
+      "use": "finance.saved_execution_shortfall_int@1.0.0",
+      "with": {
+        "side": {
+          "ref": "inputs.side"
+        },
+        "planned_quantity": {
+          "ref": "inputs.planned_quantity"
+        },
+        "decision_price": {
+          "ref": "inputs.decision_price"
+        },
+        "final_price": {
+          "ref": "inputs.final_price"
+        },
+        "fills": {
+          "ref": "inputs.fills"
+        }
+      }
+    },
+    {
+      "id": "turnover",
+      "use": "finance.hypothetical_drift_turnover_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.starting_weights"
+        },
+        "gross_returns": {
+          "ref": "inputs.gross_returns"
+        },
+        "target_weights": {
+          "ref": "inputs.target_weights"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        },
+        "cost_numerator": {
+          "ref": "inputs.cost_numerator"
+        },
+        "cost_denominator": {
+          "ref": "inputs.cost_denominator"
+        }
+      }
+    },
+    {
+      "id": "grid",
+      "use": "finance.minimum_variance_weight_grid_int@1.0.0",
+      "with": {
+        "returns": {
+          "ref": "inputs.returns"
+        },
+        "units": {
+          "ref": "inputs.units"
+        },
+        "minimum_mean": {
+          "ref": "inputs.minimum_mean"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "twr": {
+      "ref": "steps.twr"
+    },
+    "dietz": {
+      "ref": "steps.dietz"
+    },
+    "brinson": {
+      "ref": "steps.brinson"
+    },
+    "variance": {
+      "ref": "steps.variance"
+    },
+    "shortfall": {
+      "ref": "steps.shortfall"
+    },
+    "tracking": {
+      "ref": "steps.tracking"
+    },
+    "moments": {
+      "ref": "steps.moments"
+    },
+    "cashflow": {
+      "ref": "steps.cashflow"
+    },
+    "execution": {
+      "ref": "steps.execution"
+    },
+    "turnover": {
+      "ref": "steps.turnover"
+    },
+    "grid": {
+      "ref": "steps.grid"
+    }
+  }
+}

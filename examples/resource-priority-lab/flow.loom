@@ -1,0 +1,97 @@
+loom bundle 1;
+
+# The planner returns selected intervals. Reconstruct every charged cell only
+# from those intervals, original resource needs, and explicitly supplied slots.
+def local.expanded_placement@1.0.0 {
+  loom 1;
+  formula expanded_placement;
+  input item:object;
+  input slots:records;
+  let placement=object.get_object@1.0.0(object=$inputs.item,field="left");
+  let request=object.get_object@1.0.0(object=$inputs.item,field="right");
+  let start=object.get_int64@1.0.0(object=$steps.placement,field="start");
+  let end=object.get_int64@1.0.0(object=$steps.placement,field="end");
+  let id=object.get_string@1.0.0(object=$steps.placement,field="id");
+  let needs=object.get_records@1.0.0(object=$steps.request,field="needs");
+  let time_slots=records.where_int_range@1.0.0(rows=$inputs.slots,field="tick",lower=$steps.start,upper=$steps.end);
+  let matched=records.join_inner@1.0.0(left=$steps.time_slots,left_keys=["resource"],right=$steps.needs,right_keys=["resource"]);
+  let uses=records.project_pointers@1.0.0(rows=$steps.matched,columns={"resource":"/left/resource","tick":"/left/tick","amount":"/right/amount"},missing="error");
+  let named=object.set_string@1.0.0(object={},field="id",value=$steps.id);
+  let bundle=object.set_records@1.0.0(object=$steps.named,field="uses",value=$steps.uses);
+  output bundle=$steps.bundle;
+}
+
+# Verify capacity cell status, preserving exact decimal strings in the audit.
+# For per-resource totals, parse only known within-capacity usage into int64.
+def local.checked_cell@1.0.0 {
+  loom 1;
+  formula checked_cell;
+  input item:object;
+  let status=object.get_string@1.0.0(object=$inputs.item,field="status");
+  let known=logic.equal_string@1.0.0(a=$steps.status,b="within");
+  let used=object.get_string@1.0.0(object=$inputs.item,field="used");
+  assert used_int when $steps.known then integer.parse_decimal@1.0.0(text=$steps.used);
+  let normalized=object.set_int64@1.0.0(object=$inputs.item,field="used_int",value=$steps.used_int);
+  output cell=$steps.normalized;
+}
+
+def local.evaluate_priority@1.0.0 {
+  loom 1;
+  formula evaluate_priority;
+  input slots:records;
+  input requests:records;
+  let schedule=records.plan_ordered_resource_tick_requests_int@1.0.0(slots=$inputs.slots,requests=$inputs.requests);
+  let placed=records.where_equal@1.0.0(rows=$steps.schedule,field="status",equals="placed");
+  let unplaced=records.where_equal@1.0.0(rows=$steps.schedule,field="status",equals="unplaced");
+  let paired=records.join_inner@1.0.0(left=$steps.placed,left_keys=["id"],right=$inputs.requests,right_keys=["id"]);
+  transform bundles then local.expanded_placement@1.0.0(items=$steps.paired,slots=$inputs.slots);
+  let admission=records.admit_resource_tick_bundles_int@1.0.0(slots=$inputs.slots,bundles=$steps.bundles);
+  let accepted=records.where_bool@1.0.0(rows=$steps.admission,field="accepted",equals=true);
+  let placed_count=records.count@1.0.0(rows=$steps.placed);
+  let accepted_count=records.count@1.0.0(rows=$steps.accepted);
+  let complete=logic.equal_int64@1.0.0(a=$steps.placed_count,b=$steps.accepted_count);
+  assert expanded when $steps.complete then records.expand_array_field@1.0.0(rows=$steps.bundles,field="uses",item_field="use",index_field="use_ordinal");
+  let uses=records.collect_pointer_objects@1.0.0(rows=$steps.expanded,pointer="/use",skip_null=false);
+  let slack=records.build_resource_tick_slack_int@1.0.0(slots=$inputs.slots,uses=$steps.uses);
+  transform checked then local.checked_cell@1.0.0(items=$steps.slack);
+  let capacity_totals=records.group_stats_int@1.0.0(rows=$steps.checked,key="resource",field="capacity");
+  let used_totals=records.group_stats_int@1.0.0(rows=$steps.checked,key="resource",field="used_int");
+  let totals=records.join_inner@1.0.0(left=$steps.capacity_totals,left_keys=["key"],right=$steps.used_totals,right_keys=["key"]);
+  let utilization=records.project_pointers@1.0.0(rows=$steps.totals,columns={"resource":"/left/key","capacity_ticks":"/left/sum","used_ticks":"/right/sum"},missing="error");
+  let unplaced_count=records.count@1.0.0(rows=$steps.unplaced);
+  output schedule=$steps.schedule;
+  output bundles=$steps.bundles;
+  output all_or_none_check=$steps.admission;
+  output capacity_cells=$steps.slack;
+  output utilization=$steps.utilization;
+  output placed_count=$steps.placed_count;
+  output unplaced_count=$steps.unplaced_count;
+}
+
+entry {
+  loom 1;
+  formula resource_priority_lab;
+  input slots:records;
+  input probe_needs:records;
+  input priority_a:records;
+  input priority_b:records;
+
+  # Compare identical complete request sets in two caller-selected orders.
+  let a_sorted=records.sort_by@1.0.0(rows=$inputs.priority_a,key="id");
+  let b_sorted=records.sort_by@1.0.0(rows=$inputs.priority_b,key="id");
+  let same=logic.equal_records@1.0.0(a=$steps.a_sorted,b=$steps.b_sorted);
+  assert windows when $steps.same then records.find_joint_resource_tick_windows_int@1.0.0(slots=$inputs.slots,needs=$inputs.probe_needs);
+  assert a when $steps.same then local.evaluate_priority@1.0.0(slots=$inputs.slots,requests=$inputs.priority_a);
+  assert b when $steps.same then local.evaluate_priority@1.0.0(slots=$inputs.slots,requests=$inputs.priority_b);
+  let a_count=object.get_int64@1.0.0(object=$steps.a,field="placed_count");
+  let b_count=object.get_int64@1.0.0(object=$steps.b,field="placed_count");
+  let a_better=logic.greater@1.0.0(a=$steps.a_count,b=$steps.b_count);
+  let b_better=logic.greater@1.0.0(a=$steps.b_count,b=$steps.a_count);
+  let b_or_abstain=logic.choose_string@1.0.0(condition=$steps.b_better,yes="priority_b",no="abstain");
+  let decision=logic.choose_string@1.0.0(condition=$steps.a_better,yes="priority_a",no=$steps.b_or_abstain);
+
+  output feasible_probe_windows=$steps.windows;
+  output priority_a=$steps.a;
+  output priority_b=$steps.b;
+  output decision=$steps.decision;
+}

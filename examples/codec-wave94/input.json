@@ -1,0 +1,35 @@
+{
+  "book_lengths": [
+    1,
+    2,
+    3,
+    3
+  ],
+  "prefix_encode_lengths": [
+    1,
+    2,
+    3,
+    3
+  ],
+  "prefix_encode_data_base64": "AwABAwIA",
+  "rice_encode_values": [
+    0,
+    -1,
+    1,
+    -4,
+    5
+  ],
+  "rice_encode_remainder_bits": 2,
+  "lz_encode_data_base64": "YWJjYWJjYWJjYWJjYWJjZGFiY2FiYw==",
+  "lz_encode_window": 16,
+  "lz_encode_maximum_match": 12,
+  "delta_encode_values": [
+    -9223372036854775808,
+    9223372036854775807,
+    -9223372036854775808,
+    -9223372036854775807,
+    0,
+    0
+  ],
+  "mtf_encode_data_base64": "/wD/AwMA"
+}

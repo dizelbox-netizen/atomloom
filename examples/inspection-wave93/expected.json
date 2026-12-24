@@ -1,0 +1,230 @@
+{
+  "single": {
+    "accept": "2/5",
+    "reject": "3/5",
+    "expected_outgoing_defects": "4/5",
+    "expected_total_inspected": "22/5",
+    "outgoing_defect_fraction": "2/15"
+  },
+  "sequential": {
+    "stages": [
+      {
+        "ordinal": 0,
+        "drawn": 2,
+        "accepted_here": "2/5",
+        "rejected_here": "1/15",
+        "continues": "8/15"
+      },
+      {
+        "ordinal": 1,
+        "drawn": 4,
+        "accepted_here": "4/15",
+        "rejected_here": "4/15",
+        "continues": "0"
+      }
+    ],
+    "accept": "2/3",
+    "reject": "1/3",
+    "expected_sample_draws": "46/15",
+    "expected_outgoing_defects": "16/15",
+    "expected_total_inspected": "58/15"
+  },
+  "invert": {
+    "included": [
+      {
+        "defects": 1,
+        "lower_tail": "1",
+        "upper_tail": "1/2"
+      },
+      {
+        "defects": 2,
+        "lower_tail": "4/5",
+        "upper_tail": "4/5"
+      },
+      {
+        "defects": 3,
+        "lower_tail": "1/2",
+        "upper_tail": "19/20"
+      },
+      {
+        "defects": 4,
+        "lower_tail": "1/5",
+        "upper_tail": "1"
+      }
+    ],
+    "tail_threshold": "1/10"
+  },
+  "minimum": {
+    "feasible": true,
+    "plan": {
+      "sample": 2,
+      "accept_max": 0,
+      "good_reject": "0",
+      "bad_accept": "1/5"
+    }
+  },
+  "aoq": {
+    "curve": [
+      {
+        "defects": 0,
+        "outgoing_fraction": "0"
+      },
+      {
+        "defects": 1,
+        "outgoing_fraction": "1/9"
+      },
+      {
+        "defects": 2,
+        "outgoing_fraction": "2/15"
+      },
+      {
+        "defects": 3,
+        "outgoing_fraction": "1/10"
+      },
+      {
+        "defects": 4,
+        "outgoing_fraction": "2/45"
+      },
+      {
+        "defects": 5,
+        "outgoing_fraction": "0"
+      },
+      {
+        "defects": 6,
+        "outgoing_fraction": "0"
+      }
+    ],
+    "maximum_fraction": "2/15",
+    "first_maximizer_defects": 2
+  },
+  "strat": {
+    "strata": [
+      {
+        "ordinal": 0,
+        "miss": "3/4"
+      },
+      {
+        "ordinal": 1,
+        "miss": "1/3"
+      }
+    ],
+    "miss": "1/4",
+    "detect": "3/4"
+  },
+  "allocate": {
+    "feasible": true,
+    "plan": {
+      "cost": 3,
+      "allocation": [
+        1,
+        1
+      ],
+      "detect": "3/4"
+    }
+  },
+  "screen": {
+    "conditional_bad_accept": "5/32",
+    "conditional_good_reject": "5/32",
+    "accept": "113/160",
+    "joint_bad_accept": "1/32",
+    "defective_given_accept": "5/113"
+  },
+  "alarm": {
+    "trace": [
+      {
+        "tick": 1,
+        "first_alarm": "0",
+        "cumulative": "0"
+      },
+      {
+        "tick": 2,
+        "first_alarm": "0",
+        "cumulative": "0"
+      },
+      {
+        "tick": 3,
+        "first_alarm": "7/27",
+        "cumulative": "7/27"
+      },
+      {
+        "tick": 4,
+        "first_alarm": "8/81",
+        "cumulative": "29/81"
+      },
+      {
+        "tick": 5,
+        "first_alarm": "20/243",
+        "cumulative": "107/243"
+      }
+    ],
+    "never_by_horizon": "136/243",
+    "expected_truncated_ticks": "355/81"
+  },
+  "ewma": {
+    "trace": [
+      {
+        "ordinal": 0,
+        "value": "1/2",
+        "side": "inside"
+      },
+      {
+        "ordinal": 1,
+        "value": "15/4",
+        "side": "inside"
+      },
+      {
+        "ordinal": 2,
+        "value": "55/8",
+        "side": "above"
+      },
+      {
+        "ordinal": 3,
+        "value": "63/16",
+        "side": "inside"
+      },
+      {
+        "ordinal": 4,
+        "value": "-65/32",
+        "side": "below"
+      }
+    ],
+    "first_signal_ordinal": 2
+  },
+  "policy": {
+    "initial_action": "inspect",
+    "expected_loss": "11/5",
+    "reachable_policy": [
+      {
+        "drawn": 0,
+        "observed": 0,
+        "action": "inspect",
+        "conditional_expected_loss": "11/5"
+      },
+      {
+        "drawn": 1,
+        "observed": 0,
+        "action": "inspect",
+        "conditional_expected_loss": "12/7"
+      },
+      {
+        "drawn": 1,
+        "observed": 1,
+        "action": "reject",
+        "conditional_expected_loss": "0"
+      },
+      {
+        "drawn": 2,
+        "observed": 0,
+        "action": "accept",
+        "conditional_expected_loss": "10/11"
+      },
+      {
+        "drawn": 2,
+        "observed": 1,
+        "action": "reject",
+        "conditional_expected_loss": "0"
+      }
+    ]
+  },
+  "feasible": true
+}

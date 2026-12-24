@@ -1,0 +1,164 @@
+{
+  "points": [
+    [
+      1,
+      2
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      3,
+      0
+    ]
+  ],
+  "reference_point": [
+    5,
+    4
+  ],
+  "approximation": [
+    [
+      1,
+      2
+    ],
+    [
+      3,
+      0
+    ]
+  ],
+  "reference": [
+    [
+      0,
+      2
+    ],
+    [
+      2,
+      0
+    ]
+  ],
+  "runs": [
+    [
+      [
+        1,
+        2
+      ],
+      [
+        3,
+        0
+      ]
+    ],
+    [
+      [
+        2,
+        1
+      ]
+    ],
+    []
+  ],
+  "queries": [
+    [
+      2,
+      2
+    ],
+    [
+      3,
+      0
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "costs": [
+    [
+      1,
+      4
+    ],
+    [
+      3,
+      2
+    ],
+    [
+      4,
+      1
+    ]
+  ],
+  "weights": [
+    1,
+    1
+  ],
+  "ideal": [
+    1,
+    1
+  ],
+  "indifference": [
+    0,
+    0
+  ],
+  "preference": [
+    3,
+    3
+  ],
+  "veto": [
+    2,
+    2
+  ],
+  "concordance_numerator": 1,
+  "concordance_denominator": 2,
+  "units": 4,
+  "payoffs": [
+    [
+      4,
+      0
+    ],
+    [
+      0,
+      4
+    ]
+  ],
+  "prior_weights": [
+    1,
+    1
+  ],
+  "signal_weights": [
+    [
+      1,
+      0
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "scale": 1,
+  "information_cost": 1,
+  "performance_costs": [
+    [
+      1,
+      2
+    ],
+    [
+      4,
+      2
+    ],
+    [
+      null,
+      3
+    ],
+    [
+      null,
+      null
+    ]
+  ],
+  "thresholds": [
+    {
+      "numerator": 1,
+      "denominator": 1
+    },
+    {
+      "numerator": 2,
+      "denominator": 1
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+loom 1;
+formula categorical_partition_evidence;
+input rows:records;
+input partitions:array;
+input feature_names:array;
+input max_distance:int64;
+input reference_partition:string;
+let overlap = records.audit_cross_partition_signature_overlap@1.0.0(rows=$inputs.rows,partitions=$inputs.partitions,feature_names=$inputs.feature_names);
+let near = records.audit_cross_partition_hamming_signatures_int@1.0.0(rows=$inputs.rows,partitions=$inputs.partitions,feature_names=$inputs.feature_names,max_distance=$inputs.max_distance);
+let support_gaps = records.audit_partition_feature_support_gaps@1.0.0(rows=$inputs.rows,partitions=$inputs.partitions,feature_names=$inputs.feature_names,reference_partition=$inputs.reference_partition);
+let nearest_evidence = records.project_partition_nearest_label_evidence_int@1.0.0(rows=$inputs.rows,partitions=$inputs.partitions,feature_names=$inputs.feature_names,reference_partition=$inputs.reference_partition);
+output overlap=$steps.overlap;
+output near=$steps.near;
+output support_gaps=$steps.support_gaps;
+output nearest_evidence=$steps.nearest_evidence;

@@ -1,0 +1,225 @@
+{
+  "schema": 1,
+  "name": "decision_wave144",
+  "inputs": {
+    "induce_features": "int64",
+    "induce_classes": "int64",
+    "induce_rows": "array",
+    "induce_max_depth": "int64",
+    "induce_node_penalty": "int64",
+    "prune_nodes": "array",
+    "prune_alphas": "array",
+    "disagreement_model": "object",
+    "votes_model": "object",
+    "shapley_model": "object",
+    "shapley_point": "array",
+    "shapley_target_class": "int64",
+    "shapley_weights": "array",
+    "certificates_model": "object",
+    "certificates_point": "array",
+    "counter_model": "object",
+    "counter_point": "array",
+    "counter_target_class": "int64",
+    "counter_weights": "array",
+    "monotone_model": "object",
+    "monotone_directions": "array",
+    "subset_model": "object",
+    "subset_costs": "array",
+    "decision_list_domains": "array",
+    "decision_list_classes": "int64",
+    "decision_list_rows": "array",
+    "decision_list_rules": "array",
+    "decision_list_max_rules": "int64",
+    "leaf_regions_model": "object"
+  },
+  "steps": [
+    {
+      "id": "induce",
+      "use": "optimization.minimum_cost_bounded_depth_binary_decision_tree_int@1.0.0",
+      "with": {
+        "features": {
+          "ref": "inputs.induce_features"
+        },
+        "classes": {
+          "ref": "inputs.induce_classes"
+        },
+        "rows": {
+          "ref": "inputs.induce_rows"
+        },
+        "max_depth": {
+          "ref": "inputs.induce_max_depth"
+        },
+        "node_penalty": {
+          "ref": "inputs.induce_node_penalty"
+        }
+      }
+    },
+    {
+      "id": "prune",
+      "use": "optimization.optimal_declared_tree_cost_complexity_pruning_grid_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.prune_nodes"
+        },
+        "alphas": {
+          "ref": "inputs.prune_alphas"
+        }
+      }
+    },
+    {
+      "id": "disagreement",
+      "use": "metrics.exact_decision_tree_pair_disagreement_box_counts_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.disagreement_model"
+        }
+      }
+    },
+    {
+      "id": "votes",
+      "use": "metrics.finite_decision_ensemble_vote_margin_profile_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.votes_model"
+        }
+      }
+    },
+    {
+      "id": "shapley",
+      "use": "metrics.finite_decision_ensemble_vote_share_shapley_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.shapley_model"
+        },
+        "point": {
+          "ref": "inputs.shapley_point"
+        },
+        "target_class": {
+          "ref": "inputs.shapley_target_class"
+        },
+        "weights": {
+          "ref": "inputs.shapley_weights"
+        }
+      }
+    },
+    {
+      "id": "certificates",
+      "use": "logic.minimum_feature_fixing_decision_ensemble_certificates_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.certificates_model"
+        },
+        "point": {
+          "ref": "inputs.certificates_point"
+        }
+      }
+    },
+    {
+      "id": "counter",
+      "use": "optimization.minimum_weighted_l1_finite_decision_ensemble_target_points_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.counter_model"
+        },
+        "point": {
+          "ref": "inputs.counter_point"
+        },
+        "target_class": {
+          "ref": "inputs.counter_target_class"
+        },
+        "weights": {
+          "ref": "inputs.counter_weights"
+        }
+      }
+    },
+    {
+      "id": "monotone",
+      "use": "metrics.audit_finite_ordinal_decision_ensemble_monotonicity_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.monotone_model"
+        },
+        "directions": {
+          "ref": "inputs.monotone_directions"
+        }
+      }
+    },
+    {
+      "id": "subset",
+      "use": "optimization.minimum_cost_finite_ensemble_winner_preserving_subset_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.subset_model"
+        },
+        "costs": {
+          "ref": "inputs.subset_costs"
+        }
+      }
+    },
+    {
+      "id": "decision_list",
+      "use": "optimization.minimum_cost_ordered_finite_equality_decision_list_int@1.0.0",
+      "with": {
+        "domains": {
+          "ref": "inputs.decision_list_domains"
+        },
+        "classes": {
+          "ref": "inputs.decision_list_classes"
+        },
+        "rows": {
+          "ref": "inputs.decision_list_rows"
+        },
+        "rules": {
+          "ref": "inputs.decision_list_rules"
+        },
+        "max_rules": {
+          "ref": "inputs.decision_list_max_rules"
+        }
+      }
+    },
+    {
+      "id": "leaf_regions",
+      "use": "metrics.exact_decision_tree_leaf_box_reachability_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.leaf_regions_model"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "induce": {
+      "ref": "steps.induce"
+    },
+    "prune": {
+      "ref": "steps.prune"
+    },
+    "disagreement": {
+      "ref": "steps.disagreement"
+    },
+    "votes": {
+      "ref": "steps.votes"
+    },
+    "shapley": {
+      "ref": "steps.shapley"
+    },
+    "certificates": {
+      "ref": "steps.certificates"
+    },
+    "counter": {
+      "ref": "steps.counter"
+    },
+    "monotone": {
+      "ref": "steps.monotone"
+    },
+    "subset": {
+      "ref": "steps.subset"
+    },
+    "decision_list": {
+      "ref": "steps.decision_list"
+    },
+    "leaf_regions": {
+      "ref": "steps.leaf_regions"
+    }
+  }
+}

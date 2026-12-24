@@ -1,0 +1,7 @@
+loom 1;
+formula saved_opml;
+input text:string;
+let decoded=file.decode_opml_outline_tree@1.0.0(text=$inputs.text);
+let encoded=file.encode_opml_outline_tree@1.0.0(document=$steps.decoded);
+output document=$steps.decoded;
+output text=$steps.encoded;

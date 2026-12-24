@@ -1,0 +1,153 @@
+{
+  "rk4": [
+    {
+      "step": 0,
+      "time": {
+        "numerator": "0",
+        "denominator": "1"
+      },
+      "values": [
+        {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      ]
+    },
+    {
+      "step": 1,
+      "time": {
+        "numerator": "1",
+        "denominator": "2"
+      },
+      "values": [
+        {
+          "numerator": "211",
+          "denominator": "128"
+        }
+      ]
+    },
+    {
+      "step": 2,
+      "time": {
+        "numerator": "1",
+        "denominator": "1"
+      },
+      "values": [
+        {
+          "numerator": "44521",
+          "denominator": "16384"
+        }
+      ]
+    }
+  ],
+  "lyapunov": {
+    "status": "unique",
+    "solution": [
+      [
+        {
+          "numerator": "-1",
+          "denominator": "1"
+        }
+      ]
+    ]
+  },
+  "anova": {
+    "blocks": 2,
+    "treatments": 2,
+    "ss_total": {
+      "numerator": "19",
+      "denominator": "4"
+    },
+    "ss_blocks": {
+      "numerator": "9",
+      "denominator": "4"
+    },
+    "ss_treatments": {
+      "numerator": "9",
+      "denominator": "4"
+    },
+    "ss_error": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "df_treatment": 1,
+    "df_error": 1,
+    "statistic": {
+      "numerator": "9",
+      "denominator": "1"
+    }
+  },
+  "fisher": [
+    {
+      "successes": 0,
+      "probability": {
+        "numerator": "1",
+        "denominator": "13"
+      }
+    },
+    {
+      "successes": 1,
+      "probability": {
+        "numerator": "8",
+        "denominator": "13"
+      }
+    },
+    {
+      "successes": 2,
+      "probability": {
+        "numerator": "4",
+        "denominator": "13"
+      }
+    }
+  ],
+  "bayes": {
+    "defined": true,
+    "evidence_probability": {
+      "numerator": "5",
+      "denominator": "12"
+    },
+    "categories": [
+      {
+        "category": 0,
+        "prior": {
+          "numerator": "1",
+          "denominator": "2"
+        },
+        "joint": {
+          "numerator": "1",
+          "denominator": "4"
+        },
+        "posterior": {
+          "numerator": "3",
+          "denominator": "5"
+        }
+      },
+      {
+        "category": 1,
+        "prior": {
+          "numerator": "1",
+          "denominator": "2"
+        },
+        "joint": {
+          "numerator": "1",
+          "denominator": "6"
+        },
+        "posterior": {
+          "numerator": "2",
+          "denominator": "5"
+        }
+      }
+    ]
+  },
+  "viterbi": {
+    "defined": true,
+    "joint_probability": {
+      "numerator": "1",
+      "denominator": "8"
+    },
+    "states": [
+      0,
+      0
+    ]
+  }
+}

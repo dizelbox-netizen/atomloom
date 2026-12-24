@@ -1,0 +1,317 @@
+{
+  "schema": 1,
+  "name": "science_wave76",
+  "inputs": {
+    "branch_initial": "int64",
+    "offspring_weights": "array",
+    "branch_generations": "int64",
+    "population": "int64",
+    "initial_count": "int64",
+    "mutation_forward": "int64",
+    "mutation_backward": "int64",
+    "wright_fisher_scale": "int64",
+    "wright_fisher_generations": "int64",
+    "leslie_initial": "array",
+    "fecundity": "array",
+    "survival": "array",
+    "leslie_scale": "int64",
+    "terminal_retains": "bool",
+    "leslie_steps": "int64",
+    "resource": "int64",
+    "consumer": "int64",
+    "capacity": "int64",
+    "growth": "object",
+    "encounter": "object",
+    "conversion": "object",
+    "mortality": "object",
+    "consumer_steps": "int64",
+    "susceptible": "int64",
+    "infectious": "int64",
+    "removed": "int64",
+    "contact": "object",
+    "removal": "object",
+    "sir_steps": "int64",
+    "diffusion_initial": "array",
+    "capacities": "array",
+    "edges": "records",
+    "diffusion_scale": "int64",
+    "diffusion_steps": "int64",
+    "heat_initial": "array",
+    "ratio": "object",
+    "heat_steps": "int64",
+    "transport_initial": "array",
+    "courant": "object",
+    "transport_steps": "int64",
+    "extent_initial": "array",
+    "changes": "array",
+    "conservation_vectors": "array",
+    "events": "records",
+    "automaton_initial": "array",
+    "rule": "int64",
+    "automaton_steps": "int64",
+    "position": "int64",
+    "momentum": "int64",
+    "stiffness": "object",
+    "step_size": "object",
+    "verlet_steps": "int64"
+  },
+  "steps": [
+    {
+      "id": "branch",
+      "use": "science.galton_watson_population_pmf_int@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.branch_initial"
+        },
+        "offspring_weights": {
+          "ref": "inputs.offspring_weights"
+        },
+        "generations": {
+          "ref": "inputs.branch_generations"
+        }
+      }
+    },
+    {
+      "id": "wright_fisher",
+      "use": "science.neutral_wright_fisher_mutation_pmf_int@1.0.0",
+      "with": {
+        "population": {
+          "ref": "inputs.population"
+        },
+        "initial_count": {
+          "ref": "inputs.initial_count"
+        },
+        "mutation_forward": {
+          "ref": "inputs.mutation_forward"
+        },
+        "mutation_backward": {
+          "ref": "inputs.mutation_backward"
+        },
+        "scale": {
+          "ref": "inputs.wright_fisher_scale"
+        },
+        "generations": {
+          "ref": "inputs.wright_fisher_generations"
+        }
+      }
+    },
+    {
+      "id": "leslie",
+      "use": "science.leslie_age_projection_int@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.leslie_initial"
+        },
+        "fecundity": {
+          "ref": "inputs.fecundity"
+        },
+        "survival": {
+          "ref": "inputs.survival"
+        },
+        "scale": {
+          "ref": "inputs.leslie_scale"
+        },
+        "terminal_retains": {
+          "ref": "inputs.terminal_retains"
+        },
+        "steps": {
+          "ref": "inputs.leslie_steps"
+        }
+      }
+    },
+    {
+      "id": "consumer",
+      "use": "science.density_consumer_resource_steps_int@1.0.0",
+      "with": {
+        "resource": {
+          "ref": "inputs.resource"
+        },
+        "consumer": {
+          "ref": "inputs.consumer"
+        },
+        "capacity": {
+          "ref": "inputs.capacity"
+        },
+        "growth": {
+          "ref": "inputs.growth"
+        },
+        "encounter": {
+          "ref": "inputs.encounter"
+        },
+        "conversion": {
+          "ref": "inputs.conversion"
+        },
+        "mortality": {
+          "ref": "inputs.mortality"
+        },
+        "steps": {
+          "ref": "inputs.consumer_steps"
+        }
+      }
+    },
+    {
+      "id": "sir",
+      "use": "science.sir_mass_conserving_steps_int@1.0.0",
+      "with": {
+        "susceptible": {
+          "ref": "inputs.susceptible"
+        },
+        "infectious": {
+          "ref": "inputs.infectious"
+        },
+        "removed": {
+          "ref": "inputs.removed"
+        },
+        "contact": {
+          "ref": "inputs.contact"
+        },
+        "removal": {
+          "ref": "inputs.removal"
+        },
+        "steps": {
+          "ref": "inputs.sir_steps"
+        }
+      }
+    },
+    {
+      "id": "diffusion",
+      "use": "science.conservative_graph_diffusion_steps_int@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.diffusion_initial"
+        },
+        "capacities": {
+          "ref": "inputs.capacities"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        },
+        "scale": {
+          "ref": "inputs.diffusion_scale"
+        },
+        "steps": {
+          "ref": "inputs.diffusion_steps"
+        }
+      }
+    },
+    {
+      "id": "heat",
+      "use": "science.crank_nicolson_heat_steps_int@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.heat_initial"
+        },
+        "ratio": {
+          "ref": "inputs.ratio"
+        },
+        "steps": {
+          "ref": "inputs.heat_steps"
+        }
+      }
+    },
+    {
+      "id": "transport",
+      "use": "science.periodic_upwind_transport_steps_int@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.transport_initial"
+        },
+        "courant": {
+          "ref": "inputs.courant"
+        },
+        "steps": {
+          "ref": "inputs.transport_steps"
+        }
+      }
+    },
+    {
+      "id": "extent",
+      "use": "science.audit_stoichiometric_extent_replay_int@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.extent_initial"
+        },
+        "changes": {
+          "ref": "inputs.changes"
+        },
+        "conservation_vectors": {
+          "ref": "inputs.conservation_vectors"
+        },
+        "events": {
+          "ref": "inputs.events"
+        }
+      }
+    },
+    {
+      "id": "automaton",
+      "use": "science.elementary_cellular_ring_steps_int@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.automaton_initial"
+        },
+        "rule": {
+          "ref": "inputs.rule"
+        },
+        "steps": {
+          "ref": "inputs.automaton_steps"
+        }
+      }
+    },
+    {
+      "id": "verlet",
+      "use": "science.harmonic_verlet_steps_int@1.0.0",
+      "with": {
+        "position": {
+          "ref": "inputs.position"
+        },
+        "momentum": {
+          "ref": "inputs.momentum"
+        },
+        "stiffness": {
+          "ref": "inputs.stiffness"
+        },
+        "step_size": {
+          "ref": "inputs.step_size"
+        },
+        "steps": {
+          "ref": "inputs.verlet_steps"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "branch": {
+      "ref": "steps.branch"
+    },
+    "wright_fisher": {
+      "ref": "steps.wright_fisher"
+    },
+    "leslie": {
+      "ref": "steps.leslie"
+    },
+    "consumer": {
+      "ref": "steps.consumer"
+    },
+    "sir": {
+      "ref": "steps.sir"
+    },
+    "diffusion": {
+      "ref": "steps.diffusion"
+    },
+    "heat": {
+      "ref": "steps.heat"
+    },
+    "transport": {
+      "ref": "steps.transport"
+    },
+    "extent": {
+      "ref": "steps.extent"
+    },
+    "automaton": {
+      "ref": "steps.automaton"
+    },
+    "verlet": {
+      "ref": "steps.verlet"
+    }
+  }
+}

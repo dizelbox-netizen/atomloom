@@ -1,0 +1,269 @@
+{
+  "schema": 1,
+  "name": "queue_model_wave111",
+  "inputs": {
+    "mlf_jobs": "records",
+    "mlf_quanta": "array",
+    "mlf_horizon": "int64",
+    "srpt_jobs": "records",
+    "srpt_horizon": "int64",
+    "fork_jobs": "records",
+    "fork_branches": "int64",
+    "poll_jobs": "records",
+    "poll_queues": "int64",
+    "poll_switch_ticks": "int64",
+    "poll_horizon": "int64",
+    "bulk_arrivals": "array",
+    "bulk_capacity": "int64",
+    "bulk_timeout": "int64",
+    "bulk_service": "int64",
+    "bulk_horizon": "int64",
+    "hedge_jobs": "records",
+    "hedge_horizon": "int64",
+    "age_deliveries": "records",
+    "age_initial_generation": "int64",
+    "age_horizon": "int64",
+    "buffer_arrivals": "array",
+    "buffer_capacity": "int64",
+    "buffer_service": "int64",
+    "buffer_initial": "int64",
+    "buffer_steps": "int64",
+    "renew_uptime": "array",
+    "renew_downtime": "array",
+    "renew_horizon": "int64",
+    "repair_components": "int64",
+    "repair_repairers": "int64",
+    "repair_initial_failed": "int64",
+    "repair_failure_weight": "int64",
+    "repair_repair_weight": "int64",
+    "repair_scale": "int64",
+    "repair_steps": "int64",
+    "spare_lifetimes": "array",
+    "spare_switch_weights": "array",
+    "spare_scale": "int64",
+    "spare_horizon": "int64"
+  },
+  "steps": [
+    {
+      "id": "mlf",
+      "use": "queue.replay_multilevel_feedback_ticks_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.mlf_jobs"
+        },
+        "quanta": {
+          "ref": "inputs.mlf_quanta"
+        },
+        "horizon": {
+          "ref": "inputs.mlf_horizon"
+        }
+      }
+    },
+    {
+      "id": "srpt",
+      "use": "queue.replay_shortest_remaining_ticks_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.srpt_jobs"
+        },
+        "horizon": {
+          "ref": "inputs.srpt_horizon"
+        }
+      }
+    },
+    {
+      "id": "fork",
+      "use": "queue.replay_fork_join_fifo_branches_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.fork_jobs"
+        },
+        "branches": {
+          "ref": "inputs.fork_branches"
+        }
+      }
+    },
+    {
+      "id": "poll",
+      "use": "queue.replay_gated_cyclic_polling_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.poll_jobs"
+        },
+        "queues": {
+          "ref": "inputs.poll_queues"
+        },
+        "switch_ticks": {
+          "ref": "inputs.poll_switch_ticks"
+        },
+        "horizon": {
+          "ref": "inputs.poll_horizon"
+        }
+      }
+    },
+    {
+      "id": "bulk",
+      "use": "queue.replay_bulk_service_timeout_int@1.0.0",
+      "with": {
+        "arrivals": {
+          "ref": "inputs.bulk_arrivals"
+        },
+        "capacity": {
+          "ref": "inputs.bulk_capacity"
+        },
+        "timeout": {
+          "ref": "inputs.bulk_timeout"
+        },
+        "service": {
+          "ref": "inputs.bulk_service"
+        },
+        "horizon": {
+          "ref": "inputs.bulk_horizon"
+        }
+      }
+    },
+    {
+      "id": "hedge",
+      "use": "queue.replay_hedged_fifo_cancel_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.hedge_jobs"
+        },
+        "horizon": {
+          "ref": "inputs.hedge_horizon"
+        }
+      }
+    },
+    {
+      "id": "age",
+      "use": "queue.delivered_age_sawtooth_integral_int@1.0.0",
+      "with": {
+        "deliveries": {
+          "ref": "inputs.age_deliveries"
+        },
+        "initial_generation": {
+          "ref": "inputs.age_initial_generation"
+        },
+        "horizon": {
+          "ref": "inputs.age_horizon"
+        }
+      }
+    },
+    {
+      "id": "buffer",
+      "use": "queue.finite_batch_buffer_distribution_int@1.0.0",
+      "with": {
+        "arrivals": {
+          "ref": "inputs.buffer_arrivals"
+        },
+        "capacity": {
+          "ref": "inputs.buffer_capacity"
+        },
+        "service": {
+          "ref": "inputs.buffer_service"
+        },
+        "initial": {
+          "ref": "inputs.buffer_initial"
+        },
+        "steps": {
+          "ref": "inputs.buffer_steps"
+        }
+      }
+    },
+    {
+      "id": "renew",
+      "use": "probability.alternating_renewal_availability_int@1.0.0",
+      "with": {
+        "uptime": {
+          "ref": "inputs.renew_uptime"
+        },
+        "downtime": {
+          "ref": "inputs.renew_downtime"
+        },
+        "horizon": {
+          "ref": "inputs.renew_horizon"
+        }
+      }
+    },
+    {
+      "id": "repair",
+      "use": "probability.shared_repair_pool_count_distribution_int@1.0.0",
+      "with": {
+        "components": {
+          "ref": "inputs.repair_components"
+        },
+        "repairers": {
+          "ref": "inputs.repair_repairers"
+        },
+        "initial_failed": {
+          "ref": "inputs.repair_initial_failed"
+        },
+        "failure_weight": {
+          "ref": "inputs.repair_failure_weight"
+        },
+        "repair_weight": {
+          "ref": "inputs.repair_repair_weight"
+        },
+        "scale": {
+          "ref": "inputs.repair_scale"
+        },
+        "steps": {
+          "ref": "inputs.repair_steps"
+        }
+      }
+    },
+    {
+      "id": "spare",
+      "use": "probability.ordered_cold_spare_mission_int@1.0.0",
+      "with": {
+        "lifetimes": {
+          "ref": "inputs.spare_lifetimes"
+        },
+        "switch_weights": {
+          "ref": "inputs.spare_switch_weights"
+        },
+        "scale": {
+          "ref": "inputs.spare_scale"
+        },
+        "horizon": {
+          "ref": "inputs.spare_horizon"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "mlf": {
+      "ref": "steps.mlf"
+    },
+    "srpt": {
+      "ref": "steps.srpt"
+    },
+    "fork": {
+      "ref": "steps.fork"
+    },
+    "poll": {
+      "ref": "steps.poll"
+    },
+    "bulk": {
+      "ref": "steps.bulk"
+    },
+    "hedge": {
+      "ref": "steps.hedge"
+    },
+    "age": {
+      "ref": "steps.age"
+    },
+    "buffer": {
+      "ref": "steps.buffer"
+    },
+    "renew": {
+      "ref": "steps.renew"
+    },
+    "repair": {
+      "ref": "steps.repair"
+    },
+    "spare": {
+      "ref": "steps.spare"
+    }
+  }
+}

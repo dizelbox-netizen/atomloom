@@ -1,0 +1,199 @@
+{
+  "dual_basis": [
+    [
+      2,
+      1
+    ],
+    [
+      0,
+      3
+    ]
+  ],
+  "lll_basis": [
+    [
+      4,
+      1
+    ],
+    [
+      5,
+      1
+    ]
+  ],
+  "lll_delta": "3/4",
+  "hnf_generators": [
+    [
+      4,
+      2
+    ],
+    [
+      2,
+      4
+    ],
+    [
+      6,
+      0
+    ]
+  ],
+  "cvp_basis": [
+    [
+      2,
+      1
+    ],
+    [
+      0,
+      2
+    ]
+  ],
+  "cvp_target": [
+    "3/2",
+    "1/2"
+  ],
+  "intersection_left": [
+    [
+      2,
+      0
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "intersection_right": [
+    [
+      3,
+      0
+    ],
+    [
+      0,
+      2
+    ]
+  ],
+  "congruence_modulus": 6,
+  "congruence_variables": 2,
+  "congruence_matrix": [
+    [
+      2,
+      0
+    ],
+    [
+      0,
+      3
+    ]
+  ],
+  "congruence_rhs": [
+    2,
+    3
+  ],
+  "affine_dimension": 2,
+  "affine_modulus": 4,
+  "affine_point": [
+    1,
+    0
+  ],
+  "affine_generators": [
+    {
+      "matrix": [
+        [
+          0,
+          3
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "offset": [
+        0,
+        0
+      ]
+    },
+    {
+      "matrix": [
+        [
+          1,
+          0
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "offset": [
+        2,
+        0
+      ]
+    }
+  ],
+  "shells_basis": [
+    [
+      2,
+      0
+    ],
+    [
+      0,
+      3
+    ]
+  ],
+  "shells_radius": 2,
+  "difference_moduli": [
+    4,
+    3
+  ],
+  "difference_points": [
+    [
+      [
+        0,
+        0
+      ],
+      2
+    ],
+    [
+      [
+        1,
+        2
+      ],
+      "-1/2"
+    ],
+    [
+      [
+        1,
+        2
+      ],
+      1
+    ]
+  ],
+  "polyhedron_lower": [
+    -2,
+    -2
+  ],
+  "polyhedron_upper": [
+    2,
+    2
+  ],
+  "polyhedron_inequalities": [
+    [
+      [
+        1,
+        1
+      ],
+      2
+    ],
+    [
+      [
+        -1,
+        "1/2"
+      ],
+      1
+    ]
+  ],
+  "voronoi_basis": [
+    [
+      2,
+      0
+    ],
+    [
+      1,
+      2
+    ]
+  ]
+}

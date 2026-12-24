@@ -1,0 +1,302 @@
+{
+  "register": {
+    "intervals": [
+      {
+        "start": -3,
+        "end": 0,
+        "delta": "4",
+        "known": true
+      },
+      {
+        "start": 0,
+        "end": 5,
+        "delta": "18",
+        "known": true
+      },
+      {
+        "start": 5,
+        "end": 7,
+        "delta": null,
+        "known": false
+      },
+      {
+        "start": 7,
+        "end": 10,
+        "delta": "4",
+        "known": true
+      }
+    ],
+    "known_total": "26",
+    "unknown_count": 1
+  },
+  "bill": {
+    "segments": [
+      {
+        "usage_ordinal": 0,
+        "rate_ordinal": 0,
+        "start": 0,
+        "end": 2,
+        "amount": "14/5",
+        "charge": "42/5"
+      },
+      {
+        "usage_ordinal": 0,
+        "rate_ordinal": 1,
+        "start": 2,
+        "end": 5,
+        "amount": "21/5",
+        "charge": "-21/5"
+      },
+      {
+        "usage_ordinal": 1,
+        "rate_ordinal": 1,
+        "start": 6,
+        "end": 7,
+        "amount": "2",
+        "charge": "-2"
+      },
+      {
+        "usage_ordinal": 1,
+        "rate_ordinal": 2,
+        "start": 7,
+        "end": 8,
+        "amount": "2",
+        "charge": "10"
+      }
+    ],
+    "total_amount": "11",
+    "total_charge": "61/5"
+  },
+  "tier": {
+    "tiers": [
+      {
+        "ordinal": 0,
+        "amount": 5,
+        "charge": "15"
+      },
+      {
+        "ordinal": 1,
+        "amount": 21,
+        "charge": "21"
+      }
+    ],
+    "fixed": 2,
+    "total_charge": "38"
+  },
+  "compare": {
+    "boundaries": [
+      {
+        "usage": "0",
+        "winner": "left"
+      },
+      {
+        "usage": "5/2",
+        "winner": "equal"
+      },
+      {
+        "usage": "5",
+        "winner": "right"
+      },
+      {
+        "usage": "8",
+        "winner": "right"
+      },
+      {
+        "usage": "21/2",
+        "winner": "equal"
+      },
+      {
+        "usage": "12",
+        "winner": "left"
+      }
+    ],
+    "regions": [
+      {
+        "start": "0",
+        "end": "5/2",
+        "interior_winner": "left"
+      },
+      {
+        "start": "5/2",
+        "end": "5",
+        "interior_winner": "right"
+      },
+      {
+        "start": "5",
+        "end": "8",
+        "interior_winner": "right"
+      },
+      {
+        "start": "8",
+        "end": "21/2",
+        "interior_winner": "right"
+      },
+      {
+        "start": "21/2",
+        "end": "12",
+        "interior_winner": "left"
+      }
+    ]
+  },
+  "peak": {
+    "start": 2,
+    "end": 6,
+    "energy": "23",
+    "average_rate": "23/4"
+  },
+  "coincident": {
+    "aggregate_peak": "11",
+    "peak_ordinal": 2,
+    "channels": [
+      {
+        "ordinal": 0,
+        "individual_peak": 4,
+        "at_coincident_peak": 0,
+        "energy": "13"
+      },
+      {
+        "ordinal": 1,
+        "individual_peak": 6,
+        "at_coincident_peak": 5,
+        "energy": "19"
+      },
+      {
+        "ordinal": 2,
+        "individual_peak": 6,
+        "at_coincident_peak": 6,
+        "energy": "19"
+      }
+    ],
+    "coincidence_factor": "11/16"
+  },
+  "duration": {
+    "curve": [
+      {
+        "rate": 7,
+        "duration": "8",
+        "cumulative_duration": "8"
+      },
+      {
+        "rate": 2,
+        "duration": "3",
+        "cumulative_duration": "11"
+      },
+      {
+        "rate": 1,
+        "duration": "4",
+        "cumulative_duration": "15"
+      }
+    ],
+    "total_energy": "66",
+    "total_duration": "15",
+    "mean_rate": "22/5",
+    "load_factor": "22/35"
+  },
+  "storage": {
+    "steps": [
+      {
+        "ordinal": 0,
+        "stored_before": "10",
+        "standing_loss": "1",
+        "conversion_loss": "3/4",
+        "stored_after": "45/4"
+      },
+      {
+        "ordinal": 1,
+        "stored_before": "45/4",
+        "standing_loss": "9/8",
+        "conversion_loss": "1/2",
+        "stored_after": "61/8"
+      },
+      {
+        "ordinal": 2,
+        "stored_before": "61/8",
+        "standing_loss": "61/80",
+        "conversion_loss": "0",
+        "stored_after": "549/80"
+      }
+    ],
+    "final_stored": "549/80"
+  },
+  "degree": {
+    "segments": [
+      {
+        "start": 0,
+        "end": 4,
+        "heating_degree_time": "25/4",
+        "cooling_degree_time": "9/4"
+      },
+      {
+        "start": 4,
+        "end": 9,
+        "heating_degree_time": "5/8",
+        "cooling_degree_time": "45/8"
+      }
+    ],
+    "heating_degree_time": "55/8",
+    "cooling_degree_time": "63/8"
+  },
+  "curtail": {
+    "minimum_peak": "16/11",
+    "intervals": [
+      {
+        "retained_rate": "16/11",
+        "retained_energy": "48/11"
+      },
+      {
+        "retained_rate": "16/11",
+        "retained_energy": "48/11"
+      },
+      {
+        "retained_rate": "1",
+        "retained_energy": "4"
+      },
+      {
+        "retained_rate": "16/11",
+        "retained_energy": "80/11"
+      }
+    ],
+    "removed_energy": "46"
+  },
+  "net": {
+    "segments": [
+      {
+        "start": 0,
+        "end": 2,
+        "gross_import": "12",
+        "gross_export": "4",
+        "net_import": "8",
+        "net_export": "0"
+      },
+      {
+        "start": 2,
+        "end": 3,
+        "gross_import": "6",
+        "gross_export": "4",
+        "net_import": "2",
+        "net_export": "0"
+      },
+      {
+        "start": 3,
+        "end": 4,
+        "gross_import": "1",
+        "gross_export": "4",
+        "net_import": "0",
+        "net_export": "3"
+      },
+      {
+        "start": 4,
+        "end": 7,
+        "gross_import": "3",
+        "gross_export": "9",
+        "net_import": "0",
+        "net_export": "6"
+      }
+    ],
+    "gross_import": "22",
+    "gross_export": "21",
+    "net_import": "10",
+    "net_export": "9",
+    "offset_energy": "12"
+  }
+}

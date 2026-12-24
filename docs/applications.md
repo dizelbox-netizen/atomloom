@@ -156,7 +156,7 @@ symlinks at open time to protect against common file-replacement races.
 Typed Hub search matches requested port subsets. Before ranking candidates
 for a fixed goal, a host may also require exact input and output types,
 reviewed version and manifest/plan pins, and a pure no-capability plan.
-See the [offline shortlist example](../examples/hub-qualified-tag-rank/README.md):
+See the [offline shortlist checker](../examples/hub-qualified-tag-rank/check.go):
 a better tag match cannot allow an incompatible, unreviewed, or effectful
 candidate into the shortlist. Only the separate ranking formula executes.
 A shortlist is metadata for review, not an approval to run a candidate.
@@ -341,7 +341,7 @@ Import the saved workspace using Studio's ordinary **Open workspace file**
 option. The resulting document needs the exact native atom versions but
 not the original pack manifests. Preview is a separate user action. The
 workspace does contain the sample values, so review them before sharing.
-The [offline example](../examples/hub-standalone-workspace/README.md)
+The [offline standalone Workspace checker](../examples/hub-standalone-workspace/check.py)
 checks the exact result after removing both source packs.
 
 ### Export exact route types without serving
@@ -370,7 +370,7 @@ declared-path subset, not a full OpenAPI or JSON Schema validator. It
 does not interpret server URLs, match templates, resolve references or
 communicate with any endpoint.
 
-The [offline API lint example](../examples/declared-api-lint/README.md)
+The [offline API lint checker](../examples/declared-api-lint/smoke.py)
 compares against actual `check-app` metadata without starting the app.
 Both directions of drift are shown; a changed verb cannot pass merely
 because its path is unchanged.
@@ -395,7 +395,7 @@ The receipt gives the pack ID, exact operation, plan digest and a SHA-256
 digest of the exact manifest bytes. Local consumers can use that manifest
 digest as a pin. Neither digest proves publisher identity or authority.
 
-The [independent Go consumer fixture](../examples/checked-pack-export/README.md)
+The [independent Go consumer smoke checker](../examples/checked-pack-export/smoke.sh)
 wraps the same formula twice, checks both byte and plan identity, and
 executes the exact pinned operation in a separate temporary Go module.
 
@@ -445,7 +445,7 @@ of expected outcomes.
 
 ### Compare two locked revisions on the same suite
 
-The [paired offline replay](../examples/paired-app-replay/README.md)
+The [paired offline replay checker](../examples/paired-app-replay/smoke.py)
 reports regressions, improvements and exact response disagreements after
 checking both application locks. Equal overall scores can still mask
 behavior changes. No socket is opened and neither revision is promoted.
@@ -471,6 +471,7 @@ and checks the root operation's compiled plan. Neither command executes an
 atom, installs a pack, searches directories, nor contacts a registry.
 The lock pins exact bytes, not publisher identity; use a trusted channel for
 the lock digest and a trusted build for native atom implementations.
+For independently signed exact locks, see [offline Ed25519 verification](signed-hub-lock.md).
 
 ### Check a locked POST request without execution
 
@@ -491,7 +492,7 @@ a request that is admitted but fails during actual calculation.
 
 ### Reopen a locked API route in Studio
 
-Use [`app-route-workspace`](../examples/locked-route-workspace/README.md) to export a reviewed pure JSON POST route with one output as a portable Studio workspace. It checks the exact lock and plan before reading the explicitly supplied sample and refuses routes with additional record guards. It never runs the formula or starts a server. Reachable literals and the explicit sample remain in the workspace; HTTP policy and original formatting do not.
+Use `app-route-workspace` to export a reviewed pure JSON POST route with one output as a portable Studio workspace. The command checks the exact lock and plan before reading the explicitly supplied sample and refuses routes with additional record guards. It never runs the formula or starts a server. Reachable literals and the explicit sample remain in the workspace; HTTP policy and original formatting do not. See the [`app-route-workspace` parity checker](../examples/locked-route-workspace/check.py) for a synthetic export and separate replay.
 
 ### Invoke a locked JSON route without HTTP
 
@@ -503,7 +504,7 @@ as a JSON object. Wrong lock bytes, a changed application, and a stale route
 pin are refused before stdin is read. No listener is created, no HTTP request
 is sent, and only the compiled pure JSON route can run.
 
-See the [archived BEA vintage route](../examples/bea-vintages-app/README.md)
+See the [archived BEA vintage route checker](../examples/bea-vintages-app/check.py)
 for a reviewed `POST /vintages` that accepts only explicit typed decision
 records. Source vintages remain pinned literals in the formula. Its offline
 checker compares direct invocation with the stock HTTP handler in memory;
@@ -535,8 +536,8 @@ int64, or bool values. The exporter adds
 `x-atomloom-reviewed-input-schema` and does not replace the standard
 OpenAPI request. The declaration is documentation, not runtime validation
 or a proof that the formula enforces every declared field. See the
-[BEA example](../examples/bea-vintages-app/README.md) for separate actual
-runtime checks. The [locked document parity route](../examples/docx-odt-text-app/README.md)
+[BEA route checker](../examples/bea-vintages-app/check.py) for separate actual
+runtime checks. The [locked document parity checker](../examples/docx-odt-text-app/check.py)
 also shows a POST JSON endpoint with two Base64 file inputs and a structured
 paragraph comparison result, verified via native invocation and the HTTP
 handler in memory. Its opt-in loopback test also checks an OS-selected
@@ -565,7 +566,7 @@ describes these enforced fields, and an optional reviewed sidecar may not
 describe the same guarded port. Editing just this declaration requires a
 new manifest lock even when the compiled formula is unchanged. Version 1
 does not opt in and keeps its existing shape. See the
-[version 2 BEA replay checker](../examples/bea-vintages-app/README.md) for a
+[version 2 BEA replay checker](../examples/bea-vintages-app/check-v2.py) for a
 separate locked example.
 
 ### Enforce a selected record response
@@ -673,15 +674,15 @@ reviewed app lock even when the formula plan is unchanged. A guarded input
 cannot be exported as a bare Workspace that would lose its validation.
 Schemas 1–4 remain unchanged.
 
-See the [locked warehouse request example](../examples/app-request-object/README.md)
+See the [locked warehouse request checker](../examples/app-request-object/check.py)
 for a required nullable note, two item rows at most, and exact signed
 integer handling.
 
 ### Return a generated workbook as an attachment
 
-The [warehouse download reference](../examples/warehouse-xlsx-download/README.md)
+The [warehouse attachment adapter source](../examples/warehouse-xlsx-download/main.go)
 takes an explicit JSON request with the CSV text. It uses the same pinned
-Loom formula as the [standalone warehouse report](../examples/warehouse-csv-xlsx/README.md).
+Loom formula as the [standalone warehouse report formula](../examples/warehouse-csv-xlsx/flow.loom).
 A small Go adapter turns the reviewed formula output into a fixed-name
 `.xlsx` attachment; it sends no attachment on validation failure and
 does not save the workbook on the server. It binds only to a temporary
@@ -690,7 +691,7 @@ authorization, or a deployment requirement.
 
 ### Turn a Studio workspace into a local JSON method
 
-Use the [workspace API example](../examples/workspace-local-api/README.md)
+Use the [Workspace API checker](../examples/workspace-local-api/check.py)
 to export a reviewed flat, pure workspace with `workspace-app`. Supply the
 workspace-byte pin, the compiled-plan pin, and one existing output name.
 The command emits a single `POST /api/run` manifest without running the
@@ -705,7 +706,7 @@ sharing it and use the existing application lock and local serve
 commands as separate explicit steps.
 
 For a pure authored text bundle with named helpers, add a final `--bundle`
-to the workspace command. See the [bundle API example](../examples/workspace-bundle-local-api/README.md).
+to the workspace command. See the [bundle API checker](../examples/workspace-bundle-local-api/check.py).
 The exporter verifies the statically reachable closure, refuses unused or
 effectful helpers, and preserves the reachable formulas and literal constants
 in the manifest. It publishes only the named response; it does not run the

@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "name": "exact_moments_hermite",
+  "inputs": {
+    "polygon": "records",
+    "triangle": "records",
+    "points": "records",
+    "matrix": "array",
+    "exponent": "int64",
+    "trials": "records",
+    "successes": "int64",
+    "rows": "records",
+    "bins": "int64"
+  },
+  "steps": [
+    {
+      "id": "moments",
+      "use": "math.planar_polygon_area_moments_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.polygon"
+        }
+      }
+    },
+    {
+      "id": "area",
+      "use": "math.spatial_triangle_area_squared_int@1.0.0",
+      "with": {
+        "vertices": {
+          "ref": "inputs.triangle"
+        }
+      }
+    },
+    {
+      "id": "hermite",
+      "use": "math.hermite_interpolation_coefficients_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        }
+      }
+    },
+    {
+      "id": "series",
+      "use": "math.matrix_geometric_sum_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.matrix"
+        },
+        "exponent": {
+          "ref": "inputs.exponent"
+        }
+      }
+    },
+    {
+      "id": "conditional",
+      "use": "probability.bernoulli_conditional_success_marginals_int@1.0.0",
+      "with": {
+        "trials": {
+          "ref": "inputs.trials"
+        },
+        "successes": {
+          "ref": "inputs.successes"
+        }
+      }
+    },
+    {
+      "id": "copula",
+      "use": "metrics.empirical_copula_grid_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "bins": {
+          "ref": "inputs.bins"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "moments": {
+      "ref": "steps.moments"
+    },
+    "area": {
+      "ref": "steps.area"
+    },
+    "hermite": {
+      "ref": "steps.hermite"
+    },
+    "series": {
+      "ref": "steps.series"
+    },
+    "conditional": {
+      "ref": "steps.conditional"
+    },
+    "copula": {
+      "ref": "steps.copula"
+    }
+  }
+}

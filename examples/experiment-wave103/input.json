@@ -1,0 +1,233 @@
+{
+  "fractional_factors": 3,
+  "fractional_generators": [
+    {
+      "mask": 7,
+      "sign": 1
+    }
+  ],
+  "fold_effect_pairs": [
+    {
+      "left_mask": 1,
+      "right_mask": 6
+    }
+  ],
+  "alias_included": [
+    [
+      1,
+      -1
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "alias_omitted": [
+    [
+      1
+    ],
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      4
+    ]
+  ],
+  "alias_weights": [
+    1,
+    1,
+    1,
+    1
+  ],
+  "g_candidates": [
+    [
+      1,
+      -1
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "g_evaluation": [
+    [
+      1,
+      -2
+    ],
+    [
+      1,
+      3
+    ]
+  ],
+  "g_count": 2,
+  "gls_matrix": [
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "gls_response": [
+    1,
+    2,
+    5
+  ],
+  "gls_covariance": [
+    [
+      2,
+      1,
+      0
+    ],
+    [
+      1,
+      2,
+      0
+    ],
+    [
+      0,
+      0,
+      1
+    ]
+  ],
+  "press_matrix": [
+    [
+      1,
+      -1
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "press_response": [
+    1,
+    2,
+    3,
+    7
+  ],
+  "press_groups": [
+    0,
+    0,
+    1,
+    1
+  ],
+  "stationary_hessian": [
+    [
+      2,
+      0
+    ],
+    [
+      0,
+      -4
+    ]
+  ],
+  "stationary_gradient": [
+    2,
+    8
+  ],
+  "stationary_constant": 3,
+  "fieller_numerator_estimate": 2,
+  "fieller_denominator_estimate": 3,
+  "fieller_variance_numerator": 1,
+  "fieller_variance_denominator": 1,
+  "fieller_covariance": 0,
+  "fieller_multiplier": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "satter_components": [
+    {
+      "variance": 2,
+      "df": 4
+    },
+    {
+      "variance": 3,
+      "df": 6
+    }
+  ],
+  "blocks_rows": [
+    {
+      "block": 0,
+      "treatment": 0,
+      "response": 10
+    },
+    {
+      "block": 0,
+      "treatment": 1,
+      "response": 13
+    },
+    {
+      "block": 1,
+      "treatment": 1,
+      "response": 23
+    },
+    {
+      "block": 1,
+      "treatment": 2,
+      "response": 25
+    },
+    {
+      "block": 2,
+      "treatment": 0,
+      "response": 30
+    },
+    {
+      "block": 2,
+      "treatment": 2,
+      "response": 35
+    }
+  ],
+  "blocks_treatment_count": 3,
+  "blocks_block_count": 3,
+  "hysteresis_knots": [
+    {
+      "x": 0,
+      "up": 4,
+      "down": 2
+    },
+    {
+      "x": 3,
+      "up": 1,
+      "down": 2
+    },
+    {
+      "x": 5,
+      "up": 4,
+      "down": 0
+    }
+  ]
+}

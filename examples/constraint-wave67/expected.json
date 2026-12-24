@@ -1,0 +1,136 @@
+{
+  "r0": {
+    "satisfiable": true,
+    "assignment": [
+      true,
+      true
+    ]
+  },
+  "r1": {
+    "satisfiable": true,
+    "least_model": [
+      true,
+      true,
+      false
+    ]
+  },
+  "r2": {
+    "consistent": true,
+    "rank": 2,
+    "particular": [
+      true,
+      false,
+      false
+    ],
+    "free_variables": [
+      3
+    ],
+    "basis": [
+      [
+        true,
+        true,
+        true
+      ]
+    ]
+  },
+  "r3": {
+    "assignment": [
+      true,
+      true
+    ],
+    "satisfied_clause_indices": [
+      0,
+      1
+    ],
+    "satisfied_weight": "7",
+    "unsatisfied_weight": "0"
+  },
+  "r4": {
+    "satisfiable": true,
+    "forced": [
+      {
+        "variable": 1,
+        "value": true
+      },
+      {
+        "variable": 2,
+        "value": true
+      }
+    ]
+  },
+  "r5": {
+    "unsatisfiable": true,
+    "clause_indices": [
+      0,
+      1
+    ]
+  },
+  "r6": {
+    "root": 3,
+    "nodes": [
+      {
+        "id": 2,
+        "variable": 2,
+        "low": 0,
+        "high": 1
+      },
+      {
+        "id": 3,
+        "variable": 1,
+        "low": 0,
+        "high": 2
+      }
+    ]
+  },
+  "r7": {
+    "domains": [
+      [
+        1,
+        2
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        1,
+        2,
+        3
+      ]
+    ],
+    "empty_domain": false
+  },
+  "r8": {
+    "feasible": true,
+    "domains": [
+      [
+        1,
+        2
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        3
+      ]
+    ]
+  },
+  "r9": {
+    "feasible": true,
+    "domains": [
+      [
+        1,
+        2
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        3
+      ]
+    ],
+    "compatible_tuple_count": 2
+  }
+}

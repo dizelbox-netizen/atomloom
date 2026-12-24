@@ -45,7 +45,13 @@ func (wb *local) inspectPortableBundleSection(w http.ResponseWriter, r *http.Req
 	rawPin, b := m["expected_source"].(string)
 	entryPin, c := m["expected_entry"].(string)
 	path, d := m["path"].([]any)
-	if len(m) != 5 || m["action"] != "inspect_portable_bundle_section" || !a || !b || !c || !d ||
+	expressionOnly := m["action"] == "inspect_portable_bundle_step_expression"
+	stepID, hasStepID := m["step"].(string)
+	sectionPin, hasSectionPin := m["expected_section"].(string)
+	validFields := (!expressionOnly && m["action"] == "inspect_portable_bundle_section" && len(m) == 5) ||
+		(expressionOnly && len(m) == 7 && hasStepID && authorID.MatchString(stepID) &&
+			hasSectionPin && labSplitPin(sectionPin))
+	if !validFields || !a || !b || !c || !d ||
 		!labSplitPin(rawPin) || !labSplitPin(entryPin) || len(path) == 0 {
 		deny(400, al.Invalid)
 		return
@@ -155,6 +161,34 @@ func (wb *local) inspectPortableBundleSection(w http.ResponseWriter, r *http.Req
 		reject(al.CodeOf(err))
 		return
 	}
+	// The ordinary graph endpoint remains metadata-only. Only this explicit,
+	// pin-bound user-selected step may expose its canonical source expressions,
+	// never current formula inputs or runtime values.
+	if expressionOnly {
+		if plan.Hash() != sectionPin {
+			reject(al.Conflict)
+			return
+		}
+		expressions, err := portableStepExpressions(plan.Canonical(), graph, stepID)
+		if err != nil {
+			reject(al.CodeOf(err))
+			return
+		}
+		wire, err := json.Marshal(al.Inputs{"source_sha256": rawPin, "entry_plan_sha256": entryPin,
+			"section": targets[len(targets)-1].Operation, "section_plan_sha256": sectionPin,
+			"step": stepID, "arguments": expressions})
+		if err != nil || len(wire) > portableInspectBytes {
+			reject(al.Limit)
+			return
+		}
+		if ctx.Err() != nil {
+			reject(al.Canceled)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(wire)
+		return
+	}
 	children := []portableInspectEdge{}
 	if len(path) < portableInspectDepth {
 		children = portableChildEdges(plan)
@@ -173,4 +207,57 @@ func (wb *local) inspectPortableBundleSection(w http.ResponseWriter, r *http.Req
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(wire)
+}
+
+// portableStepExpressions returns only ports present in the pinned compiled
+// graph, preserving exact JSON numeric tokens as text. The requested step
+// must resolve uniquely. Control-supplied values have no authored binding and
+// are not invented.
+func portableStepExpressions(canonical []byte, graph graphView, id string) (al.Inputs, error) {
+	type argument struct {
+		Ref   string          `json:"ref"`
+		Value json.RawMessage `json:"value"`
+	}
+	var layout struct {
+		Steps []struct {
+			ID   string              `json:"id"`
+			With map[string]argument `json:"with"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(canonical, &layout); err != nil {
+		return nil, al.Reject(al.Invalid)
+	}
+	found := false
+	ports := al.Inputs{}
+	for _, step := range layout.Steps {
+		if step.ID != id {
+			continue
+		}
+		if found {
+			return nil, al.Reject(al.Invalid)
+		}
+		found = true
+		bindings := graph.PortBindings[id]
+		for _, binding := range bindings {
+			a, ok := step.With[binding.Port]
+			if !ok || (a.Ref == "") == (len(a.Value) == 0) || a.Ref != binding.Ref {
+				return nil, al.Reject(al.Invalid)
+			}
+			expression := string(a.Value)
+			if a.Ref != "" {
+				expression = "$" + a.Ref
+			}
+			if len(expression) > 4<<10 {
+				return nil, al.Reject(al.Limit)
+			}
+			ports[binding.Port] = al.Inputs{"kind": binding.Kind, "expression": expression}
+		}
+		if len(ports) != len(bindings) {
+			return nil, al.Reject(al.Invalid)
+		}
+	}
+	if !found {
+		return nil, al.Reject(al.Conflict)
+	}
+	return ports, nil
 }

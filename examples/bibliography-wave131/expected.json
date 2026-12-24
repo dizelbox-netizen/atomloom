@@ -1,0 +1,320 @@
+{
+  "identifiers": {
+    "identifiers": [
+      {
+        "ordinal": 0,
+        "shape_valid": true,
+        "checksum_valid": true
+      },
+      {
+        "ordinal": 1,
+        "shape_valid": true,
+        "checksum_valid": true
+      },
+      {
+        "ordinal": 2,
+        "shape_valid": true,
+        "checksum_valid": true
+      },
+      {
+        "ordinal": 3,
+        "shape_valid": true,
+        "checksum_valid": true
+      },
+      {
+        "ordinal": 4,
+        "shape_valid": true,
+        "checksum_valid": false
+      },
+      {
+        "ordinal": 5,
+        "shape_valid": false,
+        "checksum_valid": null
+      }
+    ]
+  },
+  "indices": {
+    "h": 3,
+    "g": 3,
+    "h_core_ordinals": [
+      0,
+      1,
+      2
+    ],
+    "h_core_citations": "14",
+    "h_core_excess": "5",
+    "total_citations": "15"
+  },
+  "age": {
+    "observed_count": 1,
+    "unknown_endpoint_count": 1,
+    "unknown_year_count": 1,
+    "after_cutoff_count": 1,
+    "chronology_conflict_count": 1,
+    "bins": [
+      {
+        "start": 0,
+        "end": 2,
+        "count": 0
+      },
+      {
+        "start": 2,
+        "end": 5,
+        "count": 1
+      },
+      {
+        "start": 5,
+        "end": null,
+        "count": 0
+      }
+    ],
+    "citations": [
+      {
+        "ordinal": 0,
+        "status": "observed",
+        "age": 2,
+        "bin": 1
+      },
+      {
+        "ordinal": 1,
+        "status": "chronology_conflict",
+        "age": null,
+        "bin": null
+      },
+      {
+        "ordinal": 2,
+        "status": "after_cutoff",
+        "age": null,
+        "bin": null
+      },
+      {
+        "ordinal": 3,
+        "status": "unknown_year",
+        "age": null,
+        "bin": null
+      },
+      {
+        "ordinal": 4,
+        "status": "unknown_endpoint",
+        "age": null,
+        "bin": null
+      }
+    ]
+  },
+  "credit": {
+    "authors": [
+      {
+        "author": "u",
+        "paper_credit": "11/6",
+        "citation_credit": "41/6"
+      },
+      {
+        "author": "v",
+        "paper_credit": "5/6",
+        "citation_credit": "29/6"
+      },
+      {
+        "author": "w",
+        "paper_credit": "1/3",
+        "citation_credit": "7/3"
+      }
+    ],
+    "paper_count": 3,
+    "citation_count": "14"
+  },
+  "normalize": {
+    "targets": [
+      {
+        "id": "t1",
+        "reference_count": 2,
+        "reference_mean": "4",
+        "ratio": "3/2",
+        "midrank_fraction": "3/4"
+      },
+      {
+        "id": "t2",
+        "reference_count": 1,
+        "reference_mean": "0",
+        "ratio": null,
+        "midrank_fraction": "1"
+      },
+      {
+        "id": "t3",
+        "reference_count": 0,
+        "reference_mean": null,
+        "ratio": null,
+        "midrank_fraction": null
+      }
+    ]
+  },
+  "cocitation": {
+    "eligible_paper_count": 2,
+    "pairs": [
+      {
+        "left": "a",
+        "right": "b",
+        "count": 1,
+        "fractional_support": "1/3"
+      },
+      {
+        "left": "a",
+        "right": "c",
+        "count": 1,
+        "fractional_support": "1/3"
+      },
+      {
+        "left": "b",
+        "right": "c",
+        "count": 2,
+        "fractional_support": "4/3"
+      }
+    ]
+  },
+  "coupling": {
+    "pairs": [
+      {
+        "left": "p1",
+        "right": "p2",
+        "common_references": [
+          "b",
+          "c"
+        ],
+        "weighted_squared_cosine": "2/3"
+      },
+      {
+        "left": "p1",
+        "right": "p3",
+        "common_references": [
+          "a"
+        ],
+        "weighted_squared_cosine": "1/3"
+      },
+      {
+        "left": "p1",
+        "right": "p4",
+        "common_references": [],
+        "weighted_squared_cosine": null
+      },
+      {
+        "left": "p2",
+        "right": "p3",
+        "common_references": [],
+        "weighted_squared_cosine": "0"
+      },
+      {
+        "left": "p2",
+        "right": "p4",
+        "common_references": [],
+        "weighted_squared_cosine": null
+      },
+      {
+        "left": "p3",
+        "right": "p4",
+        "common_references": [],
+        "weighted_squared_cosine": null
+      }
+    ]
+  },
+  "overlap": {
+    "overlap_count": 1,
+    "disjoint_count": 1,
+    "unknown_count": 2,
+    "citations": [
+      {
+        "ordinal": 0,
+        "status": "overlap",
+        "common_authors": [
+          "u"
+        ]
+      },
+      {
+        "ordinal": 1,
+        "status": "disjoint",
+        "common_authors": []
+      },
+      {
+        "ordinal": 2,
+        "status": "unknown",
+        "common_authors": null
+      },
+      {
+        "ordinal": 3,
+        "status": "unknown",
+        "common_authors": null
+      }
+    ]
+  },
+  "diversity": {
+    "counts": [
+      {
+        "category": "a",
+        "count": 1
+      },
+      {
+        "category": "b",
+        "count": 2
+      },
+      {
+        "category": "c",
+        "count": 1
+      }
+    ],
+    "rao_stirling": "17/8",
+    "simpson_complement": "5/8"
+  },
+  "disruption": {
+    "focal_only": 1,
+    "both": 1,
+    "predecessor_only": 1,
+    "neither": 1,
+    "outside": 1,
+    "contrast": "0",
+    "papers": [
+      {
+        "id": "a",
+        "status": "focal_only"
+      },
+      {
+        "id": "b",
+        "status": "both"
+      },
+      {
+        "id": "c",
+        "status": "predecessor_only"
+      },
+      {
+        "id": "d",
+        "status": "neither"
+      }
+    ]
+  },
+  "review": {
+    "known_review_count": 3,
+    "unknown_reviews": [
+      "r3"
+    ],
+    "unique_studies": 3,
+    "inclusion_count": 5,
+    "corrected_covered_area": "1/3",
+    "pairs": [
+      {
+        "left": "r1",
+        "right": "r2",
+        "common_count": 1,
+        "union_count": 3
+      },
+      {
+        "left": "r1",
+        "right": "r4",
+        "common_count": 1,
+        "union_count": 2
+      },
+      {
+        "left": "r2",
+        "right": "r4",
+        "common_count": 0,
+        "union_count": 3
+      }
+    ]
+  }
+}

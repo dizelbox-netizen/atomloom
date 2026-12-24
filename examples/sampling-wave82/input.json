@@ -1,0 +1,150 @@
+{
+  "rejective_weights": [
+    1,
+    2,
+    3
+  ],
+  "rejective_count": 2,
+  "pps_sizes": [
+    1,
+    1,
+    2
+  ],
+  "pps_count": 2,
+  "twostage_population": [
+    [
+      1,
+      3
+    ],
+    [
+      4,
+      6
+    ]
+  ],
+  "twostage_draws": [
+    [
+      0,
+      0
+    ]
+  ],
+  "twostage_units_per_cluster": 1,
+  "hh_values": [
+    2,
+    6
+  ],
+  "hh_weights": [
+    1,
+    3
+  ],
+  "hh_draws": [
+    0,
+    1,
+    1
+  ],
+  "difference_sample": [
+    {
+      "y": 3,
+      "x": 1
+    },
+    {
+      "y": 7,
+      "x": 3
+    }
+  ],
+  "difference_population_size": 4,
+  "difference_auxiliary_total": 10,
+  "difference_coefficient_numerator": 2,
+  "difference_coefficient_denominator": 1,
+  "calibration_features": [
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "calibration_base_weights": [
+    1,
+    1,
+    1
+  ],
+  "calibration_target": [
+    6,
+    6
+  ],
+  "calibration_allow_negative": false,
+  "rr_positive_count": 7,
+  "rr_sample_count": 10,
+  "rr_yes_if_true": 8,
+  "rr_yes_if_false": 2,
+  "rr_scale": 10,
+  "rr_true_prevalence": 5,
+  "aoptimal_candidates": [
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "aoptimal_count": 2,
+  "coptimal_candidates": [
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "coptimal_count": 2,
+  "coptimal_contrast": [
+    0,
+    1
+  ],
+  "lhs_ranks": [
+    [
+      0
+    ],
+    [
+      1
+    ]
+  ],
+  "oa_runs": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "oa_levels": 2,
+  "oa_strength": 2
+}

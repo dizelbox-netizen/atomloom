@@ -1,0 +1,183 @@
+{
+  "rows": [
+    {
+      "a": 1,
+      "b": 4
+    },
+    {
+      "a": 2,
+      "b": 1
+    },
+    {
+      "a": 3,
+      "b": 2
+    },
+    {
+      "a": 4,
+      "b": 5
+    }
+  ],
+  "treated": 2,
+  "bound_a": 4,
+  "bound_b": 4,
+  "waits": [
+    {
+      "start": 0,
+      "end": 8,
+      "owner_priority": 1,
+      "waiter_priority": 5
+    },
+    {
+      "start": 2,
+      "end": 6,
+      "owner_priority": 4,
+      "waiter_priority": 3
+    }
+  ],
+  "running": [
+    {
+      "start": -1,
+      "end": 2,
+      "priority": 2
+    },
+    {
+      "start": 2,
+      "end": 4,
+      "priority": 5
+    },
+    {
+      "start": 4,
+      "end": 7,
+      "priority": 3
+    },
+    {
+      "start": 7,
+      "end": 9,
+      "priority": 1
+    }
+  ],
+  "node_count": 4,
+  "events": [
+    {
+      "kind": "add",
+      "left": 0,
+      "right": 1
+    },
+    {
+      "kind": "add",
+      "left": 1,
+      "right": 2
+    },
+    {
+      "kind": "query",
+      "left": 0,
+      "right": 2
+    },
+    {
+      "kind": "remove",
+      "left": 1,
+      "right": 2
+    },
+    {
+      "kind": "query",
+      "left": 0,
+      "right": 2
+    },
+    {
+      "kind": "query",
+      "left": 3,
+      "right": 3
+    }
+  ],
+  "left_weights": [
+    3,
+    5,
+    0
+  ],
+  "right_weights": [
+    2,
+    2,
+    4
+  ],
+  "edges": [
+    {
+      "left": 0,
+      "right": 0
+    },
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 2
+    },
+    {
+      "left": 2,
+      "right": 2
+    }
+  ],
+  "first_tree": [
+    {
+      "parent": -1,
+      "label": 0
+    },
+    {
+      "parent": 0,
+      "label": 1
+    },
+    {
+      "parent": 0,
+      "label": 2
+    },
+    {
+      "parent": 1,
+      "label": 3
+    },
+    {
+      "parent": 2,
+      "label": 3
+    }
+  ],
+  "second_tree": [
+    {
+      "parent": -1,
+      "label": 0
+    },
+    {
+      "parent": 0,
+      "label": 2
+    },
+    {
+      "parent": 0,
+      "label": 1
+    },
+    {
+      "parent": 1,
+      "label": 3
+    },
+    {
+      "parent": 2,
+      "label": 3
+    }
+  ],
+  "first": [
+    2,
+    1,
+    2
+  ],
+  "second": [
+    1,
+    2,
+    1
+  ],
+  "third": [
+    2,
+    2,
+    1
+  ]
+}

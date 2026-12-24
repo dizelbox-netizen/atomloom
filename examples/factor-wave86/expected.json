@@ -1,0 +1,264 @@
+{
+  "eliminate": {
+    "retained": [
+      0
+    ],
+    "partition": "10",
+    "probabilities": [
+      "3/10",
+      "7/10"
+    ]
+  },
+  "schedule": {
+    "schedule": [
+      {
+        "variable": 0,
+        "neighbors": [
+          1
+        ],
+        "fill_edges": 0,
+        "clique_cells": 4
+      },
+      {
+        "variable": 1,
+        "neighbors": [
+          2
+        ],
+        "fill_edges": 0,
+        "clique_cells": 4
+      },
+      {
+        "variable": 2,
+        "neighbors": [],
+        "fill_edges": 0,
+        "clique_cells": 2
+      }
+    ],
+    "peak_cells": 4
+  },
+  "map": {
+    "partition": "10",
+    "positive_assignments": 4,
+    "assignments": [
+      {
+        "assignment": [
+          1,
+          1
+        ],
+        "probability": "2/5"
+      },
+      {
+        "assignment": [
+          1,
+          0
+        ],
+        "probability": "3/10"
+      }
+    ]
+  },
+  "tree": {
+    "messages": [
+      {
+        "variable": 0,
+        "factor": 0,
+        "variable_to_factor": [
+          "1/2",
+          "1/2"
+        ],
+        "factor_to_variable": [
+          "3/10",
+          "7/10"
+        ]
+      },
+      {
+        "variable": 1,
+        "factor": 0,
+        "variable_to_factor": [
+          "1/2",
+          "1/2"
+        ],
+        "factor_to_variable": [
+          "2/5",
+          "3/5"
+        ]
+      }
+    ],
+    "beliefs": [
+      [
+        "3/10",
+        "7/10"
+      ],
+      [
+        "2/5",
+        "3/5"
+      ]
+    ],
+    "partition": "10"
+  },
+  "loopy": {
+    "messages": [
+      {
+        "variable": 0,
+        "factor": 0,
+        "variable_to_factor": [
+          "1/2",
+          "1/2"
+        ],
+        "factor_to_variable": [
+          "3/10",
+          "7/10"
+        ]
+      },
+      {
+        "variable": 1,
+        "factor": 0,
+        "variable_to_factor": [
+          "1/2",
+          "1/2"
+        ],
+        "factor_to_variable": [
+          "2/5",
+          "3/5"
+        ]
+      },
+      {
+        "variable": 0,
+        "factor": 1,
+        "variable_to_factor": [
+          "3/10",
+          "7/10"
+        ],
+        "factor_to_variable": [
+          "1/2",
+          "1/2"
+        ]
+      },
+      {
+        "variable": 1,
+        "factor": 1,
+        "variable_to_factor": [
+          "2/5",
+          "3/5"
+        ],
+        "factor_to_variable": [
+          "1/2",
+          "1/2"
+        ]
+      }
+    ],
+    "beliefs": [
+      [
+        "3/10",
+        "7/10"
+      ],
+      [
+        "2/5",
+        "3/5"
+      ]
+    ]
+  },
+  "gradient": {
+    "partition": "10",
+    "cell_gradients": [
+      [
+        "1",
+        "1",
+        "1",
+        "1"
+      ]
+    ]
+  },
+  "cnf": {
+    "satisfaction_probability": "3/4",
+    "conditional_true_probabilities": [
+      "2/3",
+      "2/3"
+    ]
+  },
+  "em": {
+    "responsibilities_by_category": [
+      [
+        "3/4",
+        "1/4"
+      ],
+      [
+        "1/4",
+        "3/4"
+      ]
+    ],
+    "component_probabilities": [
+      "1/2",
+      "1/2"
+    ],
+    "category_probabilities": [
+      [
+        "3/4",
+        "1/4"
+      ],
+      [
+        "1/4",
+        "3/4"
+      ]
+    ],
+    "old_ordered_likelihood": "1/16",
+    "new_ordered_likelihood": "1/16"
+  },
+  "ds": {
+    "conflict": "1/4",
+    "combined": [
+      {
+        "mask": 1,
+        "mass": "1/3"
+      },
+      {
+        "mask": 2,
+        "mass": "1/3"
+      },
+      {
+        "mask": 3,
+        "mass": "1/3"
+      }
+    ],
+    "queries": [
+      {
+        "mask": 1,
+        "belief": "1/3",
+        "plausibility": "2/3"
+      },
+      {
+        "mask": 2,
+        "belief": "1/3",
+        "plausibility": "2/3"
+      },
+      {
+        "mask": 3,
+        "belief": "1",
+        "plausibility": "1"
+      }
+    ]
+  },
+  "coupling": {
+    "joint": [
+      [
+        "1/4",
+        "1/2"
+      ],
+      [
+        "0",
+        "1/4"
+      ]
+    ],
+    "equality_probability": "1/2",
+    "total_variation": "1/2"
+  },
+  "credal": {
+    "minimum": "2/5",
+    "maximum": "6/7",
+    "minimum_prior_weights": [
+      1
+    ],
+    "maximum_prior_weights": [
+      3
+    ]
+  }
+}

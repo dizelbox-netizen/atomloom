@@ -1,0 +1,237 @@
+{
+  "schema": 1,
+  "name": "synthesis_wave107",
+  "inputs": {
+    "unify_left": "object",
+    "unify_right": "object",
+    "anti_left": "object",
+    "anti_right": "object",
+    "closure_signatures": "records",
+    "closure_sources": "array",
+    "tree_signatures": "records",
+    "tree_sources": "array",
+    "tree_target": "string",
+    "tree_max_nodes": "int64",
+    "shared_signatures": "records",
+    "shared_sources": "array",
+    "shared_targets": "array",
+    "sources_signatures": "records",
+    "sources_sources": "array",
+    "sources_targets": "array",
+    "sources_candidates": "records",
+    "count_signatures": "records",
+    "count_sources": "array",
+    "count_target": "string",
+    "count_max_nodes": "int64",
+    "mutation_signatures": "records",
+    "mutation_plan": "object",
+    "mutation_step": "int64",
+    "cut_signatures": "records",
+    "cut_plan": "object",
+    "cut_selected": "array",
+    "share_signatures": "records",
+    "share_plan": "object",
+    "portfolio_candidates": "records",
+    "portfolio_count": "int64",
+    "portfolio_minimum_distance": "int64"
+  },
+  "steps": [
+    {
+      "id": "unify",
+      "use": "logic.unify_first_order_type_terms@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.unify_left"
+        },
+        "right": {
+          "ref": "inputs.unify_right"
+        }
+      }
+    },
+    {
+      "id": "anti",
+      "use": "logic.anti_unify_ground_type_terms@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.anti_left"
+        },
+        "right": {
+          "ref": "inputs.anti_right"
+        }
+      }
+    },
+    {
+      "id": "closure",
+      "use": "logic.derive_typed_signature_closure@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.closure_signatures"
+        },
+        "sources": {
+          "ref": "inputs.closure_sources"
+        }
+      }
+    },
+    {
+      "id": "tree",
+      "use": "optimization.minimum_typed_expression_tree_cost_int@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.tree_signatures"
+        },
+        "sources": {
+          "ref": "inputs.tree_sources"
+        },
+        "target": {
+          "ref": "inputs.tree_target"
+        },
+        "max_nodes": {
+          "ref": "inputs.tree_max_nodes"
+        }
+      }
+    },
+    {
+      "id": "shared",
+      "use": "optimization.minimum_shared_typed_construction_cost_int@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.shared_signatures"
+        },
+        "sources": {
+          "ref": "inputs.shared_sources"
+        },
+        "targets": {
+          "ref": "inputs.shared_targets"
+        }
+      }
+    },
+    {
+      "id": "sources",
+      "use": "optimization.minimum_typed_source_addition_cost_int@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.sources_signatures"
+        },
+        "sources": {
+          "ref": "inputs.sources_sources"
+        },
+        "targets": {
+          "ref": "inputs.sources_targets"
+        },
+        "candidates": {
+          "ref": "inputs.sources_candidates"
+        }
+      }
+    },
+    {
+      "id": "count",
+      "use": "logic.count_typed_expression_trees_by_size@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.count_signatures"
+        },
+        "sources": {
+          "ref": "inputs.count_sources"
+        },
+        "target": {
+          "ref": "inputs.count_target"
+        },
+        "max_nodes": {
+          "ref": "inputs.count_max_nodes"
+        }
+      }
+    },
+    {
+      "id": "mutation",
+      "use": "logic.enumerate_typed_node_rebinding_mutations@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.mutation_signatures"
+        },
+        "plan": {
+          "ref": "inputs.mutation_plan"
+        },
+        "step": {
+          "ref": "inputs.mutation_step"
+        }
+      }
+    },
+    {
+      "id": "cut",
+      "use": "logic.inspect_typed_subgraph_cut_interface@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.cut_signatures"
+        },
+        "plan": {
+          "ref": "inputs.cut_plan"
+        },
+        "selected": {
+          "ref": "inputs.cut_selected"
+        }
+      }
+    },
+    {
+      "id": "share",
+      "use": "logic.share_identical_typed_expression_nodes@1.0.0",
+      "with": {
+        "signatures": {
+          "ref": "inputs.share_signatures"
+        },
+        "plan": {
+          "ref": "inputs.share_plan"
+        }
+      }
+    },
+    {
+      "id": "portfolio",
+      "use": "optimization.maximum_diverse_scenario_candidate_portfolio_int@1.0.0",
+      "with": {
+        "candidates": {
+          "ref": "inputs.portfolio_candidates"
+        },
+        "count": {
+          "ref": "inputs.portfolio_count"
+        },
+        "minimum_distance": {
+          "ref": "inputs.portfolio_minimum_distance"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "unify": {
+      "ref": "steps.unify"
+    },
+    "anti": {
+      "ref": "steps.anti"
+    },
+    "closure": {
+      "ref": "steps.closure"
+    },
+    "tree": {
+      "ref": "steps.tree"
+    },
+    "shared": {
+      "ref": "steps.shared"
+    },
+    "sources": {
+      "ref": "steps.sources"
+    },
+    "count": {
+      "ref": "steps.count"
+    },
+    "mutation": {
+      "ref": "steps.mutation"
+    },
+    "cut": {
+      "ref": "steps.cut"
+    },
+    "share": {
+      "ref": "steps.share"
+    },
+    "portfolio": {
+      "ref": "steps.portfolio"
+    }
+  }
+}

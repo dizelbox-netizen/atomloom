@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "name": "exact_operational_wave48",
+  "inputs": {
+    "commodity_node_count": "int64",
+    "commodity_arcs": "records",
+    "commodity_commodities": "records",
+    "intervals_resource_count": "int64",
+    "intervals_requests": "array",
+    "augment_node_count": "int64",
+    "augment_base_edges": "records",
+    "augment_candidate_edges": "records",
+    "tree_parents": "array",
+    "tree_demands": "array",
+    "tree_cut_costs": "array",
+    "tree_capacity": "int64"
+  },
+  "steps": [
+    {
+      "id": "step_commodity",
+      "use": "optimization.minimum_unsplittable_commodity_route_cost_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.commodity_node_count"
+        },
+        "arcs": {
+          "ref": "inputs.commodity_arcs"
+        },
+        "commodities": {
+          "ref": "inputs.commodity_commodities"
+        }
+      }
+    },
+    {
+      "id": "step_intervals",
+      "use": "optimization.minimum_cost_resource_interval_assignment_int@1.0.0",
+      "with": {
+        "resource_count": {
+          "ref": "inputs.intervals_resource_count"
+        },
+        "requests": {
+          "ref": "inputs.intervals_requests"
+        }
+      }
+    },
+    {
+      "id": "step_augment",
+      "use": "optimization.minimum_cost_two_edge_connected_augmentation_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.augment_node_count"
+        },
+        "base_edges": {
+          "ref": "inputs.augment_base_edges"
+        },
+        "candidate_edges": {
+          "ref": "inputs.augment_candidate_edges"
+        }
+      }
+    },
+    {
+      "id": "step_tree",
+      "use": "optimization.minimum_cost_capacity_tree_partition_int@1.0.0",
+      "with": {
+        "parents": {
+          "ref": "inputs.tree_parents"
+        },
+        "demands": {
+          "ref": "inputs.tree_demands"
+        },
+        "cut_costs": {
+          "ref": "inputs.tree_cut_costs"
+        },
+        "capacity": {
+          "ref": "inputs.tree_capacity"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "commodity": {
+      "ref": "steps.step_commodity"
+    },
+    "intervals": {
+      "ref": "steps.step_intervals"
+    },
+    "augment": {
+      "ref": "steps.step_augment"
+    },
+    "tree": {
+      "ref": "steps.step_tree"
+    }
+  }
+}

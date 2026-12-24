@@ -1,0 +1,203 @@
+{
+  "evidence": [
+    {
+      "release": "script-conflict",
+      "classification": "refused",
+      "script_conflict_count": 1,
+      "cookie_repetition_count": 0,
+      "location_issue_count": 0,
+      "missing_example_count": 0,
+      "script_conflicts": [
+        {
+          "script_ordinal": 2,
+          "first_same_src_ordinal": 1,
+          "different_authored_attributes": [
+            "async",
+            "defer",
+            "type"
+          ]
+        }
+      ],
+      "cookie_repetitions": [],
+      "location_issues": [],
+      "missing_examples": []
+    },
+    {
+      "release": "missing-example",
+      "classification": "refused",
+      "script_conflict_count": 0,
+      "cookie_repetition_count": 0,
+      "location_issue_count": 0,
+      "missing_example_count": 1,
+      "script_conflicts": [],
+      "cookie_repetitions": [],
+      "location_issues": [],
+      "missing_examples": [
+        {
+          "ordinal": 2,
+          "member": "enabled",
+          "example_member_present": false,
+          "example_member_null": false
+        }
+      ]
+    },
+    {
+      "release": "hard-priority",
+      "classification": "refused",
+      "script_conflict_count": 1,
+      "cookie_repetition_count": 2,
+      "location_issue_count": 2,
+      "missing_example_count": 1,
+      "script_conflicts": [
+        {
+          "script_ordinal": 2,
+          "first_same_src_ordinal": 1,
+          "different_authored_attributes": [
+            "async",
+            "defer",
+            "type"
+          ]
+        }
+      ],
+      "cookie_repetitions": [
+        {
+          "ordinal": 2,
+          "first_name_ordinal": 1,
+          "name_occurrence": 2
+        },
+        {
+          "ordinal": 3,
+          "first_name_ordinal": 1,
+          "name_occurrence": 3
+        }
+      ],
+      "location_issues": [
+        {
+          "error_ordinal": 1,
+          "location_ordinal": 2,
+          "line": 3,
+          "column": 1,
+          "state": "line_outside"
+        },
+        {
+          "error_ordinal": 1,
+          "location_ordinal": 1,
+          "line": 1,
+          "column": 5,
+          "state": "column_outside"
+        }
+      ],
+      "missing_examples": [
+        {
+          "ordinal": 1,
+          "member": "title",
+          "example_member_present": false,
+          "example_member_null": false
+        }
+      ]
+    }
+  ],
+  "class_counts": {
+    "refused": 3
+  },
+  "accepted": [],
+  "review": [],
+  "refused": [
+    {
+      "release": "script-conflict",
+      "classification": "refused",
+      "script_conflict_count": 1,
+      "cookie_repetition_count": 0,
+      "location_issue_count": 0,
+      "missing_example_count": 0,
+      "script_conflicts": [
+        {
+          "script_ordinal": 2,
+          "first_same_src_ordinal": 1,
+          "different_authored_attributes": [
+            "async",
+            "defer",
+            "type"
+          ]
+        }
+      ],
+      "cookie_repetitions": [],
+      "location_issues": [],
+      "missing_examples": []
+    },
+    {
+      "release": "missing-example",
+      "classification": "refused",
+      "script_conflict_count": 0,
+      "cookie_repetition_count": 0,
+      "location_issue_count": 0,
+      "missing_example_count": 1,
+      "script_conflicts": [],
+      "cookie_repetitions": [],
+      "location_issues": [],
+      "missing_examples": [
+        {
+          "ordinal": 2,
+          "member": "enabled",
+          "example_member_present": false,
+          "example_member_null": false
+        }
+      ]
+    },
+    {
+      "release": "hard-priority",
+      "classification": "refused",
+      "script_conflict_count": 1,
+      "cookie_repetition_count": 2,
+      "location_issue_count": 2,
+      "missing_example_count": 1,
+      "script_conflicts": [
+        {
+          "script_ordinal": 2,
+          "first_same_src_ordinal": 1,
+          "different_authored_attributes": [
+            "async",
+            "defer",
+            "type"
+          ]
+        }
+      ],
+      "cookie_repetitions": [
+        {
+          "ordinal": 2,
+          "first_name_ordinal": 1,
+          "name_occurrence": 2
+        },
+        {
+          "ordinal": 3,
+          "first_name_ordinal": 1,
+          "name_occurrence": 3
+        }
+      ],
+      "location_issues": [
+        {
+          "error_ordinal": 1,
+          "location_ordinal": 2,
+          "line": 3,
+          "column": 1,
+          "state": "line_outside"
+        },
+        {
+          "error_ordinal": 1,
+          "location_ordinal": 1,
+          "line": 1,
+          "column": 5,
+          "state": "column_outside"
+        }
+      ],
+      "missing_examples": [
+        {
+          "ordinal": 1,
+          "member": "title",
+          "example_member_present": false,
+          "example_member_null": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input entries:records;
+let data=file.encode_appledouble_entries@1.0.0(entries=$inputs.entries);
+let decoded=file.decode_appledouble_entries@1.0.0(data=$steps.data);
+output data=$steps.data;
+output entries=$steps.decoded;

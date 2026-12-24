@@ -1,0 +1,435 @@
+{
+  "customer_demands": [
+    {
+      "left": "A-north",
+      "right": 2
+    },
+    {
+      "left": "B-north",
+      "right": 2
+    },
+    {
+      "left": "C-south",
+      "right": 2
+    },
+    {
+      "left": "D-south",
+      "right": 2
+    }
+  ],
+  "options": [
+    {
+      "feasible": true,
+      "cost": "72",
+      "routes": [
+        [
+          0
+        ],
+        [
+          1
+        ],
+        [
+          2
+        ],
+        [
+          3
+        ]
+      ],
+      "id": "four-small",
+      "capacity": 2,
+      "vehicle_count": 4,
+      "reservation_per_vehicle": 1,
+      "mobilization": 0,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 4,
+      "unserved": []
+    },
+    {
+      "feasible": true,
+      "cost": "15",
+      "routes": [
+        [
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "id": "one-truck",
+      "capacity": 8,
+      "vehicle_count": 1,
+      "reservation_per_vehicle": 14,
+      "mobilization": 1,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 15,
+      "unserved": []
+    },
+    {
+      "feasible": true,
+      "cost": "34",
+      "routes": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "id": "premium-two",
+      "capacity": 4,
+      "vehicle_count": 2,
+      "reservation_per_vehicle": 7,
+      "mobilization": 2,
+      "cost_per_route_unit": 2,
+      "fixed_cost": 16,
+      "unserved": []
+    },
+    {
+      "feasible": false,
+      "cost": null,
+      "routes": [],
+      "id": "three-small",
+      "capacity": 2,
+      "vehicle_count": 3,
+      "reservation_per_vehicle": 1,
+      "mobilization": 0,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 3,
+      "unserved": [
+        "A-north",
+        "B-north",
+        "C-south",
+        "D-south"
+      ]
+    },
+    {
+      "feasible": true,
+      "cost": "34",
+      "routes": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "id": "two-vans",
+      "capacity": 4,
+      "vehicle_count": 2,
+      "reservation_per_vehicle": 3,
+      "mobilization": 1,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 7,
+      "unserved": []
+    }
+  ],
+  "feasible": [
+    {
+      "feasible": true,
+      "cost": "72",
+      "routes": [
+        [
+          0
+        ],
+        [
+          1
+        ],
+        [
+          2
+        ],
+        [
+          3
+        ]
+      ],
+      "id": "four-small",
+      "capacity": 2,
+      "vehicle_count": 4,
+      "reservation_per_vehicle": 1,
+      "mobilization": 0,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 4,
+      "unserved": [],
+      "route_units": 72,
+      "operating_cost": 72,
+      "total_cost": 76
+    },
+    {
+      "feasible": true,
+      "cost": "15",
+      "routes": [
+        [
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "id": "one-truck",
+      "capacity": 8,
+      "vehicle_count": 1,
+      "reservation_per_vehicle": 14,
+      "mobilization": 1,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 15,
+      "unserved": [],
+      "route_units": 15,
+      "operating_cost": 15,
+      "total_cost": 30
+    },
+    {
+      "feasible": true,
+      "cost": "34",
+      "routes": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "id": "premium-two",
+      "capacity": 4,
+      "vehicle_count": 2,
+      "reservation_per_vehicle": 7,
+      "mobilization": 2,
+      "cost_per_route_unit": 2,
+      "fixed_cost": 16,
+      "unserved": [],
+      "route_units": 34,
+      "operating_cost": 68,
+      "total_cost": 84
+    },
+    {
+      "feasible": true,
+      "cost": "34",
+      "routes": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "id": "two-vans",
+      "capacity": 4,
+      "vehicle_count": 2,
+      "reservation_per_vehicle": 3,
+      "mobilization": 1,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 7,
+      "unserved": [],
+      "route_units": 34,
+      "operating_cost": 34,
+      "total_cost": 41
+    }
+  ],
+  "infeasible": [
+    {
+      "feasible": false,
+      "cost": null,
+      "routes": [],
+      "id": "three-small",
+      "capacity": 2,
+      "vehicle_count": 3,
+      "reservation_per_vehicle": 1,
+      "mobilization": 0,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 3,
+      "unserved": [
+        "A-north",
+        "B-north",
+        "C-south",
+        "D-south"
+      ]
+    }
+  ],
+  "frontier": [
+    {
+      "feasible": true,
+      "cost": "72",
+      "routes": [
+        [
+          0
+        ],
+        [
+          1
+        ],
+        [
+          2
+        ],
+        [
+          3
+        ]
+      ],
+      "id": "four-small",
+      "capacity": 2,
+      "vehicle_count": 4,
+      "reservation_per_vehicle": 1,
+      "mobilization": 0,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 4,
+      "unserved": [],
+      "route_units": 72,
+      "operating_cost": 72,
+      "total_cost": 76
+    },
+    {
+      "feasible": true,
+      "cost": "15",
+      "routes": [
+        [
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "id": "one-truck",
+      "capacity": 8,
+      "vehicle_count": 1,
+      "reservation_per_vehicle": 14,
+      "mobilization": 1,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 15,
+      "unserved": [],
+      "route_units": 15,
+      "operating_cost": 15,
+      "total_cost": 30
+    },
+    {
+      "feasible": true,
+      "cost": "34",
+      "routes": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "id": "two-vans",
+      "capacity": 4,
+      "vehicle_count": 2,
+      "reservation_per_vehicle": 3,
+      "mobilization": 1,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 7,
+      "unserved": [],
+      "route_units": 34,
+      "operating_cost": 34,
+      "total_cost": 41
+    }
+  ],
+  "eligible": [
+    {
+      "feasible": true,
+      "cost": "15",
+      "routes": [
+        [
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "id": "one-truck",
+      "capacity": 8,
+      "vehicle_count": 1,
+      "reservation_per_vehicle": 14,
+      "mobilization": 1,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 15,
+      "unserved": [],
+      "route_units": 15,
+      "operating_cost": 15,
+      "total_cost": 30
+    },
+    {
+      "feasible": true,
+      "cost": "34",
+      "routes": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "id": "two-vans",
+      "capacity": 4,
+      "vehicle_count": 2,
+      "reservation_per_vehicle": 3,
+      "mobilization": 1,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 7,
+      "unserved": [],
+      "route_units": 34,
+      "operating_cost": 34,
+      "total_cost": 41
+    }
+  ],
+  "shortlist": [
+    {
+      "feasible": true,
+      "cost": "15",
+      "routes": [
+        [
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "id": "one-truck",
+      "capacity": 8,
+      "vehicle_count": 1,
+      "reservation_per_vehicle": 14,
+      "mobilization": 1,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 15,
+      "unserved": [],
+      "route_units": 15,
+      "operating_cost": 15,
+      "total_cost": 30
+    },
+    {
+      "feasible": true,
+      "cost": "34",
+      "routes": [
+        [
+          0,
+          1
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "id": "two-vans",
+      "capacity": 4,
+      "vehicle_count": 2,
+      "reservation_per_vehicle": 3,
+      "mobilization": 1,
+      "cost_per_route_unit": 1,
+      "fixed_cost": 7,
+      "unserved": [],
+      "route_units": 34,
+      "operating_cost": 34,
+      "total_cost": 41
+    }
+  ],
+  "shortlist_count": 2,
+  "decision": "review_distribution_shortlist"
+}

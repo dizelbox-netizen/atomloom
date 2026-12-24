@@ -1,0 +1,301 @@
+{
+  "r0": {
+    "samples": [
+      [
+        "7/3",
+        "11/3"
+      ],
+      [
+        "19/3",
+        "23/3"
+      ]
+    ]
+  },
+  "r1": {
+    "grid": [
+      [
+        1,
+        3,
+        0
+      ],
+      [
+        7,
+        9,
+        0
+      ],
+      [
+        0,
+        0,
+        0
+      ]
+    ],
+    "low_rows": 2,
+    "low_columns": 2
+  },
+  "recovered": {
+    "grid": [
+      [
+        1,
+        2,
+        3
+      ],
+      [
+        4,
+        5,
+        6
+      ],
+      [
+        7,
+        8,
+        9
+      ]
+    ],
+    "low_rows": 2,
+    "low_columns": 2
+  },
+  "r2": {
+    "bins": [
+      {
+        "offset": 0,
+        "count": 1,
+        "sum": "1"
+      },
+      {
+        "offset": 1,
+        "count": 2,
+        "sum": "6"
+      },
+      {
+        "offset": 2,
+        "count": 3,
+        "sum": "15"
+      },
+      {
+        "offset": 3,
+        "count": 2,
+        "sum": "14"
+      },
+      {
+        "offset": 4,
+        "count": 1,
+        "sum": "9"
+      }
+    ]
+  },
+  "r3": {
+    "scores": [
+      [
+        "1",
+        "1"
+      ],
+      [
+        "1",
+        "1"
+      ]
+    ],
+    "best": {
+      "row": 0,
+      "column": 0,
+      "signed_squared": "1"
+    }
+  },
+  "r4": {
+    "grid": [
+      [
+        3,
+        1,
+        1
+      ]
+    ]
+  },
+  "r5": {
+    "labels": [
+      [
+        1,
+        1,
+        2
+      ],
+      [
+        1,
+        1,
+        2
+      ]
+    ],
+    "costs": [
+      [
+        0,
+        2,
+        0
+      ],
+      [
+        1,
+        3,
+        1
+      ]
+    ],
+    "tie_counts": [
+      [
+        1,
+        2,
+        1
+      ],
+      [
+        1,
+        2,
+        1
+      ]
+    ]
+  },
+  "r6": {
+    "pairs": 4,
+    "counts": [
+      {
+        "first": 0,
+        "second": 1,
+        "count": 2
+      },
+      {
+        "first": 1,
+        "second": 0,
+        "count": 2
+      }
+    ],
+    "contrast": "1",
+    "dissimilarity": "1",
+    "angular_second_moment": "1/2",
+    "homogeneity": "1/2"
+  },
+  "r7": {
+    "dark": [
+      [
+        true,
+        true,
+        false
+      ],
+      [
+        false,
+        false,
+        false
+      ],
+      [
+        false,
+        false,
+        false
+      ]
+    ]
+  },
+  "r8": {
+    "tensor": [
+      [
+        {
+          "xx": "10",
+          "yy": "90",
+          "xy": "27",
+          "response": "-229"
+        },
+        {
+          "xx": "12",
+          "yy": "135",
+          "xy": "36",
+          "response": "-13509/25"
+        },
+        {
+          "xx": "10",
+          "yy": "90",
+          "xy": "27",
+          "response": "-229"
+        }
+      ],
+      [
+        {
+          "xx": "15",
+          "yy": "108",
+          "xy": "36",
+          "response": "-7029/25"
+        },
+        {
+          "xx": "18",
+          "yy": "162",
+          "xy": "48",
+          "response": "-684"
+        },
+        {
+          "xx": "15",
+          "yy": "108",
+          "xy": "36",
+          "response": "-7029/25"
+        }
+      ],
+      [
+        {
+          "xx": "10",
+          "yy": "90",
+          "xy": "27",
+          "response": "-229"
+        },
+        {
+          "xx": "12",
+          "yy": "135",
+          "xy": "36",
+          "response": "-13509/25"
+        },
+        {
+          "xx": "10",
+          "yy": "90",
+          "xy": "27",
+          "response": "-229"
+        }
+      ]
+    ]
+  },
+  "r9": {
+    "intervals": [
+      {
+        "row": 0,
+        "column": 0,
+        "birth": 3,
+        "death": null,
+        "persistence": null
+      },
+      {
+        "row": 0,
+        "column": 2,
+        "birth": 3,
+        "death": 2,
+        "persistence": "1"
+      }
+    ]
+  },
+  "r10": {
+    "regions": [
+      {
+        "label": 1,
+        "area": 3,
+        "perimeter": 8,
+        "min_row": 0,
+        "min_column": 0,
+        "end_row": 2,
+        "end_column": 2,
+        "centroid_row": "1/3",
+        "centroid_column": "2/3",
+        "variance_row": "2/9",
+        "variance_column": "2/9",
+        "covariance": "1/9"
+      },
+      {
+        "label": 2,
+        "area": 1,
+        "perimeter": 4,
+        "min_row": 1,
+        "min_column": 2,
+        "end_row": 2,
+        "end_column": 3,
+        "centroid_row": "1",
+        "centroid_column": "2",
+        "variance_row": "0",
+        "variance_column": "0",
+        "covariance": "0"
+      }
+    ]
+  }
+}

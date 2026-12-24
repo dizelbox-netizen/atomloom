@@ -35,7 +35,7 @@ GO=/path/to/go PYTHON=/path/to/python3.11 sh scripts/smoke-python-sdk.sh
   The installed synchronous and asynchronous clients agree on validating,
   explaining and running a formula against two exactly pinned local packs.
   The asynchronous check also rejects reversed pack dependency order.
-  An additional [synthetic assistant preview](../examples/python-assistant-preview/README.md)
+  An additional [synthetic assistant preview source](../examples/python-assistant-preview/preview.py)
   checks explicit task selection, typed validation and a pure run from the
   installed wheel. It does not test a live assistant.
   The wheel does not contain or download a Go binary.
@@ -143,8 +143,8 @@ or publish an artifact.
 `Engine.replay_formula` and `AsyncEngine.replay_formula` accept three
 local paths and two independent expected hashes. The typed report exposes
 positions and bounded outcomes, not case values or handler diagnostics.
-The isolated SDK gate stages the same reviewed
-[replay fixture](../examples/pinned-formula-replay/README.md) as the CLI.
+The isolated SDK gate stages the same reviewed replay fixtures as the CLI.
+See the [CLI replay checker](../examples/pinned-formula-replay/check.py).
 
 `Engine.replay_app` is also tested from the installed wheel. The
 pinned-workbench fixture runs without a socket and checks three expected
@@ -209,7 +209,7 @@ The installed-wheel test compares an unavailable exact atom version
 with the pinned public new-open-items formula under the same typed goal.
 It verifies an exact nested int64 while a guard prevents any run request.
 
-The [review-only assistant handoff](../examples/reviewed-assistant-handoff/README.md)
+The [review-only assistant handoff source](../examples/reviewed-assistant-handoff/preview.py)
 uses the installed SDK to match a typed goal, then independently verifies
 its intended job bytes against the same reviewed plan. A modified int64
 input can still match the typed goal but fails the exact local review.
@@ -375,7 +375,7 @@ holdout, winner, automatic promotion, network or file output.
 
 ## Optional official MCP client check
 
-The [official MCP client fixture](../examples/locked-mcp-official-client/README.md)
+The [official MCP client checker](../examples/locked-mcp-official-client/check.mjs)
 runs one reviewed pure tool over local stdio using an explicitly supplied,
 already installed SDK. It preserves exact int64 from the text result with
 lossless parsing and demonstrates the default structured JavaScript
@@ -383,13 +383,13 @@ Number rounding boundary. No dependency is added to the repository.
 Set `ATOMLOOM_TEST_MCP_SDK` to the trusted SDK's absolute package directory
 to include this optional check in the local gate.
 
-The separate [decimal-capacity adapter](../examples/decimal-capacity-wire/README.md)
+The separate [decimal-capacity adapter formula](../examples/decimal-capacity-wire/flow.loom)
 uses canonical decimal strings for every external integer and exact int64
 operations internally. Both signed limits are preserved through ordinary
 JavaScript `JSON.parse`. This separate example does not modify the
 original numeric contract or move the existing MCP endpoint.
 
-The [separate locked decimal MCP tool](../examples/locked-mcp-decimal-client/README.md)
+The [separate locked decimal MCP checker](../examples/locked-mcp-decimal-client/check.mjs)
 uses that adapter with the same official SDK. Its ordinary structured
 results keep both int64 limits exact as strings, without
 `JSON.rawJSON` or a custom parser. The existing numeric tool's text

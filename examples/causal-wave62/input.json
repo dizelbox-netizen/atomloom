@@ -1,0 +1,199 @@
+{
+  "node_count": 5,
+  "arcs": [
+    {
+      "from": 0,
+      "to": 1
+    },
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 4,
+      "to": 1
+    },
+    {
+      "from": 4,
+      "to": 3
+    }
+  ],
+  "left": [
+    0
+  ],
+  "right": [
+    4
+  ],
+  "conditioned": [],
+  "exposure": 1,
+  "outcome": 3,
+  "candidates": [
+    2
+  ],
+  "mediators": [
+    2
+  ],
+  "other_arcs": [
+    {
+      "from": 0,
+      "to": 1
+    },
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 4,
+      "to": 1
+    },
+    {
+      "from": 4,
+      "to": 3
+    }
+  ],
+  "instrument": 0,
+  "tables": [
+    [
+      2
+    ],
+    [
+      2,
+      2,
+      2,
+      2
+    ],
+    [
+      0,
+      4
+    ],
+    [
+      1,
+      3,
+      1,
+      3
+    ],
+    [
+      2
+    ]
+  ],
+  "scale": 4,
+  "evidence": [
+    {
+      "node": 1,
+      "value": 1
+    }
+  ],
+  "query": [
+    {
+      "node": 3,
+      "value": 1
+    }
+  ],
+  "intervention": [
+    {
+      "node": 0,
+      "value": 1
+    }
+  ],
+  "mechanisms": [
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1
+    ],
+    [
+      0,
+      1,
+      0,
+      1
+    ],
+    [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "noise_weights": [
+    2,
+    1,
+    2,
+    2,
+    2
+  ],
+  "cells": [
+    {
+      "stratum": 0,
+      "x": 0,
+      "y": 0,
+      "count": 1
+    },
+    {
+      "stratum": 0,
+      "x": 0,
+      "y": 1,
+      "count": 2
+    },
+    {
+      "stratum": 0,
+      "x": 1,
+      "y": 0,
+      "count": 2
+    },
+    {
+      "stratum": 0,
+      "x": 1,
+      "y": 1,
+      "count": 4
+    },
+    {
+      "stratum": 1,
+      "x": 0,
+      "y": 0,
+      "count": 1
+    },
+    {
+      "stratum": 1,
+      "x": 0,
+      "y": 1,
+      "count": 2
+    },
+    {
+      "stratum": 1,
+      "x": 1,
+      "y": 0,
+      "count": 2
+    },
+    {
+      "stratum": 1,
+      "x": 1,
+      "y": 1,
+      "count": 4
+    }
+  ]
+}

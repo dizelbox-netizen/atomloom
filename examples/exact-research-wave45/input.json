@@ -1,0 +1,70 @@
+{
+  "richness_counts": [
+    1,
+    1,
+    2,
+    5
+  ],
+  "spatial_values": [
+    0,
+    2,
+    5
+  ],
+  "spatial_edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "weight": 2
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "weight": 1
+    }
+  ],
+  "lack_rows": [
+    {
+      "x": 0,
+      "y": 0
+    },
+    {
+      "x": 0,
+      "y": 2
+    },
+    {
+      "x": 1,
+      "y": 1
+    },
+    {
+      "x": 2,
+      "y": 4
+    }
+  ],
+  "quadrants_pairs": [
+    {
+      "x": 0,
+      "y": 0
+    },
+    {
+      "x": 1,
+      "y": 2
+    },
+    {
+      "x": 2,
+      "y": 1
+    },
+    {
+      "x": 3,
+      "y": 3
+    }
+  ],
+  "negative_binomial_successes": 3,
+  "negative_binomial_failures": 2,
+  "negative_binomial_p_numerator": 1,
+  "negative_binomial_p_denominator": 2,
+  "dispersion_counts": [
+    0,
+    1,
+    4
+  ]
+}

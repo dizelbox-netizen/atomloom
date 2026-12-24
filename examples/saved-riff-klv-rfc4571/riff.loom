@@ -1,0 +1,7 @@
+loom 1;
+formula saved_riff_form_chunks;
+input document: object;
+let data = file.encode_riff_form_chunks@1.0.0(document = $inputs.document);
+let back = file.decode_riff_form_chunks@1.0.0(data = $steps.data);
+output data = $steps.data;
+output document = $steps.back;

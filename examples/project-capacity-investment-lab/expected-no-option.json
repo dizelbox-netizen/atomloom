@@ -1,0 +1,228 @@
+{
+  "options": [
+    {
+      "id": "five-fastest",
+      "capacity": 5,
+      "mobilization": 10,
+      "investment": 510,
+      "feasible": true,
+      "makespan": 4,
+      "starts": [
+        0,
+        0,
+        0,
+        3
+      ]
+    },
+    {
+      "id": "four-fast",
+      "capacity": 4,
+      "mobilization": 10,
+      "investment": 410,
+      "feasible": true,
+      "makespan": 6,
+      "starts": [
+        0,
+        0,
+        3,
+        5
+      ]
+    },
+    {
+      "id": "one-infeasible",
+      "capacity": 1,
+      "mobilization": 10,
+      "investment": 110,
+      "feasible": false,
+      "makespan": null,
+      "starts": []
+    },
+    {
+      "id": "six-extra",
+      "capacity": 6,
+      "mobilization": 10,
+      "investment": 610,
+      "feasible": true,
+      "makespan": 4,
+      "starts": [
+        0,
+        0,
+        0,
+        3
+      ]
+    },
+    {
+      "id": "three-balanced",
+      "capacity": 3,
+      "mobilization": 10,
+      "investment": 310,
+      "feasible": true,
+      "makespan": 7,
+      "starts": [
+        0,
+        3,
+        0,
+        6
+      ]
+    },
+    {
+      "id": "two-lean",
+      "capacity": 2,
+      "mobilization": 10,
+      "investment": 210,
+      "feasible": true,
+      "makespan": 9,
+      "starts": [
+        0,
+        3,
+        6,
+        8
+      ]
+    }
+  ],
+  "feasible": [
+    {
+      "id": "five-fastest",
+      "capacity": 5,
+      "mobilization": 10,
+      "investment": 510,
+      "feasible": true,
+      "makespan": 4,
+      "starts": [
+        0,
+        0,
+        0,
+        3
+      ]
+    },
+    {
+      "id": "four-fast",
+      "capacity": 4,
+      "mobilization": 10,
+      "investment": 410,
+      "feasible": true,
+      "makespan": 6,
+      "starts": [
+        0,
+        0,
+        3,
+        5
+      ]
+    },
+    {
+      "id": "six-extra",
+      "capacity": 6,
+      "mobilization": 10,
+      "investment": 610,
+      "feasible": true,
+      "makespan": 4,
+      "starts": [
+        0,
+        0,
+        0,
+        3
+      ]
+    },
+    {
+      "id": "three-balanced",
+      "capacity": 3,
+      "mobilization": 10,
+      "investment": 310,
+      "feasible": true,
+      "makespan": 7,
+      "starts": [
+        0,
+        3,
+        0,
+        6
+      ]
+    },
+    {
+      "id": "two-lean",
+      "capacity": 2,
+      "mobilization": 10,
+      "investment": 210,
+      "feasible": true,
+      "makespan": 9,
+      "starts": [
+        0,
+        3,
+        6,
+        8
+      ]
+    }
+  ],
+  "infeasible": [
+    {
+      "id": "one-infeasible",
+      "capacity": 1,
+      "mobilization": 10,
+      "investment": 110,
+      "feasible": false,
+      "makespan": null,
+      "starts": []
+    }
+  ],
+  "frontier": [
+    {
+      "id": "five-fastest",
+      "capacity": 5,
+      "mobilization": 10,
+      "investment": 510,
+      "feasible": true,
+      "makespan": 4,
+      "starts": [
+        0,
+        0,
+        0,
+        3
+      ]
+    },
+    {
+      "id": "four-fast",
+      "capacity": 4,
+      "mobilization": 10,
+      "investment": 410,
+      "feasible": true,
+      "makespan": 6,
+      "starts": [
+        0,
+        0,
+        3,
+        5
+      ]
+    },
+    {
+      "id": "three-balanced",
+      "capacity": 3,
+      "mobilization": 10,
+      "investment": 310,
+      "feasible": true,
+      "makespan": 7,
+      "starts": [
+        0,
+        3,
+        0,
+        6
+      ]
+    },
+    {
+      "id": "two-lean",
+      "capacity": 2,
+      "mobilization": 10,
+      "investment": 210,
+      "feasible": true,
+      "makespan": 9,
+      "starts": [
+        0,
+        3,
+        6,
+        8
+      ]
+    }
+  ],
+  "eligible": [],
+  "shortlist": [],
+  "shortlist_count": 0,
+  "decision": "abstain_no_eligible_option"
+}

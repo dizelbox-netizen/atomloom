@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -101,7 +100,7 @@ func demoSource(dir string, textual bool) (al.Inputs, error) {
 		return nil, e
 	}
 	want, e := al.Decode(raw)
-	if e != nil || !reflect.DeepEqual(want, out) {
+	if e != nil || !equalNamedExampleFixture(filepath.Base(dir), want, out) {
 		return nil, fmt.Errorf("result differs from fixture: %s", filepath.Base(dir))
 	}
 	return out, nil

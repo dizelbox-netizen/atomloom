@@ -1,0 +1,93 @@
+{
+  "circuit_qubits": 2,
+  "circuit_basis": 0,
+  "circuit_gates": [
+    {
+      "op": "H",
+      "targets": [
+        0
+      ]
+    },
+    {
+      "op": "CNOT",
+      "targets": [
+        0,
+        1
+      ]
+    }
+  ],
+  "marginal_subset": [
+    1
+  ],
+  "expectation_pauli": "YY",
+  "density_subset": [
+    0
+  ],
+  "schmidt_subset": [
+    0
+  ],
+  "stabilizer_qubits": 2,
+  "stabilizer_generators": [
+    {
+      "pauli": "XX",
+      "sign": 1
+    },
+    {
+      "pauli": "ZZ",
+      "sign": 1
+    }
+  ],
+  "syndrome_qubits": 2,
+  "syndrome_generators": [
+    {
+      "pauli": "XX",
+      "sign": 1
+    },
+    {
+      "pauli": "ZZ",
+      "sign": 1
+    }
+  ],
+  "syndrome_error": "XI",
+  "decode_qubits": 2,
+  "decode_generators": [
+    {
+      "pauli": "XX",
+      "sign": 1
+    },
+    {
+      "pauli": "ZZ",
+      "sign": 1
+    }
+  ],
+  "css_qubits": 3,
+  "css_x_checks": [],
+  "css_z_checks": [
+    3,
+    6
+  ],
+  "conjugate_pauli": "XI",
+  "conjugate_sign": 1,
+  "fidelity_right": {
+    "qubits": 2,
+    "amplitudes": [
+      {
+        "real": 1,
+        "imag": 0
+      },
+      {
+        "real": 0,
+        "imag": 0
+      },
+      {
+        "real": 0,
+        "imag": 0
+      },
+      {
+        "real": -1,
+        "imag": 0
+      }
+    ],
+    "norm_squared": "2"
+  }
+}

@@ -7,6 +7,7 @@ import (
 
 	al "github.com/dizelbox-netizen/atomloom"
 	"github.com/dizelbox-netizen/atomloom/apphost"
+	"github.com/dizelbox-netizen/atomloom/internal/projectstudiocmd"
 	"github.com/dizelbox-netizen/atomloom/std"
 	"github.com/dizelbox-netizen/atomloom/studio"
 	"github.com/dizelbox-netizen/atomloom/webdata"
@@ -47,6 +48,9 @@ func studioOptions(args []string) (addr, fragment string, err error) {
 }
 
 func studioCommand(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) > 1 && args[1] == "--project-storage" {
+		return projectstudiocmd.Run(ctx, args[2:], out)
+	}
 	addr, fragment, err := studioOptions(args)
 	if err != nil {
 		return err

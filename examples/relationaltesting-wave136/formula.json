@@ -1,0 +1,289 @@
+{
+  "schema": 1,
+  "name": "relationaltesting_wave136",
+  "inputs": {
+    "core_model": "object",
+    "core_query": "object",
+    "counter_model": "object",
+    "counter_left": "object",
+    "counter_right": "object",
+    "counter_multiplicity_cap": "int64",
+    "counter_constraints": "records",
+    "determinacy_model": "object",
+    "determinacy_views": "array",
+    "determinacy_target": "object",
+    "determinacy_constraints": "records",
+    "repair_model": "object",
+    "repair_present": "array",
+    "repair_costs": "array",
+    "repair_constraints": "records",
+    "implication_model": "object",
+    "implication_premises": "records",
+    "implication_conclusion": "object",
+    "chase_arities": "array",
+    "chase_facts": "records",
+    "chase_constraints": "records",
+    "chase_max_steps": "int64",
+    "viewupdate_model": "object",
+    "viewupdate_present": "array",
+    "viewupdate_costs": "array",
+    "viewupdate_query": "object",
+    "viewupdate_desired": "array",
+    "viewupdate_constraints": "records",
+    "responsibility_model": "object",
+    "responsibility_present": "array",
+    "responsibility_query": "object",
+    "responsibility_answer": "array",
+    "responsibility_target_tuple": "int64",
+    "whynot_model": "object",
+    "whynot_present": "array",
+    "whynot_query": "object",
+    "whynot_answer": "array",
+    "mutation_model": "object",
+    "mutation_reference": "object",
+    "mutation_mutants": "array",
+    "mutation_constraints": "records",
+    "certain_model": "object",
+    "certain_present": "array",
+    "certain_query": "object",
+    "certain_constraints": "records"
+  },
+  "steps": [
+    {
+      "id": "core",
+      "use": "logic.minimum_homomorphic_conjunctive_query_core_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.core_model"
+        },
+        "query": {
+          "ref": "inputs.core_query"
+        }
+      }
+    },
+    {
+      "id": "counter",
+      "use": "sql.minimum_bounded_bag_conjunctive_counterexample_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.counter_model"
+        },
+        "left": {
+          "ref": "inputs.counter_left"
+        },
+        "right": {
+          "ref": "inputs.counter_right"
+        },
+        "multiplicity_cap": {
+          "ref": "inputs.counter_multiplicity_cap"
+        },
+        "constraints": {
+          "ref": "inputs.counter_constraints"
+        }
+      }
+    },
+    {
+      "id": "determinacy",
+      "use": "sql.finite_view_determinacy_counterexample_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.determinacy_model"
+        },
+        "views": {
+          "ref": "inputs.determinacy_views"
+        },
+        "target": {
+          "ref": "inputs.determinacy_target"
+        },
+        "constraints": {
+          "ref": "inputs.determinacy_constraints"
+        }
+      }
+    },
+    {
+      "id": "repair",
+      "use": "records.minimum_cost_fd_inclusion_tuple_repair_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.repair_model"
+        },
+        "present": {
+          "ref": "inputs.repair_present"
+        },
+        "costs": {
+          "ref": "inputs.repair_costs"
+        },
+        "constraints": {
+          "ref": "inputs.repair_constraints"
+        }
+      }
+    },
+    {
+      "id": "implication",
+      "use": "schema.minimum_finite_dependency_implication_counterexample_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.implication_model"
+        },
+        "premises": {
+          "ref": "inputs.implication_premises"
+        },
+        "conclusion": {
+          "ref": "inputs.implication_conclusion"
+        }
+      }
+    },
+    {
+      "id": "chase",
+      "use": "schema.bounded_restricted_inclusion_fd_chase_int@1.0.0",
+      "with": {
+        "arities": {
+          "ref": "inputs.chase_arities"
+        },
+        "facts": {
+          "ref": "inputs.chase_facts"
+        },
+        "constraints": {
+          "ref": "inputs.chase_constraints"
+        },
+        "max_steps": {
+          "ref": "inputs.chase_max_steps"
+        }
+      }
+    },
+    {
+      "id": "viewupdate",
+      "use": "sql.minimum_finite_conjunctive_view_update_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.viewupdate_model"
+        },
+        "present": {
+          "ref": "inputs.viewupdate_present"
+        },
+        "costs": {
+          "ref": "inputs.viewupdate_costs"
+        },
+        "query": {
+          "ref": "inputs.viewupdate_query"
+        },
+        "desired": {
+          "ref": "inputs.viewupdate_desired"
+        },
+        "constraints": {
+          "ref": "inputs.viewupdate_constraints"
+        }
+      }
+    },
+    {
+      "id": "responsibility",
+      "use": "records.finite_positive_query_tuple_contingency_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.responsibility_model"
+        },
+        "present": {
+          "ref": "inputs.responsibility_present"
+        },
+        "query": {
+          "ref": "inputs.responsibility_query"
+        },
+        "answer": {
+          "ref": "inputs.responsibility_answer"
+        },
+        "target_tuple": {
+          "ref": "inputs.responsibility_target_tuple"
+        }
+      }
+    },
+    {
+      "id": "whynot",
+      "use": "records.minimal_missing_conjunctive_answer_tuple_supports_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.whynot_model"
+        },
+        "present": {
+          "ref": "inputs.whynot_present"
+        },
+        "query": {
+          "ref": "inputs.whynot_query"
+        },
+        "answer": {
+          "ref": "inputs.whynot_answer"
+        }
+      }
+    },
+    {
+      "id": "mutation",
+      "use": "design.minimum_finite_conjunctive_mutation_database_suite_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.mutation_model"
+        },
+        "reference": {
+          "ref": "inputs.mutation_reference"
+        },
+        "mutants": {
+          "ref": "inputs.mutation_mutants"
+        },
+        "constraints": {
+          "ref": "inputs.mutation_constraints"
+        }
+      }
+    },
+    {
+      "id": "certain",
+      "use": "records.certain_possible_conjunctive_answers_maximal_fd_repairs_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.certain_model"
+        },
+        "present": {
+          "ref": "inputs.certain_present"
+        },
+        "query": {
+          "ref": "inputs.certain_query"
+        },
+        "constraints": {
+          "ref": "inputs.certain_constraints"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "core": {
+      "ref": "steps.core"
+    },
+    "counter": {
+      "ref": "steps.counter"
+    },
+    "determinacy": {
+      "ref": "steps.determinacy"
+    },
+    "repair": {
+      "ref": "steps.repair"
+    },
+    "implication": {
+      "ref": "steps.implication"
+    },
+    "chase": {
+      "ref": "steps.chase"
+    },
+    "viewupdate": {
+      "ref": "steps.viewupdate"
+    },
+    "responsibility": {
+      "ref": "steps.responsibility"
+    },
+    "whynot": {
+      "ref": "steps.whynot"
+    },
+    "mutation": {
+      "ref": "steps.mutation"
+    },
+    "certain": {
+      "ref": "steps.certain"
+    }
+  }
+}

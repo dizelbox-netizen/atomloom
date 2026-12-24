@@ -1,0 +1,153 @@
+{
+  "mlf_jobs": [
+    {
+      "arrival": 0,
+      "service": 5
+    },
+    {
+      "arrival": 2,
+      "service": 1
+    },
+    {
+      "arrival": 1,
+      "service": 3
+    }
+  ],
+  "mlf_quanta": [
+    1,
+    2
+  ],
+  "mlf_horizon": 9,
+  "srpt_jobs": [
+    {
+      "arrival": 0,
+      "service": 5
+    },
+    {
+      "arrival": 2,
+      "service": 1
+    },
+    {
+      "arrival": 1,
+      "service": 3
+    }
+  ],
+  "srpt_horizon": 9,
+  "fork_jobs": [
+    {
+      "arrival": 0,
+      "services": [
+        3,
+        1
+      ]
+    },
+    {
+      "arrival": 1,
+      "services": [
+        1,
+        3
+      ]
+    }
+  ],
+  "fork_branches": 2,
+  "poll_jobs": [
+    {
+      "arrival": 0,
+      "service": 2,
+      "queue": 0
+    },
+    {
+      "arrival": 1,
+      "service": 1,
+      "queue": 0
+    },
+    {
+      "arrival": 1,
+      "service": 1,
+      "queue": 1
+    }
+  ],
+  "poll_queues": 2,
+  "poll_switch_ticks": 1,
+  "poll_horizon": 7,
+  "bulk_arrivals": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "bulk_capacity": 2,
+  "bulk_timeout": 1,
+  "bulk_service": 3,
+  "bulk_horizon": 7,
+  "hedge_jobs": [
+    {
+      "arrival": 0,
+      "primary": 5,
+      "secondary": 1,
+      "delay": 2
+    },
+    {
+      "arrival": 1,
+      "primary": 1,
+      "secondary": 3,
+      "delay": 0
+    }
+  ],
+  "hedge_horizon": 6,
+  "age_deliveries": [
+    {
+      "generation": 1,
+      "delivery": 2
+    },
+    {
+      "generation": 0,
+      "delivery": 3
+    },
+    {
+      "generation": 4,
+      "delivery": 4
+    }
+  ],
+  "age_initial_generation": 0,
+  "age_horizon": 5,
+  "buffer_arrivals": [
+    1,
+    1,
+    1
+  ],
+  "buffer_capacity": 2,
+  "buffer_service": 1,
+  "buffer_initial": 1,
+  "buffer_steps": 3,
+  "renew_uptime": [
+    1,
+    1
+  ],
+  "renew_downtime": [
+    1
+  ],
+  "renew_horizon": 5,
+  "repair_components": 2,
+  "repair_repairers": 1,
+  "repair_initial_failed": 1,
+  "repair_failure_weight": 1,
+  "repair_repair_weight": 1,
+  "repair_scale": 2,
+  "repair_steps": 3,
+  "spare_lifetimes": [
+    [
+      1,
+      1
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "spare_switch_weights": [
+    1
+  ],
+  "spare_scale": 2,
+  "spare_horizon": 5
+}

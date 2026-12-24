@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input records:records;
+let data=file.encode_asn1_definite_tlv_records@1.0.0(records=$inputs.records);
+let rows=file.decode_asn1_definite_tlv_records@1.0.0(data=$steps.data);
+output data=$steps.data;
+output records=$steps.rows;

@@ -1,0 +1,229 @@
+{
+  "schema": 1,
+  "name": "discretization_wave140",
+  "inputs": {
+    "assemble_mesh": "object",
+    "assemble_diffusivity": "array",
+    "assemble_source": "array",
+    "condense_matrix": "array",
+    "condense_rhs": "array",
+    "condense_equalities": "array",
+    "condense_fixed": "array",
+    "jump_mesh": "object",
+    "jump_values": "array",
+    "jump_diffusivity": "array",
+    "refine_mesh": "object",
+    "refine_marked_edges": "array",
+    "remap_source_mesh": "object",
+    "remap_target_mesh": "object",
+    "remap_source_values": "array",
+    "volume_boundaries": "array",
+    "volume_diffusivity": "array",
+    "volume_source": "array",
+    "volume_left": "array",
+    "volume_right": "array",
+    "flux_balances": "array",
+    "flux_edges": "array",
+    "quad_vertices": "array",
+    "recover_mesh": "object",
+    "recover_values": "array",
+    "prolong_coarse_mesh": "object",
+    "prolong_points": "array",
+    "level_mesh": "object",
+    "level_values": "array",
+    "level_level": "int64"
+  },
+  "steps": [
+    {
+      "id": "assemble",
+      "use": "science.assemble_planar_p1_scalar_element_matrices_int@1.0.0",
+      "with": {
+        "mesh": {
+          "ref": "inputs.assemble_mesh"
+        },
+        "diffusivity": {
+          "ref": "inputs.assemble_diffusivity"
+        },
+        "source": {
+          "ref": "inputs.assemble_source"
+        }
+      }
+    },
+    {
+      "id": "condense",
+      "use": "science.condense_declared_affine_dof_constraints_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.condense_matrix"
+        },
+        "rhs": {
+          "ref": "inputs.condense_rhs"
+        },
+        "equalities": {
+          "ref": "inputs.condense_equalities"
+        },
+        "fixed": {
+          "ref": "inputs.condense_fixed"
+        }
+      }
+    },
+    {
+      "id": "jump",
+      "use": "science.audit_p1_interior_normal_flux_jump_energy_int@1.0.0",
+      "with": {
+        "mesh": {
+          "ref": "inputs.jump_mesh"
+        },
+        "values": {
+          "ref": "inputs.jump_values"
+        },
+        "diffusivity": {
+          "ref": "inputs.jump_diffusivity"
+        }
+      }
+    },
+    {
+      "id": "refine",
+      "use": "science.refine_marked_planar_triangle_edges_conforming_int@1.0.0",
+      "with": {
+        "mesh": {
+          "ref": "inputs.refine_mesh"
+        },
+        "marked_edges": {
+          "ref": "inputs.refine_marked_edges"
+        }
+      }
+    },
+    {
+      "id": "remap",
+      "use": "science.conservative_piecewise_constant_triangle_mesh_remap_int@1.0.0",
+      "with": {
+        "source_mesh": {
+          "ref": "inputs.remap_source_mesh"
+        },
+        "target_mesh": {
+          "ref": "inputs.remap_target_mesh"
+        },
+        "source_values": {
+          "ref": "inputs.remap_source_values"
+        }
+      }
+    },
+    {
+      "id": "volume",
+      "use": "science.assemble_nonuniform_cell_centered_diffusion_balance_int@1.0.0",
+      "with": {
+        "boundaries": {
+          "ref": "inputs.volume_boundaries"
+        },
+        "diffusivity": {
+          "ref": "inputs.volume_diffusivity"
+        },
+        "source": {
+          "ref": "inputs.volume_source"
+        },
+        "left": {
+          "ref": "inputs.volume_left"
+        },
+        "right": {
+          "ref": "inputs.volume_right"
+        }
+      }
+    },
+    {
+      "id": "flux",
+      "use": "science.minimum_quadratic_energy_balanced_edge_flux_int@1.0.0",
+      "with": {
+        "balances": {
+          "ref": "inputs.flux_balances"
+        },
+        "edges": {
+          "ref": "inputs.flux_edges"
+        }
+      }
+    },
+    {
+      "id": "quad",
+      "use": "science.audit_bilinear_quadrilateral_jacobian_orientation_int@1.0.0",
+      "with": {
+        "vertices": {
+          "ref": "inputs.quad_vertices"
+        }
+      }
+    },
+    {
+      "id": "recover",
+      "use": "science.recover_p1_patch_gradient_error_indicator_int@1.0.0",
+      "with": {
+        "mesh": {
+          "ref": "inputs.recover_mesh"
+        },
+        "values": {
+          "ref": "inputs.recover_values"
+        }
+      }
+    },
+    {
+      "id": "prolong",
+      "use": "science.construct_nested_planar_p1_prolongation_weights_int@1.0.0",
+      "with": {
+        "coarse_mesh": {
+          "ref": "inputs.prolong_coarse_mesh"
+        },
+        "points": {
+          "ref": "inputs.prolong_points"
+        }
+      }
+    },
+    {
+      "id": "level",
+      "use": "science.extract_planar_p1_level_set_complex_int@1.0.0",
+      "with": {
+        "mesh": {
+          "ref": "inputs.level_mesh"
+        },
+        "values": {
+          "ref": "inputs.level_values"
+        },
+        "level": {
+          "ref": "inputs.level_level"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "assemble": {
+      "ref": "steps.assemble"
+    },
+    "condense": {
+      "ref": "steps.condense"
+    },
+    "jump": {
+      "ref": "steps.jump"
+    },
+    "refine": {
+      "ref": "steps.refine"
+    },
+    "remap": {
+      "ref": "steps.remap"
+    },
+    "volume": {
+      "ref": "steps.volume"
+    },
+    "flux": {
+      "ref": "steps.flux"
+    },
+    "quad": {
+      "ref": "steps.quad"
+    },
+    "recover": {
+      "ref": "steps.recover"
+    },
+    "prolong": {
+      "ref": "steps.prolong"
+    },
+    "level": {
+      "ref": "steps.level"
+    }
+  }
+}

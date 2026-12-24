@@ -1,0 +1,96 @@
+{
+  "layout_flows": [
+    [
+      0,
+      3,
+      2
+    ],
+    [
+      1,
+      0,
+      4
+    ],
+    [
+      2,
+      1,
+      0
+    ]
+  ],
+  "layout_distances": [
+    [
+      0,
+      6,
+      1
+    ],
+    [
+      2,
+      0,
+      4
+    ],
+    [
+      5,
+      1,
+      0
+    ]
+  ],
+  "storage_demand": [
+    1,
+    2,
+    2
+  ],
+  "storage_prices": [
+    1,
+    9,
+    6
+  ],
+  "storage_capacity": 3,
+  "storage_initial": 0,
+  "storage_terminal": 0,
+  "storage_max_change": 2,
+  "batches_weights": [
+    2,
+    1,
+    2,
+    1,
+    3
+  ],
+  "batches_capacity": 4,
+  "batches_incompatibilities": [
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 2,
+      "right": 3
+    }
+  ],
+  "cycles_node_count": 4,
+  "cycles_edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "cost": 4
+    },
+    {
+      "from": 1,
+      "to": 0,
+      "cost": 1
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "cost": -2
+    },
+    {
+      "from": 2,
+      "to": 3,
+      "cost": 2
+    },
+    {
+      "from": 3,
+      "to": 1,
+      "cost": 1
+    }
+  ]
+}

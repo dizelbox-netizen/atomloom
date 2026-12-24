@@ -1,0 +1,155 @@
+{
+  "commodity_node_count": 5,
+  "commodity_arcs": [
+    {
+      "from": 0,
+      "to": 1,
+      "capacity": 2,
+      "unit_cost": 1
+    },
+    {
+      "from": 1,
+      "to": 4,
+      "capacity": 2,
+      "unit_cost": 1
+    },
+    {
+      "from": 0,
+      "to": 2,
+      "capacity": 4,
+      "unit_cost": 3
+    },
+    {
+      "from": 2,
+      "to": 4,
+      "capacity": 4,
+      "unit_cost": 1
+    },
+    {
+      "from": 3,
+      "to": 1,
+      "capacity": 2,
+      "unit_cost": 0
+    },
+    {
+      "from": 3,
+      "to": 2,
+      "capacity": 2,
+      "unit_cost": 2
+    }
+  ],
+  "commodity_commodities": [
+    {
+      "source": 0,
+      "target": 4,
+      "demand": 2
+    },
+    {
+      "source": 3,
+      "target": 4,
+      "demand": 2
+    }
+  ],
+  "intervals_resource_count": 2,
+  "intervals_requests": [
+    [
+      {
+        "resource": 0,
+        "start": 0,
+        "end": 4,
+        "cost": 2
+      },
+      {
+        "resource": 1,
+        "start": 0,
+        "end": 4,
+        "cost": 5
+      }
+    ],
+    [
+      {
+        "resource": 0,
+        "start": 2,
+        "end": 6,
+        "cost": 1
+      },
+      {
+        "resource": 1,
+        "start": 3,
+        "end": 6,
+        "cost": 4
+      }
+    ],
+    [
+      {
+        "resource": 0,
+        "start": 6,
+        "end": 8,
+        "cost": 3
+      },
+      {
+        "resource": 1,
+        "start": 6,
+        "end": 8,
+        "cost": 3
+      }
+    ]
+  ],
+  "augment_node_count": 4,
+  "augment_base_edges": [
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 2
+    },
+    {
+      "left": 2,
+      "right": 3
+    }
+  ],
+  "augment_candidate_edges": [
+    {
+      "left": 0,
+      "right": 2,
+      "cost": 4
+    },
+    {
+      "left": 1,
+      "right": 3,
+      "cost": 1
+    },
+    {
+      "left": 0,
+      "right": 3,
+      "cost": 6
+    }
+  ],
+  "tree_parents": [
+    -1,
+    0,
+    0,
+    1,
+    1,
+    2
+  ],
+  "tree_demands": [
+    1,
+    2,
+    1,
+    2,
+    1,
+    2
+  ],
+  "tree_cut_costs": [
+    0,
+    5,
+    2,
+    3,
+    1,
+    4
+  ],
+  "tree_capacity": 4
+}

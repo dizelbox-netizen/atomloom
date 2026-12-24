@@ -1,0 +1,213 @@
+{
+  "schema": 1,
+  "name": "measurement_wave128",
+  "inputs": {
+    "wilks_samples": "array",
+    "wilks_lower_rank": "int64",
+    "wilks_upper_rank": "int64",
+    "wilks_content_numerator": "int64",
+    "wilks_content_denominator": "int64",
+    "envelope_knots": "records",
+    "envelope_queries": "array",
+    "envelope_slope_numerator": "int64",
+    "envelope_slope_denominator": "int64",
+    "corner_series": "array",
+    "noise_instruments": "int64",
+    "noise_pairs": "records",
+    "box_groups": "array",
+    "delete_matrix": "array",
+    "delete_response": "array",
+    "delete_queries": "array",
+    "delete_delete_count": "int64",
+    "affine_observations": "records",
+    "affine_slope_bounds": "array",
+    "affine_intercept_bounds": "array",
+    "latent_counts": "array",
+    "latent_prevalence_numerator": "int64",
+    "latent_prevalence_denominator": "int64",
+    "simulation_rows": "records",
+    "cdf_strata": "records",
+    "weights_rows": "records"
+  },
+  "steps": [
+    {
+      "id": "wilks",
+      "use": "metrics.fixed_order_statistic_tolerance_content_mass_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.wilks_samples"
+        },
+        "lower_rank": {
+          "ref": "inputs.wilks_lower_rank"
+        },
+        "upper_rank": {
+          "ref": "inputs.wilks_upper_rank"
+        },
+        "content_numerator": {
+          "ref": "inputs.wilks_content_numerator"
+        },
+        "content_denominator": {
+          "ref": "inputs.wilks_content_denominator"
+        }
+      }
+    },
+    {
+      "id": "envelope",
+      "use": "math.monotone_lipschitz_interval_calibration_envelope_int@1.0.0",
+      "with": {
+        "knots": {
+          "ref": "inputs.envelope_knots"
+        },
+        "queries": {
+          "ref": "inputs.envelope_queries"
+        },
+        "slope_numerator": {
+          "ref": "inputs.envelope_slope_numerator"
+        },
+        "slope_denominator": {
+          "ref": "inputs.envelope_slope_denominator"
+        }
+      }
+    },
+    {
+      "id": "corner",
+      "use": "metrics.three_cornered_hat_variance_int@1.0.0",
+      "with": {
+        "series": {
+          "ref": "inputs.corner_series"
+        }
+      }
+    },
+    {
+      "id": "noise",
+      "use": "metrics.nonnegative_pair_noise_variance_projection_int@1.0.0",
+      "with": {
+        "instruments": {
+          "ref": "inputs.noise_instruments"
+        },
+        "pairs": {
+          "ref": "inputs.noise_pairs"
+        }
+      }
+    },
+    {
+      "id": "box",
+      "use": "metrics.pooled_covariance_determinant_power_ratio_int@1.0.0",
+      "with": {
+        "groups": {
+          "ref": "inputs.box_groups"
+        }
+      }
+    },
+    {
+      "id": "delete",
+      "use": "metrics.delete_k_multivariate_prediction_envelope_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.delete_matrix"
+        },
+        "response": {
+          "ref": "inputs.delete_response"
+        },
+        "queries": {
+          "ref": "inputs.delete_queries"
+        },
+        "delete_count": {
+          "ref": "inputs.delete_delete_count"
+        }
+      }
+    },
+    {
+      "id": "affine",
+      "use": "metrics.affine_interval_calibration_region_int@1.0.0",
+      "with": {
+        "observations": {
+          "ref": "inputs.affine_observations"
+        },
+        "slope_bounds": {
+          "ref": "inputs.affine_slope_bounds"
+        },
+        "intercept_bounds": {
+          "ref": "inputs.affine_intercept_bounds"
+        }
+      }
+    },
+    {
+      "id": "latent",
+      "use": "metrics.three_binary_tests_declared_latent_class_witness_int@1.0.0",
+      "with": {
+        "counts": {
+          "ref": "inputs.latent_counts"
+        },
+        "prevalence_numerator": {
+          "ref": "inputs.latent_prevalence_numerator"
+        },
+        "prevalence_denominator": {
+          "ref": "inputs.latent_prevalence_denominator"
+        }
+      }
+    },
+    {
+      "id": "simulation",
+      "use": "metrics.finite_paired_vs_product_simulation_variance_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.simulation_rows"
+        }
+      }
+    },
+    {
+      "id": "cdf",
+      "use": "metrics.stratified_simulation_cdf_discrepancy_int@1.0.0",
+      "with": {
+        "strata": {
+          "ref": "inputs.cdf_strata"
+        }
+      }
+    },
+    {
+      "id": "weights",
+      "use": "metrics.interval_weight_normalized_mean_sharp_bounds_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.weights_rows"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "wilks": {
+      "ref": "steps.wilks"
+    },
+    "envelope": {
+      "ref": "steps.envelope"
+    },
+    "corner": {
+      "ref": "steps.corner"
+    },
+    "noise": {
+      "ref": "steps.noise"
+    },
+    "box": {
+      "ref": "steps.box"
+    },
+    "delete": {
+      "ref": "steps.delete"
+    },
+    "affine": {
+      "ref": "steps.affine"
+    },
+    "latent": {
+      "ref": "steps.latent"
+    },
+    "simulation": {
+      "ref": "steps.simulation"
+    },
+    "cdf": {
+      "ref": "steps.cdf"
+    },
+    "weights": {
+      "ref": "steps.weights"
+    }
+  }
+}

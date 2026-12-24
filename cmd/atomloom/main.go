@@ -74,6 +74,9 @@ func command(ctx context.Context, args []string) (any, error) {
 	if len(args) > 0 && (args[0] == "freeze-reference-draft" || args[0] == "verify-reference-draft") {
 		return referenceFreezeCommand(ctx, s, args)
 	}
+	if len(args) > 0 && (args[0] == "reference-procedure-prepare" || args[0] == "reference-procedure-inspect" || args[0] == "reference-procedure-workspace" || args[0] == "reference-procedure-run") {
+		return referenceProcedureCommand(ctx, s, args)
+	}
 	if len(args) > 0 && args[0] == "reference-draft-workspace" {
 		return referenceDraftWorkspaceCommand(ctx, s, args)
 	}
@@ -88,6 +91,9 @@ func command(ctx context.Context, args []string) (any, error) {
 	}
 	if len(args) > 0 && args[0] == "import-arazzo" {
 		return importArazzoCommand(ctx, s, args)
+	}
+	if len(args) > 0 && args[0] == "structural-crossover" {
+		return structuralCrossoverCommand(ctx, s, args)
 	}
 	if len(args) > 0 && args[0] == "int-literal-grid-candidates" {
 		return intGridCandidatesCommand(ctx, s, args)
@@ -188,6 +194,9 @@ func command(ctx context.Context, args []string) (any, error) {
 	if len(args) > 0 && (args[0] == "hub-lock" || args[0] == "verify-hub-lock") {
 		return hubLockCommand(ctx, s, args)
 	}
+	if len(args) > 0 && args[0] == "verify-signed-hub-lock" {
+		return hubSignedLockCommand(ctx, s, args)
+	}
 	if len(args) > 0 && args[0] == "compare-hub-pack-operation" {
 		return compareHubPackOperationCommand(ctx, s, args)
 	}
@@ -229,6 +238,8 @@ func command(ctx context.Context, args []string) (any, error) {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "budgeted-scored-experiment-select", "budgeted-scored-experiment-verify":
+			return budgetedScoredExperimentCommand(ctx, s, args)
 		case "scored-experiment-select", "scored-experiment-verify", "scored-experiment-verify-groups":
 			return scoredExperimentCommand(ctx, s, args)
 		case "repair-atom":
@@ -281,6 +292,8 @@ func command(ctx context.Context, args []string) (any, error) {
 			return checkpointTaskCommand(ctx, s, args)
 		case "checkpoint-start", "checkpoint-advance", "checkpoint-status", "checkpoint-result", "checkpoint-result-pinned":
 			return checkpointCommand(ctx, s, args)
+		case "event-worker-review", "event-worker-arm", "event-worker-signal", "event-worker-advance", "event-worker-status", "event-worker-cancel", "event-worker-run":
+			return eventWorkerRouteCommand(ctx, s, args)
 		case "event-arm", "event-signal", "event-tick", "event-cancel", "event-status", "event-result":
 			return eventCommand(ctx, s, args)
 		}
@@ -395,6 +408,12 @@ func encodeFailure(stderr io.Writer, e error) int {
 }
 
 func execute(ctx context.Context, args []string, out, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "app-serve-reducer" {
+		if err := appServeReducer(ctx, args, out); err != nil {
+			return encodeFailure(stderr, err)
+		}
+		return 0
+	}
 	if len(args) >= 2 && args[0] == "serve" {
 		opts, err := parseAppCLIOptions("serve", args[2:])
 		if err != nil {

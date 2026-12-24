@@ -1,0 +1,211 @@
+{
+  "schema": 1,
+  "name": "ml_wave70",
+  "inputs": {
+    "points": "array",
+    "seeds": "array",
+    "iterations": "int64",
+    "k": "int64",
+    "labels": "array",
+    "agreement_rows": "records",
+    "stump_rows": "records",
+    "nb_training": "records",
+    "nb_queries": "array",
+    "pseudocount": "int64",
+    "lda_training": "records",
+    "lda_queries": "array",
+    "calibration": "records",
+    "probabilities": "array",
+    "scale": "int64",
+    "alpha_numerator": "int64",
+    "alpha_denominator": "int64",
+    "importance_rows": "records",
+    "coefficients": "array",
+    "intercept": "int64",
+    "features": "array"
+  },
+  "steps": [
+    {
+      "id": "kmeans",
+      "use": "ml.deterministic_lloyd_kmeans_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        },
+        "seeds": {
+          "ref": "inputs.seeds"
+        },
+        "iterations": {
+          "ref": "inputs.iterations"
+        }
+      }
+    },
+    {
+      "id": "medoids",
+      "use": "ml.exact_kmedoids_squared_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        },
+        "k": {
+          "ref": "inputs.k"
+        }
+      }
+    },
+    {
+      "id": "ch",
+      "use": "metrics.calinski_harabasz_cluster_scatter_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        },
+        "labels": {
+          "ref": "inputs.labels"
+        }
+      }
+    },
+    {
+      "id": "dunn",
+      "use": "metrics.dunn_cluster_index_squared_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        },
+        "labels": {
+          "ref": "inputs.labels"
+        }
+      }
+    },
+    {
+      "id": "bcubed",
+      "use": "metrics.bcubed_partition_agreement_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.agreement_rows"
+        }
+      }
+    },
+    {
+      "id": "silhouette",
+      "use": "metrics.squared_dissimilarity_silhouette_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        },
+        "labels": {
+          "ref": "inputs.labels"
+        }
+      }
+    },
+    {
+      "id": "stump",
+      "use": "ml.optimal_weighted_gini_stump_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.stump_rows"
+        }
+      }
+    },
+    {
+      "id": "nb",
+      "use": "ml.bernoulli_naive_bayes_fit_predict_int@1.0.0",
+      "with": {
+        "training": {
+          "ref": "inputs.nb_training"
+        },
+        "queries": {
+          "ref": "inputs.nb_queries"
+        },
+        "pseudocount": {
+          "ref": "inputs.pseudocount"
+        }
+      }
+    },
+    {
+      "id": "lda",
+      "use": "ml.equal_prior_linear_discriminant_int@1.0.0",
+      "with": {
+        "training": {
+          "ref": "inputs.lda_training"
+        },
+        "queries": {
+          "ref": "inputs.lda_queries"
+        }
+      }
+    },
+    {
+      "id": "conformal",
+      "use": "metrics.split_conformal_multiclass_set_int@1.0.0",
+      "with": {
+        "calibration": {
+          "ref": "inputs.calibration"
+        },
+        "probabilities": {
+          "ref": "inputs.probabilities"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        },
+        "alpha_numerator": {
+          "ref": "inputs.alpha_numerator"
+        },
+        "alpha_denominator": {
+          "ref": "inputs.alpha_denominator"
+        }
+      }
+    },
+    {
+      "id": "importance",
+      "use": "metrics.exact_linear_permutation_feature_importance_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.importance_rows"
+        },
+        "coefficients": {
+          "ref": "inputs.coefficients"
+        },
+        "intercept": {
+          "ref": "inputs.intercept"
+        },
+        "features": {
+          "ref": "inputs.features"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "kmeans": {
+      "ref": "steps.kmeans"
+    },
+    "medoids": {
+      "ref": "steps.medoids"
+    },
+    "ch": {
+      "ref": "steps.ch"
+    },
+    "dunn": {
+      "ref": "steps.dunn"
+    },
+    "bcubed": {
+      "ref": "steps.bcubed"
+    },
+    "silhouette": {
+      "ref": "steps.silhouette"
+    },
+    "stump": {
+      "ref": "steps.stump"
+    },
+    "nb": {
+      "ref": "steps.nb"
+    },
+    "lda": {
+      "ref": "steps.lda"
+    },
+    "conformal": {
+      "ref": "steps.conformal"
+    },
+    "importance": {
+      "ref": "steps.importance"
+    }
+  }
+}

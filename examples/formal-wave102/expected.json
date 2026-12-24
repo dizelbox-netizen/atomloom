@@ -1,0 +1,147 @@
+{
+  "invariant": {
+    "inductive": false,
+    "initial_outside": [],
+    "escaping_edges": [
+      {
+        "from": 0,
+        "symbol": 0,
+        "to": 3
+      }
+    ]
+  },
+  "milestones": {
+    "found": true,
+    "states": [
+      0,
+      1,
+      2
+    ],
+    "word": [
+      0,
+      1
+    ]
+  },
+  "inclusion": {
+    "found": true,
+    "word": [
+      0,
+      1
+    ],
+    "left_states": [
+      2,
+      3
+    ],
+    "right_states": []
+  },
+  "opacity": {
+    "found": true,
+    "word": [
+      0,
+      1,
+      1
+    ],
+    "possible_states": [
+      3
+    ]
+  },
+  "simulation": {
+    "simulated": false,
+    "unmatched_initial": [
+      0
+    ],
+    "relation": [
+      {
+        "left": 0,
+        "right": 1
+      },
+      {
+        "left": 1,
+        "right": 2
+      },
+      {
+        "left": 2,
+        "right": 2
+      },
+      {
+        "left": 3,
+        "right": 2
+      }
+    ]
+  },
+  "weak": {
+    "classes": [
+      [
+        0,
+        1
+      ],
+      [
+        2
+      ]
+    ]
+  },
+  "diamonds": {
+    "commute": false,
+    "checked": 2,
+    "violations": [
+      {
+        "state": 0,
+        "first": 0,
+        "second": 1,
+        "first_then_second": null,
+        "second_then_first": 2
+      }
+    ]
+  },
+  "monitor": {
+    "state": 1,
+    "verdict": "inconclusive",
+    "accepting_suffix": [
+      0
+    ],
+    "rejecting_suffix": []
+  },
+  "fault": {
+    "found": true,
+    "word": [
+      0,
+      1
+    ],
+    "fault_trace": [
+      0,
+      3,
+      3
+    ],
+    "fault_free_trace": [
+      0,
+      1,
+      2
+    ]
+  },
+  "homing": {
+    "found": true,
+    "word": [
+      0,
+      1
+    ]
+  },
+  "nonblocking": {
+    "nonblocking": false,
+    "reachable": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "blocking": [
+      3
+    ],
+    "witness_states": [
+      0,
+      3
+    ],
+    "witness_word": [
+      0
+    ]
+  }
+}

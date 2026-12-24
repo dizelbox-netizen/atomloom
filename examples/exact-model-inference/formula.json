@@ -1,0 +1,140 @@
+{
+  "schema": 1,
+  "name": "exact_model_inference",
+  "inputs": {
+    "matrix": "array",
+    "offset": "array",
+    "initial": "array",
+    "numerator": "int64",
+    "denominator": "int64",
+    "steps": "int64",
+    "lyapunov_matrix": "array",
+    "rhs": "array",
+    "blocks": "array",
+    "population": "int64",
+    "successes": "int64",
+    "draws": "int64",
+    "odds_numerator": "int64",
+    "odds_denominator": "int64",
+    "rows": "records",
+    "initial_weights": "array",
+    "transition_weights": "array",
+    "emission_weights": "array",
+    "observations": "array"
+  },
+  "steps": [
+    {
+      "id": "rk4",
+      "use": "math.affine_ode_rk4_steps_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.matrix"
+        },
+        "offset": {
+          "ref": "inputs.offset"
+        },
+        "initial": {
+          "ref": "inputs.initial"
+        },
+        "numerator": {
+          "ref": "inputs.numerator"
+        },
+        "denominator": {
+          "ref": "inputs.denominator"
+        },
+        "steps": {
+          "ref": "inputs.steps"
+        }
+      }
+    },
+    {
+      "id": "lyapunov",
+      "use": "math.discrete_lyapunov_solve_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.lyapunov_matrix"
+        },
+        "rhs": {
+          "ref": "inputs.rhs"
+        }
+      }
+    },
+    {
+      "id": "anova",
+      "use": "metrics.repeated_measures_anova_statistic_int@1.0.0",
+      "with": {
+        "blocks": {
+          "ref": "inputs.blocks"
+        }
+      }
+    },
+    {
+      "id": "fisher",
+      "use": "probability.fisher_noncentral_hypergeometric_pmf_int@1.0.0",
+      "with": {
+        "population": {
+          "ref": "inputs.population"
+        },
+        "successes": {
+          "ref": "inputs.successes"
+        },
+        "draws": {
+          "ref": "inputs.draws"
+        },
+        "odds_numerator": {
+          "ref": "inputs.odds_numerator"
+        },
+        "odds_denominator": {
+          "ref": "inputs.odds_denominator"
+        }
+      }
+    },
+    {
+      "id": "bayes",
+      "use": "probability.categorical_bayes_update_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "viterbi",
+      "use": "probability.hidden_markov_viterbi_int@1.0.0",
+      "with": {
+        "initial_weights": {
+          "ref": "inputs.initial_weights"
+        },
+        "transition_weights": {
+          "ref": "inputs.transition_weights"
+        },
+        "emission_weights": {
+          "ref": "inputs.emission_weights"
+        },
+        "observations": {
+          "ref": "inputs.observations"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "rk4": {
+      "ref": "steps.rk4"
+    },
+    "lyapunov": {
+      "ref": "steps.lyapunov"
+    },
+    "anova": {
+      "ref": "steps.anova"
+    },
+    "fisher": {
+      "ref": "steps.fisher"
+    },
+    "bayes": {
+      "ref": "steps.bayes"
+    },
+    "viterbi": {
+      "ref": "steps.viterbi"
+    }
+  }
+}

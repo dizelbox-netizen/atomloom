@@ -1,0 +1,200 @@
+{
+  "schema": 1,
+  "name": "raster_mask54",
+  "inputs": {
+    "gray": "array",
+    "morph_offsets": "records",
+    "morph_operation": "string",
+    "fill_background_connectivity": "int64",
+    "fill_max_area": "int64",
+    "summed_rectangles": "records",
+    "convolution_kernel": "array",
+    "convolution_anchor_row": "int64",
+    "convolution_anchor_col": "int64",
+    "align_shifts": "records"
+  },
+  "steps": [
+    {
+      "id": "threshold",
+      "use": "image.otsu_integer_threshold@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.gray"
+        }
+      }
+    },
+    {
+      "id": "threshold_mask",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.threshold"
+        },
+        "field": {
+          "value": "mask"
+        }
+      }
+    },
+    {
+      "id": "morph",
+      "use": "image.binary_mask_morphology@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "steps.threshold_mask"
+        },
+        "offsets": {
+          "ref": "inputs.morph_offsets"
+        },
+        "operation": {
+          "ref": "inputs.morph_operation"
+        }
+      }
+    },
+    {
+      "id": "fill",
+      "use": "image.fill_enclosed_mask_holes@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "steps.morph"
+        },
+        "background_connectivity": {
+          "ref": "inputs.fill_background_connectivity"
+        },
+        "max_area": {
+          "ref": "inputs.fill_max_area"
+        }
+      }
+    },
+    {
+      "id": "filled_mask",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.fill"
+        },
+        "field": {
+          "value": "grid"
+        }
+      }
+    },
+    {
+      "id": "distance",
+      "use": "image.mask_squared_euclidean_distance_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "steps.filled_mask"
+        }
+      }
+    },
+    {
+      "id": "summed",
+      "use": "image.summed_area_rectangles_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.gray"
+        },
+        "rectangles": {
+          "ref": "inputs.summed_rectangles"
+        }
+      }
+    },
+    {
+      "id": "adjacency",
+      "use": "image.label_grid_boundary_adjacency_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.gray"
+        }
+      }
+    },
+    {
+      "id": "contours",
+      "use": "image.trace_binary_mask_boundary_loops@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "steps.filled_mask"
+        }
+      }
+    },
+    {
+      "id": "convolution",
+      "use": "image.convolve_integer_grid@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.gray"
+        },
+        "kernel": {
+          "ref": "inputs.convolution_kernel"
+        },
+        "anchor_row": {
+          "ref": "inputs.convolution_anchor_row"
+        },
+        "anchor_col": {
+          "ref": "inputs.convolution_anchor_col"
+        }
+      }
+    },
+    {
+      "id": "thin",
+      "use": "image.thin_binary_mask_zhang_suen@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "steps.filled_mask"
+        }
+      }
+    },
+    {
+      "id": "align",
+      "use": "image.align_binary_masks_iou_int@1.0.0",
+      "with": {
+        "reference": {
+          "ref": "steps.threshold_mask"
+        },
+        "moving": {
+          "ref": "steps.filled_mask"
+        },
+        "shifts": {
+          "ref": "inputs.align_shifts"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "threshold": {
+      "ref": "steps.threshold"
+    },
+    "threshold_mask": {
+      "ref": "steps.threshold_mask"
+    },
+    "morph": {
+      "ref": "steps.morph"
+    },
+    "fill": {
+      "ref": "steps.fill"
+    },
+    "filled_mask": {
+      "ref": "steps.filled_mask"
+    },
+    "distance": {
+      "ref": "steps.distance"
+    },
+    "summed": {
+      "ref": "steps.summed"
+    },
+    "adjacency": {
+      "ref": "steps.adjacency"
+    },
+    "contours": {
+      "ref": "steps.contours"
+    },
+    "convolution": {
+      "ref": "steps.convolution"
+    },
+    "thin": {
+      "ref": "steps.thin"
+    },
+    "align": {
+      "ref": "steps.align"
+    }
+  }
+}

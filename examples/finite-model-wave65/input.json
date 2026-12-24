@@ -1,0 +1,199 @@
+{
+  "ctl_labels": [
+    [
+      "start"
+    ],
+    [
+      "good"
+    ],
+    [
+      "bad"
+    ]
+  ],
+  "ctl_arcs": [
+    {
+      "from": 0,
+      "to": 1
+    },
+    {
+      "from": 0,
+      "to": 2
+    }
+  ],
+  "ctl_initial": [
+    0
+  ],
+  "ctl_formula": {
+    "op": "atom",
+    "label": "good"
+  },
+  "ltl_labels": [
+    [
+      "start"
+    ],
+    [
+      "good"
+    ]
+  ],
+  "ltl_formula": {
+    "op": "X",
+    "arg": {
+      "op": "atom",
+      "label": "good"
+    }
+  },
+  "buchi_node_count": 4,
+  "buchi_arcs": [
+    {
+      "from": 0,
+      "to": 1
+    },
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 1
+    },
+    {
+      "from": 2,
+      "to": 3
+    }
+  ],
+  "buchi_initial": [
+    0
+  ],
+  "buchi_acceptance_sets": [
+    [
+      1
+    ],
+    [
+      2
+    ]
+  ],
+  "fairness_loop": [
+    {
+      "enabled": [
+        "a",
+        "b"
+      ],
+      "taken": "a"
+    },
+    {
+      "enabled": [
+        "a"
+      ],
+      "taken": "a"
+    }
+  ],
+  "fairness_rules": [
+    {
+      "action": "b",
+      "kind": "weak"
+    },
+    {
+      "action": "b",
+      "kind": "strong"
+    }
+  ],
+  "owners": [
+    0,
+    1,
+    1
+  ],
+  "bisim_labels": [
+    [
+      "s"
+    ],
+    [
+      "s"
+    ],
+    [
+      "t"
+    ]
+  ],
+  "bisim_transitions": [
+    {
+      "from": 0,
+      "to": 2,
+      "action": "go"
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "action": "go"
+    },
+    {
+      "from": 2,
+      "to": 2,
+      "action": "wait"
+    }
+  ],
+  "petri_initial": [
+    1,
+    0
+  ],
+  "petri_capacity": [
+    1,
+    1
+  ],
+  "petri_transitions": [
+    {
+      "consume": [
+        1,
+        0
+      ],
+      "produce": [
+        0,
+        1
+      ]
+    }
+  ],
+  "liveness_blocks": [
+    {
+      "uses": [],
+      "defines": [
+        "x"
+      ]
+    },
+    {
+      "uses": [
+        "x"
+      ],
+      "defines": [
+        "y"
+      ]
+    },
+    {
+      "uses": [],
+      "defines": []
+    },
+    {
+      "uses": [
+        "y"
+      ],
+      "defines": []
+    }
+  ],
+  "liveness_arcs": [
+    {
+      "from": 0,
+      "to": 1
+    },
+    {
+      "from": 0,
+      "to": 2
+    },
+    {
+      "from": 1,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "to": 3
+    }
+  ],
+  "liveness_entry": 0,
+  "entry_defined": []
+}

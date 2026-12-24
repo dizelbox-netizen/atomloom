@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "name": "exact_calibration_design",
+  "inputs": {
+    "rows": "records",
+    "strata": "records",
+    "allocation_strata": "records",
+    "budget": "int64",
+    "calibration": "records",
+    "prediction": "int64",
+    "alpha_numerator": "int64",
+    "alpha_denominator": "int64",
+    "treatments": "int64",
+    "blocks": "array",
+    "contrasts": "array",
+    "weights": "array"
+  },
+  "steps": [
+    {
+      "id": "ratio",
+      "use": "metrics.ratio_of_means_delta_variance_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "stratified",
+      "use": "metrics.stratified_finite_population_mean_int@1.0.0",
+      "with": {
+        "strata": {
+          "ref": "inputs.strata"
+        }
+      }
+    },
+    {
+      "id": "allocation",
+      "use": "design.minimum_variance_stratified_allocation_int@1.0.0",
+      "with": {
+        "strata": {
+          "ref": "inputs.allocation_strata"
+        },
+        "budget": {
+          "ref": "inputs.budget"
+        }
+      }
+    },
+    {
+      "id": "conformal",
+      "use": "metrics.split_conformal_symmetric_interval_int@1.0.0",
+      "with": {
+        "calibration": {
+          "ref": "inputs.calibration"
+        },
+        "prediction": {
+          "ref": "inputs.prediction"
+        },
+        "alpha_numerator": {
+          "ref": "inputs.alpha_numerator"
+        },
+        "alpha_denominator": {
+          "ref": "inputs.alpha_denominator"
+        }
+      }
+    },
+    {
+      "id": "bibd",
+      "use": "design.audit_balanced_incomplete_block_int@1.0.0",
+      "with": {
+        "treatments": {
+          "ref": "inputs.treatments"
+        },
+        "blocks": {
+          "ref": "inputs.blocks"
+        }
+      }
+    },
+    {
+      "id": "orthogonality",
+      "use": "design.audit_weighted_contrast_orthogonality_int@1.0.0",
+      "with": {
+        "contrasts": {
+          "ref": "inputs.contrasts"
+        },
+        "weights": {
+          "ref": "inputs.weights"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "ratio": {
+      "ref": "steps.ratio"
+    },
+    "stratified": {
+      "ref": "steps.stratified"
+    },
+    "allocation": {
+      "ref": "steps.allocation"
+    },
+    "conformal": {
+      "ref": "steps.conformal"
+    },
+    "bibd": {
+      "ref": "steps.bibd"
+    },
+    "orthogonality": {
+      "ref": "steps.orthogonality"
+    }
+  }
+}

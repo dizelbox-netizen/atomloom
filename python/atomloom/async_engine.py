@@ -27,6 +27,7 @@ from ._definition_import import ImportedDefinitionDraft
 from ._cache_pair_draft import CachePairDraftReport
 from ._case_materialization import CaseMaterializationReceipt
 from ._scored_holdout_groups import ScoredHoldoutGroupsReport
+from ._budgeted_scored_experiment import BudgetedExperimentCandidate, ExperimentCounters, BudgetedExperimentScore, BudgetedExperimentSelection, BudgetedExperimentEvaluation
 from ._hub_review_compare import HubPackReviewComparison
 from ._hub_operation_compare import HubPackOperationComparison, HubPackRevision
 from ._formula_replay import FormulaReplayReport
@@ -825,6 +826,38 @@ class AsyncEngine:
         if failure is not None:
             raise failure
         return hub_review_comparison(row, expect_baseline, expect_candidate)
+
+    async def select_budgeted_scored_experiment(self, spec, validation, *, scorer, candidates, artifact) -> BudgetedExperimentSelection:
+        """Select on validation only; retain the emitted artifact pin independently."""
+        from ._budgeted_scored_experiment import _LIMIT, selection_args, selection_report, response_bytes
+        args, pins = selection_args(spec, validation, scorer, candidates, artifact)
+        await self._acquire()
+        failure = None
+        try:
+            reply = await self._exchange(args, None, stdout_limit=_LIMIT)
+        except EngineError as exc:
+            failure = EngineError(exc.code)
+        finally:
+            self._slots.release()
+        if failure is not None:
+            raise failure
+        return selection_report(response_bytes(*reply), pins)
+
+    async def verify_budgeted_scored_experiment(self, artifact, holdout, *, expect_artifact: str) -> BudgetedExperimentEvaluation:
+        """Verify the already frozen winner; never select a replacement."""
+        from ._budgeted_scored_experiment import _LIMIT, evaluation_args, evaluation_report, response_bytes
+        args = evaluation_args(artifact, holdout, expect_artifact)
+        await self._acquire()
+        failure = None
+        try:
+            reply = await self._exchange(args, None, stdout_limit=_LIMIT)
+        except EngineError as exc:
+            failure = EngineError(exc.code)
+        finally:
+            self._slots.release()
+        if failure is not None:
+            raise failure
+        return evaluation_report(response_bytes(*reply), expect_artifact)
 
     async def verify_scored_holdout_groups(
         self, artifact: str | os.PathLike[str], holdout: str | os.PathLike[str], *, expect_artifact: str,

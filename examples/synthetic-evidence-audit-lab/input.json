@@ -1,0 +1,288 @@
+{
+  "claims": [
+    {
+      "claim_id": "claim-1",
+      "fictional_question": "Toy practice A"
+    },
+    {
+      "claim_id": "claim-2",
+      "fictional_question": "Discovery-only toy practice"
+    },
+    {
+      "claim_id": "claim-3",
+      "fictional_question": "Same-family toy practice"
+    },
+    {
+      "claim_id": "claim-4",
+      "fictional_question": "Incomplete toy practice"
+    },
+    {
+      "claim_id": "claim-5",
+      "fictional_question": "Conflicting toy practice"
+    },
+    {
+      "claim_id": "claim-6",
+      "fictional_question": "Inconsistent identity-label practice"
+    },
+    {
+      "claim_id": "claim-7",
+      "fictional_question": "Shared-link identity practice"
+    }
+  ],
+  "discovery": [
+    {
+      "signal_id": "signal-1",
+      "claim_id": "claim-1",
+      "work_id": "work-A1",
+      "url": "https://example.invalid/ranking/a1",
+      "discovery_kind": "ranking",
+      "rank": 1
+    },
+    {
+      "signal_id": "signal-2",
+      "claim_id": "claim-1",
+      "work_id": "work-A1",
+      "url": "https://example.invalid/index/a1",
+      "discovery_kind": "catalog",
+      "rank": 2
+    },
+    {
+      "signal_id": "signal-3",
+      "claim_id": "claim-1",
+      "work_id": "work-B1",
+      "url": "https://example.invalid/ranking/b1",
+      "discovery_kind": "ranking",
+      "rank": 3
+    },
+    {
+      "signal_id": "signal-4",
+      "claim_id": "claim-2",
+      "work_id": "work-C2",
+      "url": "https://example.invalid/ranking/c2",
+      "discovery_kind": "ranking",
+      "rank": 1
+    },
+    {
+      "signal_id": "signal-5",
+      "claim_id": "claim-2",
+      "work_id": "unknown",
+      "url": "https://example.invalid/unresolved",
+      "discovery_kind": "ranking",
+      "rank": 2
+    },
+    {
+      "signal_id": "signal-6",
+      "claim_id": "claim-not-listed",
+      "work_id": "work-Z0",
+      "url": "https://example.invalid/orphan-discovery",
+      "discovery_kind": "ranking",
+      "rank": 1
+    }
+  ],
+  "evidence": [
+    {
+      "record_id": "evidence-1",
+      "claim_id": "claim-1",
+      "work_id": "work-A1",
+      "evidence_family": "family-A1",
+      "url": "https://example.invalid/synthetic/a1-excerpt",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-2",
+      "claim_id": "claim-1",
+      "work_id": "work-A1",
+      "evidence_family": "family-A1",
+      "url": "https://example.invalid/synthetic/a1-edition",
+      "locator": "section-2",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-3",
+      "claim_id": "claim-1",
+      "work_id": "work-B1",
+      "evidence_family": "family-B1",
+      "url": "https://example.invalid/synthetic/b1-excerpt",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-4",
+      "claim_id": "claim-3",
+      "work_id": "work-A3",
+      "evidence_family": "family-A3",
+      "url": "https://example.invalid/synthetic/a3",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-5",
+      "claim_id": "claim-3",
+      "work_id": "work-B3",
+      "evidence_family": "family-A3",
+      "url": "https://example.invalid/synthetic/b3",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-6",
+      "claim_id": "claim-4",
+      "work_id": "work-A4",
+      "evidence_family": "family-A4",
+      "url": "https://example.invalid/synthetic/a4",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-7",
+      "claim_id": "claim-4",
+      "work_id": "work-B4",
+      "evidence_family": "family-B4",
+      "url": "https://example.invalid/synthetic/b4",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-8",
+      "claim_id": "claim-4",
+      "work_id": "work-C4",
+      "evidence_family": "unknown",
+      "url": "https://example.invalid/synthetic/c4",
+      "locator": "unknown",
+      "access_grade": "unknown",
+      "relation": "supports",
+      "independence_label": "unknown",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-9",
+      "claim_id": "claim-5",
+      "work_id": "work-A5",
+      "evidence_family": "family-A5",
+      "url": "https://example.invalid/synthetic/a5",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-10",
+      "claim_id": "claim-5",
+      "work_id": "work-B5",
+      "evidence_family": "family-B5",
+      "url": "https://example.invalid/synthetic/b5",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-11",
+      "claim_id": "claim-5",
+      "work_id": "work-C5",
+      "evidence_family": "unknown",
+      "url": "https://example.invalid/synthetic/c5",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "contradicts",
+      "independence_label": "unknown",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-12",
+      "claim_id": "claim-6",
+      "work_id": "work-A6",
+      "evidence_family": "family-A6",
+      "url": "https://example.invalid/synthetic/a6",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-13",
+      "claim_id": "claim-6",
+      "work_id": "work-A6",
+      "evidence_family": "family-B6",
+      "url": "https://example.invalid/synthetic/a6-duplicate",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-14",
+      "claim_id": "claim-6",
+      "work_id": "work-C6",
+      "evidence_family": "family-C6",
+      "url": "https://example.invalid/synthetic/c6",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-15",
+      "claim_id": "claim-7",
+      "work_id": "work-A7",
+      "evidence_family": "family-A7",
+      "url": "https://example.invalid/synthetic/shared7",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-16",
+      "claim_id": "claim-7",
+      "work_id": "work-B7",
+      "evidence_family": "family-B7",
+      "url": "https://example.invalid/synthetic/shared7",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    },
+    {
+      "record_id": "evidence-17",
+      "claim_id": "claim-not-listed",
+      "work_id": "work-Z0",
+      "evidence_family": "family-Z0",
+      "url": "https://example.invalid/synthetic/orphan",
+      "locator": "section-1",
+      "access_grade": "reviewed_excerpt",
+      "relation": "supports",
+      "independence_label": "declared_independent",
+      "role": "source_evidence"
+    }
+  ]
+}

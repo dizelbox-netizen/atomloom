@@ -1,0 +1,142 @@
+{
+  "tokens": [
+    1,
+    2,
+    1,
+    2,
+    1,
+    2,
+    3
+  ],
+  "costs": [
+    {
+      "zero": 0,
+      "one": 3
+    },
+    {
+      "zero": 8,
+      "one": 0
+    },
+    {
+      "zero": 1,
+      "one": 2
+    },
+    {
+      "zero": 5,
+      "one": 0
+    },
+    {
+      "zero": 0,
+      "one": 6
+    },
+    {
+      "zero": 0,
+      "one": 5
+    }
+  ],
+  "min_run": 2,
+  "max_run": 3,
+  "nodes": [
+    {
+      "label": 1,
+      "weight": 6
+    },
+    {
+      "label": 2,
+      "weight": 4
+    },
+    {
+      "label": 1,
+      "weight": 8
+    },
+    {
+      "label": 3,
+      "weight": 3
+    },
+    {
+      "label": 4,
+      "weight": -1
+    }
+  ],
+  "arcs": [
+    {
+      "from": 0,
+      "to": 1
+    },
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 1,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "to": 3
+    },
+    {
+      "from": 3,
+      "to": 4
+    }
+  ],
+  "rows": [
+    {
+      "a": 2,
+      "b": 3
+    },
+    {
+      "a": 4,
+      "b": 2
+    },
+    {
+      "a": 0,
+      "b": 0
+    },
+    {
+      "a": 8,
+      "b": 10
+    }
+  ],
+  "capacity_a": 4,
+  "capacity_b": 6,
+  "bins": [
+    {
+      "reference": 3,
+      "observed": 1
+    },
+    {
+      "reference": 2,
+      "observed": 3
+    },
+    {
+      "reference": 0,
+      "observed": 4
+    },
+    {
+      "reference": 0,
+      "observed": 0
+    },
+    {
+      "reference": 5,
+      "observed": 2
+    }
+  ],
+  "grid": [
+    [
+      1,
+      0,
+      2
+    ],
+    [
+      0,
+      null,
+      0
+    ],
+    [
+      2,
+      0,
+      1
+    ]
+  ]
+}

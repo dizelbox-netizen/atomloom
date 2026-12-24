@@ -14,6 +14,7 @@ import (
 // unchanged. All fixture-only DOM nodes remain for the shared editor JS.
 func embedLabExample(page []byte) []byte {
 	return replaceLabFixtureMarkers(page, [][2]string{
+		{`<p id="lab-cookbook-launch" class="hint" lang="ru">`, `<p id="lab-cookbook-launch" class="hint" lang="ru" hidden>`},
 		{"ATOMLOOM_LAB_EDITOR_EXAMPLE", "{}"},
 		{"ATOMLOOM_LAB_SPLIT_EXAMPLE", "{}"},
 		{`<details id="lab-demo">`, `<details id="lab-demo" hidden>`},

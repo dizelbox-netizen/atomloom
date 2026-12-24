@@ -1,0 +1,136 @@
+{
+  "schema": 1,
+  "name": "exact_operational_wave46",
+  "inputs": {
+    "roster_costs": "array",
+    "roster_max_shifts": "array",
+    "shop_jobs": "array",
+    "shop_machine_count": "int64",
+    "routes_costs": "array",
+    "routes_demands": "array",
+    "routes_capacity": "int64",
+    "routes_vehicle_count": "int64",
+    "project_tasks": "records",
+    "project_capacity": "int64",
+    "project_horizon": "int64",
+    "facility_costs": "array",
+    "facility_demands": "array",
+    "facility_capacities": "array",
+    "facility_opening_costs": "array",
+    "selection_projects": "records",
+    "selection_budget": "int64",
+    "selection_minimum_reliability_per_million": "int64"
+  },
+  "steps": [
+    {
+      "id": "step_roster",
+      "use": "optimization.minimum_cost_worker_shift_roster_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.roster_costs"
+        },
+        "max_shifts": {
+          "ref": "inputs.roster_max_shifts"
+        }
+      }
+    },
+    {
+      "id": "step_shop",
+      "use": "optimization.minimum_job_shop_makespan_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.shop_jobs"
+        },
+        "machine_count": {
+          "ref": "inputs.shop_machine_count"
+        }
+      }
+    },
+    {
+      "id": "step_routes",
+      "use": "optimization.minimum_capacitated_vehicle_routes_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.routes_costs"
+        },
+        "demands": {
+          "ref": "inputs.routes_demands"
+        },
+        "capacity": {
+          "ref": "inputs.routes_capacity"
+        },
+        "vehicle_count": {
+          "ref": "inputs.routes_vehicle_count"
+        }
+      }
+    },
+    {
+      "id": "step_project",
+      "use": "optimization.minimum_resource_constrained_project_makespan_int@1.0.0",
+      "with": {
+        "tasks": {
+          "ref": "inputs.project_tasks"
+        },
+        "capacity": {
+          "ref": "inputs.project_capacity"
+        },
+        "horizon": {
+          "ref": "inputs.project_horizon"
+        }
+      }
+    },
+    {
+      "id": "step_facility",
+      "use": "optimization.minimum_capacitated_facility_location_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.facility_costs"
+        },
+        "demands": {
+          "ref": "inputs.facility_demands"
+        },
+        "capacities": {
+          "ref": "inputs.facility_capacities"
+        },
+        "opening_costs": {
+          "ref": "inputs.facility_opening_costs"
+        }
+      }
+    },
+    {
+      "id": "step_selection",
+      "use": "optimization.maximum_dependency_reliable_project_selection_int@1.0.0",
+      "with": {
+        "projects": {
+          "ref": "inputs.selection_projects"
+        },
+        "budget": {
+          "ref": "inputs.selection_budget"
+        },
+        "minimum_reliability_per_million": {
+          "ref": "inputs.selection_minimum_reliability_per_million"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "roster": {
+      "ref": "steps.step_roster"
+    },
+    "shop": {
+      "ref": "steps.step_shop"
+    },
+    "routes": {
+      "ref": "steps.step_routes"
+    },
+    "project": {
+      "ref": "steps.step_project"
+    },
+    "facility": {
+      "ref": "steps.step_facility"
+    },
+    "selection": {
+      "ref": "steps.step_selection"
+    }
+  }
+}

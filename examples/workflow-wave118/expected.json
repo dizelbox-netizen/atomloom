@@ -1,0 +1,242 @@
+{
+  "align": {
+    "cost": 1,
+    "alignment": [
+      {
+        "kind": "match",
+        "node": 1,
+        "observed": 0
+      },
+      {
+        "kind": "substitute",
+        "node": 0,
+        "observed": 1
+      },
+      {
+        "kind": "match",
+        "node": 2,
+        "observed": 2
+      }
+    ]
+  },
+  "branches": {
+    "feasible_count": 2,
+    "minimum_cost": 7,
+    "maximum_cost": 8,
+    "minimum_witness": [
+      0,
+      2
+    ],
+    "maximum_witness": [
+      1,
+      2
+    ],
+    "required_in_all": [
+      2
+    ],
+    "possible_in_any": [
+      0,
+      1,
+      2
+    ]
+  },
+  "comp": {
+    "compensation_order": [
+      1,
+      3
+    ],
+    "residual": [
+      0,
+      2
+    ],
+    "unavailable": [
+      2
+    ]
+  },
+  "retry": {
+    "attempts": [
+      {
+        "ordinal": 0,
+        "delay": null,
+        "issues": []
+      },
+      {
+        "ordinal": 1,
+        "delay": 2,
+        "issues": []
+      },
+      {
+        "ordinal": 2,
+        "delay": 1,
+        "issues": [
+          "after_deadline",
+          "after_terminal",
+          "retry_not_declared"
+        ]
+      }
+    ],
+    "terminal_observed": true
+  },
+  "idem": {
+    "keys": [
+      {
+        "key": "J",
+        "attempts": 1,
+        "request_labels": [
+          "other"
+        ],
+        "result_labels": [],
+        "effect_labels": [],
+        "request_conflict": false,
+        "result_conflict": false,
+        "multiple_effect_ids": false,
+        "unknown_results": 1,
+        "unknown_effects": 1
+      },
+      {
+        "key": "K",
+        "attempts": 2,
+        "request_labels": [
+          "r"
+        ],
+        "result_labels": [
+          "ok"
+        ],
+        "effect_labels": [
+          "e1",
+          "e2"
+        ],
+        "request_conflict": false,
+        "result_conflict": false,
+        "multiple_effect_ids": true,
+        "unknown_results": 0,
+        "unknown_effects": 0
+      }
+    ]
+  },
+  "checkpoint": {
+    "candidates": [
+      {
+        "id": "a",
+        "replay": [
+          0,
+          1,
+          2
+        ],
+        "blocked": [
+          0
+        ],
+        "cost": null
+      },
+      {
+        "id": "b",
+        "replay": [
+          1,
+          2
+        ],
+        "blocked": [],
+        "cost": 8
+      },
+      {
+        "id": "c",
+        "replay": [],
+        "blocked": [],
+        "cost": 0
+      }
+    ],
+    "selected": "c",
+    "cost": 0
+  },
+  "join": {
+    "events": [
+      {
+        "ordinal": 0,
+        "event_status": "premature",
+        "completed": 0,
+        "pending": 3,
+        "join_status": "waiting"
+      },
+      {
+        "ordinal": 1,
+        "event_status": "recorded",
+        "completed": 1,
+        "pending": 2,
+        "join_status": "waiting"
+      },
+      {
+        "ordinal": 2,
+        "event_status": "recorded",
+        "completed": 1,
+        "pending": 1,
+        "join_status": "waiting"
+      },
+      {
+        "ordinal": 3,
+        "event_status": "recorded",
+        "completed": 2,
+        "pending": 0,
+        "join_status": "ready"
+      },
+      {
+        "ordinal": 4,
+        "event_status": "ready",
+        "completed": 2,
+        "pending": 0,
+        "join_status": "ready"
+      }
+    ],
+    "final_status": "ready"
+  },
+  "bounds": {
+    "minimum_work": "7",
+    "maximum_work": "16",
+    "minimum_wall": "7",
+    "maximum_wall": "10",
+    "minimum_tasks": "4",
+    "maximum_tasks": "5"
+  },
+  "acquire": {
+    "reachable_states": 13,
+    "terminal_states": 1,
+    "deadlock_states": 1,
+    "first_deadlock": [
+      1,
+      1
+    ],
+    "witness": [
+      {
+        "task": 0,
+        "kind": "acquire"
+      },
+      {
+        "task": 1,
+        "kind": "acquire"
+      }
+    ]
+  },
+  "trace": {
+    "equivalent": true,
+    "mismatches": []
+  },
+  "distribution": {
+    "outcomes": [
+      {
+        "success": true,
+        "work": 4,
+        "mass": "1/2"
+      },
+      {
+        "success": false,
+        "work": 7,
+        "mass": "1/4"
+      },
+      {
+        "success": true,
+        "work": 7,
+        "mass": "1/4"
+      }
+    ],
+    "success_probability": "3/4",
+    "expected_work": "11/2"
+  }
+}

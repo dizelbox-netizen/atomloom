@@ -1,0 +1,261 @@
+{
+  "schema": 1,
+  "name": "ingestion_wave104",
+  "inputs": {
+    "compat_old": "records",
+    "compat_new": "records",
+    "migrate_writer": "records",
+    "migrate_reader": "records",
+    "migrate_rows": "records",
+    "bag_base": "records",
+    "bag_delta": "records",
+    "inner_left": "records",
+    "inner_left_delta": "records",
+    "inner_right": "records",
+    "inner_right_delta": "records",
+    "inner_left_key": "string",
+    "inner_right_key": "string",
+    "outer_left": "records",
+    "outer_left_delta": "records",
+    "outer_right": "records",
+    "outer_right_delta": "records",
+    "outer_left_key": "string",
+    "outer_right_key": "string",
+    "group_base": "records",
+    "group_delta": "records",
+    "group_group_field": "string",
+    "group_value_field": "string",
+    "distinct_base": "records",
+    "distinct_delta": "records",
+    "distinct_fields": "array",
+    "top_base": "records",
+    "top_delta": "records",
+    "top_score_field": "string",
+    "top_k": "int64",
+    "barrier_frontiers": "records",
+    "barrier_transactions": "records",
+    "barrier_batches": "records",
+    "cdc_base": "records",
+    "cdc_transactions": "records",
+    "lineage_nodes": "array",
+    "lineage_sources": "records",
+    "lineage_edges": "records"
+  },
+  "steps": [
+    {
+      "id": "compat",
+      "use": "schema.audit_stable_field_id_compatibility@1.0.0",
+      "with": {
+        "old": {
+          "ref": "inputs.compat_old"
+        },
+        "new": {
+          "ref": "inputs.compat_new"
+        }
+      }
+    },
+    {
+      "id": "migrate",
+      "use": "records.migrate_stable_field_id_rows@1.0.0",
+      "with": {
+        "writer": {
+          "ref": "inputs.migrate_writer"
+        },
+        "reader": {
+          "ref": "inputs.migrate_reader"
+        },
+        "rows": {
+          "ref": "inputs.migrate_rows"
+        }
+      }
+    },
+    {
+      "id": "bag",
+      "use": "records.apply_signed_bag_multiplicity_delta_int@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.bag_base"
+        },
+        "delta": {
+          "ref": "inputs.bag_delta"
+        }
+      }
+    },
+    {
+      "id": "inner",
+      "use": "records.incremental_bag_inner_join_delta_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.inner_left"
+        },
+        "left_delta": {
+          "ref": "inputs.inner_left_delta"
+        },
+        "right": {
+          "ref": "inputs.inner_right"
+        },
+        "right_delta": {
+          "ref": "inputs.inner_right_delta"
+        },
+        "left_key": {
+          "ref": "inputs.inner_left_key"
+        },
+        "right_key": {
+          "ref": "inputs.inner_right_key"
+        }
+      }
+    },
+    {
+      "id": "outer",
+      "use": "records.incremental_bag_left_outer_join_delta_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.outer_left"
+        },
+        "left_delta": {
+          "ref": "inputs.outer_left_delta"
+        },
+        "right": {
+          "ref": "inputs.outer_right"
+        },
+        "right_delta": {
+          "ref": "inputs.outer_right_delta"
+        },
+        "left_key": {
+          "ref": "inputs.outer_left_key"
+        },
+        "right_key": {
+          "ref": "inputs.outer_right_key"
+        }
+      }
+    },
+    {
+      "id": "group",
+      "use": "records.incremental_bag_group_extrema_delta_int@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.group_base"
+        },
+        "delta": {
+          "ref": "inputs.group_delta"
+        },
+        "group_field": {
+          "ref": "inputs.group_group_field"
+        },
+        "value_field": {
+          "ref": "inputs.group_value_field"
+        }
+      }
+    },
+    {
+      "id": "distinct",
+      "use": "records.incremental_distinct_projection_support_int@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.distinct_base"
+        },
+        "delta": {
+          "ref": "inputs.distinct_delta"
+        },
+        "fields": {
+          "ref": "inputs.distinct_fields"
+        }
+      }
+    },
+    {
+      "id": "top",
+      "use": "records.incremental_bag_top_k_membership_int@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.top_base"
+        },
+        "delta": {
+          "ref": "inputs.top_delta"
+        },
+        "score_field": {
+          "ref": "inputs.top_score_field"
+        },
+        "k": {
+          "ref": "inputs.top_k"
+        }
+      }
+    },
+    {
+      "id": "barrier",
+      "use": "records.audit_partition_commit_batches_int@1.0.0",
+      "with": {
+        "frontiers": {
+          "ref": "inputs.barrier_frontiers"
+        },
+        "transactions": {
+          "ref": "inputs.barrier_transactions"
+        },
+        "batches": {
+          "ref": "inputs.barrier_batches"
+        }
+      }
+    },
+    {
+      "id": "cdc",
+      "use": "records.replay_versioned_before_image_transactions_int@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.cdc_base"
+        },
+        "transactions": {
+          "ref": "inputs.cdc_transactions"
+        }
+      }
+    },
+    {
+      "id": "lineage",
+      "use": "records.propagate_declared_lineage_mass_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.lineage_nodes"
+        },
+        "sources": {
+          "ref": "inputs.lineage_sources"
+        },
+        "edges": {
+          "ref": "inputs.lineage_edges"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "compat": {
+      "ref": "steps.compat"
+    },
+    "migrate": {
+      "ref": "steps.migrate"
+    },
+    "bag": {
+      "ref": "steps.bag"
+    },
+    "inner": {
+      "ref": "steps.inner"
+    },
+    "outer": {
+      "ref": "steps.outer"
+    },
+    "group": {
+      "ref": "steps.group"
+    },
+    "distinct": {
+      "ref": "steps.distinct"
+    },
+    "top": {
+      "ref": "steps.top"
+    },
+    "barrier": {
+      "ref": "steps.barrier"
+    },
+    "cdc": {
+      "ref": "steps.cdc"
+    },
+    "lineage": {
+      "ref": "steps.lineage"
+    }
+  }
+}

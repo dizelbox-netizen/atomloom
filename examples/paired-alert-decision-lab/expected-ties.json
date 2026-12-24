@@ -1,0 +1,215 @@
+{
+  "paired_count": 8,
+  "rank_agreement": {
+    "row_count": 8,
+    "pair_count": 28,
+    "concordant": 0,
+    "discordant": 0,
+    "left_tie_only": 0,
+    "right_tie_only": 0,
+    "both_tied": 28,
+    "comparable_agreement": null
+  },
+  "baseline_auc": {
+    "positives": 4,
+    "negatives": 4,
+    "concordant_pairs": 0,
+    "tied_pairs": 16,
+    "discordant_pairs": 0,
+    "auc": {
+      "numerator": 1,
+      "denominator": 2
+    }
+  },
+  "baseline_curve": [
+    {
+      "threshold": 5,
+      "true_positive": 4,
+      "false_positive": 4,
+      "true_negative": 0,
+      "false_negative": 0
+    }
+  ],
+  "baseline_partial_auc": {
+    "positive_count": 4,
+    "negative_count": 4,
+    "fpr_limit": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "partial_auc": {
+      "numerator": "1",
+      "denominator": "32"
+    },
+    "mean_tpr_over_fpr": {
+      "numerator": "1",
+      "denominator": "8"
+    }
+  },
+  "baseline_brier": {
+    "count": 8,
+    "groups": 1,
+    "positive_count": 4,
+    "brier": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "reliability": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "resolution": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "uncertainty": {
+      "numerator": "1",
+      "denominator": "4"
+    }
+  },
+  "baseline_threshold_a": {
+    "count": 8,
+    "event_count": 4,
+    "true_positive": 4,
+    "false_positive": 4,
+    "threshold": {
+      "numerator": "3",
+      "denominator": "10"
+    },
+    "model_net_benefit": {
+      "numerator": "2",
+      "denominator": "7"
+    },
+    "treat_all_net_benefit": {
+      "numerator": "2",
+      "denominator": "7"
+    },
+    "treat_none_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  },
+  "baseline_threshold_b": {
+    "count": 8,
+    "event_count": 4,
+    "true_positive": 0,
+    "false_positive": 0,
+    "threshold": {
+      "numerator": "7",
+      "denominator": "10"
+    },
+    "model_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "treat_all_net_benefit": {
+      "numerator": "-2",
+      "denominator": "3"
+    },
+    "treat_none_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  },
+  "candidate_auc": {
+    "positives": 4,
+    "negatives": 4,
+    "concordant_pairs": 0,
+    "tied_pairs": 16,
+    "discordant_pairs": 0,
+    "auc": {
+      "numerator": 1,
+      "denominator": 2
+    }
+  },
+  "candidate_curve": [
+    {
+      "threshold": 5,
+      "true_positive": 4,
+      "false_positive": 4,
+      "true_negative": 0,
+      "false_negative": 0
+    }
+  ],
+  "candidate_partial_auc": {
+    "positive_count": 4,
+    "negative_count": 4,
+    "fpr_limit": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "partial_auc": {
+      "numerator": "1",
+      "denominator": "32"
+    },
+    "mean_tpr_over_fpr": {
+      "numerator": "1",
+      "denominator": "8"
+    }
+  },
+  "candidate_brier": {
+    "count": 8,
+    "groups": 1,
+    "positive_count": 4,
+    "brier": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "reliability": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "resolution": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "uncertainty": {
+      "numerator": "1",
+      "denominator": "4"
+    }
+  },
+  "candidate_threshold_a": {
+    "count": 8,
+    "event_count": 4,
+    "true_positive": 4,
+    "false_positive": 4,
+    "threshold": {
+      "numerator": "3",
+      "denominator": "10"
+    },
+    "model_net_benefit": {
+      "numerator": "2",
+      "denominator": "7"
+    },
+    "treat_all_net_benefit": {
+      "numerator": "2",
+      "denominator": "7"
+    },
+    "treat_none_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  },
+  "candidate_threshold_b": {
+    "count": 8,
+    "event_count": 4,
+    "true_positive": 0,
+    "false_positive": 0,
+    "threshold": {
+      "numerator": "7",
+      "denominator": "10"
+    },
+    "model_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "treat_all_net_benefit": {
+      "numerator": "-2",
+      "denominator": "3"
+    },
+    "treat_none_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  }
+}

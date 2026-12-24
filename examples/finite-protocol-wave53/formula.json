@@ -1,0 +1,163 @@
+{
+  "schema": 1,
+  "name": "finite_protocol53",
+  "inputs": {
+    "state_count": "int64",
+    "alphabet_size": "int64",
+    "start": "int64",
+    "accepting": "array",
+    "edges": "records",
+    "compare_right": "object",
+    "completion_prefix": "array",
+    "counts_max_length": "int64",
+    "rank_word": "array",
+    "unrank_length": "int64",
+    "unrank_rank": "string",
+    "sync_states": "array"
+  },
+  "steps": [
+    {
+      "id": "compile",
+      "use": "logic.determinize_epsilon_nfa@1.0.0",
+      "with": {
+        "state_count": {
+          "ref": "inputs.state_count"
+        },
+        "alphabet_size": {
+          "ref": "inputs.alphabet_size"
+        },
+        "start": {
+          "ref": "inputs.start"
+        },
+        "accepting": {
+          "ref": "inputs.accepting"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        }
+      }
+    },
+    {
+      "id": "compare",
+      "use": "logic.compare_dfa_languages@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.compile"
+        },
+        "right": {
+          "ref": "inputs.compare_right"
+        }
+      }
+    },
+    {
+      "id": "completion",
+      "use": "logic.shortest_dfa_completion@1.0.0",
+      "with": {
+        "dfa": {
+          "ref": "steps.compile"
+        },
+        "prefix": {
+          "ref": "inputs.completion_prefix"
+        }
+      }
+    },
+    {
+      "id": "counts",
+      "use": "logic.count_dfa_words_by_length@1.0.0",
+      "with": {
+        "dfa": {
+          "ref": "steps.compile"
+        },
+        "max_length": {
+          "ref": "inputs.counts_max_length"
+        }
+      }
+    },
+    {
+      "id": "finite",
+      "use": "logic.analyze_dfa_language_finiteness@1.0.0",
+      "with": {
+        "dfa": {
+          "ref": "steps.compile"
+        }
+      }
+    },
+    {
+      "id": "rank",
+      "use": "logic.rank_dfa_accepted_word@1.0.0",
+      "with": {
+        "dfa": {
+          "ref": "steps.compile"
+        },
+        "word": {
+          "ref": "inputs.rank_word"
+        }
+      }
+    },
+    {
+      "id": "unrank",
+      "use": "logic.unrank_dfa_accepted_word@1.0.0",
+      "with": {
+        "dfa": {
+          "ref": "steps.compile"
+        },
+        "length": {
+          "ref": "inputs.unrank_length"
+        },
+        "rank": {
+          "ref": "inputs.unrank_rank"
+        }
+      }
+    },
+    {
+      "id": "prefix_free",
+      "use": "logic.audit_dfa_prefix_free@1.0.0",
+      "with": {
+        "dfa": {
+          "ref": "steps.compile"
+        }
+      }
+    },
+    {
+      "id": "sync",
+      "use": "logic.shortest_dfa_synchronizing_word@1.0.0",
+      "with": {
+        "dfa": {
+          "ref": "steps.compile"
+        },
+        "states": {
+          "ref": "inputs.sync_states"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "compile": {
+      "ref": "steps.compile"
+    },
+    "compare": {
+      "ref": "steps.compare"
+    },
+    "completion": {
+      "ref": "steps.completion"
+    },
+    "counts": {
+      "ref": "steps.counts"
+    },
+    "finite": {
+      "ref": "steps.finite"
+    },
+    "rank": {
+      "ref": "steps.rank"
+    },
+    "unrank": {
+      "ref": "steps.unrank"
+    },
+    "prefix_free": {
+      "ref": "steps.prefix_free"
+    },
+    "sync": {
+      "ref": "steps.sync"
+    }
+  }
+}

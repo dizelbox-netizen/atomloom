@@ -1,0 +1,203 @@
+{
+  "core": {
+    "retained_atoms": [
+      0
+    ],
+    "mapping": [
+      0,
+      1,
+      1
+    ]
+  },
+  "counter": {
+    "found": true,
+    "multiplicities": [
+      0,
+      0,
+      0,
+      1,
+      0,
+      0
+    ],
+    "total": 1,
+    "left": [
+      {
+        "values": [
+          1
+        ],
+        "count": 1
+      }
+    ],
+    "right": []
+  },
+  "determinacy": {
+    "found": true,
+    "left": [],
+    "right": [
+      0
+    ],
+    "views": [
+      []
+    ],
+    "left_target": [],
+    "right_target": [
+      {
+        "values": [
+          0
+        ],
+        "count": 1
+      }
+    ]
+  },
+  "repair": {
+    "found": true,
+    "cost": 1,
+    "selected": [
+      0,
+      2,
+      4
+    ],
+    "inserted": [],
+    "deleted": [
+      1
+    ]
+  },
+  "implication": {
+    "found": true,
+    "tuples": [
+      0
+    ],
+    "count": 1
+  },
+  "chase": {
+    "status": "constant_conflict",
+    "steps": 1,
+    "facts": [
+      {
+        "relation": 0,
+        "values": [
+          0,
+          1
+        ]
+      },
+      {
+        "relation": 1,
+        "values": [
+          0,
+          2
+        ]
+      },
+      {
+        "relation": 1,
+        "values": [
+          0,
+          1
+        ]
+      }
+    ],
+    "conflict": {
+      "constraint": 1,
+      "left": 1,
+      "right": 2,
+      "field": 1,
+      "left_value": 2,
+      "right_value": 1
+    }
+  },
+  "viewupdate": {
+    "found": true,
+    "cost": 3,
+    "selected": [
+      2,
+      4
+    ],
+    "inserted": [
+      2
+    ],
+    "deleted": [
+      0
+    ]
+  },
+  "responsibility": {
+    "found": true,
+    "contingency": [
+      1
+    ],
+    "responsibility": "1/2"
+  },
+  "whynot": {
+    "minimal_missing_sets": [
+      [
+        2,
+        4
+      ],
+      [
+        3,
+        5
+      ]
+    ],
+    "answer_present": false
+  },
+  "mutation": {
+    "tests": [
+      {
+        "tuples": [
+          0
+        ],
+        "kills": [
+          0,
+          1
+        ]
+      }
+    ],
+    "distinguishable": [
+      0,
+      1
+    ],
+    "indistinguishable_in_domain": [
+      2
+    ]
+  },
+  "certain": {
+    "repairs": [
+      [
+        0,
+        2,
+        4
+      ],
+      [
+        1,
+        2,
+        4
+      ]
+    ],
+    "certain": [
+      {
+        "values": [
+          0
+        ],
+        "count": 1
+      },
+      {
+        "values": [
+          1
+        ],
+        "count": 1
+      }
+    ],
+    "possible": [
+      {
+        "values": [
+          0
+        ],
+        "count": 1
+      },
+      {
+        "values": [
+          1
+        ],
+        "count": 1
+      }
+    ]
+  }
+}

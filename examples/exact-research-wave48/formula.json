@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "name": "research_wave48",
+  "inputs": {
+    "huber_samples": "array",
+    "huber_delta": "int64",
+    "brier_bounds_rows": "records",
+    "brier_bounds_scale": "int64",
+    "estimability_matrix": "array",
+    "estimability_contrasts": "array",
+    "rand_rows": "records"
+  },
+  "steps": [
+    {
+      "id": "huber",
+      "use": "metrics.huber_location_interval_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.huber_samples"
+        },
+        "delta": {
+          "ref": "inputs.huber_delta"
+        }
+      }
+    },
+    {
+      "id": "brier_bounds",
+      "use": "metrics.paired_brier_missing_outcome_bounds_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.brier_bounds_rows"
+        },
+        "scale": {
+          "ref": "inputs.brier_bounds_scale"
+        }
+      }
+    },
+    {
+      "id": "estimability",
+      "use": "design.audit_linear_contrast_estimability_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.estimability_matrix"
+        },
+        "contrasts": {
+          "ref": "inputs.estimability_contrasts"
+        }
+      }
+    },
+    {
+      "id": "rand",
+      "use": "metrics.adjusted_rand_index_exact@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rand_rows"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "huber": {
+      "ref": "steps.huber"
+    },
+    "brier_bounds": {
+      "ref": "steps.brier_bounds"
+    },
+    "estimability": {
+      "ref": "steps.estimability"
+    },
+    "rand": {
+      "ref": "steps.rand"
+    }
+  }
+}

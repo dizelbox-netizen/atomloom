@@ -1,0 +1,426 @@
+{
+  "schema": 1,
+  "name": "saved_document_transfer_lab",
+  "inputs": {
+    "display_name_ext_value": "string",
+    "payload_data_url": "string",
+    "sha256_manifest": "string",
+    "expected_display_name": "string",
+    "expected_media_type": "string"
+  },
+  "steps": [
+    {
+      "id": "name",
+      "use": "file.decode_rfc8187_ext_value_utf8@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.display_name_ext_value"
+        }
+      }
+    },
+    {
+      "id": "payload",
+      "use": "file.decode_rfc2397_base64_data_url@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.payload_data_url"
+        }
+      }
+    },
+    {
+      "id": "manifest",
+      "use": "file.decode_sha256sum_manifest@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.sha256_manifest"
+        }
+      }
+    },
+    {
+      "id": "display_name",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.name"
+        },
+        "field": {
+          "value": "value"
+        }
+      }
+    },
+    {
+      "id": "language",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.name"
+        },
+        "field": {
+          "value": "language"
+        }
+      }
+    },
+    {
+      "id": "media_type",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.payload"
+        },
+        "field": {
+          "value": "media_type"
+        }
+      }
+    },
+    {
+      "id": "data",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.payload"
+        },
+        "field": {
+          "value": "data_base64"
+        }
+      }
+    },
+    {
+      "id": "digest",
+      "use": "digest.sha256_base64@1.0.0",
+      "with": {
+        "data": {
+          "ref": "steps.data"
+        }
+      }
+    },
+    {
+      "id": "sha256",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.digest"
+        },
+        "field": {
+          "value": "sha256"
+        }
+      }
+    },
+    {
+      "id": "name_matches_expected",
+      "use": "logic.equal_string@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.display_name"
+        },
+        "b": {
+          "ref": "inputs.expected_display_name"
+        }
+      }
+    },
+    {
+      "id": "media_matches_expected",
+      "use": "logic.equal_string@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.media_type"
+        },
+        "b": {
+          "ref": "inputs.expected_media_type"
+        }
+      }
+    },
+    {
+      "id": "named_rows",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.manifest"
+        },
+        "field": {
+          "value": "filename"
+        },
+        "equals": {
+          "ref": "steps.display_name"
+        }
+      }
+    },
+    {
+      "id": "digest_rows",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.named_rows"
+        },
+        "field": {
+          "value": "sha256"
+        },
+        "equals": {
+          "ref": "steps.sha256"
+        }
+      }
+    },
+    {
+      "id": "binary_rows",
+      "use": "records.where_bool@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.digest_rows"
+        },
+        "field": {
+          "value": "binary"
+        },
+        "equals": {
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "manifest_name_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.named_rows"
+        }
+      }
+    },
+    {
+      "id": "manifest_digest_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.digest_rows"
+        }
+      }
+    },
+    {
+      "id": "manifest_binary_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.binary_rows"
+        }
+      }
+    },
+    {
+      "id": "unique_name",
+      "use": "logic.equal_int64@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.manifest_name_count"
+        },
+        "b": {
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": "unique_binary_match",
+      "use": "logic.equal_int64@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.manifest_binary_count"
+        },
+        "b": {
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": "name_wire",
+      "use": "file.encode_rfc8187_ext_value_utf8@1.0.0",
+      "with": {
+        "document": {
+          "ref": "steps.name"
+        }
+      }
+    },
+    {
+      "id": "payload_wire",
+      "use": "file.encode_rfc2397_base64_data_url@1.0.0",
+      "with": {
+        "document": {
+          "ref": "steps.payload"
+        }
+      }
+    },
+    {
+      "id": "manifest_wire",
+      "use": "file.encode_sha256sum_manifest@1.0.0",
+      "with": {
+        "records": {
+          "ref": "steps.manifest"
+        }
+      }
+    },
+    {
+      "id": "name_roundtrip",
+      "use": "logic.equal_string@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.name_wire"
+        },
+        "b": {
+          "ref": "inputs.display_name_ext_value"
+        }
+      }
+    },
+    {
+      "id": "payload_roundtrip",
+      "use": "logic.equal_string@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.payload_wire"
+        },
+        "b": {
+          "ref": "inputs.payload_data_url"
+        }
+      }
+    },
+    {
+      "id": "manifest_roundtrip",
+      "use": "logic.equal_string@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.manifest_wire"
+        },
+        "b": {
+          "ref": "inputs.sha256_manifest"
+        }
+      }
+    },
+    {
+      "id": "name_payload_roundtrip",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.name_roundtrip"
+        },
+        "b": {
+          "ref": "steps.payload_roundtrip"
+        }
+      }
+    },
+    {
+      "id": "canonical_wires",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.name_payload_roundtrip"
+        },
+        "b": {
+          "ref": "steps.manifest_roundtrip"
+        }
+      }
+    },
+    {
+      "id": "expected_metadata",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.name_matches_expected"
+        },
+        "b": {
+          "ref": "steps.media_matches_expected"
+        }
+      }
+    },
+    {
+      "id": "manifest_consistent",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.unique_name"
+        },
+        "b": {
+          "ref": "steps.unique_binary_match"
+        }
+      }
+    },
+    {
+      "id": "metadata_and_manifest",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.expected_metadata"
+        },
+        "b": {
+          "ref": "steps.manifest_consistent"
+        }
+      }
+    },
+    {
+      "id": "consistent",
+      "use": "logic.and@1.0.0",
+      "with": {
+        "a": {
+          "ref": "steps.metadata_and_manifest"
+        },
+        "b": {
+          "ref": "steps.canonical_wires"
+        }
+      }
+    },
+    {
+      "id": "decision",
+      "use": "logic.choose_string@1.0.0",
+      "with": {
+        "condition": {
+          "ref": "steps.consistent"
+        },
+        "yes": {
+          "value": "consistent"
+        },
+        "no": {
+          "value": "review"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "decision": {
+      "ref": "steps.decision"
+    },
+    "display_name": {
+      "ref": "steps.display_name"
+    },
+    "language": {
+      "ref": "steps.language"
+    },
+    "media_type": {
+      "ref": "steps.media_type"
+    },
+    "digest": {
+      "ref": "steps.digest"
+    },
+    "name_matches_expected": {
+      "ref": "steps.name_matches_expected"
+    },
+    "media_matches_expected": {
+      "ref": "steps.media_matches_expected"
+    },
+    "manifest_name_count": {
+      "ref": "steps.manifest_name_count"
+    },
+    "manifest_digest_count": {
+      "ref": "steps.manifest_digest_count"
+    },
+    "manifest_binary_count": {
+      "ref": "steps.manifest_binary_count"
+    },
+    "name_roundtrip": {
+      "ref": "steps.name_roundtrip"
+    },
+    "payload_roundtrip": {
+      "ref": "steps.payload_roundtrip"
+    },
+    "manifest_roundtrip": {
+      "ref": "steps.manifest_roundtrip"
+    },
+    "canonical_wires": {
+      "ref": "steps.canonical_wires"
+    },
+    "consistent": {
+      "ref": "steps.consistent"
+    }
+  }
+}

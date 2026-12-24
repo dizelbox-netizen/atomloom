@@ -1,0 +1,269 @@
+{
+  "schema": 1,
+  "name": "timeseries_wave112",
+  "inputs": {
+    "quad_samples": "array",
+    "quad_centers": "array",
+    "quad_radius": "int64",
+    "season_samples": "array",
+    "season_period": "int64",
+    "season_split": "int64",
+    "holt_samples": "array",
+    "holt_initial_level": "int64",
+    "holt_initial_trend": "int64",
+    "holt_alpha": "int64",
+    "holt_beta": "int64",
+    "holt_scale": "int64",
+    "ar_samples": "array",
+    "ar_split": "int64",
+    "ar_intercept": "int64",
+    "ar_coefficients": "array",
+    "ar_scale": "int64",
+    "nested_target": "array",
+    "nested_predictor": "array",
+    "nested_order": "int64",
+    "nested_split": "int64",
+    "hinge_samples": "array",
+    "hinge_breakpoints": "array",
+    "hinge_split": "int64",
+    "analog_samples": "array",
+    "analog_pattern": "array",
+    "analog_split": "int64",
+    "analog_neighbors": "int64",
+    "tv_samples": "array",
+    "tv_levels": "array",
+    "tv_penalty": "int64",
+    "held_left": "records",
+    "held_right": "records",
+    "clip_samples": "array",
+    "clip_initial": "int64",
+    "clip_clip": "int64",
+    "clip_gain": "int64",
+    "clip_scale": "int64",
+    "bridge_samples": "array",
+    "bridge_increment": "int64"
+  },
+  "steps": [
+    {
+      "id": "quad",
+      "use": "metrics.masked_local_quadratic_derivatives_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.quad_samples"
+        },
+        "centers": {
+          "ref": "inputs.quad_centers"
+        },
+        "radius": {
+          "ref": "inputs.quad_radius"
+        }
+      }
+    },
+    {
+      "id": "season",
+      "use": "metrics.training_phase_median_holdout_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.season_samples"
+        },
+        "period": {
+          "ref": "inputs.season_period"
+        },
+        "split": {
+          "ref": "inputs.season_split"
+        }
+      }
+    },
+    {
+      "id": "holt",
+      "use": "metrics.missing_aware_holt_replay_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.holt_samples"
+        },
+        "initial_level": {
+          "ref": "inputs.holt_initial_level"
+        },
+        "initial_trend": {
+          "ref": "inputs.holt_initial_trend"
+        },
+        "alpha": {
+          "ref": "inputs.holt_alpha"
+        },
+        "beta": {
+          "ref": "inputs.holt_beta"
+        },
+        "scale": {
+          "ref": "inputs.holt_scale"
+        }
+      }
+    },
+    {
+      "id": "ar",
+      "use": "metrics.fixed_recursive_ar_holdout_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.ar_samples"
+        },
+        "split": {
+          "ref": "inputs.ar_split"
+        },
+        "intercept": {
+          "ref": "inputs.ar_intercept"
+        },
+        "coefficients": {
+          "ref": "inputs.ar_coefficients"
+        },
+        "scale": {
+          "ref": "inputs.ar_scale"
+        }
+      }
+    },
+    {
+      "id": "nested",
+      "use": "metrics.nested_lag_regression_holdout_int@1.0.0",
+      "with": {
+        "target": {
+          "ref": "inputs.nested_target"
+        },
+        "predictor": {
+          "ref": "inputs.nested_predictor"
+        },
+        "order": {
+          "ref": "inputs.nested_order"
+        },
+        "split": {
+          "ref": "inputs.nested_split"
+        }
+      }
+    },
+    {
+      "id": "hinge",
+      "use": "metrics.training_continuous_hinge_holdout_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.hinge_samples"
+        },
+        "breakpoints": {
+          "ref": "inputs.hinge_breakpoints"
+        },
+        "split": {
+          "ref": "inputs.hinge_split"
+        }
+      }
+    },
+    {
+      "id": "analog",
+      "use": "metrics.training_analog_successor_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.analog_samples"
+        },
+        "pattern": {
+          "ref": "inputs.analog_pattern"
+        },
+        "split": {
+          "ref": "inputs.analog_split"
+        },
+        "neighbors": {
+          "ref": "inputs.analog_neighbors"
+        }
+      }
+    },
+    {
+      "id": "tv",
+      "use": "metrics.masked_grid_total_variation_l1_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.tv_samples"
+        },
+        "levels": {
+          "ref": "inputs.tv_levels"
+        },
+        "penalty": {
+          "ref": "inputs.tv_penalty"
+        }
+      }
+    },
+    {
+      "id": "held",
+      "use": "metrics.overlapping_held_interval_covariance_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.held_left"
+        },
+        "right": {
+          "ref": "inputs.held_right"
+        }
+      }
+    },
+    {
+      "id": "clip",
+      "use": "metrics.causal_clipped_innovation_replay_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.clip_samples"
+        },
+        "initial": {
+          "ref": "inputs.clip_initial"
+        },
+        "clip": {
+          "ref": "inputs.clip_clip"
+        },
+        "gain": {
+          "ref": "inputs.clip_gain"
+        },
+        "scale": {
+          "ref": "inputs.clip_scale"
+        }
+      }
+    },
+    {
+      "id": "bridge",
+      "use": "metrics.bounded_increment_missing_bridge_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.bridge_samples"
+        },
+        "increment": {
+          "ref": "inputs.bridge_increment"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "quad": {
+      "ref": "steps.quad"
+    },
+    "season": {
+      "ref": "steps.season"
+    },
+    "holt": {
+      "ref": "steps.holt"
+    },
+    "ar": {
+      "ref": "steps.ar"
+    },
+    "nested": {
+      "ref": "steps.nested"
+    },
+    "hinge": {
+      "ref": "steps.hinge"
+    },
+    "analog": {
+      "ref": "steps.analog"
+    },
+    "tv": {
+      "ref": "steps.tv"
+    },
+    "held": {
+      "ref": "steps.held"
+    },
+    "clip": {
+      "ref": "steps.clip"
+    },
+    "bridge": {
+      "ref": "steps.bridge"
+    }
+  }
+}

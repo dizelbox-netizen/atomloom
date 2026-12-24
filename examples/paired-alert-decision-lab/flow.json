@@ -1,0 +1,316 @@
+{
+  "schema": 1,
+  "name": "paired_alert_decision_lab",
+  "inputs": {
+    "cases": "records",
+    "scale": "int64",
+    "threshold_a": "int64",
+    "threshold_b": "int64",
+    "fpr_numerator": "int64",
+    "fpr_denominator": "int64"
+  },
+  "steps": [
+    {
+      "id": "paired",
+      "use": "records.unique_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.cases"
+        },
+        "key": {
+          "value": "id"
+        },
+        "policy": {
+          "value": "error"
+        }
+      }
+    },
+    {
+      "id": "paired_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.paired"
+        }
+      }
+    },
+    {
+      "id": "paired_scores",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.paired"
+        },
+        "columns": {
+          "value": {
+            "left": "baseline_score",
+            "right": "candidate_score"
+          }
+        }
+      }
+    },
+    {
+      "id": "rank_agreement",
+      "use": "metrics.paired_order_agreement_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.paired_scores"
+        }
+      }
+    },
+    {
+      "id": "baseline_actual",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.paired"
+        },
+        "columns": {
+          "value": {
+            "score": "baseline_score",
+            "actual": "event"
+          }
+        }
+      }
+    },
+    {
+      "id": "baseline_event",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.paired"
+        },
+        "columns": {
+          "value": {
+            "score": "baseline_score",
+            "event": "event"
+          }
+        }
+      }
+    },
+    {
+      "id": "baseline_auc",
+      "use": "metrics.binary_score_auc_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.baseline_actual"
+        }
+      }
+    },
+    {
+      "id": "baseline_curve",
+      "use": "metrics.binary_score_curve_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.baseline_actual"
+        }
+      }
+    },
+    {
+      "id": "baseline_partial_auc",
+      "use": "metrics.binary_partial_roc_auc_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.baseline_event"
+        },
+        "fpr_numerator": {
+          "ref": "inputs.fpr_numerator"
+        },
+        "fpr_denominator": {
+          "ref": "inputs.fpr_denominator"
+        }
+      }
+    },
+    {
+      "id": "baseline_brier",
+      "use": "metrics.binary_brier_decomposition_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.baseline_actual"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        }
+      }
+    },
+    {
+      "id": "baseline_threshold_a",
+      "use": "metrics.decision_curve_net_benefit_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.baseline_event"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        },
+        "threshold": {
+          "ref": "inputs.threshold_a"
+        }
+      }
+    },
+    {
+      "id": "baseline_threshold_b",
+      "use": "metrics.decision_curve_net_benefit_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.baseline_event"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        },
+        "threshold": {
+          "ref": "inputs.threshold_b"
+        }
+      }
+    },
+    {
+      "id": "candidate_actual",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.paired"
+        },
+        "columns": {
+          "value": {
+            "score": "candidate_score",
+            "actual": "event"
+          }
+        }
+      }
+    },
+    {
+      "id": "candidate_event",
+      "use": "records.project_mapping@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.paired"
+        },
+        "columns": {
+          "value": {
+            "score": "candidate_score",
+            "event": "event"
+          }
+        }
+      }
+    },
+    {
+      "id": "candidate_auc",
+      "use": "metrics.binary_score_auc_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.candidate_actual"
+        }
+      }
+    },
+    {
+      "id": "candidate_curve",
+      "use": "metrics.binary_score_curve_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.candidate_actual"
+        }
+      }
+    },
+    {
+      "id": "candidate_partial_auc",
+      "use": "metrics.binary_partial_roc_auc_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.candidate_event"
+        },
+        "fpr_numerator": {
+          "ref": "inputs.fpr_numerator"
+        },
+        "fpr_denominator": {
+          "ref": "inputs.fpr_denominator"
+        }
+      }
+    },
+    {
+      "id": "candidate_brier",
+      "use": "metrics.binary_brier_decomposition_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.candidate_actual"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        }
+      }
+    },
+    {
+      "id": "candidate_threshold_a",
+      "use": "metrics.decision_curve_net_benefit_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.candidate_event"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        },
+        "threshold": {
+          "ref": "inputs.threshold_a"
+        }
+      }
+    },
+    {
+      "id": "candidate_threshold_b",
+      "use": "metrics.decision_curve_net_benefit_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.candidate_event"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        },
+        "threshold": {
+          "ref": "inputs.threshold_b"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "paired_count": {
+      "ref": "steps.paired_count"
+    },
+    "rank_agreement": {
+      "ref": "steps.rank_agreement"
+    },
+    "baseline_auc": {
+      "ref": "steps.baseline_auc"
+    },
+    "baseline_curve": {
+      "ref": "steps.baseline_curve"
+    },
+    "baseline_partial_auc": {
+      "ref": "steps.baseline_partial_auc"
+    },
+    "baseline_brier": {
+      "ref": "steps.baseline_brier"
+    },
+    "baseline_threshold_a": {
+      "ref": "steps.baseline_threshold_a"
+    },
+    "baseline_threshold_b": {
+      "ref": "steps.baseline_threshold_b"
+    },
+    "candidate_auc": {
+      "ref": "steps.candidate_auc"
+    },
+    "candidate_curve": {
+      "ref": "steps.candidate_curve"
+    },
+    "candidate_partial_auc": {
+      "ref": "steps.candidate_partial_auc"
+    },
+    "candidate_brier": {
+      "ref": "steps.candidate_brier"
+    },
+    "candidate_threshold_a": {
+      "ref": "steps.candidate_threshold_a"
+    },
+    "candidate_threshold_b": {
+      "ref": "steps.candidate_threshold_b"
+    }
+  }
+}

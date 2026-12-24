@@ -1,0 +1,224 @@
+{
+  "tree_keys": [
+    -8,
+    -2,
+    0,
+    1,
+    5,
+    6,
+    7,
+    20
+  ],
+  "tree_leaf_capacity": 3,
+  "tree_fanout": 2,
+  "seek_lower": -2,
+  "seek_upper": 6,
+  "visible_runs": [
+    [
+      {
+        "key": 1,
+        "sequence": 5,
+        "tombstone": false,
+        "value": "a"
+      },
+      {
+        "key": 1,
+        "sequence": 2,
+        "tombstone": false,
+        "value": "old"
+      },
+      {
+        "key": 2,
+        "sequence": 7,
+        "tombstone": true,
+        "value": null
+      }
+    ],
+    [
+      {
+        "key": 1,
+        "sequence": 8,
+        "tombstone": true,
+        "value": null
+      },
+      {
+        "key": 2,
+        "sequence": 3,
+        "tombstone": false,
+        "value": "b"
+      },
+      {
+        "key": 3,
+        "sequence": 6,
+        "tombstone": false,
+        "value": "c"
+      }
+    ]
+  ],
+  "visible_cutoff": 6,
+  "compact_runs": [
+    [
+      {
+        "key": 1,
+        "sequence": 5,
+        "tombstone": false,
+        "value": "a"
+      },
+      {
+        "key": 1,
+        "sequence": 2,
+        "tombstone": false,
+        "value": "old"
+      },
+      {
+        "key": 2,
+        "sequence": 7,
+        "tombstone": true,
+        "value": null
+      }
+    ],
+    [
+      {
+        "key": 1,
+        "sequence": 8,
+        "tombstone": true,
+        "value": null
+      },
+      {
+        "key": 2,
+        "sequence": 3,
+        "tombstone": false,
+        "value": "b"
+      },
+      {
+        "key": 3,
+        "sequence": 6,
+        "tombstone": false,
+        "value": "c"
+      }
+    ]
+  ],
+  "compact_snapshots": [
+    3,
+    6
+  ],
+  "closure_files": [
+    {
+      "level": 0,
+      "minimum": 1,
+      "maximum": 3,
+      "bytes": 8
+    },
+    {
+      "level": 1,
+      "minimum": 3,
+      "maximum": 9,
+      "bytes": 9
+    },
+    {
+      "level": 0,
+      "minimum": 8,
+      "maximum": 12,
+      "bytes": 4
+    },
+    {
+      "level": 2,
+      "minimum": 1,
+      "maximum": 12,
+      "bytes": 1
+    },
+    {
+      "level": 1,
+      "minimum": 20,
+      "maximum": 22,
+      "bytes": 4
+    }
+  ],
+  "closure_start_ordinal": 0,
+  "closure_maximum_bytes": 20,
+  "bloom_keys": [
+    -2,
+    0,
+    4,
+    7
+  ],
+  "bloom_width": 17,
+  "bloom_hash_count": 3,
+  "bloom_salt": -7,
+  "query_keys": [
+    -2,
+    0,
+    4,
+    7,
+    5,
+    8
+  ],
+  "robin_slots": 4,
+  "robin_operations": [
+    {
+      "op": "insert",
+      "key": 0
+    },
+    {
+      "op": "insert",
+      "key": 1
+    },
+    {
+      "op": "insert",
+      "key": 4
+    },
+    {
+      "op": "insert",
+      "key": 8
+    },
+    {
+      "op": "insert",
+      "key": 9
+    },
+    {
+      "op": "search",
+      "key": 4
+    },
+    {
+      "op": "delete",
+      "key": 0
+    },
+    {
+      "op": "search",
+      "key": 8
+    },
+    {
+      "op": "search",
+      "key": 0
+    }
+  ],
+  "linear_keys": [
+    0,
+    2,
+    4,
+    6,
+    -2,
+    1,
+    3,
+    5
+  ],
+  "linear_target_load": 1,
+  "merge_run_pages": [
+    4,
+    2,
+    3,
+    7,
+    5
+  ],
+  "merge_fan_in": 2,
+  "join_relation_count": 3,
+  "join_subset_cardinalities": [
+    3,
+    4,
+    5,
+    2,
+    9,
+    6,
+    3
+  ]
+}

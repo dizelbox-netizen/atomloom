@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input document:object;
+let mappings=file.encode_sourcemap_vlq_mappings@1.0.0(document=$inputs.document);
+let decoded=file.decode_sourcemap_vlq_mappings@1.0.0(mappings=$steps.mappings);
+output mappings=$steps.mappings;
+output document=$steps.decoded;

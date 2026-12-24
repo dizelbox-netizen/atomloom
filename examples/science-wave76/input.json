@@ -1,0 +1,139 @@
+{
+  "branch_initial": 1,
+  "offspring_weights": [
+    1,
+    0,
+    1
+  ],
+  "branch_generations": 2,
+  "population": 2,
+  "initial_count": 1,
+  "mutation_forward": 0,
+  "mutation_backward": 0,
+  "wright_fisher_scale": 1,
+  "wright_fisher_generations": 2,
+  "leslie_initial": [
+    2,
+    1
+  ],
+  "fecundity": [
+    0,
+    2
+  ],
+  "survival": [
+    1,
+    0
+  ],
+  "leslie_scale": 2,
+  "terminal_retains": false,
+  "leslie_steps": 2,
+  "resource": 4,
+  "consumer": 1,
+  "capacity": 8,
+  "growth": {
+    "numerator": 1,
+    "denominator": 2
+  },
+  "encounter": {
+    "numerator": 1,
+    "denominator": 4
+  },
+  "conversion": {
+    "numerator": 1,
+    "denominator": 2
+  },
+  "mortality": {
+    "numerator": 1,
+    "denominator": 2
+  },
+  "consumer_steps": 2,
+  "susceptible": 3,
+  "infectious": 1,
+  "removed": 0,
+  "contact": {
+    "numerator": 1,
+    "denominator": 2
+  },
+  "removal": {
+    "numerator": 1,
+    "denominator": 2
+  },
+  "sir_steps": 2,
+  "diffusion_initial": [
+    2,
+    0
+  ],
+  "capacities": [
+    1,
+    1
+  ],
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "conductance": 1
+    }
+  ],
+  "diffusion_scale": 2,
+  "diffusion_steps": 2,
+  "heat_initial": [
+    0,
+    1,
+    0
+  ],
+  "ratio": {
+    "numerator": 1,
+    "denominator": 2
+  },
+  "heat_steps": 2,
+  "transport_initial": [
+    1,
+    0,
+    0
+  ],
+  "courant": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "transport_steps": 3,
+  "extent_initial": [
+    3,
+    0
+  ],
+  "changes": [
+    [
+      -1,
+      1
+    ]
+  ],
+  "conservation_vectors": [
+    [
+      1,
+      1
+    ]
+  ],
+  "events": [
+    {
+      "reaction": 0,
+      "extent": 2
+    }
+  ],
+  "automaton_initial": [
+    1,
+    0,
+    0
+  ],
+  "rule": 170,
+  "automaton_steps": 4,
+  "position": 1,
+  "momentum": 0,
+  "stiffness": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "step_size": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "verlet_steps": 2
+}

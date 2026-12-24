@@ -1,0 +1,209 @@
+{
+  "schema": 1,
+  "name": "relational_wave124",
+  "inputs": {
+    "gyo_edges": "array",
+    "semi_relations": "array",
+    "semi_parents": "array",
+    "cover_edges": "array",
+    "cover_costs": "array",
+    "hist_left": "records",
+    "hist_right": "records",
+    "merge_left": "records",
+    "merge_right": "records",
+    "merge_memory_rows": "int64",
+    "hash_partitions": "records",
+    "hash_memory_rows": "int64",
+    "index_index_fields": "array",
+    "index_predicates": "records",
+    "index_projected": "array",
+    "portfolio_sizes": "array",
+    "portfolio_baseline": "array",
+    "portfolio_costs": "array",
+    "portfolio_budget": "int64",
+    "predicate_rows": "records",
+    "predicate_predicate": "object",
+    "anti_left": "array",
+    "anti_right": "array",
+    "provenance_relations": "array",
+    "provenance_projected": "array"
+  },
+  "steps": [
+    {
+      "id": "gyo",
+      "use": "schema.reduce_gyo_hypergraph_acyclicity@1.0.0",
+      "with": {
+        "edges": {
+          "ref": "inputs.gyo_edges"
+        }
+      }
+    },
+    {
+      "id": "semi",
+      "use": "records.reduce_acyclic_join_tree_semijoins_int@1.0.0",
+      "with": {
+        "relations": {
+          "ref": "inputs.semi_relations"
+        },
+        "parents": {
+          "ref": "inputs.semi_parents"
+        }
+      }
+    },
+    {
+      "id": "cover",
+      "use": "optimization.minimum_weighted_fractional_edge_cover_int@1.0.0",
+      "with": {
+        "edges": {
+          "ref": "inputs.cover_edges"
+        },
+        "costs": {
+          "ref": "inputs.cover_costs"
+        }
+      }
+    },
+    {
+      "id": "hist",
+      "use": "storage.estimate_exact_equijoin_frequency_cardinality_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.hist_left"
+        },
+        "right": {
+          "ref": "inputs.hist_right"
+        }
+      }
+    },
+    {
+      "id": "merge",
+      "use": "storage.model_merge_join_duplicate_buffer_cost_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.merge_left"
+        },
+        "right": {
+          "ref": "inputs.merge_right"
+        },
+        "memory_rows": {
+          "ref": "inputs.merge_memory_rows"
+        }
+      }
+    },
+    {
+      "id": "hash",
+      "use": "storage.model_hash_partition_join_spill_int@1.0.0",
+      "with": {
+        "partitions": {
+          "ref": "inputs.hash_partitions"
+        },
+        "memory_rows": {
+          "ref": "inputs.hash_memory_rows"
+        }
+      }
+    },
+    {
+      "id": "index",
+      "use": "sql.audit_declared_composite_index_prefix@1.0.0",
+      "with": {
+        "index_fields": {
+          "ref": "inputs.index_index_fields"
+        },
+        "predicates": {
+          "ref": "inputs.index_predicates"
+        },
+        "projected": {
+          "ref": "inputs.index_projected"
+        }
+      }
+    },
+    {
+      "id": "portfolio",
+      "use": "optimization.minimum_budgeted_workload_index_cost_int@1.0.0",
+      "with": {
+        "sizes": {
+          "ref": "inputs.portfolio_sizes"
+        },
+        "baseline": {
+          "ref": "inputs.portfolio_baseline"
+        },
+        "costs": {
+          "ref": "inputs.portfolio_costs"
+        },
+        "budget": {
+          "ref": "inputs.portfolio_budget"
+        }
+      }
+    },
+    {
+      "id": "predicate",
+      "use": "sql.evaluate_saved_three_valued_predicate@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.predicate_rows"
+        },
+        "predicate": {
+          "ref": "inputs.predicate_predicate"
+        }
+      }
+    },
+    {
+      "id": "anti",
+      "use": "sql.compare_null_aware_anti_join_predicates_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.anti_left"
+        },
+        "right": {
+          "ref": "inputs.anti_right"
+        }
+      }
+    },
+    {
+      "id": "provenance",
+      "use": "records.enumerate_minimal_positive_join_provenance_int@1.0.0",
+      "with": {
+        "relations": {
+          "ref": "inputs.provenance_relations"
+        },
+        "projected": {
+          "ref": "inputs.provenance_projected"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "gyo": {
+      "ref": "steps.gyo"
+    },
+    "semi": {
+      "ref": "steps.semi"
+    },
+    "cover": {
+      "ref": "steps.cover"
+    },
+    "hist": {
+      "ref": "steps.hist"
+    },
+    "merge": {
+      "ref": "steps.merge"
+    },
+    "hash": {
+      "ref": "steps.hash"
+    },
+    "index": {
+      "ref": "steps.index"
+    },
+    "portfolio": {
+      "ref": "steps.portfolio"
+    },
+    "predicate": {
+      "ref": "steps.predicate"
+    },
+    "anti": {
+      "ref": "steps.anti"
+    },
+    "provenance": {
+      "ref": "steps.provenance"
+    }
+  }
+}

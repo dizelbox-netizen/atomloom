@@ -1,0 +1,46 @@
+{
+  "sources": [
+    {
+      "source": "closed-terminal",
+      "body": "{\"data\":{\"type\":\"record\",\"id\":\"a\",\"attributes\":{\"title\":\"Synthetic\"},\"relationships\":{\"owner\":{\"data\":{\"type\":\"person\",\"id\":\"fixture-owner\"}}}},\"links\":{\"next\":null},\"included\":[{\"type\":\"person\",\"id\":\"fixture-owner\"}]}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Record\":{\"type\":\"object\",\"required\":[\"title\",\"owner\"],\"properties\":{\"title\":{\"type\":\"string\"},\"owner\":{\"type\":\"object\"}}}}}}",
+      "schema_name": "Record"
+    },
+    {
+      "source": "closed-continuation",
+      "body": "{\"data\":{\"type\":\"record\",\"id\":\"b\",\"attributes\":{\"title\":\"Synthetic\"},\"relationships\":{\"owner\":{\"data\":null}}},\"links\":{\"next\":{\"href\":\"/fixture?p=2\",\"meta\":{}}}}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Record\":{\"type\":\"object\",\"required\":[\"title\",\"owner\"],\"properties\":{\"title\":{\"type\":\"string\"},\"owner\":{\"type\":\"object\"}}}}}}",
+      "schema_name": "Record"
+    },
+    {
+      "source": "unresolved-link",
+      "body": "{\"data\":{\"type\":\"record\",\"id\":\"c\",\"attributes\":{\"title\":\"Synthetic\"},\"relationships\":{\"owner\":{\"data\":{\"type\":\"person\",\"id\":\"fixture-owner\"}}}},\"links\":{\"next\":null}}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Record\":{\"type\":\"object\",\"required\":[\"title\",\"owner\"],\"properties\":{\"title\":{\"type\":\"string\"},\"owner\":{\"type\":\"object\"}}}}}}",
+      "schema_name": "Record"
+    },
+    {
+      "source": "relationship-link-only",
+      "body": "{\"data\":{\"type\":\"record\",\"id\":\"d\",\"attributes\":{\"title\":\"Synthetic\"},\"relationships\":{\"owner\":{\"links\":{\"related\":\"/fixture/owner\"}}}},\"links\":{\"next\":null}}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Record\":{\"type\":\"object\",\"required\":[\"title\",\"owner\"],\"properties\":{\"title\":{\"type\":\"string\"},\"owner\":{\"type\":\"object\"}}}}}}",
+      "schema_name": "Record"
+    },
+    {
+      "source": "missing-local-declaration",
+      "body": "{\"data\":{\"type\":\"record\",\"id\":\"e\",\"attributes\":{\"title\":\"Synthetic\"},\"relationships\":{\"owner\":{\"data\":null}}},\"links\":{\"next\":null}}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Record\":{\"type\":\"object\",\"required\":[\"title\",\"owner\"],\"properties\":{\"title\":{\"type\":\"string\"}}}}}}",
+      "schema_name": "Record"
+    },
+    {
+      "source": "missing-next-marker",
+      "body": "{\"data\":{\"type\":\"record\",\"id\":\"f\",\"attributes\":{\"title\":\"Synthetic\"},\"relationships\":{\"owner\":{\"data\":null}}},\"links\":{\"first\":\"/fixture?p=1\"}}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Record\":{\"type\":\"object\",\"required\":[\"title\",\"owner\"],\"properties\":{\"title\":{\"type\":\"string\"},\"owner\":{\"type\":\"object\"}}}}}}",
+      "schema_name": "Record"
+    },
+    {
+      "source": "collision-priority",
+      "body": "{\"data\":{\"type\":\"record\",\"id\":\"g\",\"attributes\":{\"title\":\"Synthetic\",\"owner\":\"collision\"},\"relationships\":{\"owner\":{\"data\":{\"type\":\"person\",\"id\":\"fixture-owner\"}}}},\"links\":{}}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Record\":{\"type\":\"object\",\"required\":[\"title\",\"owner\"],\"properties\":{\"title\":{\"type\":\"string\"}}}}}}",
+      "schema_name": "Record"
+    }
+  ]
+}

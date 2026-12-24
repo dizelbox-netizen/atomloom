@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input video:object;
+let data=file.encode_y4m_420_frames@1.0.0(video=$inputs.video);
+let decoded=file.decode_y4m_420_frames@1.0.0(data=$steps.data);
+output data=$steps.data;
+output video=$steps.decoded;

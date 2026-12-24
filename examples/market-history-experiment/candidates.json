@@ -1,0 +1,742 @@
+[
+  {
+    "id": "market-history-body-trend",
+    "file": "body-trend.loom",
+    "sha256": "ab581bae234f7c9bbaa32b0496475f07a31b2cbc9a94ccd4216a1a4dda58a3b4",
+    "label": "Тренд тела свечи",
+    "hypothesis": "Current close above open",
+    "expression": [
+      "greater",
+      "checked_close",
+      "open"
+    ],
+    "original_cli_sha256": "ac96f4a915c4dc587138dc209b05524a977ed9e1c435098d128534d1f0a87b65"
+  },
+  {
+    "id": "market-history-body-reversion",
+    "file": "body-reversion.loom",
+    "sha256": "a6094a0440ae6ebe6e42df71cd97f29dd51b5ec68d8780944d56dbd46021cb29",
+    "label": "Возврат после снижения",
+    "hypothesis": "Current close below open",
+    "expression": [
+      "less",
+      "checked_close",
+      "open"
+    ],
+    "original_cli_sha256": "b5d8cc798ded47e74b6bac0b693e28289a39e244282645fb153fc19e8467fc7b"
+  },
+  {
+    "id": "market-history-close-momentum-5",
+    "file": "close-momentum-5.loom",
+    "sha256": "b6ab7343b5407ddf566b78f29af3cfd70e9ef36e7d899c8dd5c1994d7d82db8a",
+    "label": "Импульс пяти закрытий",
+    "hypothesis": "Current close above close four bars ago",
+    "expression": [
+      "greater",
+      "checked_close",
+      "c4"
+    ],
+    "original_cli_sha256": "64357f290296bbd7ef9ff061cae09e90adfbe68dd78dcdd803599d1c4e7bc848"
+  },
+  {
+    "id": "market-history-close-reversion-5",
+    "file": "close-reversion-5.loom",
+    "sha256": "bce7cbe6f869cbaf2740ba048d5550afd3ca3509e54404c2a5bb14da66470ea9",
+    "label": "Возврат к предыдущим закрытиям",
+    "hypothesis": "Current close below close four bars ago",
+    "expression": [
+      "less",
+      "checked_close",
+      "c4"
+    ],
+    "original_cli_sha256": "9b99bd7d2806ea29017c817744e60c61c118a9cf616ff4124f725d46be23c70b"
+  },
+  {
+    "id": "market-history-higher-high-low",
+    "file": "higher-high-low.loom",
+    "sha256": "b66379f5b61481214a868dd9075b9bbc49af03d1de0598086578fd148d272a82",
+    "label": "Растущие максимумы и минимумы",
+    "hypothesis": "Three observations with rising highs and lows",
+    "expression": [
+      "and",
+      [
+        "greater",
+        "high",
+        "h1"
+      ],
+      [
+        "and",
+        [
+          "greater",
+          "h1",
+          "h2"
+        ],
+        [
+          "and",
+          [
+            "greater",
+            "low",
+            "l1"
+          ],
+          [
+            "greater",
+            "l1",
+            "l2"
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "cd89d279ba645fa443f4ad30d44e4c80e03b67355bacbdde25c5ce889fefc855"
+  },
+  {
+    "id": "market-history-downtrend-rebound",
+    "file": "downtrend-rebound.loom",
+    "sha256": "3e0ac343dd5b17a85cfb8d795422a37ed1bf0a324ff281a3cd35ddde91a4507b",
+    "label": "Отскок после снижения",
+    "hypothesis": "Two falling closes then bullish reversal",
+    "expression": [
+      "and",
+      [
+        "less",
+        "c1",
+        "c2"
+      ],
+      [
+        "and",
+        [
+          "less",
+          "c2",
+          "c3"
+        ],
+        [
+          "and",
+          [
+            "greater",
+            "checked_close",
+            "c1"
+          ],
+          [
+            "greater",
+            "checked_close",
+            "open"
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "e7d4c1b896e89601e4b9abb5729745af85db9a6f05c2795314901cad82d6d9ab"
+  },
+  {
+    "id": "market-history-above-close-mean",
+    "file": "above-close-mean.loom",
+    "sha256": "402f132d3d2057ed6b95375026e7f211c42cbc01f95736b631da68f6b46a5731",
+    "label": "Выше средней цены",
+    "hypothesis": "Close above arithmetic mean of preceding four closes",
+    "expression": [
+      "greater",
+      [
+        "multiply",
+        "checked_close",
+        4
+      ],
+      [
+        "add",
+        "c1",
+        [
+          "add",
+          "c2",
+          [
+            "add",
+            "c3",
+            "c4"
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "4506362b1fa438fc2af4cbd72e967559f29bcebc190021947d3392db4b9de3c8"
+  },
+  {
+    "id": "market-history-below-mean-rebound",
+    "file": "below-mean-rebound.loom",
+    "sha256": "a383c440c1a8af99487cf43f8de87e3393e0804d8601c23f0798d9194ab92ea5",
+    "label": "Отскок ниже средней цены",
+    "hypothesis": "Close below prior four-close mean but bullish body",
+    "expression": [
+      "and",
+      [
+        "less",
+        [
+          "multiply",
+          "checked_close",
+          4
+        ],
+        [
+          "add",
+          "c1",
+          [
+            "add",
+            "c2",
+            [
+              "add",
+              "c3",
+              "c4"
+            ]
+          ]
+        ]
+      ],
+      [
+        "greater",
+        "checked_close",
+        "open"
+      ]
+    ],
+    "original_cli_sha256": "af337c8b1152da24abb9eef8a1c2c33e1919e4ac4421b5efb10deb80ad3e1e19"
+  },
+  {
+    "id": "market-history-channel-breakout",
+    "file": "channel-breakout.loom",
+    "sha256": "87c21d0d5d129a39fb1c3608d15a039b1576ecfbe1cf7d26eb01f8e3c877e30f",
+    "label": "Пробой ценового канала",
+    "hypothesis": "Close strictly above all previous four highs",
+    "expression": [
+      "and",
+      [
+        "greater",
+        "checked_close",
+        "h1"
+      ],
+      [
+        "and",
+        [
+          "greater",
+          "checked_close",
+          "h2"
+        ],
+        [
+          "and",
+          [
+            "greater",
+            "checked_close",
+            "h3"
+          ],
+          [
+            "greater",
+            "checked_close",
+            "h4"
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "51d30998c04f167c3f403f1c9c760b18c8828441a6ac9338f64eab3e47e7a396"
+  },
+  {
+    "id": "market-history-channel-false-breakdown",
+    "file": "channel-false-breakdown.loom",
+    "sha256": "15784dd305547ecf657ce3fe78dac96e31401b51e0d2d724d67d6853ac8521b8",
+    "label": "Ложный пробой вниз",
+    "hypothesis": "Low strictly below preceding four lows then close above previous low",
+    "expression": [
+      "and",
+      [
+        "less",
+        "low",
+        "l1"
+      ],
+      [
+        "and",
+        [
+          "less",
+          "low",
+          "l2"
+        ],
+        [
+          "and",
+          [
+            "less",
+            "low",
+            "l3"
+          ],
+          [
+            "and",
+            [
+              "less",
+              "low",
+              "l4"
+            ],
+            [
+              "greater",
+              "checked_close",
+              "l1"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "31e6a4920cbdc5171eacb8f8d0469bdff2bef1693dac3c0331dde9fac4ad2a1b"
+  },
+  {
+    "id": "market-history-upper-quartile-close",
+    "file": "upper-quartile-close.loom",
+    "sha256": "78b84148a090f7049178f768f4335b1affac942b0a547cc90bac0fa85890b133",
+    "label": "Закрытие в верхней четверти",
+    "hypothesis": "Close in upper quartile of positive bar range",
+    "expression": [
+      "and",
+      [
+        "greater",
+        [
+          "add",
+          "high",
+          [
+            "multiply",
+            "low",
+            -1
+          ]
+        ],
+        0
+      ],
+      [
+        "greater",
+        [
+          "multiply",
+          [
+            "add",
+            "checked_close",
+            [
+              "multiply",
+              "low",
+              -1
+            ]
+          ],
+          4
+        ],
+        [
+          "multiply",
+          [
+            "add",
+            "high",
+            [
+              "multiply",
+              "low",
+              -1
+            ]
+          ],
+          3
+        ]
+      ]
+    ],
+    "original_cli_sha256": "c3d1d7d6ef046fbb6cc989542b430a8d9f5027ea37128f6088ce4725dd7ab78f"
+  },
+  {
+    "id": "market-history-lower-wick-rejection",
+    "file": "lower-wick-rejection.loom",
+    "sha256": "be8a7e160d19fd9b812c3165304116d4b11ce12e553f9ced7bad4de9a64d81a7",
+    "label": "Отказ от нижней тени",
+    "hypothesis": "Bullish body and open at least half-range above low",
+    "expression": [
+      "and",
+      [
+        "greater",
+        "checked_close",
+        "open"
+      ],
+      [
+        "greater",
+        [
+          "multiply",
+          [
+            "add",
+            "open",
+            [
+              "multiply",
+              "low",
+              -1
+            ]
+          ],
+          2
+        ],
+        [
+          "add",
+          "high",
+          [
+            "multiply",
+            "low",
+            -1
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "e06645df746c1132c5a47814ea969435d72e0bab1648087b3d2b150f1677c95b"
+  },
+  {
+    "id": "market-history-range-expansion",
+    "file": "range-expansion.loom",
+    "sha256": "23b842ce416b8dbe4dae9d8ff57fb1b2519c2a268921a175a515e3fb9089a012",
+    "label": "Расширение диапазона",
+    "hypothesis": "Positive body and range above prior four-range mean",
+    "expression": [
+      "and",
+      [
+        "greater",
+        "checked_close",
+        "open"
+      ],
+      [
+        "greater",
+        [
+          "multiply",
+          [
+            "add",
+            "high",
+            [
+              "multiply",
+              "low",
+              -1
+            ]
+          ],
+          4
+        ],
+        [
+          "add",
+          [
+            "add",
+            "h1",
+            [
+              "multiply",
+              "l1",
+              -1
+            ]
+          ],
+          [
+            "add",
+            [
+              "add",
+              "h2",
+              [
+                "multiply",
+                "l2",
+                -1
+              ]
+            ],
+            [
+              "add",
+              [
+                "add",
+                "h3",
+                [
+                  "multiply",
+                  "l3",
+                  -1
+                ]
+              ],
+              [
+                "add",
+                "h4",
+                [
+                  "multiply",
+                  "l4",
+                  -1
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "66813fa7b858ccabe678cc1fa4e2feed8695185a77fb549a461fc1a5e7eb4ee3"
+  },
+  {
+    "id": "market-history-range-compression",
+    "file": "range-compression.loom",
+    "sha256": "d53e858e5943375c806a67e90be256ad6687d98c982fba93c84d154bc71cdfd2",
+    "label": "Сжатие диапазона",
+    "hypothesis": "Positive body and range below half prior four-range mean",
+    "expression": [
+      "and",
+      [
+        "greater",
+        "checked_close",
+        "open"
+      ],
+      [
+        "less",
+        [
+          "multiply",
+          [
+            "add",
+            "high",
+            [
+              "multiply",
+              "low",
+              -1
+            ]
+          ],
+          8
+        ],
+        [
+          "add",
+          [
+            "add",
+            "h1",
+            [
+              "multiply",
+              "l1",
+              -1
+            ]
+          ],
+          [
+            "add",
+            [
+              "add",
+              "h2",
+              [
+                "multiply",
+                "l2",
+                -1
+              ]
+            ],
+            [
+              "add",
+              [
+                "add",
+                "h3",
+                [
+                  "multiply",
+                  "l3",
+                  -1
+                ]
+              ],
+              [
+                "add",
+                "h4",
+                [
+                  "multiply",
+                  "l4",
+                  -1
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "8df4880dbc8871ae944667f954da9a2739fac3fa7b36ec3a46c5fad83cad5107"
+  },
+  {
+    "id": "market-history-volume-confirmation",
+    "file": "volume-confirmation.loom",
+    "sha256": "dad306b1a8159cf7b08c994f2686817d15e91d006dcd1e93152c2b63b134a8e6",
+    "label": "Подтверждение объёмом",
+    "hypothesis": "Bullish body with current volume above previous four-volume mean",
+    "expression": [
+      "and",
+      [
+        "greater",
+        "checked_close",
+        "open"
+      ],
+      [
+        "greater",
+        [
+          "multiply",
+          "volume",
+          4
+        ],
+        [
+          "add",
+          "v1",
+          [
+            "add",
+            "v2",
+            [
+              "add",
+              "v3",
+              "v4"
+            ]
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "8e5fe79fa1ce13d05adb7b6dc85117798dce99c58adda8efe4cd4177edb5e6d8"
+  },
+  {
+    "id": "market-history-volume-capitulation",
+    "file": "volume-capitulation.loom",
+    "sha256": "366cddf37fcafc30e4fc57e9c0b0f6da289eafbeac52820d89f658bf9a681c6b",
+    "label": "Капитуляция объёма",
+    "hypothesis": "Bearish body with higher than prior mean volume and lower-wick rejection",
+    "expression": [
+      "and",
+      [
+        "less",
+        "checked_close",
+        "open"
+      ],
+      [
+        "and",
+        [
+          "greater",
+          [
+            "multiply",
+            "volume",
+            4
+          ],
+          [
+            "add",
+            "v1",
+            [
+              "add",
+              "v2",
+              [
+                "add",
+                "v3",
+                "v4"
+              ]
+            ]
+          ]
+        ],
+        [
+          "greater",
+          [
+            "multiply",
+            [
+              "add",
+              "checked_close",
+              [
+                "multiply",
+                "low",
+                -1
+              ]
+            ],
+            2
+          ],
+          [
+            "add",
+            "high",
+            [
+              "multiply",
+              "low",
+              -1
+            ]
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "df290656eb4e68c1f17726066ff0761804fc5ca918a915f097bb0ceb0187229d"
+  },
+  {
+    "id": "market-history-bullish-engulfing",
+    "file": "bullish-engulfing.loom",
+    "sha256": "30ca3451690b89325bc6220645814b7581dfdf137a6da69784d8cb8607170790",
+    "label": "Бычье поглощение",
+    "hypothesis": "Previous bearish body, current bullish body engulfs it",
+    "expression": [
+      "and",
+      [
+        "less",
+        "c1",
+        "o1"
+      ],
+      [
+        "and",
+        [
+          "greater",
+          "checked_close",
+          "open"
+        ],
+        [
+          "and",
+          [
+            "less",
+            "open",
+            "c1"
+          ],
+          [
+            "greater",
+            "checked_close",
+            "o1"
+          ]
+        ]
+      ]
+    ],
+    "original_cli_sha256": "22b880af849a7854a04b8aac7d9123b62eb5106f2f998e4df133d7a7eea12d71"
+  },
+  {
+    "id": "market-history-inside-bar-breakout",
+    "file": "inside-bar-breakout.loom",
+    "sha256": "0d74691bc446fb6c394d7e858571000bce64d3f6fc7faddca5c6a1b69cf0336e",
+    "label": "Пробой внутренней свечи",
+    "hypothesis": "Previous range strictly inside two-bars-ago range, then close above previous high",
+    "expression": [
+      "and",
+      [
+        "less",
+        "h1",
+        "h2"
+      ],
+      [
+        "and",
+        [
+          "greater",
+          "l1",
+          "l2"
+        ],
+        [
+          "greater",
+          "checked_close",
+          "h1"
+        ]
+      ]
+    ],
+    "original_cli_sha256": "47d14feb4a14ec5d8a9fc0bce80157008e5fe144e6d448716d02febb43609fe9"
+  },
+  {
+    "id": "market-history-three-closes-rising",
+    "file": "three-closes-rising.loom",
+    "sha256": "be8cf0f6e462e50f236de731d14c53a238ca1abbc45cc1e32ce6fd4222831f79",
+    "label": "Три растущих закрытия",
+    "hypothesis": "Three strictly rising close values",
+    "expression": [
+      "and",
+      [
+        "greater",
+        "checked_close",
+        "c1"
+      ],
+      [
+        "greater",
+        "c1",
+        "c2"
+      ]
+    ],
+    "original_cli_sha256": "e16ceb7a2f6a6bb92657ad127d29ed5e707ec3e1f4a8ea282cc7c1dca8a1f16c"
+  },
+  {
+    "id": "market-history-price-volume-divergence",
+    "file": "price-volume-divergence.loom",
+    "sha256": "0b098f4dcba9a0dfedf4890dfba46212d9c89732e18c7d9292ed29f029e51c95",
+    "label": "Расхождение цены и объёма",
+    "hypothesis": "Close below previous close with falling volume yet positive body",
+    "expression": [
+      "and",
+      [
+        "less",
+        "checked_close",
+        "c1"
+      ],
+      [
+        "and",
+        [
+          "less",
+          "volume",
+          "v1"
+        ],
+        [
+          "greater",
+          "checked_close",
+          "open"
+        ]
+      ]
+    ],
+    "original_cli_sha256": "36ba4492e1011822985bf5966c7be1be6c2fb8ce36fcda6cd5ba345ca019758b"
+  }
+]

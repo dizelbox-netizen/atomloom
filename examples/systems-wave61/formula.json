@@ -1,0 +1,211 @@
+{
+  "schema": 1,
+  "name": "systems61",
+  "inputs": {
+    "cache_events": "records",
+    "cache_block_size": "int64",
+    "cache_sets": "int64",
+    "cache_ways": "int64",
+    "tlb_events": "records",
+    "tlb_entries": "int64",
+    "tlb_walk_levels": "int64",
+    "buddy_events": "records",
+    "buddy_arena_order": "int64",
+    "cow_events": "records",
+    "wal_events": "records",
+    "segments_events": "records",
+    "segments_segments": "int64",
+    "segments_segment_capacity": "int64",
+    "disk_requests": "records",
+    "disk_start_tick": "int64",
+    "disk_initial_head": "int64",
+    "disk_seek_ticks": "int64",
+    "disk_service_ticks": "int64",
+    "raid_writes": "records",
+    "raid_data_disks": "int64"
+  },
+  "steps": [
+    {
+      "id": "cache",
+      "use": "metrics.replay_set_associative_writeback_cache_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.cache_events"
+        },
+        "block_size": {
+          "ref": "inputs.cache_block_size"
+        },
+        "sets": {
+          "ref": "inputs.cache_sets"
+        },
+        "ways": {
+          "ref": "inputs.cache_ways"
+        }
+      }
+    },
+    {
+      "id": "tlb",
+      "use": "metrics.replay_asid_tagged_tlb_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.tlb_events"
+        },
+        "entries": {
+          "ref": "inputs.tlb_entries"
+        },
+        "walk_levels": {
+          "ref": "inputs.tlb_walk_levels"
+        }
+      }
+    },
+    {
+      "id": "buddy",
+      "use": "metrics.replay_buddy_allocator_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.buddy_events"
+        },
+        "arena_order": {
+          "ref": "inputs.buddy_arena_order"
+        }
+      }
+    },
+    {
+      "id": "cow",
+      "use": "metrics.replay_copy_on_write_pages_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.cow_events"
+        }
+      }
+    },
+    {
+      "id": "wal",
+      "use": "metrics.replay_wal_checkpoint_crashes_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.wal_events"
+        }
+      }
+    },
+    {
+      "id": "segments",
+      "use": "metrics.replay_append_only_segment_cleaning_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.segments_events"
+        },
+        "segments": {
+          "ref": "inputs.segments_segments"
+        },
+        "segment_capacity": {
+          "ref": "inputs.segments_segment_capacity"
+        }
+      }
+    },
+    {
+      "id": "disk",
+      "use": "metrics.replay_disk_sstf_arrivals_int@1.0.0",
+      "with": {
+        "requests": {
+          "ref": "inputs.disk_requests"
+        },
+        "start_tick": {
+          "ref": "inputs.disk_start_tick"
+        },
+        "initial_head": {
+          "ref": "inputs.disk_initial_head"
+        },
+        "seek_ticks": {
+          "ref": "inputs.disk_seek_ticks"
+        },
+        "service_ticks": {
+          "ref": "inputs.disk_service_ticks"
+        }
+      }
+    },
+    {
+      "id": "raid",
+      "use": "metrics.account_batched_parity_stripe_writes_int@1.0.0",
+      "with": {
+        "writes": {
+          "ref": "inputs.raid_writes"
+        },
+        "data_disks": {
+          "ref": "inputs.raid_data_disks"
+        }
+      }
+    },
+    {
+      "id": "stripe_reads",
+      "use": "object.get_int64@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.raid"
+        },
+        "field": {
+          "value": "physical_reads"
+        }
+      }
+    },
+    {
+      "id": "stripe_writes",
+      "use": "object.get_int64@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.raid"
+        },
+        "field": {
+          "value": "physical_writes"
+        }
+      }
+    },
+    {
+      "id": "stripe_io_total",
+      "use": "integer.add@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.stripe_reads"
+        },
+        "right": {
+          "ref": "steps.stripe_writes"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "cache": {
+      "ref": "steps.cache"
+    },
+    "tlb": {
+      "ref": "steps.tlb"
+    },
+    "buddy": {
+      "ref": "steps.buddy"
+    },
+    "cow": {
+      "ref": "steps.cow"
+    },
+    "wal": {
+      "ref": "steps.wal"
+    },
+    "segments": {
+      "ref": "steps.segments"
+    },
+    "disk": {
+      "ref": "steps.disk"
+    },
+    "raid": {
+      "ref": "steps.raid"
+    },
+    "stripe_reads": {
+      "ref": "steps.stripe_reads"
+    },
+    "stripe_writes": {
+      "ref": "steps.stripe_writes"
+    },
+    "stripe_io_total": {
+      "ref": "steps.stripe_io_total"
+    }
+  }
+}

@@ -1,0 +1,752 @@
+{
+  "unify_left": {
+    "type": "Pair",
+    "args": [
+      {
+        "var": "X"
+      },
+      {
+        "type": "List",
+        "args": [
+          {
+            "var": "Y"
+          }
+        ]
+      }
+    ]
+  },
+  "unify_right": {
+    "type": "Pair",
+    "args": [
+      {
+        "type": "Int",
+        "args": []
+      },
+      {
+        "type": "List",
+        "args": [
+          {
+            "var": "X"
+          }
+        ]
+      }
+    ]
+  },
+  "anti_left": {
+    "type": "Pair",
+    "args": [
+      {
+        "type": "Int",
+        "args": []
+      },
+      {
+        "type": "Int",
+        "args": []
+      }
+    ]
+  },
+  "anti_right": {
+    "type": "Pair",
+    "args": [
+      {
+        "type": "Text",
+        "args": []
+      },
+      {
+        "type": "Text",
+        "args": []
+      }
+    ]
+  },
+  "closure_signatures": [
+    {
+      "id": "a",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "A",
+      "cost": 3
+    },
+    {
+      "id": "b",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "B",
+      "cost": 4
+    },
+    {
+      "id": "combine",
+      "inputs": [
+        "A",
+        "A"
+      ],
+      "output": "C",
+      "cost": 1
+    },
+    {
+      "id": "alt",
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "output": "C",
+      "cost": 0
+    },
+    {
+      "id": "fromC",
+      "inputs": [
+        "C"
+      ],
+      "output": "D",
+      "cost": 2
+    },
+    {
+      "id": "const",
+      "inputs": [],
+      "output": "Z",
+      "cost": 5
+    },
+    {
+      "id": "cycle",
+      "inputs": [
+        "E"
+      ],
+      "output": "E",
+      "cost": 0
+    }
+  ],
+  "closure_sources": [
+    "Raw"
+  ],
+  "tree_signatures": [
+    {
+      "id": "a",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "A",
+      "cost": 3
+    },
+    {
+      "id": "b",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "B",
+      "cost": 4
+    },
+    {
+      "id": "combine",
+      "inputs": [
+        "A",
+        "A"
+      ],
+      "output": "C",
+      "cost": 1
+    },
+    {
+      "id": "alt",
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "output": "C",
+      "cost": 0
+    },
+    {
+      "id": "fromC",
+      "inputs": [
+        "C"
+      ],
+      "output": "D",
+      "cost": 2
+    },
+    {
+      "id": "const",
+      "inputs": [],
+      "output": "Z",
+      "cost": 5
+    },
+    {
+      "id": "cycle",
+      "inputs": [
+        "E"
+      ],
+      "output": "E",
+      "cost": 0
+    }
+  ],
+  "tree_sources": [
+    "Raw"
+  ],
+  "tree_target": "C",
+  "tree_max_nodes": 5,
+  "shared_signatures": [
+    {
+      "id": "a",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "A",
+      "cost": 3
+    },
+    {
+      "id": "b",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "B",
+      "cost": 4
+    },
+    {
+      "id": "combine",
+      "inputs": [
+        "A",
+        "A"
+      ],
+      "output": "C",
+      "cost": 1
+    },
+    {
+      "id": "alt",
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "output": "C",
+      "cost": 0
+    },
+    {
+      "id": "fromC",
+      "inputs": [
+        "C"
+      ],
+      "output": "D",
+      "cost": 2
+    },
+    {
+      "id": "const",
+      "inputs": [],
+      "output": "Z",
+      "cost": 5
+    },
+    {
+      "id": "cycle",
+      "inputs": [
+        "E"
+      ],
+      "output": "E",
+      "cost": 0
+    }
+  ],
+  "shared_sources": [
+    "Raw"
+  ],
+  "shared_targets": [
+    "C",
+    "D"
+  ],
+  "sources_signatures": [
+    {
+      "id": "a",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "A",
+      "cost": 3
+    },
+    {
+      "id": "b",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "B",
+      "cost": 4
+    },
+    {
+      "id": "combine",
+      "inputs": [
+        "A",
+        "A"
+      ],
+      "output": "C",
+      "cost": 1
+    },
+    {
+      "id": "alt",
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "output": "C",
+      "cost": 0
+    },
+    {
+      "id": "fromC",
+      "inputs": [
+        "C"
+      ],
+      "output": "D",
+      "cost": 2
+    },
+    {
+      "id": "const",
+      "inputs": [],
+      "output": "Z",
+      "cost": 5
+    },
+    {
+      "id": "cycle",
+      "inputs": [
+        "E"
+      ],
+      "output": "E",
+      "cost": 0
+    }
+  ],
+  "sources_sources": [],
+  "sources_targets": [
+    "D",
+    "E"
+  ],
+  "sources_candidates": [
+    {
+      "type": "Raw",
+      "cost": 2
+    },
+    {
+      "type": "A",
+      "cost": 4
+    },
+    {
+      "type": "E",
+      "cost": 1
+    }
+  ],
+  "count_signatures": [
+    {
+      "id": "a",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "A",
+      "cost": 3
+    },
+    {
+      "id": "b",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "B",
+      "cost": 4
+    },
+    {
+      "id": "combine",
+      "inputs": [
+        "A",
+        "A"
+      ],
+      "output": "C",
+      "cost": 1
+    },
+    {
+      "id": "alt",
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "output": "C",
+      "cost": 0
+    },
+    {
+      "id": "fromC",
+      "inputs": [
+        "C"
+      ],
+      "output": "D",
+      "cost": 2
+    },
+    {
+      "id": "const",
+      "inputs": [],
+      "output": "Z",
+      "cost": 5
+    },
+    {
+      "id": "cycle",
+      "inputs": [
+        "E"
+      ],
+      "output": "E",
+      "cost": 0
+    }
+  ],
+  "count_sources": [
+    "Raw"
+  ],
+  "count_target": "C",
+  "count_max_nodes": 7,
+  "mutation_signatures": [
+    {
+      "id": "a",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "A",
+      "cost": 3
+    },
+    {
+      "id": "b",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "B",
+      "cost": 4
+    },
+    {
+      "id": "combine",
+      "inputs": [
+        "A",
+        "A"
+      ],
+      "output": "C",
+      "cost": 1
+    },
+    {
+      "id": "alt",
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "output": "C",
+      "cost": 0
+    },
+    {
+      "id": "fromC",
+      "inputs": [
+        "C"
+      ],
+      "output": "D",
+      "cost": 2
+    },
+    {
+      "id": "const",
+      "inputs": [],
+      "output": "Z",
+      "cost": 5
+    },
+    {
+      "id": "cycle",
+      "inputs": [
+        "E"
+      ],
+      "output": "E",
+      "cost": 0
+    }
+  ],
+  "mutation_plan": {
+    "inputs": [
+      "Raw",
+      "Raw"
+    ],
+    "steps": [
+      {
+        "operation": "a",
+        "args": [
+          0
+        ]
+      },
+      {
+        "operation": "a",
+        "args": [
+          0
+        ]
+      },
+      {
+        "operation": "b",
+        "args": [
+          1
+        ]
+      },
+      {
+        "operation": "combine",
+        "args": [
+          2,
+          3
+        ]
+      },
+      {
+        "operation": "fromC",
+        "args": [
+          5
+        ]
+      }
+    ],
+    "outputs": [
+      2,
+      3,
+      6
+    ]
+  },
+  "mutation_step": 3,
+  "cut_signatures": [
+    {
+      "id": "a",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "A",
+      "cost": 3
+    },
+    {
+      "id": "b",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "B",
+      "cost": 4
+    },
+    {
+      "id": "combine",
+      "inputs": [
+        "A",
+        "A"
+      ],
+      "output": "C",
+      "cost": 1
+    },
+    {
+      "id": "alt",
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "output": "C",
+      "cost": 0
+    },
+    {
+      "id": "fromC",
+      "inputs": [
+        "C"
+      ],
+      "output": "D",
+      "cost": 2
+    },
+    {
+      "id": "const",
+      "inputs": [],
+      "output": "Z",
+      "cost": 5
+    },
+    {
+      "id": "cycle",
+      "inputs": [
+        "E"
+      ],
+      "output": "E",
+      "cost": 0
+    }
+  ],
+  "cut_plan": {
+    "inputs": [
+      "Raw",
+      "Raw"
+    ],
+    "steps": [
+      {
+        "operation": "a",
+        "args": [
+          0
+        ]
+      },
+      {
+        "operation": "a",
+        "args": [
+          0
+        ]
+      },
+      {
+        "operation": "b",
+        "args": [
+          1
+        ]
+      },
+      {
+        "operation": "combine",
+        "args": [
+          2,
+          3
+        ]
+      },
+      {
+        "operation": "fromC",
+        "args": [
+          5
+        ]
+      }
+    ],
+    "outputs": [
+      2,
+      3,
+      6
+    ]
+  },
+  "cut_selected": [
+    0,
+    4
+  ],
+  "share_signatures": [
+    {
+      "id": "a",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "A",
+      "cost": 3
+    },
+    {
+      "id": "b",
+      "inputs": [
+        "Raw"
+      ],
+      "output": "B",
+      "cost": 4
+    },
+    {
+      "id": "combine",
+      "inputs": [
+        "A",
+        "A"
+      ],
+      "output": "C",
+      "cost": 1
+    },
+    {
+      "id": "alt",
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "output": "C",
+      "cost": 0
+    },
+    {
+      "id": "fromC",
+      "inputs": [
+        "C"
+      ],
+      "output": "D",
+      "cost": 2
+    },
+    {
+      "id": "const",
+      "inputs": [],
+      "output": "Z",
+      "cost": 5
+    },
+    {
+      "id": "cycle",
+      "inputs": [
+        "E"
+      ],
+      "output": "E",
+      "cost": 0
+    }
+  ],
+  "share_plan": {
+    "inputs": [
+      "Raw",
+      "Raw"
+    ],
+    "steps": [
+      {
+        "operation": "a",
+        "args": [
+          0
+        ]
+      },
+      {
+        "operation": "a",
+        "args": [
+          0
+        ]
+      },
+      {
+        "operation": "b",
+        "args": [
+          1
+        ]
+      },
+      {
+        "operation": "combine",
+        "args": [
+          2,
+          3
+        ]
+      },
+      {
+        "operation": "fromC",
+        "args": [
+          5
+        ]
+      }
+    ],
+    "outputs": [
+      2,
+      3,
+      6
+    ]
+  },
+  "portfolio_candidates": [
+    {
+      "id": "a",
+      "operations": [
+        "x",
+        "y"
+      ],
+      "scores": [
+        9,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "b",
+      "operations": [
+        "y",
+        "z"
+      ],
+      "scores": [
+        1,
+        8,
+        3
+      ]
+    },
+    {
+      "id": "c",
+      "operations": [
+        "x"
+      ],
+      "scores": [
+        3,
+        2,
+        9
+      ]
+    },
+    {
+      "id": "d",
+      "operations": [
+        "x",
+        "y"
+      ],
+      "scores": [
+        8,
+        8,
+        8
+      ]
+    }
+  ],
+  "portfolio_count": 2,
+  "portfolio_minimum_distance": 2
+}

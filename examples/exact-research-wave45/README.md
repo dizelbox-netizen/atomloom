@@ -1,0 +1,2 @@
+# Editable research fixture
+Six independent synthetic research calculations in one transparent formula, with structured inputs/outputs. See docs/exact-research-wave45.md for assumptions, limits, and tie/degeneracy rules. Run either atomloom run formula.json --input input.json or atomloom run-text formula.loom --input input.json; compare expected.json. Independent Fraction/DP oracle: python3 check.py /absolute/path/to/atomloom. No network, data sourcing, or external effects.

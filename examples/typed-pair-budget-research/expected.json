@@ -1,0 +1,301 @@
+{
+  "initial_closure": {
+    "reachable": [
+      {
+        "type": "Policy",
+        "round": 0,
+        "operation": null
+      },
+      {
+        "type": "RawRows",
+        "round": 0,
+        "operation": null
+      }
+    ],
+    "unreachable": [
+      "Count",
+      "Key",
+      "PairBudget",
+      "UniqueRows"
+    ]
+  },
+  "missing_source": {
+    "found": true,
+    "cost": 1,
+    "additions": [
+      "Key"
+    ],
+    "available": [
+      "Count",
+      "Key",
+      "PairBudget",
+      "Policy",
+      "RawRows",
+      "UniqueRows"
+    ]
+  },
+  "ready_sources": [
+    "RawRows",
+    "Policy",
+    "Key"
+  ],
+  "ready_closure": {
+    "reachable": [
+      {
+        "type": "Count",
+        "round": 1,
+        "operation": "records.count_distinct"
+      },
+      {
+        "type": "Key",
+        "round": 0,
+        "operation": null
+      },
+      {
+        "type": "PairBudget",
+        "round": 2,
+        "operation": "integer.multiply"
+      },
+      {
+        "type": "Policy",
+        "round": 0,
+        "operation": null
+      },
+      {
+        "type": "RawRows",
+        "round": 0,
+        "operation": null
+      },
+      {
+        "type": "UniqueRows",
+        "round": 1,
+        "operation": "records.unique_by"
+      }
+    ],
+    "unreachable": []
+  },
+  "tree": {
+    "found": true,
+    "cost": 9,
+    "node_count": 11,
+    "tree": {
+      "operation": "integer.multiply",
+      "arguments": [
+        {
+          "operation": "records.count",
+          "arguments": [
+            {
+              "operation": "records.unique_by",
+              "arguments": [
+                {
+                  "source": "RawRows"
+                },
+                {
+                  "source": "Key"
+                },
+                {
+                  "source": "Policy"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "operation": "records.count",
+          "arguments": [
+            {
+              "operation": "records.unique_by",
+              "arguments": [
+                {
+                  "source": "RawRows"
+                },
+                {
+                  "source": "Key"
+                },
+                {
+                  "source": "Policy"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "shared": {
+    "found": true,
+    "cost": 5,
+    "operations": [
+      "records.unique_by",
+      "records.count",
+      "integer.multiply"
+    ],
+    "available": [
+      "Count",
+      "Key",
+      "PairBudget",
+      "Policy",
+      "RawRows",
+      "UniqueRows"
+    ]
+  },
+  "tree_counts": {
+    "counts": [
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "1",
+      "0",
+      "2",
+      "0",
+      "1"
+    ]
+  },
+  "share_authored": {
+    "inputs": [
+      "RawRows",
+      "Key",
+      "Policy"
+    ],
+    "steps": [
+      {
+        "operation": "records.unique_by",
+        "args": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "operation": "records.count",
+        "args": [
+          3
+        ]
+      },
+      {
+        "operation": "integer.multiply",
+        "args": [
+          4,
+          4
+        ]
+      }
+    ],
+    "outputs": [
+      5
+    ],
+    "old_to_new": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      3,
+      4,
+      5
+    ],
+    "before_cost": 9,
+    "after_cost": 5
+  },
+  "normalized_plan": {
+    "inputs": [
+      "RawRows",
+      "Key",
+      "Policy"
+    ],
+    "steps": [
+      {
+        "operation": "records.unique_by",
+        "args": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "operation": "records.count",
+        "args": [
+          3
+        ]
+      },
+      {
+        "operation": "integer.multiply",
+        "args": [
+          4,
+          4
+        ]
+      }
+    ],
+    "outputs": [
+      5
+    ]
+  },
+  "mutation": {
+    "step": 1,
+    "candidates": [
+      {
+        "operation": "records.count_distinct",
+        "args": [
+          0,
+          1
+        ],
+        "cost_delta": 4
+      }
+    ]
+  },
+  "cut": {
+    "inputs": [
+      {
+        "node": 0,
+        "type": "RawRows",
+        "consumers": [
+          {
+            "step": 0,
+            "port": 0
+          }
+        ]
+      },
+      {
+        "node": 1,
+        "type": "Key",
+        "consumers": [
+          {
+            "step": 0,
+            "port": 1
+          }
+        ]
+      },
+      {
+        "node": 2,
+        "type": "Policy",
+        "consumers": [
+          {
+            "step": 0,
+            "port": 2
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "node": 4,
+        "type": "Count",
+        "consumers": [
+          {
+            "step": 2,
+            "port": 0
+          },
+          {
+            "step": 2,
+            "port": 1
+          }
+        ],
+        "output_positions": []
+      }
+    ],
+    "nonconvex_reentry": false,
+    "selected_cost": 4
+  }
+}

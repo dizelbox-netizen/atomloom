@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input grid:object;
+let text=file.encode_esri_ascii_grid_int@1.0.0(grid=$inputs.grid);
+let decoded=file.decode_esri_ascii_grid_int@1.0.0(text=$steps.text);
+output text=$steps.text;
+output grid=$steps.decoded;

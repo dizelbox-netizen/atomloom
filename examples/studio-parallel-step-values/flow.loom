@@ -1,0 +1,29 @@
+loom bundle 1;
+
+# Synthetic extremes: the two branches share a step ID, not its values.
+def local.minimum@1.0.0 {
+  loom 1;
+  formula minimum;
+  input low: int64;
+  input high: int64;
+  let exact_value = integer.add@1.0.0(left=$inputs.low,right=0);
+  output value = $steps.exact_value;
+}
+
+def local.maximum@1.0.0 {
+  loom 1;
+  formula maximum;
+  input low: int64;
+  input high: int64;
+  let exact_value = integer.add@1.0.0(left=$inputs.high,right=0);
+  output value = $steps.exact_value;
+}
+
+entry {
+  loom 1;
+  formula parallel_step_demo;
+  input low: int64;
+  input high: int64;
+  parallel split workers 2 first local.minimum@1.0.0 case source_b = local.maximum@1.0.0(low=$inputs.low,high=$inputs.high);
+  output result = $steps.split;
+}

@@ -1,0 +1,189 @@
+{
+  "schema": 1,
+  "name": "bibliography_wave131",
+  "inputs": {
+    "identifiers_identifiers": "records",
+    "indices_counts": "array",
+    "age_works": "records",
+    "age_citations": "records",
+    "age_cutoff_year": "int64",
+    "age_age_starts": "array",
+    "credit_papers": "records",
+    "normalize_reference": "records",
+    "normalize_targets": "records",
+    "cocitation_papers": "records",
+    "coupling_papers": "records",
+    "overlap_works": "records",
+    "overlap_citations": "records",
+    "diversity_categories": "array",
+    "diversity_distances": "array",
+    "diversity_observations": "array",
+    "disruption_papers": "records",
+    "disruption_focal": "string",
+    "disruption_end_year": "int64",
+    "review_reviews": "records"
+  },
+  "steps": [
+    {
+      "id": "identifiers",
+      "use": "bibliography.audit_declared_identifier_checksums@1.0.0",
+      "with": {
+        "identifiers": {
+          "ref": "inputs.identifiers_identifiers"
+        }
+      }
+    },
+    {
+      "id": "indices",
+      "use": "bibliography.finite_cited_core_indices_int@1.0.0",
+      "with": {
+        "counts": {
+          "ref": "inputs.indices_counts"
+        }
+      }
+    },
+    {
+      "id": "age",
+      "use": "bibliography.observed_citation_age_coverage_int@1.0.0",
+      "with": {
+        "works": {
+          "ref": "inputs.age_works"
+        },
+        "citations": {
+          "ref": "inputs.age_citations"
+        },
+        "cutoff_year": {
+          "ref": "inputs.age_cutoff_year"
+        },
+        "age_starts": {
+          "ref": "inputs.age_age_starts"
+        }
+      }
+    },
+    {
+      "id": "credit",
+      "use": "bibliography.fractional_paper_citation_credit_int@1.0.0",
+      "with": {
+        "papers": {
+          "ref": "inputs.credit_papers"
+        }
+      }
+    },
+    {
+      "id": "normalize",
+      "use": "bibliography.reference_field_year_normalization_int@1.0.0",
+      "with": {
+        "reference": {
+          "ref": "inputs.normalize_reference"
+        },
+        "targets": {
+          "ref": "inputs.normalize_targets"
+        }
+      }
+    },
+    {
+      "id": "cocitation",
+      "use": "bibliography.fractional_cocitation_pair_support@1.0.0",
+      "with": {
+        "papers": {
+          "ref": "inputs.cocitation_papers"
+        }
+      }
+    },
+    {
+      "id": "coupling",
+      "use": "bibliography.inverse_frequency_weighted_coupling@1.0.0",
+      "with": {
+        "papers": {
+          "ref": "inputs.coupling_papers"
+        }
+      }
+    },
+    {
+      "id": "overlap",
+      "use": "bibliography.classify_declared_citation_author_overlap@1.0.0",
+      "with": {
+        "works": {
+          "ref": "inputs.overlap_works"
+        },
+        "citations": {
+          "ref": "inputs.overlap_citations"
+        }
+      }
+    },
+    {
+      "id": "diversity",
+      "use": "bibliography.rao_stirling_reference_diversity_int@1.0.0",
+      "with": {
+        "categories": {
+          "ref": "inputs.diversity_categories"
+        },
+        "distances": {
+          "ref": "inputs.diversity_distances"
+        },
+        "observations": {
+          "ref": "inputs.diversity_observations"
+        }
+      }
+    },
+    {
+      "id": "disruption",
+      "use": "bibliography.finite_citation_disruption_contrast_int@1.0.0",
+      "with": {
+        "papers": {
+          "ref": "inputs.disruption_papers"
+        },
+        "focal": {
+          "ref": "inputs.disruption_focal"
+        },
+        "end_year": {
+          "ref": "inputs.disruption_end_year"
+        }
+      }
+    },
+    {
+      "id": "review",
+      "use": "bibliography.corrected_review_study_overlap@1.0.0",
+      "with": {
+        "reviews": {
+          "ref": "inputs.review_reviews"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "identifiers": {
+      "ref": "steps.identifiers"
+    },
+    "indices": {
+      "ref": "steps.indices"
+    },
+    "age": {
+      "ref": "steps.age"
+    },
+    "credit": {
+      "ref": "steps.credit"
+    },
+    "normalize": {
+      "ref": "steps.normalize"
+    },
+    "cocitation": {
+      "ref": "steps.cocitation"
+    },
+    "coupling": {
+      "ref": "steps.coupling"
+    },
+    "overlap": {
+      "ref": "steps.overlap"
+    },
+    "diversity": {
+      "ref": "steps.diversity"
+    },
+    "disruption": {
+      "ref": "steps.disruption"
+    },
+    "review": {
+      "ref": "steps.review"
+    }
+  }
+}

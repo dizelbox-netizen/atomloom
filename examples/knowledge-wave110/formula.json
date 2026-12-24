@@ -1,0 +1,225 @@
+{
+  "schema": 1,
+  "name": "knowledge_wave110",
+  "inputs": {
+    "schema_entities": "records",
+    "schema_triples": "records",
+    "schema_schema": "records",
+    "path_triples": "records",
+    "path_starts": "array",
+    "path_path": "records",
+    "closure_triples": "records",
+    "closure_rules": "records",
+    "equal_triples": "records",
+    "equal_equal": "records",
+    "equal_different": "records",
+    "types_types": "records",
+    "types_subclasses": "records",
+    "types_disjoint": "records",
+    "temporal_facts": "records",
+    "temporal_exclusive_predicates": "array",
+    "supports_triples": "records",
+    "supports_rules": "records",
+    "supports_target": "object",
+    "core_triples": "records",
+    "core_rules": "records",
+    "core_forbidden": "records",
+    "repair_triples": "records",
+    "repair_rules": "records",
+    "repair_forbidden": "records",
+    "join_triples": "records",
+    "join_patterns": "records",
+    "homo_source": "records",
+    "homo_target": "records"
+  },
+  "steps": [
+    {
+      "id": "schema",
+      "use": "records.audit_declared_relation_type_cardinality@1.0.0",
+      "with": {
+        "entities": {
+          "ref": "inputs.schema_entities"
+        },
+        "triples": {
+          "ref": "inputs.schema_triples"
+        },
+        "schema": {
+          "ref": "inputs.schema_schema"
+        }
+      }
+    },
+    {
+      "id": "path",
+      "use": "records.join_ordered_labeled_relation_paths@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "inputs.path_triples"
+        },
+        "starts": {
+          "ref": "inputs.path_starts"
+        },
+        "path": {
+          "ref": "inputs.path_path"
+        }
+      }
+    },
+    {
+      "id": "closure",
+      "use": "records.derive_declared_binary_relation_closure@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "inputs.closure_triples"
+        },
+        "rules": {
+          "ref": "inputs.closure_rules"
+        }
+      }
+    },
+    {
+      "id": "equal",
+      "use": "records.rewrite_declared_entity_equivalence_triples@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "inputs.equal_triples"
+        },
+        "equal": {
+          "ref": "inputs.equal_equal"
+        },
+        "different": {
+          "ref": "inputs.equal_different"
+        }
+      }
+    },
+    {
+      "id": "types",
+      "use": "records.audit_declared_subclass_disjoint_type_closure@1.0.0",
+      "with": {
+        "types": {
+          "ref": "inputs.types_types"
+        },
+        "subclasses": {
+          "ref": "inputs.types_subclasses"
+        },
+        "disjoint": {
+          "ref": "inputs.types_disjoint"
+        }
+      }
+    },
+    {
+      "id": "temporal",
+      "use": "records.audit_temporal_exclusive_relation_fact_conflicts_int@1.0.0",
+      "with": {
+        "facts": {
+          "ref": "inputs.temporal_facts"
+        },
+        "exclusive_predicates": {
+          "ref": "inputs.temporal_exclusive_predicates"
+        }
+      }
+    },
+    {
+      "id": "supports",
+      "use": "records.enumerate_minimal_relation_fact_supports@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "inputs.supports_triples"
+        },
+        "rules": {
+          "ref": "inputs.supports_rules"
+        },
+        "target": {
+          "ref": "inputs.supports_target"
+        }
+      }
+    },
+    {
+      "id": "core",
+      "use": "records.find_deletion_minimal_relation_inconsistency_core@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "inputs.core_triples"
+        },
+        "rules": {
+          "ref": "inputs.core_rules"
+        },
+        "forbidden": {
+          "ref": "inputs.core_forbidden"
+        }
+      }
+    },
+    {
+      "id": "repair",
+      "use": "records.minimum_relation_fact_deletion_repair@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "inputs.repair_triples"
+        },
+        "rules": {
+          "ref": "inputs.repair_rules"
+        },
+        "forbidden": {
+          "ref": "inputs.repair_forbidden"
+        }
+      }
+    },
+    {
+      "id": "join",
+      "use": "records.join_conjunctive_relation_patterns@1.0.0",
+      "with": {
+        "triples": {
+          "ref": "inputs.join_triples"
+        },
+        "patterns": {
+          "ref": "inputs.join_patterns"
+        }
+      }
+    },
+    {
+      "id": "homo",
+      "use": "records.find_conjunctive_pattern_homomorphism@1.0.0",
+      "with": {
+        "source": {
+          "ref": "inputs.homo_source"
+        },
+        "target": {
+          "ref": "inputs.homo_target"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "schema": {
+      "ref": "steps.schema"
+    },
+    "path": {
+      "ref": "steps.path"
+    },
+    "closure": {
+      "ref": "steps.closure"
+    },
+    "equal": {
+      "ref": "steps.equal"
+    },
+    "types": {
+      "ref": "steps.types"
+    },
+    "temporal": {
+      "ref": "steps.temporal"
+    },
+    "supports": {
+      "ref": "steps.supports"
+    },
+    "core": {
+      "ref": "steps.core"
+    },
+    "repair": {
+      "ref": "steps.repair"
+    },
+    "join": {
+      "ref": "steps.join"
+    },
+    "homo": {
+      "ref": "steps.homo"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+# Planar region research lab
+
+Fictional concave polygons, overlapping simple polygons and line segments, not actual cadastral information. Inspect explicit coordinates and eleven pure atom steps, then edit inputs and explicitly Preview. Results include exact overlap/coverage depths, noded network with provenance, boundary walks/Euler count, segment classification, polygon visibility, disjoint ring containment, Boolean boundary edges, grid coverage, optimal squared-diagonal triangulation and occupied-cell rectangle partition.
+
+The JSON and Loom formulas use the same authored inputs. The supplied walks vertices and edges are exactly the independent noding reference output; to connect them through the editor, insert object.get_array@1.0.0 twice with object=steps.noding and field="vertices"/"edges", then bind those outputs to walks vertices/edges (subject to the walk cap). No hidden code or external sources. Expected output independently generated; run python3 check.py --oracle-only without native CLI, or use the reviewed CLI as sole argument for native dual-format verification.

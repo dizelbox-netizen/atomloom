@@ -1,0 +1,8 @@
+loom 1;
+formula synthetic-review-worker;
+input review: records;
+input unknown: records;
+let review_count = records.count@1.0.0(rows = $inputs.review);
+let unknown_count = records.count@1.0.0(rows = $inputs.unknown);
+output review_count = $steps.review_count;
+output unknown_count = $steps.unknown_count;

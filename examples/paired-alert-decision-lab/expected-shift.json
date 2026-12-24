@@ -1,0 +1,260 @@
+{
+  "paired_count": 8,
+  "rank_agreement": {
+    "row_count": 8,
+    "pair_count": 28,
+    "concordant": 8,
+    "discordant": 8,
+    "left_tie_only": 8,
+    "right_tie_only": 3,
+    "both_tied": 1,
+    "comparable_agreement": {
+      "numerator": 0,
+      "denominator": 1
+    }
+  },
+  "baseline_auc": {
+    "positives": 4,
+    "negatives": 4,
+    "concordant_pairs": 6,
+    "tied_pairs": 6,
+    "discordant_pairs": 4,
+    "auc": {
+      "numerator": 9,
+      "denominator": 16
+    }
+  },
+  "baseline_curve": [
+    {
+      "threshold": 10,
+      "true_positive": 1,
+      "false_positive": 0,
+      "true_negative": 4,
+      "false_negative": 3
+    },
+    {
+      "threshold": 4,
+      "true_positive": 2,
+      "false_positive": 2,
+      "true_negative": 2,
+      "false_negative": 2
+    },
+    {
+      "threshold": 2,
+      "true_positive": 4,
+      "false_positive": 4,
+      "true_negative": 0,
+      "false_negative": 0
+    }
+  ],
+  "baseline_partial_auc": {
+    "positive_count": 4,
+    "negative_count": 4,
+    "fpr_limit": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "partial_auc": {
+      "numerator": "5",
+      "denominator": "64"
+    },
+    "mean_tpr_over_fpr": {
+      "numerator": "5",
+      "denominator": "16"
+    }
+  },
+  "baseline_brier": {
+    "count": 8,
+    "groups": 3,
+    "positive_count": 4,
+    "brier": {
+      "numerator": "51",
+      "denominator": "200"
+    },
+    "reliability": {
+      "numerator": "7",
+      "denominator": "150"
+    },
+    "resolution": {
+      "numerator": "1",
+      "denominator": "24"
+    },
+    "uncertainty": {
+      "numerator": "1",
+      "denominator": "4"
+    }
+  },
+  "baseline_threshold_a": {
+    "count": 8,
+    "event_count": 4,
+    "true_positive": 2,
+    "false_positive": 2,
+    "threshold": {
+      "numerator": "3",
+      "denominator": "10"
+    },
+    "model_net_benefit": {
+      "numerator": "1",
+      "denominator": "7"
+    },
+    "treat_all_net_benefit": {
+      "numerator": "2",
+      "denominator": "7"
+    },
+    "treat_none_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  },
+  "baseline_threshold_b": {
+    "count": 8,
+    "event_count": 4,
+    "true_positive": 1,
+    "false_positive": 0,
+    "threshold": {
+      "numerator": "7",
+      "denominator": "10"
+    },
+    "model_net_benefit": {
+      "numerator": "1",
+      "denominator": "8"
+    },
+    "treat_all_net_benefit": {
+      "numerator": "-2",
+      "denominator": "3"
+    },
+    "treat_none_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  },
+  "candidate_auc": {
+    "positives": 4,
+    "negatives": 4,
+    "concordant_pairs": 9,
+    "tied_pairs": 1,
+    "discordant_pairs": 6,
+    "auc": {
+      "numerator": 19,
+      "denominator": 32
+    }
+  },
+  "candidate_curve": [
+    {
+      "threshold": 8,
+      "true_positive": 0,
+      "false_positive": 1,
+      "true_negative": 3,
+      "false_negative": 4
+    },
+    {
+      "threshold": 7,
+      "true_positive": 3,
+      "false_positive": 1,
+      "true_negative": 3,
+      "false_negative": 1
+    },
+    {
+      "threshold": 6,
+      "true_positive": 3,
+      "false_positive": 2,
+      "true_negative": 2,
+      "false_negative": 1
+    },
+    {
+      "threshold": 5,
+      "true_positive": 3,
+      "false_positive": 3,
+      "true_negative": 1,
+      "false_negative": 1
+    },
+    {
+      "threshold": 3,
+      "true_positive": 4,
+      "false_positive": 4,
+      "true_negative": 0,
+      "false_negative": 0
+    }
+  ],
+  "candidate_partial_auc": {
+    "positive_count": 4,
+    "negative_count": 4,
+    "fpr_limit": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "partial_auc": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "mean_tpr_over_fpr": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  },
+  "candidate_brier": {
+    "count": 8,
+    "groups": 5,
+    "positive_count": 4,
+    "brier": {
+      "numerator": "21",
+      "denominator": "80"
+    },
+    "reliability": {
+      "numerator": "1",
+      "denominator": "5"
+    },
+    "resolution": {
+      "numerator": "3",
+      "denominator": "16"
+    },
+    "uncertainty": {
+      "numerator": "1",
+      "denominator": "4"
+    }
+  },
+  "candidate_threshold_a": {
+    "count": 8,
+    "event_count": 4,
+    "true_positive": 4,
+    "false_positive": 4,
+    "threshold": {
+      "numerator": "3",
+      "denominator": "10"
+    },
+    "model_net_benefit": {
+      "numerator": "2",
+      "denominator": "7"
+    },
+    "treat_all_net_benefit": {
+      "numerator": "2",
+      "denominator": "7"
+    },
+    "treat_none_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  },
+  "candidate_threshold_b": {
+    "count": 8,
+    "event_count": 4,
+    "true_positive": 3,
+    "false_positive": 1,
+    "threshold": {
+      "numerator": "7",
+      "denominator": "10"
+    },
+    "model_net_benefit": {
+      "numerator": "1",
+      "denominator": "12"
+    },
+    "treat_all_net_benefit": {
+      "numerator": "-2",
+      "denominator": "3"
+    },
+    "treat_none_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  }
+}

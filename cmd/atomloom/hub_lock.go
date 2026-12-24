@@ -154,6 +154,13 @@ func hubLockCommand(ctx context.Context, s al.Snapshot, args []string) (any, err
 		}
 		expected, pins, op = raw, p, lock.Operation
 	}
+	return hubResolveLock(ctx, s, op, args, width, expected, pins, lockPin)
+}
+
+// hubResolveLock uses the caller-verified lock bytes without reopening its path.
+// The caller validates path arguments and, when verifying, the canonical lock.
+func hubResolveLock(ctx context.Context, s al.Snapshot, op string, args []string, width int, expected []byte, pins map[string]bool, lockPin string) (any, error) {
+	verify := expected != nil
 	remaining := int64(resolvedHubTotalBytes)
 	sources := make([]packs.PinnedSource, 0, len(args)/width)
 	for i := 0; i < len(args); i += width {

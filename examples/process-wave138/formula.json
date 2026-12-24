@@ -1,0 +1,217 @@
+{
+  "schema": 1,
+  "name": "process_wave138",
+  "inputs": {
+    "direct_alphabet": "int64",
+    "direct_traces": "records",
+    "alpha_alphabet": "int64",
+    "alpha_traces": "records",
+    "replay_model": "object",
+    "replay_transitions": "array",
+    "alignment_model": "object",
+    "alignment_observed": "array",
+    "alignment_log_cost": "int64",
+    "alignment_model_costs": "array",
+    "alignment_state_limit": "int64",
+    "sound_model": "object",
+    "sound_state_limit": "int64",
+    "escaping_model": "object",
+    "escaping_traces": "records",
+    "shuffle_alphabet": "int64",
+    "shuffle_traces": "array",
+    "hide_dfa": "object",
+    "hide_traces": "array",
+    "hide_costs": "array",
+    "orders_dfa": "object",
+    "orders_events": "records",
+    "diamonds_model": "object",
+    "diamonds_state_limit": "int64",
+    "mass_model": "object",
+    "mass_observed": "array",
+    "mass_state_limit": "int64"
+  },
+  "steps": [
+    {
+      "id": "direct",
+      "use": "process.discover_saved_weighted_directly_follows_profile_int@1.0.0",
+      "with": {
+        "alphabet": {
+          "ref": "inputs.direct_alphabet"
+        },
+        "traces": {
+          "ref": "inputs.direct_traces"
+        }
+      }
+    },
+    {
+      "id": "alpha",
+      "use": "process.discover_finite_alpha_candidate_place_pairs_int@1.0.0",
+      "with": {
+        "alphabet": {
+          "ref": "inputs.alpha_alphabet"
+        },
+        "traces": {
+          "ref": "inputs.alpha_traces"
+        }
+      }
+    },
+    {
+      "id": "replay",
+      "use": "process.replay_declared_petri_token_deficits_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.replay_model"
+        },
+        "transitions": {
+          "ref": "inputs.replay_transitions"
+        }
+      }
+    },
+    {
+      "id": "alignment",
+      "use": "process.minimum_cost_bounded_petri_trace_alignment_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.alignment_model"
+        },
+        "observed": {
+          "ref": "inputs.alignment_observed"
+        },
+        "log_cost": {
+          "ref": "inputs.alignment_log_cost"
+        },
+        "model_costs": {
+          "ref": "inputs.alignment_model_costs"
+        },
+        "state_limit": {
+          "ref": "inputs.alignment_state_limit"
+        }
+      }
+    },
+    {
+      "id": "sound",
+      "use": "process.audit_bounded_workflow_net_soundness_evidence_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.sound_model"
+        },
+        "state_limit": {
+          "ref": "inputs.sound_state_limit"
+        }
+      }
+    },
+    {
+      "id": "escaping",
+      "use": "process.audit_saved_petri_escaping_enabled_transition_evidence_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.escaping_model"
+        },
+        "traces": {
+          "ref": "inputs.escaping_traces"
+        }
+      }
+    },
+    {
+      "id": "shuffle",
+      "use": "process.enumerate_finite_trace_shuffle_factorizations_int@1.0.0",
+      "with": {
+        "alphabet": {
+          "ref": "inputs.shuffle_alphabet"
+        },
+        "traces": {
+          "ref": "inputs.shuffle_traces"
+        }
+      }
+    },
+    {
+      "id": "hide",
+      "use": "process.minimum_cost_global_activity_hide_for_dfa_conformance_int@1.0.0",
+      "with": {
+        "dfa": {
+          "ref": "inputs.hide_dfa"
+        },
+        "traces": {
+          "ref": "inputs.hide_traces"
+        },
+        "costs": {
+          "ref": "inputs.hide_costs"
+        }
+      }
+    },
+    {
+      "id": "orders",
+      "use": "process.count_dfa_accepted_event_partial_order_linearizations_int@1.0.0",
+      "with": {
+        "dfa": {
+          "ref": "inputs.orders_dfa"
+        },
+        "events": {
+          "ref": "inputs.orders_events"
+        }
+      }
+    },
+    {
+      "id": "diamonds",
+      "use": "process.audit_reachable_petri_transition_independence_diamonds_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.diamonds_model"
+        },
+        "state_limit": {
+          "ref": "inputs.diamonds_state_limit"
+        }
+      }
+    },
+    {
+      "id": "mass",
+      "use": "process.finite_weighted_petri_observation_completion_mass_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.mass_model"
+        },
+        "observed": {
+          "ref": "inputs.mass_observed"
+        },
+        "state_limit": {
+          "ref": "inputs.mass_state_limit"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "direct": {
+      "ref": "steps.direct"
+    },
+    "alpha": {
+      "ref": "steps.alpha"
+    },
+    "replay": {
+      "ref": "steps.replay"
+    },
+    "alignment": {
+      "ref": "steps.alignment"
+    },
+    "sound": {
+      "ref": "steps.sound"
+    },
+    "escaping": {
+      "ref": "steps.escaping"
+    },
+    "shuffle": {
+      "ref": "steps.shuffle"
+    },
+    "hide": {
+      "ref": "steps.hide"
+    },
+    "orders": {
+      "ref": "steps.orders"
+    },
+    "diamonds": {
+      "ref": "steps.diamonds"
+    },
+    "mass": {
+      "ref": "steps.mass"
+    }
+  }
+}

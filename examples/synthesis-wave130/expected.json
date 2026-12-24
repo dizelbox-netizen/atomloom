@@ -1,0 +1,425 @@
+{
+  "synthesize": {
+    "found": true,
+    "cost": 2,
+    "nodes": 3,
+    "tree": {
+      "op": 0,
+      "args": [
+        {
+          "input": 0
+        },
+        {
+          "input": 1
+        }
+      ]
+    }
+  },
+  "sketch": {
+    "solutions": 1,
+    "cost": 2,
+    "values": [
+      2
+    ]
+  },
+  "repair": {
+    "found": true,
+    "changes": 1,
+    "cost": 3,
+    "operators": [
+      null,
+      null,
+      0
+    ]
+  },
+  "query": {
+    "found": true,
+    "weighted_cost": 12,
+    "total_weight": 6,
+    "tree": {
+      "query": 0,
+      "branches": [
+        {
+          "answer": 0,
+          "child": {
+            "label": 0
+          }
+        },
+        {
+          "answer": 1,
+          "child": {
+            "query": 1,
+            "branches": [
+              {
+                "answer": 1,
+                "child": {
+                  "label": 1
+                }
+              },
+              {
+                "answer": 2,
+                "child": {
+                  "label": 2
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "precondition": {
+    "safe": [
+      {
+        "values": [
+          1,
+          0
+        ],
+        "output": 0
+      },
+      {
+        "values": [
+          1,
+          1
+        ],
+        "output": 0
+      },
+      {
+        "values": [
+          1,
+          2
+        ],
+        "output": 0
+      }
+    ],
+    "wrong": [
+      {
+        "values": [
+          2,
+          0
+        ],
+        "output": 1
+      },
+      {
+        "values": [
+          2,
+          1
+        ],
+        "output": 1
+      },
+      {
+        "values": [
+          2,
+          2
+        ],
+        "output": 1
+      }
+    ],
+    "undefined": [
+      {
+        "values": [
+          0,
+          0
+        ],
+        "output": null
+      },
+      {
+        "values": [
+          0,
+          1
+        ],
+        "output": null
+      },
+      {
+        "values": [
+          0,
+          2
+        ],
+        "output": null
+      }
+    ]
+  },
+  "nondet": {
+    "rows": [
+      {
+        "values": [],
+        "possible_outputs": [
+          0
+        ],
+        "undefined_branch": false
+      }
+    ]
+  },
+  "memory": {
+    "peak": 7,
+    "order": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ]
+  },
+  "recompute": {
+    "found": true,
+    "cost": 8,
+    "actions": [
+      {
+        "compute": 1
+      },
+      {
+        "compute": 0
+      },
+      {
+        "compute": 2
+      },
+      {
+        "drop": 1
+      },
+      {
+        "compute": 3
+      },
+      {
+        "drop": 0
+      },
+      {
+        "compute": 4
+      }
+    ]
+  },
+  "macro": {
+    "cost": 6,
+    "macros": [
+      0
+    ],
+    "parses": [
+      [
+        {
+          "macro": 0
+        },
+        {
+          "macro": 0
+        },
+        {
+          "literal": 3
+        }
+      ],
+      [
+        {
+          "macro": 0
+        },
+        {
+          "macro": 0
+        }
+      ]
+    ]
+  },
+  "critical": {
+    "overlaps": [
+      {
+        "outer": 0,
+        "inner": 0,
+        "position": [],
+        "overlap": {
+          "f": 1,
+          "args": [
+            {
+              "v": 1000
+            }
+          ]
+        },
+        "outer_result": {
+          "v": 1000
+        },
+        "inner_result": {
+          "v": 1000
+        },
+        "bindings": [
+          {
+            "variable": 0,
+            "term": {
+              "v": 1000
+            }
+          }
+        ]
+      },
+      {
+        "outer": 0,
+        "inner": 1,
+        "position": [],
+        "overlap": {
+          "f": 1,
+          "args": [
+            {
+              "f": 0,
+              "args": []
+            }
+          ]
+        },
+        "outer_result": {
+          "f": 0,
+          "args": []
+        },
+        "inner_result": {
+          "f": 2,
+          "args": []
+        },
+        "bindings": [
+          {
+            "variable": 0,
+            "term": {
+              "f": 0,
+              "args": []
+            }
+          }
+        ]
+      },
+      {
+        "outer": 1,
+        "inner": 0,
+        "position": [],
+        "overlap": {
+          "f": 1,
+          "args": [
+            {
+              "f": 0,
+              "args": []
+            }
+          ]
+        },
+        "outer_result": {
+          "f": 2,
+          "args": []
+        },
+        "inner_result": {
+          "f": 0,
+          "args": []
+        },
+        "bindings": [
+          {
+            "variable": 1000,
+            "term": {
+              "f": 0,
+              "args": []
+            }
+          }
+        ]
+      },
+      {
+        "outer": 1,
+        "inner": 1,
+        "position": [],
+        "overlap": {
+          "f": 1,
+          "args": [
+            {
+              "f": 0,
+              "args": []
+            }
+          ]
+        },
+        "outer_result": {
+          "f": 2,
+          "args": []
+        },
+        "inner_result": {
+          "f": 2,
+          "args": []
+        },
+        "bindings": []
+      }
+    ]
+  },
+  "rewrite": {
+    "states": [
+      {
+        "f": 1,
+        "args": [
+          {
+            "f": 1,
+            "args": [
+              {
+                "f": 0,
+                "args": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "f": 1,
+        "args": [
+          {
+            "f": 0,
+            "args": []
+          }
+        ]
+      },
+      {
+        "f": 1,
+        "args": [
+          {
+            "f": 2,
+            "args": []
+          }
+        ]
+      },
+      {
+        "f": 0,
+        "args": []
+      },
+      {
+        "f": 2,
+        "args": []
+      }
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "to": 1,
+        "rule": 0,
+        "position": []
+      },
+      {
+        "from": 0,
+        "to": 1,
+        "rule": 0,
+        "position": [
+          0
+        ]
+      },
+      {
+        "from": 0,
+        "to": 2,
+        "rule": 1,
+        "position": [
+          0
+        ]
+      },
+      {
+        "from": 1,
+        "to": 3,
+        "rule": 0,
+        "position": []
+      },
+      {
+        "from": 1,
+        "to": 4,
+        "rule": 1,
+        "position": []
+      },
+      {
+        "from": 2,
+        "to": 4,
+        "rule": 0,
+        "position": []
+      }
+    ],
+    "normal_forms": [
+      3,
+      4
+    ],
+    "cycle": [],
+    "truncated": false
+  }
+}

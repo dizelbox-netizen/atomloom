@@ -1,0 +1,6 @@
+{
+  "format": "atomloom.studio.workspace",
+  "version": 1,
+  "formula": "loom bundle 1;\n\n# Synthetic extremes: the two branches share a step ID, not its values.\ndef local.minimum@1.0.0 {\n  loom 1;\n  formula minimum;\n  input low: int64;\n  input high: int64;\n  let exact_value = integer.add@1.0.0(left=$inputs.low,right=0);\n  output value = $steps.exact_value;\n}\n\ndef local.maximum@1.0.0 {\n  loom 1;\n  formula maximum;\n  input low: int64;\n  input high: int64;\n  let exact_value = integer.add@1.0.0(left=$inputs.high,right=0);\n  output value = $steps.exact_value;\n}\n\nentry {\n  loom 1;\n  formula parallel_step_demo;\n  input low: int64;\n  input high: int64;\n  parallel split workers 2 first local.minimum@1.0.0 case source_b = local.maximum@1.0.0(low=$inputs.low,high=$inputs.high);\n  output result = $steps.split;\n}\n",
+  "inputs": "{\n  \"low\": -9223372036854775808,\n  \"high\": 9223372036854775807\n}\n"
+}

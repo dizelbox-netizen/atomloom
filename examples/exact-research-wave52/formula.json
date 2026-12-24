@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "name": "research_wave52",
+  "inputs": {
+    "expected": "array",
+    "observed": "array",
+    "max_lag": "int64",
+    "jobs": "records",
+    "left": "array",
+    "right": "array",
+    "assignments": "records",
+    "classifications": "records",
+    "scores": "records",
+    "losses": "array",
+    "chosen": "array"
+  },
+  "steps": [
+    {
+      "id": "alignment",
+      "use": "time.match_event_ticks_minimum_total_lag_int@1.0.0",
+      "with": {
+        "expected": {
+          "ref": "inputs.expected"
+        },
+        "observed": {
+          "ref": "inputs.observed"
+        },
+        "max_lag": {
+          "ref": "inputs.max_lag"
+        }
+      }
+    },
+    {
+      "id": "schedule",
+      "use": "optimization.minimum_maximum_lateness_release_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.jobs"
+        }
+      }
+    },
+    {
+      "id": "shift",
+      "use": "metrics.circular_shift_association_exact_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        }
+      }
+    },
+    {
+      "id": "assignment",
+      "use": "metrics.stratified_assignment_randomization_exact_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.assignments"
+        }
+      }
+    },
+    {
+      "id": "error_gaps",
+      "use": "metrics.group_binary_error_rate_gaps_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.classifications"
+        }
+      }
+    },
+    {
+      "id": "auc",
+      "use": "metrics.stratified_pair_auc_exact_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.scores"
+        }
+      }
+    },
+    {
+      "id": "regret",
+      "use": "metrics.online_fixed_expert_regret_int@1.0.0",
+      "with": {
+        "losses": {
+          "ref": "inputs.losses"
+        },
+        "chosen": {
+          "ref": "inputs.chosen"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "alignment": {
+      "ref": "steps.alignment"
+    },
+    "schedule": {
+      "ref": "steps.schedule"
+    },
+    "shift": {
+      "ref": "steps.shift"
+    },
+    "assignment": {
+      "ref": "steps.assignment"
+    },
+    "error_gaps": {
+      "ref": "steps.error_gaps"
+    },
+    "auc": {
+      "ref": "steps.auc"
+    },
+    "regret": {
+      "ref": "steps.regret"
+    }
+  }
+}

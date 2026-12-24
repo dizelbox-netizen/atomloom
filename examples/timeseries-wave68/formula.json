@@ -1,0 +1,229 @@
+{
+  "schema": 1,
+  "name": "timeseries_wave68",
+  "inputs": {
+    "left": "array",
+    "right": "array",
+    "radius": "int64",
+    "samples": "array",
+    "tolerance": "int64",
+    "theiler": "int64",
+    "minimum_run": "int64",
+    "increments": "array",
+    "lags": "array",
+    "seasonal_samples": "array",
+    "period": "int64",
+    "segments": "int64",
+    "minimum_size": "int64",
+    "ar_samples": "array",
+    "order": "int64",
+    "coefficients": "array",
+    "denominator": "int64",
+    "kalman_samples": "array",
+    "transition": "object",
+    "process_variance": "object",
+    "observation_variance": "object",
+    "initial_mean": "int64",
+    "initial_variance": "object",
+    "hp_samples": "array",
+    "lambda": "object",
+    "dfa_samples": "array",
+    "scales": "array"
+  },
+  "steps": [
+    {
+      "id": "dtw",
+      "use": "metrics.banded_dynamic_time_warp_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        },
+        "radius": {
+          "ref": "inputs.radius"
+        }
+      }
+    },
+    {
+      "id": "frechet",
+      "use": "metrics.banded_discrete_frechet_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        },
+        "radius": {
+          "ref": "inputs.radius"
+        }
+      }
+    },
+    {
+      "id": "recurrence",
+      "use": "metrics.recurrence_quantification_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "tolerance": {
+          "ref": "inputs.tolerance"
+        },
+        "theiler": {
+          "ref": "inputs.theiler"
+        },
+        "minimum_run": {
+          "ref": "inputs.minimum_run"
+        }
+      }
+    },
+    {
+      "id": "variance_ratio",
+      "use": "metrics.overlapping_variance_ratio_profile_int@1.0.0",
+      "with": {
+        "increments": {
+          "ref": "inputs.increments"
+        },
+        "lags": {
+          "ref": "inputs.lags"
+        }
+      }
+    },
+    {
+      "id": "seasonal",
+      "use": "metrics.classical_additive_seasonal_decomposition_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.seasonal_samples"
+        },
+        "period": {
+          "ref": "inputs.period"
+        }
+      }
+    },
+    {
+      "id": "segments",
+      "use": "metrics.optimal_piecewise_constant_sse_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "segments": {
+          "ref": "inputs.segments"
+        },
+        "minimum_size": {
+          "ref": "inputs.minimum_size"
+        }
+      }
+    },
+    {
+      "id": "ar",
+      "use": "metrics.conditional_autoregression_ols_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.ar_samples"
+        },
+        "order": {
+          "ref": "inputs.order"
+        }
+      }
+    },
+    {
+      "id": "stability",
+      "use": "math.audit_ar_strict_schur_stability_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.coefficients"
+        },
+        "denominator": {
+          "ref": "inputs.denominator"
+        }
+      }
+    },
+    {
+      "id": "kalman",
+      "use": "metrics.scalar_kalman_rts_smoothing_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.kalman_samples"
+        },
+        "transition": {
+          "ref": "inputs.transition"
+        },
+        "process_variance": {
+          "ref": "inputs.process_variance"
+        },
+        "observation_variance": {
+          "ref": "inputs.observation_variance"
+        },
+        "initial_mean": {
+          "ref": "inputs.initial_mean"
+        },
+        "initial_variance": {
+          "ref": "inputs.initial_variance"
+        }
+      }
+    },
+    {
+      "id": "hp",
+      "use": "metrics.hodrick_prescott_decomposition_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.hp_samples"
+        },
+        "lambda": {
+          "ref": "inputs.lambda"
+        }
+      }
+    },
+    {
+      "id": "dfa",
+      "use": "metrics.detrended_fluctuation_squared_profile_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.dfa_samples"
+        },
+        "scales": {
+          "ref": "inputs.scales"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "dtw": {
+      "ref": "steps.dtw"
+    },
+    "frechet": {
+      "ref": "steps.frechet"
+    },
+    "recurrence": {
+      "ref": "steps.recurrence"
+    },
+    "variance_ratio": {
+      "ref": "steps.variance_ratio"
+    },
+    "seasonal": {
+      "ref": "steps.seasonal"
+    },
+    "segments": {
+      "ref": "steps.segments"
+    },
+    "ar": {
+      "ref": "steps.ar"
+    },
+    "stability": {
+      "ref": "steps.stability"
+    },
+    "kalman": {
+      "ref": "steps.kalman"
+    },
+    "hp": {
+      "ref": "steps.hp"
+    },
+    "dfa": {
+      "ref": "steps.dfa"
+    }
+  }
+}

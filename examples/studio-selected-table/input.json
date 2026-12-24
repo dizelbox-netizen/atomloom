@@ -1,0 +1,24 @@
+{
+  "rows": [
+    {
+      "id": "second",
+      "exact": 9223372036854775807,
+      "blank_or_null": null,
+      "nested": {
+        "k": 2
+      },
+      "present_only_second": "set",
+      "active": false
+    },
+    {
+      "id": "first",
+      "exact": -9223372036854775808,
+      "blank_or_null": "",
+      "nested": [
+        1,
+        2
+      ],
+      "active": true
+    }
+  ]
+}

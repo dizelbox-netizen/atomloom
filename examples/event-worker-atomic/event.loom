@@ -1,0 +1,8 @@
+loom 1;
+formula synthetic-review-route;
+input observations: records;
+let review = records.where_equal@1.0.0(rows = $inputs.observations, field = "label", equals = "review");
+let unknown = records.where_equal@1.0.0(rows = $inputs.observations, field = "label", equals = "unknown");
+let with_review = object.set_records@1.0.0(object = {}, field = "review", value = $steps.review);
+let result = object.set_records@1.0.0(object = $steps.with_review, field = "unknown", value = $steps.unknown);
+output result = $steps.result;

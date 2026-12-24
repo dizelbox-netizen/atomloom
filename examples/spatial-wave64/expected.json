@@ -1,0 +1,105 @@
+{
+  "local": [
+    {
+      "ordinal": 0,
+      "centered": "-8/3",
+      "weighted_lag": "6",
+      "weight_sum": "3",
+      "local_moran": "-18/7"
+    },
+    {
+      "ordinal": 1,
+      "centered": "-2/3",
+      "weighted_lag": "2/3",
+      "weight_sum": "2",
+      "local_moran": "-1/14"
+    },
+    {
+      "ordinal": 2,
+      "centered": "10/3",
+      "weighted_lag": "-6",
+      "weight_sum": "3",
+      "local_moran": "-45/14"
+    }
+  ],
+  "geary": {
+    "geary_c": "69/56",
+    "undirected_weight_sum": "4"
+  },
+  "join_counts": {
+    "zero_zero_count": 0,
+    "zero_zero_weight": "0",
+    "mixed_count": 2,
+    "mixed_weight": "3",
+    "one_one_count": 1,
+    "one_one_weight": "1"
+  },
+  "quadrat": {
+    "counts_row_major": [
+      1,
+      1,
+      1,
+      0
+    ],
+    "pearson_dispersion": "1",
+    "variance_to_mean": "1/3"
+  },
+  "ripley": [
+    {
+      "upper_squared": 1,
+      "ordered_pair_count": 0,
+      "translation_k": "0"
+    },
+    {
+      "upper_squared": 4,
+      "ordered_pair_count": 4,
+      "translation_k": "36"
+    },
+    {
+      "upper_squared": 9,
+      "ordered_pair_count": 6,
+      "translation_k": "63"
+    }
+  ],
+  "idw": [
+    {
+      "ordinal": 0,
+      "prediction": "2",
+      "coincident_station": 0
+    },
+    {
+      "ordinal": 1,
+      "prediction": "14/3",
+      "coincident_station": null
+    }
+  ],
+  "mantel": {
+    "correlation_squared": "1",
+    "correlation_sign": -1,
+    "permutation_count": 6,
+    "absolute_tail_count": 2,
+    "absolute_tail_fraction": "1/3"
+  },
+  "directional": {
+    "bins": [
+      {
+        "upper_squared": 1,
+        "pair_count": 0,
+        "semivariance": null
+      },
+      {
+        "upper_squared": 4,
+        "pair_count": 1,
+        "semivariance": "2"
+      },
+      {
+        "upper_squared": 9,
+        "pair_count": 0,
+        "semivariance": null
+      }
+    ],
+    "coincident_pair_count": 0,
+    "angular_excluded_pair_count": 2,
+    "radial_excluded_pair_count": 0
+  }
+}

@@ -1,0 +1,245 @@
+{
+  "schema": 1,
+  "name": "observational_wave127",
+  "inputs": {
+    "manski_rows": "records",
+    "manski_lower": "int64",
+    "manski_upper": "int64",
+    "lee_treated_selected": "array",
+    "lee_control_selected": "array",
+    "lee_treated_total": "int64",
+    "lee_control_total": "int64",
+    "iv_table": "array",
+    "monotone_table": "array",
+    "mediation_mediator_control": "array",
+    "mediation_mediator_treated": "array",
+    "mediation_outcome_control": "array",
+    "mediation_outcome_treated": "array",
+    "mediation_scale": "int64",
+    "did_units": "records",
+    "balance_rows": "records",
+    "balance_scale": "int64",
+    "benefit_control_probability": "int64",
+    "benefit_treated_probability": "int64",
+    "benefit_scale": "int64",
+    "ar_outcomes": "array",
+    "ar_received": "array",
+    "ar_observed": "array",
+    "ar_assignments": "array",
+    "ar_effects": "array",
+    "ar_alpha_numerator": "int64",
+    "ar_alpha_denominator": "int64",
+    "placebo_units": "records",
+    "placebo_target": "int64",
+    "bias_observed_difference": "int64",
+    "bias_treated_prevalence": "array",
+    "bias_control_prevalence": "array",
+    "bias_confounder_effect": "array",
+    "bias_scale": "int64"
+  },
+  "steps": [
+    {
+      "id": "manski",
+      "use": "metrics.bounded_outcome_manski_ate_bounds_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.manski_rows"
+        },
+        "lower": {
+          "ref": "inputs.manski_lower"
+        },
+        "upper": {
+          "ref": "inputs.manski_upper"
+        }
+      }
+    },
+    {
+      "id": "lee",
+      "use": "metrics.lee_monotone_selection_trim_bounds_int@1.0.0",
+      "with": {
+        "treated_selected": {
+          "ref": "inputs.lee_treated_selected"
+        },
+        "control_selected": {
+          "ref": "inputs.lee_control_selected"
+        },
+        "treated_total": {
+          "ref": "inputs.lee_treated_total"
+        },
+        "control_total": {
+          "ref": "inputs.lee_control_total"
+        }
+      }
+    },
+    {
+      "id": "iv",
+      "use": "causal.binary_iv_response_type_ate_bounds_int@1.0.0",
+      "with": {
+        "table": {
+          "ref": "inputs.iv_table"
+        }
+      }
+    },
+    {
+      "id": "monotone",
+      "use": "causal.monotone_binary_iv_principal_strata_int@1.0.0",
+      "with": {
+        "table": {
+          "ref": "inputs.monotone_table"
+        }
+      }
+    },
+    {
+      "id": "mediation",
+      "use": "causal.declared_mediation_g_formula_contrasts_int@1.0.0",
+      "with": {
+        "mediator_control": {
+          "ref": "inputs.mediation_mediator_control"
+        },
+        "mediator_treated": {
+          "ref": "inputs.mediation_mediator_treated"
+        },
+        "outcome_control": {
+          "ref": "inputs.mediation_outcome_control"
+        },
+        "outcome_treated": {
+          "ref": "inputs.mediation_outcome_treated"
+        },
+        "scale": {
+          "ref": "inputs.mediation_scale"
+        }
+      }
+    },
+    {
+      "id": "did",
+      "use": "metrics.staggered_group_time_did_not_yet_controls_int@1.0.0",
+      "with": {
+        "units": {
+          "ref": "inputs.did_units"
+        }
+      }
+    },
+    {
+      "id": "balance",
+      "use": "metrics.supplied_propensity_overlap_balance_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.balance_rows"
+        },
+        "scale": {
+          "ref": "inputs.balance_scale"
+        }
+      }
+    },
+    {
+      "id": "benefit",
+      "use": "metrics.binary_potential_outcome_benefit_harm_bounds_int@1.0.0",
+      "with": {
+        "control_probability": {
+          "ref": "inputs.benefit_control_probability"
+        },
+        "treated_probability": {
+          "ref": "inputs.benefit_treated_probability"
+        },
+        "scale": {
+          "ref": "inputs.benefit_scale"
+        }
+      }
+    },
+    {
+      "id": "ar",
+      "use": "metrics.finite_anderson_rubin_assignment_inversion_int@1.0.0",
+      "with": {
+        "outcomes": {
+          "ref": "inputs.ar_outcomes"
+        },
+        "received": {
+          "ref": "inputs.ar_received"
+        },
+        "observed": {
+          "ref": "inputs.ar_observed"
+        },
+        "assignments": {
+          "ref": "inputs.ar_assignments"
+        },
+        "effects": {
+          "ref": "inputs.ar_effects"
+        },
+        "alpha_numerator": {
+          "ref": "inputs.ar_alpha_numerator"
+        },
+        "alpha_denominator": {
+          "ref": "inputs.ar_alpha_denominator"
+        }
+      }
+    },
+    {
+      "id": "placebo",
+      "use": "metrics.supplied_placebo_pre_post_squared_error_rank_int@1.0.0",
+      "with": {
+        "units": {
+          "ref": "inputs.placebo_units"
+        },
+        "target": {
+          "ref": "inputs.placebo_target"
+        }
+      }
+    },
+    {
+      "id": "bias",
+      "use": "metrics.additive_binary_confounding_bias_interval_int@1.0.0",
+      "with": {
+        "observed_difference": {
+          "ref": "inputs.bias_observed_difference"
+        },
+        "treated_prevalence": {
+          "ref": "inputs.bias_treated_prevalence"
+        },
+        "control_prevalence": {
+          "ref": "inputs.bias_control_prevalence"
+        },
+        "confounder_effect": {
+          "ref": "inputs.bias_confounder_effect"
+        },
+        "scale": {
+          "ref": "inputs.bias_scale"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "manski": {
+      "ref": "steps.manski"
+    },
+    "lee": {
+      "ref": "steps.lee"
+    },
+    "iv": {
+      "ref": "steps.iv"
+    },
+    "monotone": {
+      "ref": "steps.monotone"
+    },
+    "mediation": {
+      "ref": "steps.mediation"
+    },
+    "did": {
+      "ref": "steps.did"
+    },
+    "balance": {
+      "ref": "steps.balance"
+    },
+    "benefit": {
+      "ref": "steps.benefit"
+    },
+    "ar": {
+      "ref": "steps.ar"
+    },
+    "placebo": {
+      "ref": "steps.placebo"
+    },
+    "bias": {
+      "ref": "steps.bias"
+    }
+  }
+}

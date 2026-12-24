@@ -1,0 +1,73 @@
+{
+  "rows": [
+    {
+      "key": "h1",
+      "source": "A",
+      "price_minor": 100,
+      "status": "listed"
+    },
+    {
+      "key": "h1",
+      "source": "B",
+      "price_minor": 120,
+      "status": null
+    },
+    {
+      "key": "h2",
+      "source": "A",
+      "price_minor": 0
+    },
+    {
+      "key": "h2",
+      "source": "B",
+      "status": ""
+    },
+    {
+      "key": "h3",
+      "source": "A",
+      "price_minor": 3,
+      "status": "listed"
+    },
+    {
+      "key": "h3",
+      "source": "A",
+      "price_minor": 4,
+      "status": "listed"
+    },
+    {
+      "key": "h3",
+      "source": "B",
+      "price_minor": 5,
+      "status": "reported-removed"
+    },
+    {
+      "key": "h4",
+      "source": "A",
+      "price_minor": "invalid"
+    },
+    {
+      "source": "A",
+      "extra": true
+    }
+  ],
+  "rules": [
+    {
+      "field": "price_minor",
+      "kind": "int64",
+      "null_policy": "skip",
+      "sources": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "field": "status",
+      "kind": "string",
+      "null_policy": "prefer",
+      "sources": [
+        "B",
+        "A"
+      ]
+    }
+  ]
+}

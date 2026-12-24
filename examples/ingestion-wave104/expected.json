@@ -1,0 +1,398 @@
+{
+  "compat": {
+    "old_to_new": {
+      "compatible": true,
+      "issues": []
+    },
+    "new_to_old": {
+      "compatible": true,
+      "issues": []
+    }
+  },
+  "migrate": {
+    "rows": [
+      {
+        "new": 3,
+        "added": "x"
+      },
+      {
+        "new": 5,
+        "maybe2": false,
+        "added": "x"
+      },
+      {
+        "new": -2,
+        "maybe2": null,
+        "added": "x"
+      }
+    ],
+    "retired_field_ids": [
+      2
+    ]
+  },
+  "bag": {
+    "state": [
+      {
+        "row": {
+          "id": "b",
+          "key": 1,
+          "value": 9
+        },
+        "count": 1
+      },
+      {
+        "row": {
+          "id": "c",
+          "key": 2,
+          "value": 1
+        },
+        "count": 1
+      },
+      {
+        "row": {
+          "id": "d",
+          "key": 2,
+          "value": 7
+        },
+        "count": 2
+      }
+    ]
+  },
+  "inner": {
+    "delta": [
+      {
+        "row": {
+          "left": {
+            "id": "a",
+            "key": 1,
+            "value": 3
+          },
+          "right": {
+            "key": 1,
+            "name": "one"
+          }
+        },
+        "count": -4
+      },
+      {
+        "row": {
+          "left": {
+            "id": "b",
+            "key": 1,
+            "value": 9
+          },
+          "right": {
+            "key": 1,
+            "name": "one"
+          }
+        },
+        "count": -2
+      },
+      {
+        "row": {
+          "left": {
+            "id": "c",
+            "key": 2,
+            "value": 1
+          },
+          "right": {
+            "key": 2,
+            "name": "two"
+          }
+        },
+        "count": 3
+      },
+      {
+        "row": {
+          "left": {
+            "id": "d",
+            "key": 2,
+            "value": 7
+          },
+          "right": {
+            "key": 2,
+            "name": "two"
+          }
+        },
+        "count": 6
+      }
+    ]
+  },
+  "outer": {
+    "delta": [
+      {
+        "row": {
+          "left": {
+            "id": "a",
+            "key": 1,
+            "value": 3
+          },
+          "right": {
+            "key": 1,
+            "name": "one"
+          }
+        },
+        "count": -4
+      },
+      {
+        "row": {
+          "left": {
+            "id": "b",
+            "key": 1,
+            "value": 9
+          },
+          "right": null
+        },
+        "count": 1
+      },
+      {
+        "row": {
+          "left": {
+            "id": "b",
+            "key": 1,
+            "value": 9
+          },
+          "right": {
+            "key": 1,
+            "name": "one"
+          }
+        },
+        "count": -2
+      },
+      {
+        "row": {
+          "left": {
+            "id": "c",
+            "key": 2,
+            "value": 1
+          },
+          "right": null
+        },
+        "count": -1
+      },
+      {
+        "row": {
+          "left": {
+            "id": "c",
+            "key": 2,
+            "value": 1
+          },
+          "right": {
+            "key": 2,
+            "name": "two"
+          }
+        },
+        "count": 3
+      },
+      {
+        "row": {
+          "left": {
+            "id": "d",
+            "key": 2,
+            "value": 7
+          },
+          "right": {
+            "key": 2,
+            "name": "two"
+          }
+        },
+        "count": 6
+      }
+    ]
+  },
+  "group": {
+    "changes": [
+      {
+        "before": {
+          "key": 1,
+          "count": 3,
+          "sum": "15",
+          "min": 3,
+          "max": 9
+        },
+        "after": {
+          "key": 1,
+          "count": 1,
+          "sum": "9",
+          "min": 9,
+          "max": 9
+        }
+      },
+      {
+        "before": {
+          "key": 2,
+          "count": 1,
+          "sum": "1",
+          "min": 1,
+          "max": 1
+        },
+        "after": {
+          "key": 2,
+          "count": 3,
+          "sum": "15",
+          "min": 1,
+          "max": 7
+        }
+      }
+    ]
+  },
+  "distinct": {
+    "changes": [
+      {
+        "row": {
+          "key": 1
+        },
+        "before_support": 3,
+        "after_support": 1,
+        "membership_delta": 0
+      },
+      {
+        "row": {
+          "key": 2
+        },
+        "before_support": 1,
+        "after_support": 3,
+        "membership_delta": 0
+      }
+    ]
+  },
+  "top": {
+    "delta": [
+      {
+        "row": {
+          "id": "a",
+          "key": 1,
+          "value": 3
+        },
+        "count": -2
+      },
+      {
+        "row": {
+          "id": "d",
+          "key": 2,
+          "value": 7
+        },
+        "count": 2
+      }
+    ]
+  },
+  "barrier": {
+    "valid": false,
+    "missing": [],
+    "status_mismatch": [],
+    "gaps": [
+      {
+        "partition": "a",
+        "start": 4,
+        "end": 5
+      },
+      {
+        "partition": "b",
+        "start": 2,
+        "end": 4
+      }
+    ],
+    "overlaps": [
+      {
+        "partition": "a",
+        "start": 2,
+        "end": 3
+      }
+    ],
+    "outside": []
+  },
+  "cdc": {
+    "state": [
+      {
+        "id": "b",
+        "version": 1,
+        "value": {
+          "n": 8
+        }
+      }
+    ],
+    "receipts": [
+      {
+        "tx": "t1",
+        "event_count": 2,
+        "row_count": 2
+      },
+      {
+        "tx": "t2",
+        "event_count": 1,
+        "row_count": 1
+      }
+    ]
+  },
+  "lineage": {
+    "nodes": [
+      {
+        "node": "a",
+        "received": "6",
+        "retained": "3",
+        "by_source": [
+          {
+            "source": "s",
+            "received": "6",
+            "retained": "3"
+          }
+        ]
+      },
+      {
+        "node": "b",
+        "received": "4",
+        "retained": "0",
+        "by_source": [
+          {
+            "source": "s",
+            "received": "4",
+            "retained": "0"
+          }
+        ]
+      },
+      {
+        "node": "s",
+        "received": "12",
+        "retained": "2",
+        "by_source": [
+          {
+            "source": "s",
+            "received": "12",
+            "retained": "2"
+          }
+        ]
+      },
+      {
+        "node": "t",
+        "received": "2",
+        "retained": "1",
+        "by_source": [
+          {
+            "source": "t",
+            "received": "2",
+            "retained": "1"
+          }
+        ]
+      },
+      {
+        "node": "z",
+        "received": "8",
+        "retained": "8",
+        "by_source": [
+          {
+            "source": "s",
+            "received": "7",
+            "retained": "7"
+          },
+          {
+            "source": "t",
+            "received": "1",
+            "retained": "1"
+          }
+        ]
+      }
+    ],
+    "source_total": "14",
+    "retained_total": "14"
+  }
+}

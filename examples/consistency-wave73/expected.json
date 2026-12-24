@@ -1,0 +1,201 @@
+{
+  "r0": {
+    "view_serializable": true,
+    "serial_order": [
+      0,
+      1
+    ],
+    "read_sources": [],
+    "final_writes": [
+      {
+        "key": "x",
+        "write": 1
+      },
+      {
+        "key": "y",
+        "write": 2
+      }
+    ]
+  },
+  "r1": {
+    "recoverable": false,
+    "cascadeless": false,
+    "strict": false,
+    "recovery_violations": [
+      {
+        "read": 1,
+        "write": 0
+      }
+    ],
+    "cascadeless_violations": [
+      {
+        "read": 1,
+        "write": 0
+      }
+    ],
+    "strict_violations": [
+      {
+        "access": 1,
+        "write": 0
+      }
+    ]
+  },
+  "r2": {
+    "consistent_with_snapshot_isolation": false,
+    "read_violations": [],
+    "concurrent_write_conflicts": [
+      {
+        "left": 0,
+        "right": 1,
+        "key": "x"
+      }
+    ]
+  },
+  "r3": {
+    "linearizable": true,
+    "order": [
+      1,
+      0
+    ]
+  },
+  "r4": {
+    "adds": [
+      {
+        "replica": "a",
+        "counter": 1,
+        "value": "x"
+      },
+      {
+        "replica": "a",
+        "counter": 2,
+        "value": "y"
+      },
+      {
+        "replica": "b",
+        "counter": 1,
+        "value": "x"
+      }
+    ],
+    "tombstones": [
+      {
+        "replica": "a",
+        "counter": 1
+      }
+    ],
+    "visible": [
+      "x",
+      "y"
+    ]
+  },
+  "r5": {
+    "components": [
+      {
+        "replica": "a",
+        "positive": 5,
+        "negative": 2
+      },
+      {
+        "replica": "b",
+        "positive": 0,
+        "negative": 3
+      }
+    ],
+    "value": "0"
+  },
+  "r6": {
+    "changed_width": 1,
+    "primary_changed_width": 1,
+    "ranges": [
+      {
+        "start": 3,
+        "end": 4,
+        "old": [
+          "b"
+        ],
+        "new": [
+          "a"
+        ]
+      }
+    ]
+  },
+  "range_count": 1,
+  "r7": {
+    "cross_intersection_safe": false,
+    "pairs": [
+      {
+        "pair": "old_read_new_write",
+        "all_intersect": false,
+        "old_witness": [
+          0
+        ],
+        "new_witness": [
+          1,
+          2
+        ]
+      },
+      {
+        "pair": "old_write_new_read",
+        "all_intersect": false,
+        "old_witness": [
+          0,
+          1
+        ],
+        "new_witness": [
+          2
+        ]
+      },
+      {
+        "pair": "old_write_new_write",
+        "all_intersect": true,
+        "old_witness": [],
+        "new_witness": []
+      }
+    ]
+  },
+  "r8": {
+    "consistent": false,
+    "orphan_receive_links": [
+      0
+    ],
+    "in_flight_links": []
+  },
+  "r9": {
+    "log_matching": false,
+    "committed_prefix_agreement": false,
+    "log_matching_violations": [
+      {
+        "left": "a",
+        "right": "b",
+        "matching_term_index": 1,
+        "first_difference": 1
+      }
+    ],
+    "committed_prefix_violations": [
+      {
+        "left": "a",
+        "right": "b",
+        "index": 1
+      }
+    ]
+  },
+  "r10": {
+    "monotonic_reads": false,
+    "read_your_writes": false,
+    "monotonic_read_violations": [
+      {
+        "read": 2,
+        "prior_read": 1
+      }
+    ],
+    "read_your_write_violations": [
+      {
+        "read": 1,
+        "prior_write": 0
+      },
+      {
+        "read": 2,
+        "prior_write": 0
+      }
+    ]
+  }
+}

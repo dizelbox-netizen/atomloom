@@ -1,0 +1,216 @@
+{
+  "truncated": [
+    {
+      "tick": 2,
+      "at_risk": 2,
+      "events": 1,
+      "censored": 0,
+      "survival": "1/2"
+    },
+    {
+      "tick": 4,
+      "at_risk": 2,
+      "events": 0,
+      "censored": 1,
+      "survival": "1/2"
+    },
+    {
+      "tick": 5,
+      "at_risk": 1,
+      "events": 1,
+      "censored": 0,
+      "survival": "0"
+    }
+  ],
+  "mcf": [
+    {
+      "tick": 1,
+      "at_risk": 2,
+      "events": 1,
+      "censored": 0,
+      "mean_cumulative": "1/2"
+    },
+    {
+      "tick": 2,
+      "at_risk": 2,
+      "events": 2,
+      "censored": 1,
+      "mean_cumulative": "3/2"
+    },
+    {
+      "tick": 3,
+      "at_risk": 1,
+      "events": 1,
+      "censored": 0,
+      "mean_cumulative": "5/2"
+    },
+    {
+      "tick": 4,
+      "at_risk": 1,
+      "events": 0,
+      "censored": 1,
+      "mean_cumulative": "5/2"
+    }
+  ],
+  "multistate": [
+    {
+      "tick": 1,
+      "at_risk_by_state": [
+        2,
+        1,
+        0
+      ],
+      "transitions": [
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "product": [
+        [
+          "1/2",
+          "1/2",
+          "0"
+        ],
+        [
+          "0",
+          "1",
+          "0"
+        ],
+        [
+          "0",
+          "0",
+          "1"
+        ]
+      ]
+    },
+    {
+      "tick": 2,
+      "at_risk_by_state": [
+        1,
+        2,
+        0
+      ],
+      "transitions": [
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "product": [
+        [
+          "0",
+          "3/4",
+          "1/4"
+        ],
+        [
+          "0",
+          "1/2",
+          "1/2"
+        ],
+        [
+          "0",
+          "0",
+          "1"
+        ]
+      ]
+    }
+  ],
+  "actuarial": [
+    {
+      "start": 0,
+      "end": 1,
+      "at_risk": 10,
+      "effective_at_risk": "9",
+      "interval_survival": "7/9",
+      "survival": "7/9"
+    },
+    {
+      "start": 1,
+      "end": 3,
+      "at_risk": 6,
+      "effective_at_risk": "11/2",
+      "interval_survival": "9/11",
+      "survival": "7/11"
+    }
+  ],
+  "trend": {
+    "sign": 1,
+    "statistic_squared": "1",
+    "mean_tick": "2"
+  },
+  "renewal": {
+    "pmf": [
+      {
+        "count": 0,
+        "probability": "0"
+      },
+      {
+        "count": 1,
+        "probability": "3/4"
+      },
+      {
+        "count": 2,
+        "probability": "1/8"
+      },
+      {
+        "count": 3,
+        "probability": "1/8"
+      }
+    ],
+    "expected_count": "11/8"
+  },
+  "replacement": {
+    "best_age": 2,
+    "best_cost_rate": "2",
+    "candidates": [
+      {
+        "age": 1,
+        "failure_probability": "1/2",
+        "expected_cycle_cost": "3",
+        "expected_cycle_duration": "1",
+        "cost_rate": "3"
+      },
+      {
+        "age": 2,
+        "failure_probability": "1/2",
+        "expected_cycle_cost": "3",
+        "expected_cycle_duration": "3/2",
+        "cost_rate": "2"
+      },
+      {
+        "age": 3,
+        "failure_probability": "1",
+        "expected_cycle_cost": "5",
+        "expected_cycle_duration": "2",
+        "cost_rate": "5/2"
+      }
+    ]
+  },
+  "network": {
+    "reliability": "3/8",
+    "enumerated_states": 16
+  }
+}

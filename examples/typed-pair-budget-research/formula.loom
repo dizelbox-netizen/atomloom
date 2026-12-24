@@ -1,0 +1,53 @@
+loom 1;
+formula typed_pair_budget_research;
+
+input signatures: records;
+input initial_sources: array;
+input source_candidates: records;
+input target: string;
+input targets: array;
+input max_nodes: int64;
+input authored_plan: object;
+input mutation_step: int64;
+input cut_selected: array;
+
+
+# Exact symbolic reachability, not registry lookup.
+let initial_closure = logic.derive_typed_signature_closure@1.0.0(signatures = $inputs.signatures, sources = $inputs.initial_sources);
+
+# Find missing declared source capabilities; no real fetch.
+let missing_source = optimization.minimum_typed_source_addition_cost_int@1.0.0(signatures = $inputs.signatures, sources = $inputs.initial_sources, targets = $inputs.targets, candidates = $inputs.source_candidates);
+let source_found = object.get_bool@1.0.0(object = $steps.missing_source, field = "found");
+assert selected_additions when $steps.source_found then object.get_array@1.0.0(object = $steps.missing_source, field = "additions");
+let ready_sources = array.union@1.0.0(left = $inputs.initial_sources, right = $steps.selected_additions);
+let ready_closure = logic.derive_typed_signature_closure@1.0.0(signatures = $inputs.signatures, sources = $steps.ready_sources);
+
+# Compare finite syntactic tree and reusable-type cost.
+let tree = optimization.minimum_typed_expression_tree_cost_int@1.0.0(signatures = $inputs.signatures, sources = $steps.ready_sources, target = $inputs.target, max_nodes = $inputs.max_nodes);
+let shared = optimization.minimum_shared_typed_construction_cost_int@1.0.0(signatures = $inputs.signatures, sources = $steps.ready_sources, targets = $inputs.targets);
+let tree_counts = logic.count_typed_expression_trees_by_size@1.0.0(signatures = $inputs.signatures, sources = $steps.ready_sources, target = $inputs.target, max_nodes = $inputs.max_nodes);
+
+# Normalize an explicitly authored abstract duplicate graph, not executable generated code.
+let share_authored = logic.share_identical_typed_expression_nodes@1.0.0(signatures = $inputs.signatures, plan = $inputs.authored_plan);
+let plan_inputs = object.get_array@1.0.0(object = $steps.share_authored, field = "inputs");
+let plan_steps = object.get_array@1.0.0(object = $steps.share_authored, field = "steps");
+let plan_outputs = object.get_array@1.0.0(object = $steps.share_authored, field = "outputs");
+let plan_a = object.set_array@1.0.0(object = {}, field = "inputs", value = $steps.plan_inputs);
+let plan_b = object.set_array@1.0.0(object = $steps.plan_a, field = "steps", value = $steps.plan_steps);
+let normalized_plan = object.set_array@1.0.0(object = $steps.plan_b, field = "outputs", value = $steps.plan_outputs);
+
+# Inspect typed local substitutions and selected cut only.
+let mutation = logic.enumerate_typed_node_rebinding_mutations@1.0.0(signatures = $inputs.signatures, plan = $steps.normalized_plan, step = $inputs.mutation_step);
+let cut = logic.inspect_typed_subgraph_cut_interface@1.0.0(signatures = $inputs.signatures, plan = $steps.normalized_plan, selected = $inputs.cut_selected);
+
+output initial_closure = $steps.initial_closure;
+output missing_source = $steps.missing_source;
+output ready_sources = $steps.ready_sources;
+output ready_closure = $steps.ready_closure;
+output tree = $steps.tree;
+output shared = $steps.shared;
+output tree_counts = $steps.tree_counts;
+output share_authored = $steps.share_authored;
+output normalized_plan = $steps.normalized_plan;
+output mutation = $steps.mutation;
+output cut = $steps.cut;

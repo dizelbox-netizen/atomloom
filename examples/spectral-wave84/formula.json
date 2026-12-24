@@ -1,0 +1,205 @@
+{
+  "schema": 1,
+  "name": "spectral_matrix_lab",
+  "inputs": {
+    "plu_matrix": "array",
+    "minimal_matrix": "array",
+    "jordan_matrix": "array",
+    "jordan_eigenvalues": "array",
+    "drazin_matrix": "array",
+    "projectors_matrix": "array",
+    "projectors_eigenvalues": "array",
+    "cg_matrix": "array",
+    "cg_rhs": "array",
+    "cg_initial": "array",
+    "cg_iterations": "int64",
+    "sor_matrix": "array",
+    "sor_rhs": "array",
+    "sor_initial": "array",
+    "sor_iterations": "int64",
+    "sor_omega_numerator": "int64",
+    "sor_omega_denominator": "int64",
+    "lanczos_matrix": "array",
+    "lanczos_seed": "array",
+    "lanczos_iterations": "int64",
+    "gersh_matrix": "array",
+    "exponential_matrix": "array",
+    "schur_matrix": "array",
+    "schur_split": "int64"
+  },
+  "steps": [
+    {
+      "id": "plu",
+      "use": "math.matrix_pivoted_plu_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.plu_matrix"
+        }
+      }
+    },
+    {
+      "id": "minimal",
+      "use": "math.matrix_minimal_polynomial_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.minimal_matrix"
+        }
+      }
+    },
+    {
+      "id": "jordan",
+      "use": "math.matrix_integer_spectrum_jordan_blocks_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.jordan_matrix"
+        },
+        "eigenvalues": {
+          "ref": "inputs.jordan_eigenvalues"
+        }
+      }
+    },
+    {
+      "id": "drazin",
+      "use": "math.matrix_drazin_inverse_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.drazin_matrix"
+        }
+      }
+    },
+    {
+      "id": "projectors",
+      "use": "math.matrix_distinct_spectrum_projectors_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.projectors_matrix"
+        },
+        "eigenvalues": {
+          "ref": "inputs.projectors_eigenvalues"
+        }
+      }
+    },
+    {
+      "id": "cg",
+      "use": "math.conjugate_gradient_exact_trace_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.cg_matrix"
+        },
+        "rhs": {
+          "ref": "inputs.cg_rhs"
+        },
+        "initial": {
+          "ref": "inputs.cg_initial"
+        },
+        "iterations": {
+          "ref": "inputs.cg_iterations"
+        }
+      }
+    },
+    {
+      "id": "sor",
+      "use": "math.sequential_sor_exact_trace_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.sor_matrix"
+        },
+        "rhs": {
+          "ref": "inputs.sor_rhs"
+        },
+        "initial": {
+          "ref": "inputs.sor_initial"
+        },
+        "iterations": {
+          "ref": "inputs.sor_iterations"
+        },
+        "omega_numerator": {
+          "ref": "inputs.sor_omega_numerator"
+        },
+        "omega_denominator": {
+          "ref": "inputs.sor_omega_denominator"
+        }
+      }
+    },
+    {
+      "id": "lanczos",
+      "use": "math.symmetric_lanczos_rational_basis_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.lanczos_matrix"
+        },
+        "seed": {
+          "ref": "inputs.lanczos_seed"
+        },
+        "iterations": {
+          "ref": "inputs.lanczos_iterations"
+        }
+      }
+    },
+    {
+      "id": "gersh",
+      "use": "math.symmetric_gershgorin_interval_components_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.gersh_matrix"
+        }
+      }
+    },
+    {
+      "id": "exponential",
+      "use": "math.nilpotent_matrix_exponential_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.exponential_matrix"
+        }
+      }
+    },
+    {
+      "id": "schur",
+      "use": "math.matrix_leading_block_schur_complement_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.schur_matrix"
+        },
+        "split": {
+          "ref": "inputs.schur_split"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "plu": {
+      "ref": "steps.plu"
+    },
+    "minimal": {
+      "ref": "steps.minimal"
+    },
+    "jordan": {
+      "ref": "steps.jordan"
+    },
+    "drazin": {
+      "ref": "steps.drazin"
+    },
+    "projectors": {
+      "ref": "steps.projectors"
+    },
+    "cg": {
+      "ref": "steps.cg"
+    },
+    "sor": {
+      "ref": "steps.sor"
+    },
+    "lanczos": {
+      "ref": "steps.lanczos"
+    },
+    "gersh": {
+      "ref": "steps.gersh"
+    },
+    "exponential": {
+      "ref": "steps.exponential"
+    },
+    "schur": {
+      "ref": "steps.schur"
+    }
+  }
+}

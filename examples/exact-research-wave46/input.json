@@ -1,0 +1,118 @@
+{
+  "influence_rows": [
+    {
+      "x": 0,
+      "y": 1
+    },
+    {
+      "x": 1,
+      "y": 0
+    },
+    {
+      "x": 2,
+      "y": 4
+    },
+    {
+      "x": 3,
+      "y": 2
+    }
+  ],
+  "decision_rows": [
+    {
+      "score": 0,
+      "event": false
+    },
+    {
+      "score": 2,
+      "event": true
+    },
+    {
+      "score": 4,
+      "event": false
+    },
+    {
+      "score": 4,
+      "event": true
+    }
+  ],
+  "decision_threshold": 2,
+  "decision_scale": 4,
+  "agreement_pairs": [
+    {
+      "left": 1,
+      "right": 2
+    },
+    {
+      "left": 4,
+      "right": 3
+    },
+    {
+      "left": 8,
+      "right": 11
+    }
+  ],
+  "partial_auc_rows": [
+    {
+      "score": 4,
+      "event": true
+    },
+    {
+      "score": 4,
+      "event": false
+    },
+    {
+      "score": 2,
+      "event": true
+    },
+    {
+      "score": 0,
+      "event": false
+    }
+  ],
+  "partial_auc_fpr_numerator": 1,
+  "partial_auc_fpr_denominator": 4,
+  "hotelling_observations": [
+    [
+      0,
+      0
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      3,
+      2
+    ]
+  ],
+  "hotelling_null_mean": [
+    0,
+    0
+  ],
+  "decomposition_rows": [
+    {
+      "group": 0,
+      "x": 0,
+      "y": 1
+    },
+    {
+      "group": 0,
+      "x": 1,
+      "y": 3
+    },
+    {
+      "group": 1,
+      "x": 1,
+      "y": 2
+    },
+    {
+      "group": 1,
+      "x": 3,
+      "y": 8
+    }
+  ]
+}

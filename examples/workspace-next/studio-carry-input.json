@@ -1,0 +1,18 @@
+{
+  "prior": [
+    {
+      "id": 1,
+      "label": "old"
+    },
+    {
+      "id": 9223372036854775807,
+      "label": "retain"
+    }
+  ],
+  "observed": [
+    {
+      "id": 1,
+      "label": "new"
+    }
+  ]
+}

@@ -1,0 +1,835 @@
+{
+ "bind_nodes": [
+  {
+   "parent": -1,
+   "tag": "main",
+   "attributes": {
+    "id": "r"
+   },
+   "text": ""
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "a",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 1,
+   "tag": "h2",
+   "attributes": {
+    "id": "x"
+   },
+   "text": "Alpha"
+  },
+  {
+   "parent": 1,
+   "tag": "section",
+   "attributes": {
+    "id": "b",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 3,
+   "tag": "h2",
+   "attributes": {
+    "id": "y"
+   },
+   "text": "Beta"
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "c",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 5,
+   "tag": "h2",
+   "attributes": {
+    "id": "z"
+   },
+   "text": "Gamma"
+  },
+  {
+   "parent": 0,
+   "tag": "aside",
+   "attributes": {
+    "id": "Q"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "d"
+   },
+   "text": ""
+  },
+  {
+   "parent": 8,
+   "tag": "span",
+   "attributes": {
+    "id": "s"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "e"
+   },
+   "text": ""
+  },
+  {
+   "parent": 10,
+   "tag": "span",
+   "attributes": {
+    "id": "t"
+   },
+   "text": ""
+  }
+ ],
+ "bind_owners": [
+  1,
+  3,
+  5
+ ],
+ "bind_candidates": [
+  {
+   "node": 2,
+   "field": "title",
+   "value": "Alpha"
+  },
+  {
+   "node": 4,
+   "field": "title",
+   "value": "Beta"
+  },
+  {
+   "node": 6,
+   "field": "title",
+   "value": "Beta"
+  },
+  {
+   "node": 0,
+   "field": "title",
+   "value": "Outside"
+  }
+ ],
+ "repeat_nodes": [
+  {
+   "parent": -1,
+   "tag": "main",
+   "attributes": {
+    "id": "r"
+   },
+   "text": ""
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "a",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 1,
+   "tag": "h2",
+   "attributes": {
+    "id": "x"
+   },
+   "text": "Alpha"
+  },
+  {
+   "parent": 1,
+   "tag": "section",
+   "attributes": {
+    "id": "b",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 3,
+   "tag": "h2",
+   "attributes": {
+    "id": "y"
+   },
+   "text": "Beta"
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "c",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 5,
+   "tag": "h2",
+   "attributes": {
+    "id": "z"
+   },
+   "text": "Gamma"
+  },
+  {
+   "parent": 0,
+   "tag": "aside",
+   "attributes": {
+    "id": "Q"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "d"
+   },
+   "text": ""
+  },
+  {
+   "parent": 8,
+   "tag": "span",
+   "attributes": {
+    "id": "s"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "e"
+   },
+   "text": ""
+  },
+  {
+   "parent": 10,
+   "tag": "span",
+   "attributes": {
+    "id": "t"
+   },
+   "text": ""
+  }
+ ],
+ "predicates_nodes": [
+  {
+   "parent": -1,
+   "tag": "main",
+   "attributes": {
+    "id": "r"
+   },
+   "text": ""
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "a",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 1,
+   "tag": "h2",
+   "attributes": {
+    "id": "x"
+   },
+   "text": "Alpha"
+  },
+  {
+   "parent": 1,
+   "tag": "section",
+   "attributes": {
+    "id": "b",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 3,
+   "tag": "h2",
+   "attributes": {
+    "id": "y"
+   },
+   "text": "Beta"
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "c",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 5,
+   "tag": "h2",
+   "attributes": {
+    "id": "z"
+   },
+   "text": "Gamma"
+  },
+  {
+   "parent": 0,
+   "tag": "aside",
+   "attributes": {
+    "id": "Q"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "d"
+   },
+   "text": ""
+  },
+  {
+   "parent": 8,
+   "tag": "span",
+   "attributes": {
+    "id": "s"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "e"
+   },
+   "text": ""
+  },
+  {
+   "parent": 10,
+   "tag": "span",
+   "attributes": {
+    "id": "t"
+   },
+   "text": ""
+  }
+ ],
+ "predicates_positive": [
+  1,
+  3,
+  5
+ ],
+ "predicates_negative": [
+  0,
+  2,
+  4,
+  7,
+  8
+ ],
+ "predicates_predicates": [
+  {
+   "kind": "tag",
+   "name": "section",
+   "value": ""
+  },
+  {
+   "kind": "attribute_present",
+   "name": "role",
+   "value": ""
+  },
+  {
+   "kind": "attribute_equals",
+   "name": "role",
+   "value": "card"
+  }
+ ],
+ "address_nodes": [
+  {
+   "parent": -1,
+   "tag": "main",
+   "attributes": {
+    "id": "r"
+   },
+   "text": ""
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "a",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 1,
+   "tag": "h2",
+   "attributes": {
+    "id": "x"
+   },
+   "text": "Alpha"
+  },
+  {
+   "parent": 1,
+   "tag": "section",
+   "attributes": {
+    "id": "b",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 3,
+   "tag": "h2",
+   "attributes": {
+    "id": "y"
+   },
+   "text": "Beta"
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "c",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 5,
+   "tag": "h2",
+   "attributes": {
+    "id": "z"
+   },
+   "text": "Gamma"
+  },
+  {
+   "parent": 0,
+   "tag": "aside",
+   "attributes": {
+    "id": "Q"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "d"
+   },
+   "text": ""
+  },
+  {
+   "parent": 8,
+   "tag": "span",
+   "attributes": {
+    "id": "s"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "e"
+   },
+   "text": ""
+  },
+  {
+   "parent": 10,
+   "tag": "span",
+   "attributes": {
+    "id": "t"
+   },
+   "text": ""
+  }
+ ],
+ "address_target": 4,
+ "address_anchor_attribute": "role",
+ "changes_before": [
+  {
+   "parent": -1,
+   "tag": "main",
+   "attributes": {
+    "id": "r"
+   },
+   "text": ""
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "a",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 1,
+   "tag": "h2",
+   "attributes": {
+    "id": "x"
+   },
+   "text": "Alpha"
+  },
+  {
+   "parent": 1,
+   "tag": "section",
+   "attributes": {
+    "id": "b",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 3,
+   "tag": "h2",
+   "attributes": {
+    "id": "y"
+   },
+   "text": "Beta"
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "c",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 5,
+   "tag": "h2",
+   "attributes": {
+    "id": "z"
+   },
+   "text": "Gamma"
+  },
+  {
+   "parent": 0,
+   "tag": "aside",
+   "attributes": {
+    "id": "Q"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "d"
+   },
+   "text": ""
+  },
+  {
+   "parent": 8,
+   "tag": "span",
+   "attributes": {
+    "id": "s"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "e"
+   },
+   "text": ""
+  },
+  {
+   "parent": 10,
+   "tag": "span",
+   "attributes": {
+    "id": "t"
+   },
+   "text": ""
+  }
+ ],
+ "changes_after": [
+  {
+   "parent": -1,
+   "tag": "main",
+   "attributes": {
+    "id": "r"
+   },
+   "text": ""
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "c",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 1,
+   "tag": "h2",
+   "attributes": {
+    "id": "z"
+   },
+   "text": "Gamma"
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "a",
+    "role": "updated"
+   },
+   "text": ""
+  },
+  {
+   "parent": 3,
+   "tag": "h2",
+   "attributes": {
+    "id": "x"
+   },
+   "text": "Alpha!"
+  },
+  {
+   "parent": 0,
+   "tag": "section",
+   "attributes": {
+    "id": "b",
+    "role": "card"
+   },
+   "text": ""
+  },
+  {
+   "parent": 5,
+   "tag": "h2",
+   "attributes": {
+    "id": "y"
+   },
+   "text": "Beta"
+  },
+  {
+   "parent": 0,
+   "tag": "aside",
+   "attributes": {
+    "id": "Q"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "e"
+   },
+   "text": ""
+  },
+  {
+   "parent": 8,
+   "tag": "span",
+   "attributes": {
+    "id": "t"
+   },
+   "text": ""
+  },
+  {
+   "parent": 7,
+   "tag": "div",
+   "attributes": {
+    "id": "d"
+   },
+   "text": ""
+  },
+  {
+   "parent": 10,
+   "tag": "span",
+   "attributes": {
+    "id": "s"
+   },
+   "text": ""
+  },
+  {
+   "parent": 0,
+   "tag": "footer",
+   "attributes": {
+    "id": "new"
+   },
+   "text": ""
+  }
+ ],
+ "changes_identity_attribute": "id",
+ "cardinality_owners": [
+  1,
+  3,
+  5
+ ],
+ "cardinality_rules": [
+  {
+   "field": "title",
+   "min": 1,
+   "max": 1,
+   "unique_across_owners": true
+  }
+ ],
+ "choice_candidates": [
+  {
+   "url": "saved-small",
+   "mode": "w",
+   "value": 400
+  },
+  {
+   "url": "saved-medium",
+   "mode": "w",
+   "value": 800
+  },
+  {
+   "url": "saved-large",
+   "mode": "w",
+   "value": 1200
+  }
+ ],
+ "choice_slot_width": 360,
+ "choice_dpr_milli": 2000,
+ "image_audit_observations": [
+  {
+   "url": "same",
+   "mode": "w",
+   "value": 400,
+   "intrinsic_width": 400,
+   "intrinsic_height": 200
+  },
+  {
+   "url": "same",
+   "mode": "w",
+   "value": 800,
+   "intrinsic_width": 700,
+   "intrinsic_height": 350
+  },
+  {
+   "url": "unknown",
+   "mode": "w",
+   "value": 800,
+   "intrinsic_width": null,
+   "intrinsic_height": null
+  },
+  {
+   "url": "other",
+   "mode": "w",
+   "value": 1200,
+   "intrinsic_width": 1200,
+   "intrinsic_height": 600
+  }
+ ],
+ "pages_start": "p1",
+ "pages_pages": [
+  {
+   "id": "p1",
+   "next": [
+    "p2",
+    "missing"
+   ],
+   "card_ids": [
+    "A",
+    "A"
+   ]
+  },
+  {
+   "id": "p2",
+   "next": [
+    "p1",
+    "p3"
+   ],
+   "card_ids": [
+    "B",
+    "A"
+   ]
+  },
+  {
+   "id": "p3",
+   "next": [],
+   "card_ids": [
+    "C"
+   ]
+  },
+  {
+   "id": "isolated",
+   "next": [],
+   "card_ids": [
+    "D"
+   ]
+  }
+ ],
+ "headers_before": [
+  [
+   "Price",
+   "min"
+  ],
+  [
+   "Price",
+   "max"
+  ],
+  [
+   "Name"
+  ]
+ ],
+ "headers_after": [
+  [
+   "Name"
+  ],
+  [
+   "Price",
+   "max"
+  ],
+  [
+   "New"
+  ]
+ ],
+ "headers_rows": [
+  [
+   3,
+   5,
+   "x"
+  ],
+  [
+   null,
+   9,
+   "y"
+  ]
+ ],
+ "text_runs": [
+  {
+   "node": 2,
+   "text": "  Hello",
+   "break_before": false
+  },
+  {
+   "node": 3,
+   "text": "🌟 world ",
+   "break_before": false
+  },
+  {
+   "node": 4,
+   "text": "line",
+   "break_before": true
+  },
+  {
+   "node": 5,
+   "text": "\n end ",
+   "break_before": false
+  }
+ ]
+}

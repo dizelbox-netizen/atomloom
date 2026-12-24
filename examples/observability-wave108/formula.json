@@ -1,0 +1,205 @@
+{
+  "schema": 1,
+  "name": "observability_wave108",
+  "inputs": {
+    "clocks_clocks": "records",
+    "clocks_messages": "records",
+    "events_events": "records",
+    "events_constraints": "records",
+    "events_queries": "records",
+    "critical_durations": "array",
+    "critical_arcs": "records",
+    "critical_reductions": "array",
+    "children_spans": "records",
+    "children_rules": "records",
+    "exclusive_start": "int64",
+    "exclusive_end": "int64",
+    "exclusive_children": "records",
+    "wrap_modulus": "int64",
+    "wrap_pairs": "records",
+    "reset_samples": "records",
+    "reset_resets": "records",
+    "reset_max_rate": "int64",
+    "latency_pairs": "records",
+    "latency_threshold": "int64",
+    "jaccard_windows": "records",
+    "onset_incidents": "records",
+    "outage_status": "array",
+    "outage_max_transitions": "int64"
+  },
+  "steps": [
+    {
+      "id": "clocks",
+      "use": "metrics.bound_saved_message_clock_offsets_int@1.0.0",
+      "with": {
+        "clocks": {
+          "ref": "inputs.clocks_clocks"
+        },
+        "messages": {
+          "ref": "inputs.clocks_messages"
+        }
+      }
+    },
+    {
+      "id": "events",
+      "use": "metrics.tighten_saved_event_time_lag_bounds_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.events_events"
+        },
+        "constraints": {
+          "ref": "inputs.events_constraints"
+        },
+        "queries": {
+          "ref": "inputs.events_queries"
+        }
+      }
+    },
+    {
+      "id": "critical",
+      "use": "metrics.audit_critical_path_stage_reduction_sensitivity_int@1.0.0",
+      "with": {
+        "durations": {
+          "ref": "inputs.critical_durations"
+        },
+        "arcs": {
+          "ref": "inputs.critical_arcs"
+        },
+        "reductions": {
+          "ref": "inputs.critical_reductions"
+        }
+      }
+    },
+    {
+      "id": "children",
+      "use": "trace.audit_declared_immediate_child_span_contract@1.0.0",
+      "with": {
+        "spans": {
+          "ref": "inputs.children_spans"
+        },
+        "rules": {
+          "ref": "inputs.children_rules"
+        }
+      }
+    },
+    {
+      "id": "exclusive",
+      "use": "metrics.bound_uncertain_child_exclusive_wall_ticks_int@1.0.0",
+      "with": {
+        "start": {
+          "ref": "inputs.exclusive_start"
+        },
+        "end": {
+          "ref": "inputs.exclusive_end"
+        },
+        "children": {
+          "ref": "inputs.exclusive_children"
+        }
+      }
+    },
+    {
+      "id": "wrap",
+      "use": "metrics.bound_modular_multiwrap_counter_deltas_int@1.0.0",
+      "with": {
+        "modulus": {
+          "ref": "inputs.wrap_modulus"
+        },
+        "pairs": {
+          "ref": "inputs.wrap_pairs"
+        }
+      }
+    },
+    {
+      "id": "reset",
+      "use": "metrics.reconcile_explicit_counter_reset_epochs_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.reset_samples"
+        },
+        "resets": {
+          "ref": "inputs.reset_resets"
+        },
+        "max_rate": {
+          "ref": "inputs.reset_max_rate"
+        }
+      }
+    },
+    {
+      "id": "latency",
+      "use": "metrics.bound_paired_latency_interval_changes_int@1.0.0",
+      "with": {
+        "pairs": {
+          "ref": "inputs.latency_pairs"
+        },
+        "threshold": {
+          "ref": "inputs.latency_threshold"
+        }
+      }
+    },
+    {
+      "id": "jaccard",
+      "use": "metrics.bound_missing_binary_symptom_jaccard_int@1.0.0",
+      "with": {
+        "windows": {
+          "ref": "inputs.jaccard_windows"
+        }
+      }
+    },
+    {
+      "id": "onset",
+      "use": "metrics.bound_paired_symptom_onset_leads_int@1.0.0",
+      "with": {
+        "incidents": {
+          "ref": "inputs.onset_incidents"
+        }
+      }
+    },
+    {
+      "id": "outage",
+      "use": "metrics.bound_discrete_outage_ticks_with_transition_budget_int@1.0.0",
+      "with": {
+        "status": {
+          "ref": "inputs.outage_status"
+        },
+        "max_transitions": {
+          "ref": "inputs.outage_max_transitions"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "clocks": {
+      "ref": "steps.clocks"
+    },
+    "events": {
+      "ref": "steps.events"
+    },
+    "critical": {
+      "ref": "steps.critical"
+    },
+    "children": {
+      "ref": "steps.children"
+    },
+    "exclusive": {
+      "ref": "steps.exclusive"
+    },
+    "wrap": {
+      "ref": "steps.wrap"
+    },
+    "reset": {
+      "ref": "steps.reset"
+    },
+    "latency": {
+      "ref": "steps.latency"
+    },
+    "jaccard": {
+      "ref": "steps.jaccard"
+    },
+    "onset": {
+      "ref": "steps.onset"
+    },
+    "outage": {
+      "ref": "steps.outage"
+    }
+  }
+}

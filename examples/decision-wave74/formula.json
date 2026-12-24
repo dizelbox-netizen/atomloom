@@ -1,0 +1,224 @@
+{
+  "schema": 1,
+  "name": "decision_wave74",
+  "inputs": {
+    "points": "array",
+    "reference_point": "array",
+    "approximation": "array",
+    "reference": "array",
+    "runs": "array",
+    "queries": "array",
+    "costs": "array",
+    "weights": "array",
+    "ideal": "array",
+    "indifference": "array",
+    "preference": "array",
+    "veto": "array",
+    "concordance_numerator": "int64",
+    "concordance_denominator": "int64",
+    "units": "int64",
+    "payoffs": "array",
+    "prior_weights": "array",
+    "signal_weights": "array",
+    "scale": "int64",
+    "information_cost": "int64",
+    "performance_costs": "array",
+    "thresholds": "records"
+  },
+  "steps": [
+    {
+      "id": "hypervolume",
+      "use": "metrics.dominated_hypervolume_contributions_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        },
+        "reference_point": {
+          "ref": "inputs.reference_point"
+        }
+      }
+    },
+    {
+      "id": "epsilon",
+      "use": "metrics.directed_additive_epsilon_indicator_int@1.0.0",
+      "with": {
+        "approximation": {
+          "ref": "inputs.approximation"
+        },
+        "reference": {
+          "ref": "inputs.reference"
+        }
+      }
+    },
+    {
+      "id": "igd",
+      "use": "metrics.inverted_generational_distance_squared_int@1.0.0",
+      "with": {
+        "approximation": {
+          "ref": "inputs.approximation"
+        },
+        "reference": {
+          "ref": "inputs.reference"
+        }
+      }
+    },
+    {
+      "id": "attainment",
+      "use": "metrics.empirical_attainment_query_int@1.0.0",
+      "with": {
+        "runs": {
+          "ref": "inputs.runs"
+        },
+        "queries": {
+          "ref": "inputs.queries"
+        }
+      }
+    },
+    {
+      "id": "chebyshev",
+      "use": "decision.weighted_chebyshev_compromise_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.costs"
+        },
+        "weights": {
+          "ref": "inputs.weights"
+        },
+        "ideal": {
+          "ref": "inputs.ideal"
+        }
+      }
+    },
+    {
+      "id": "topsis",
+      "use": "decision.topsis_vector_normalized_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.costs"
+        },
+        "weights": {
+          "ref": "inputs.weights"
+        }
+      }
+    },
+    {
+      "id": "promethee",
+      "use": "decision.promethee_linear_net_flows_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.costs"
+        },
+        "weights": {
+          "ref": "inputs.weights"
+        },
+        "indifference": {
+          "ref": "inputs.indifference"
+        },
+        "preference": {
+          "ref": "inputs.preference"
+        }
+      }
+    },
+    {
+      "id": "electre",
+      "use": "decision.electre_concordance_veto_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.costs"
+        },
+        "weights": {
+          "ref": "inputs.weights"
+        },
+        "veto": {
+          "ref": "inputs.veto"
+        },
+        "concordance_numerator": {
+          "ref": "inputs.concordance_numerator"
+        },
+        "concordance_denominator": {
+          "ref": "inputs.concordance_denominator"
+        }
+      }
+    },
+    {
+      "id": "weight_grid",
+      "use": "decision.finite_weight_grid_winner_robustness_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.costs"
+        },
+        "units": {
+          "ref": "inputs.units"
+        }
+      }
+    },
+    {
+      "id": "evsi",
+      "use": "decision.expected_value_sample_information_int@1.0.0",
+      "with": {
+        "payoffs": {
+          "ref": "inputs.payoffs"
+        },
+        "prior_weights": {
+          "ref": "inputs.prior_weights"
+        },
+        "signal_weights": {
+          "ref": "inputs.signal_weights"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        },
+        "information_cost": {
+          "ref": "inputs.information_cost"
+        }
+      }
+    },
+    {
+      "id": "profiles",
+      "use": "metrics.dolan_more_performance_profiles_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.performance_costs"
+        },
+        "thresholds": {
+          "ref": "inputs.thresholds"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "hypervolume": {
+      "ref": "steps.hypervolume"
+    },
+    "epsilon": {
+      "ref": "steps.epsilon"
+    },
+    "igd": {
+      "ref": "steps.igd"
+    },
+    "attainment": {
+      "ref": "steps.attainment"
+    },
+    "chebyshev": {
+      "ref": "steps.chebyshev"
+    },
+    "topsis": {
+      "ref": "steps.topsis"
+    },
+    "promethee": {
+      "ref": "steps.promethee"
+    },
+    "electre": {
+      "ref": "steps.electre"
+    },
+    "weight_grid": {
+      "ref": "steps.weight_grid"
+    },
+    "evsi": {
+      "ref": "steps.evsi"
+    },
+    "profiles": {
+      "ref": "steps.profiles"
+    }
+  }
+}

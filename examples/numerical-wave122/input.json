@@ -1,0 +1,228 @@
+{
+  "pchip_points": [
+    {
+      "x": 0,
+      "y": 0
+    },
+    {
+      "x": 1,
+      "y": 2
+    },
+    {
+      "x": 3,
+      "y": 3
+    },
+    {
+      "x": 4,
+      "y": 3
+    }
+  ],
+  "quad_nodes": [
+    -1,
+    0,
+    1
+  ],
+  "quad_moments": [
+    {
+      "numerator": 2,
+      "denominator": 1
+    },
+    {
+      "numerator": 0,
+      "denominator": 1
+    },
+    {
+      "numerator": 2,
+      "denominator": 3
+    },
+    {
+      "numerator": 0,
+      "denominator": 1
+    },
+    {
+      "numerator": 2,
+      "denominator": 5
+    }
+  ],
+  "rich_samples": [
+    20,
+    8,
+    5,
+    4
+  ],
+  "rich_ratio": 2,
+  "rich_order": 1,
+  "newton_coefficients": [
+    -2,
+    0,
+    1
+  ],
+  "newton_lower": 1,
+  "newton_upper": 2,
+  "minimax_points": [
+    {
+      "x": -2,
+      "y": 3
+    },
+    {
+      "x": -1,
+      "y": 0
+    },
+    {
+      "x": 0,
+      "y": 2
+    },
+    {
+      "x": 1,
+      "y": 0
+    },
+    {
+      "x": 2,
+      "y": 3
+    }
+  ],
+  "minimax_degree": 2,
+  "envelope_lines": [
+    {
+      "slope": 2,
+      "intercept": 0
+    },
+    {
+      "slope": -1,
+      "intercept": 3
+    },
+    {
+      "slope": 0,
+      "intercept": 1
+    }
+  ],
+  "envelope_lower": -1,
+  "envelope_upper": 4,
+  "regret_lines": [
+    {
+      "slope": 2,
+      "intercept": 0
+    },
+    {
+      "slope": -1,
+      "intercept": 3
+    },
+    {
+      "slope": 0,
+      "intercept": 1
+    }
+  ],
+  "regret_lower": -1,
+  "regret_upper": 4,
+  "morris_trajectories": [
+    [
+      {
+        "x": [
+          0,
+          0
+        ],
+        "y": 1
+      },
+      {
+        "x": [
+          2,
+          0
+        ],
+        "y": 5
+      },
+      {
+        "x": [
+          2,
+          1
+        ],
+        "y": 9
+      }
+    ],
+    [
+      {
+        "x": [
+          3,
+          2
+        ],
+        "y": 9
+      },
+      {
+        "x": [
+          3,
+          0
+        ],
+        "y": 3
+      },
+      {
+        "x": [
+          1,
+          0
+        ],
+        "y": 1
+      }
+    ]
+  ],
+  "sobol_levels": [
+    2,
+    3
+  ],
+  "sobol_responses": [
+    0,
+    1,
+    2,
+    4,
+    6,
+    8
+  ],
+  "shapley_rows": [
+    {
+      "levels": [
+        0,
+        0
+      ],
+      "value": 1,
+      "weight": 2
+    },
+    {
+      "levels": [
+        1,
+        1
+      ],
+      "value": 5,
+      "weight": 1
+    },
+    {
+      "levels": [
+        1,
+        1
+      ],
+      "value": 7,
+      "weight": 1
+    },
+    {
+      "levels": [
+        0,
+        1
+      ],
+      "value": 2,
+      "weight": 1
+    }
+  ],
+  "coord_levels": [
+    2,
+    3
+  ],
+  "coord_objective": [
+    5,
+    3,
+    4,
+    2,
+    4,
+    1
+  ],
+  "coord_initial": [
+    0,
+    0
+  ],
+  "coord_max_sweeps": 3
+}

@@ -1,0 +1,235 @@
+{
+  "schema": 1,
+  "name": "text71",
+  "inputs": {
+    "i0_text": "string",
+    "i1_text": "string",
+    "i1_patterns": "array",
+    "i2_text": "string",
+    "i3_text": "string",
+    "i4_text": "string",
+    "i4_pattern": "string",
+    "i4_max_distance": "int64",
+    "i5_text": "string",
+    "i7_terminals": "array",
+    "i7_nonterminals": "array",
+    "i7_start": "string",
+    "i7_productions": "records",
+    "i8_terminals": "array",
+    "i8_nonterminals": "array",
+    "i8_start": "string",
+    "i8_productions": "records",
+    "i8_tokens": "array",
+    "i9_base": "string",
+    "i9_left": "records",
+    "i9_right": "records",
+    "i10_left": "string",
+    "i10_right": "string",
+    "i10_minimum_length": "int64"
+  },
+  "steps": [
+    {
+      "id": "r0",
+      "use": "text.build_unicode_suffix_array@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.i0_text"
+        }
+      }
+    },
+    {
+      "id": "r1",
+      "use": "text.find_overlapping_multi_literal_spans@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.i1_text"
+        },
+        "patterns": {
+          "ref": "inputs.i1_patterns"
+        }
+      }
+    },
+    {
+      "id": "r2",
+      "use": "text.shortest_unique_starting_spans@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.i2_text"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "use": "text.minimum_palindromic_partition@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.i3_text"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "use": "text.find_bounded_levenshtein_spans@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.i4_text"
+        },
+        "pattern": {
+          "ref": "inputs.i4_pattern"
+        },
+        "max_distance": {
+          "ref": "inputs.i4_max_distance"
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "use": "text.cyclic_burrows_wheeler_transform@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.i5_text"
+        }
+      }
+    },
+    {
+      "id": "bwt_last",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r5"
+        },
+        "field": {
+          "value": "last"
+        }
+      }
+    },
+    {
+      "id": "bwt_primary",
+      "use": "object.get_int64@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r5"
+        },
+        "field": {
+          "value": "primary"
+        }
+      }
+    },
+    {
+      "id": "r6",
+      "use": "text.inverse_cyclic_burrows_wheeler_transform@1.0.0",
+      "with": {
+        "last": {
+          "ref": "steps.bwt_last"
+        },
+        "primary": {
+          "ref": "steps.bwt_primary"
+        }
+      }
+    },
+    {
+      "id": "r7",
+      "use": "text.analyze_ll1_grammar@1.0.0",
+      "with": {
+        "terminals": {
+          "ref": "inputs.i7_terminals"
+        },
+        "nonterminals": {
+          "ref": "inputs.i7_nonterminals"
+        },
+        "start": {
+          "ref": "inputs.i7_start"
+        },
+        "productions": {
+          "ref": "inputs.i7_productions"
+        }
+      }
+    },
+    {
+      "id": "r8",
+      "use": "text.count_cnf_grammar_parses@1.0.0",
+      "with": {
+        "terminals": {
+          "ref": "inputs.i8_terminals"
+        },
+        "nonterminals": {
+          "ref": "inputs.i8_nonterminals"
+        },
+        "start": {
+          "ref": "inputs.i8_start"
+        },
+        "productions": {
+          "ref": "inputs.i8_productions"
+        },
+        "tokens": {
+          "ref": "inputs.i8_tokens"
+        }
+      }
+    },
+    {
+      "id": "r9",
+      "use": "text.merge_base_relative_rune_edits@1.0.0",
+      "with": {
+        "base": {
+          "ref": "inputs.i9_base"
+        },
+        "left": {
+          "ref": "inputs.i9_left"
+        },
+        "right": {
+          "ref": "inputs.i9_right"
+        }
+      }
+    },
+    {
+      "id": "r10",
+      "use": "text.find_pairwise_maximal_exact_spans@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.i10_left"
+        },
+        "right": {
+          "ref": "inputs.i10_right"
+        },
+        "minimum_length": {
+          "ref": "inputs.i10_minimum_length"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "r0": {
+      "ref": "steps.r0"
+    },
+    "r1": {
+      "ref": "steps.r1"
+    },
+    "r2": {
+      "ref": "steps.r2"
+    },
+    "r3": {
+      "ref": "steps.r3"
+    },
+    "r4": {
+      "ref": "steps.r4"
+    },
+    "r5": {
+      "ref": "steps.r5"
+    },
+    "r6": {
+      "ref": "steps.r6"
+    },
+    "r7": {
+      "ref": "steps.r7"
+    },
+    "r8": {
+      "ref": "steps.r8"
+    },
+    "r9": {
+      "ref": "steps.r9"
+    },
+    "r10": {
+      "ref": "steps.r10"
+    }
+  }
+}

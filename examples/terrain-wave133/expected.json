@@ -1,0 +1,521 @@
+{
+  "d8": {
+    "height": 3,
+    "width": 3,
+    "cells": [
+      {
+        "cell": 0,
+        "status": "downhill",
+        "receiver": 3,
+        "slope_squared": "16"
+      },
+      {
+        "cell": 1,
+        "status": "downhill",
+        "receiver": 5,
+        "slope_squared": "8"
+      },
+      {
+        "cell": 2,
+        "status": "missing",
+        "receiver": null,
+        "slope_squared": null
+      },
+      {
+        "cell": 3,
+        "status": "downhill",
+        "receiver": 7,
+        "slope_squared": "1/2"
+      },
+      {
+        "cell": 4,
+        "status": "downhill",
+        "receiver": 5,
+        "slope_squared": "9"
+      },
+      {
+        "cell": 5,
+        "status": "sink_or_flat",
+        "receiver": null,
+        "slope_squared": "0"
+      },
+      {
+        "cell": 6,
+        "status": "downhill",
+        "receiver": 7,
+        "slope_squared": "4"
+      },
+      {
+        "cell": 7,
+        "status": "sink_or_flat",
+        "receiver": null,
+        "slope_squared": "0"
+      },
+      {
+        "cell": 8,
+        "status": "sink_or_flat",
+        "receiver": null,
+        "slope_squared": "0"
+      }
+    ]
+  },
+  "accumulate": {
+    "accumulation": [
+      "6",
+      "3",
+      "4",
+      "7",
+      "3"
+    ],
+    "sinks": [
+      {
+        "node": 3,
+        "mass": "7",
+        "source_contributions": [
+          "4",
+          "1",
+          "0",
+          "2",
+          "0"
+        ]
+      },
+      {
+        "node": 4,
+        "mass": "3",
+        "source_contributions": [
+          "2",
+          "0",
+          "0",
+          "0",
+          "1"
+        ]
+      }
+    ]
+  },
+  "orders": {
+    "strahler": [
+      1,
+      1,
+      2,
+      1,
+      2,
+      1
+    ],
+    "shreve": [
+      1,
+      1,
+      2,
+      1,
+      3,
+      1
+    ]
+  },
+  "segments": {
+    "junctions": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "isolated": [
+      5
+    ],
+    "segments": [
+      {
+        "from": 0,
+        "to": 2,
+        "path": [
+          0,
+          2
+        ],
+        "edges": 1
+      },
+      {
+        "from": 1,
+        "to": 2,
+        "path": [
+          1,
+          2
+        ],
+        "edges": 1
+      },
+      {
+        "from": 2,
+        "to": 4,
+        "path": [
+          2,
+          4
+        ],
+        "edges": 1
+      },
+      {
+        "from": 3,
+        "to": 4,
+        "path": [
+          3,
+          4
+        ],
+        "edges": 1
+      }
+    ]
+  },
+  "contour": {
+    "faces": [
+      {
+        "face": 0,
+        "status": "segment",
+        "points": [
+          [
+            "0",
+            "4"
+          ],
+          [
+            "2",
+            "0"
+          ]
+        ]
+      },
+      {
+        "face": 1,
+        "status": "point",
+        "points": [
+          [
+            "0",
+            "4"
+          ]
+        ]
+      }
+    ]
+  },
+  "stage": {
+    "rows": [
+      {
+        "level": -1,
+        "sublevel_area": "0",
+        "depth_integral": "0"
+      },
+      {
+        "level": 0,
+        "sublevel_area": "0",
+        "depth_integral": "0"
+      },
+      {
+        "level": 1,
+        "sublevel_area": "1",
+        "depth_integral": "1/3"
+      },
+      {
+        "level": 2,
+        "sublevel_area": "4",
+        "depth_integral": "8/3"
+      },
+      {
+        "level": 3,
+        "sublevel_area": "9",
+        "depth_integral": "9"
+      },
+      {
+        "level": 4,
+        "sublevel_area": "16",
+        "depth_integral": "64/3"
+      },
+      {
+        "level": 5,
+        "sublevel_area": "16",
+        "depth_integral": "112/3"
+      }
+    ]
+  },
+  "arrival": {
+    "input_mass": "9",
+    "outlet_mass": "9",
+    "arrivals": [
+      {
+        "sink": 3,
+        "time": 2,
+        "mass": "7/2"
+      },
+      {
+        "sink": 3,
+        "time": 3,
+        "mass": "2"
+      },
+      {
+        "sink": 4,
+        "time": 3,
+        "mass": "3/2"
+      },
+      {
+        "sink": 4,
+        "time": 4,
+        "mass": "2"
+      }
+    ]
+  },
+  "runoff": {
+    "threshold_crossing": 3,
+    "rows": [
+      {
+        "rain_increment": 0,
+        "cumulative_rain": 0,
+        "runoff_increment": "0",
+        "cumulative_runoff": "0",
+        "cumulative_nonrunoff": "0"
+      },
+      {
+        "rain_increment": 2,
+        "cumulative_rain": 2,
+        "runoff_increment": "0",
+        "cumulative_runoff": "0",
+        "cumulative_nonrunoff": "2"
+      },
+      {
+        "rain_increment": 1,
+        "cumulative_rain": 3,
+        "runoff_increment": "0",
+        "cumulative_runoff": "0",
+        "cumulative_nonrunoff": "3"
+      },
+      {
+        "rain_increment": 2,
+        "cumulative_rain": 5,
+        "runoff_increment": "4/7",
+        "cumulative_runoff": "4/7",
+        "cumulative_nonrunoff": "31/7"
+      },
+      {
+        "rain_increment": 4,
+        "cumulative_rain": 9,
+        "runoff_increment": "208/77",
+        "cumulative_runoff": "36/11",
+        "cumulative_nonrunoff": "63/11"
+      },
+      {
+        "rain_increment": 0,
+        "cumulative_rain": 9,
+        "runoff_increment": "0",
+        "cumulative_runoff": "36/11",
+        "cumulative_nonrunoff": "63/11"
+      }
+    ],
+    "total_rain": 9,
+    "total_runoff": "36/11",
+    "total_nonrunoff": "63/11"
+  },
+  "horizon": {
+    "observer_elevation": 3,
+    "rows": [
+      {
+        "sample": 1,
+        "slope": "1",
+        "visible": true,
+        "blocking_sample": null,
+        "horizon_slope": "1",
+        "horizon_sample": 1
+      },
+      {
+        "sample": 2,
+        "slope": "3/2",
+        "visible": true,
+        "blocking_sample": null,
+        "horizon_slope": "3/2",
+        "horizon_sample": 2
+      },
+      {
+        "sample": 3,
+        "slope": "2",
+        "visible": true,
+        "blocking_sample": null,
+        "horizon_slope": "2",
+        "horizon_sample": 3
+      },
+      {
+        "sample": 4,
+        "slope": "1",
+        "visible": false,
+        "blocking_sample": 3,
+        "horizon_slope": "2",
+        "horizon_sample": 3
+      }
+    ]
+  },
+  "routes": {
+    "found": true,
+    "frontier": [
+      {
+        "distance": 2,
+        "ascent": 6,
+        "path": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "distance": 4,
+        "ascent": 2,
+        "path": [
+          0,
+          3,
+          4,
+          5,
+          2
+        ]
+      }
+    ]
+  },
+  "interval": {
+    "height": 2,
+    "width": 2,
+    "cells": [
+      {
+        "cell": 0,
+        "missing": false,
+        "necessary": false,
+        "possibilities": [
+          {
+            "receiver": null,
+            "local_assignment": [
+              {
+                "cell": 0,
+                "elevation": 0
+              },
+              {
+                "cell": 1,
+                "elevation": 0
+              },
+              {
+                "cell": 2,
+                "elevation": 1
+              }
+            ]
+          },
+          {
+            "receiver": 1,
+            "local_assignment": [
+              {
+                "cell": 0,
+                "elevation": 1
+              },
+              {
+                "cell": 1,
+                "elevation": 0
+              },
+              {
+                "cell": 2,
+                "elevation": 1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "cell": 1,
+        "missing": false,
+        "necessary": false,
+        "possibilities": [
+          {
+            "receiver": null,
+            "local_assignment": [
+              {
+                "cell": 0,
+                "elevation": 0
+              },
+              {
+                "cell": 1,
+                "elevation": 0
+              },
+              {
+                "cell": 2,
+                "elevation": 1
+              }
+            ]
+          },
+          {
+            "receiver": 0,
+            "local_assignment": [
+              {
+                "cell": 0,
+                "elevation": 0
+              },
+              {
+                "cell": 1,
+                "elevation": 1
+              },
+              {
+                "cell": 2,
+                "elevation": 1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "cell": 2,
+        "missing": false,
+        "necessary": false,
+        "possibilities": [
+          {
+            "receiver": null,
+            "local_assignment": [
+              {
+                "cell": 0,
+                "elevation": 1
+              },
+              {
+                "cell": 1,
+                "elevation": 1
+              },
+              {
+                "cell": 2,
+                "elevation": 1
+              }
+            ]
+          },
+          {
+            "receiver": 0,
+            "local_assignment": [
+              {
+                "cell": 0,
+                "elevation": 0
+              },
+              {
+                "cell": 1,
+                "elevation": 0
+              },
+              {
+                "cell": 2,
+                "elevation": 1
+              }
+            ]
+          },
+          {
+            "receiver": 1,
+            "local_assignment": [
+              {
+                "cell": 0,
+                "elevation": 1
+              },
+              {
+                "cell": 1,
+                "elevation": 0
+              },
+              {
+                "cell": 2,
+                "elevation": 1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "cell": 3,
+        "missing": true,
+        "necessary": false,
+        "possibilities": []
+      }
+    ]
+  }
+}

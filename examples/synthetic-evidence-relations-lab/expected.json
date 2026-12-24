@@ -1,0 +1,605 @@
+{
+  "citation_audit": {
+    "citations": [
+      {
+        "id": "q-a",
+        "document": "A",
+        "offset_status": "exact",
+        "state": "verified",
+        "match_starts": [
+          0
+        ]
+      },
+      {
+        "id": "q-copy",
+        "document": "A-copy",
+        "offset_status": "exact",
+        "state": "verified",
+        "match_starts": [
+          0
+        ]
+      },
+      {
+        "id": "q-b",
+        "document": "B",
+        "offset_status": "exact",
+        "state": "verified",
+        "match_starts": [
+          0
+        ]
+      },
+      {
+        "id": "q-c",
+        "document": "C",
+        "offset_status": "exact",
+        "state": "verified",
+        "match_starts": [
+          0
+        ]
+      },
+      {
+        "id": "q-d",
+        "document": "D",
+        "offset_status": "mismatch",
+        "state": "relocated_unique",
+        "match_starts": [
+          1
+        ]
+      },
+      {
+        "id": "q-e",
+        "document": "E",
+        "offset_status": "mismatch",
+        "state": "ambiguous",
+        "match_starts": [
+          0,
+          3
+        ]
+      },
+      {
+        "id": "q-f",
+        "document": "F",
+        "offset_status": "missing_document",
+        "state": "missing_document",
+        "match_starts": []
+      },
+      {
+        "id": "q-g",
+        "document": "G",
+        "offset_status": "exact",
+        "state": "verified",
+        "match_starts": [
+          0
+        ]
+      },
+      {
+        "id": "q-h",
+        "document": "H",
+        "offset_status": "exact",
+        "state": "verified",
+        "match_starts": [
+          0
+        ]
+      }
+    ]
+  },
+  "verified_annotations": [
+    {
+      "citation_id": "q-a",
+      "document": "A",
+      "family": "family-1",
+      "claim": "fictional-path-review",
+      "requirement": "first-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-copy",
+      "document": "A-copy",
+      "family": "family-1",
+      "claim": "fictional-path-review",
+      "requirement": "first-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-b",
+      "document": "B",
+      "family": "family-2",
+      "claim": "fictional-path-review",
+      "requirement": "first-link",
+      "status": "contradict"
+    },
+    {
+      "citation_id": "q-c",
+      "document": "C",
+      "family": "family-3",
+      "claim": "fictional-path-review",
+      "requirement": "countercheck",
+      "status": "unknown"
+    },
+    {
+      "citation_id": "q-g",
+      "document": "G",
+      "family": "family-7",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-h",
+      "document": "H",
+      "family": "family-8",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "status": "support"
+    }
+  ],
+  "held_annotations": [
+    {
+      "citation_id": "q-d",
+      "document": "D",
+      "family": "family-4",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-e",
+      "document": "E",
+      "family": "family-5",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "status": "support"
+    },
+    {
+      "citation_id": "q-f",
+      "document": "F",
+      "family": "family-6",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "status": "support"
+    }
+  ],
+  "all_declared_coverage": {
+    "claims": [
+      {
+        "claim": "fictional-path-review",
+        "all_requirements_have_declared_support": false,
+        "has_declared_contradiction": true,
+        "requirements_without_support": [
+          "countercheck"
+        ],
+        "requirements": [
+          {
+            "requirement": "countercheck",
+            "support_families": [],
+            "contradict_families": [],
+            "unknown_families": [
+              "family-3"
+            ],
+            "conflicting_families": [],
+            "families": [
+              {
+                "family": "family-3",
+                "documents": [
+                  "C"
+                ],
+                "states": [
+                  "unknown"
+                ],
+                "observations": [
+                  {
+                    "document": "C",
+                    "status": "unknown"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "requirement": "first-link",
+            "support_families": [
+              "family-1"
+            ],
+            "contradict_families": [
+              "family-2"
+            ],
+            "unknown_families": [],
+            "conflicting_families": [],
+            "families": [
+              {
+                "family": "family-1",
+                "documents": [
+                  "A",
+                  "A-copy"
+                ],
+                "states": [
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "A",
+                    "status": "support"
+                  },
+                  {
+                    "document": "A-copy",
+                    "status": "support"
+                  }
+                ]
+              },
+              {
+                "family": "family-2",
+                "documents": [
+                  "B"
+                ],
+                "states": [
+                  "contradict"
+                ],
+                "observations": [
+                  {
+                    "document": "B",
+                    "status": "contradict"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "requirement": "second-link",
+            "support_families": [
+              "family-4",
+              "family-5",
+              "family-6",
+              "family-7",
+              "family-8"
+            ],
+            "contradict_families": [],
+            "unknown_families": [],
+            "conflicting_families": [],
+            "families": [
+              {
+                "family": "family-4",
+                "documents": [
+                  "D"
+                ],
+                "states": [
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "D",
+                    "status": "support"
+                  }
+                ]
+              },
+              {
+                "family": "family-5",
+                "documents": [
+                  "E"
+                ],
+                "states": [
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "E",
+                    "status": "support"
+                  }
+                ]
+              },
+              {
+                "family": "family-6",
+                "documents": [
+                  "F"
+                ],
+                "states": [
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "F",
+                    "status": "support"
+                  }
+                ]
+              },
+              {
+                "family": "family-7",
+                "documents": [
+                  "G"
+                ],
+                "states": [
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "G",
+                    "status": "support"
+                  }
+                ]
+              },
+              {
+                "family": "family-8",
+                "documents": [
+                  "H"
+                ],
+                "states": [
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "H",
+                    "status": "support"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "verified_citation_coverage": {
+    "claims": [
+      {
+        "claim": "fictional-path-review",
+        "all_requirements_have_declared_support": false,
+        "has_declared_contradiction": true,
+        "requirements_without_support": [
+          "countercheck"
+        ],
+        "requirements": [
+          {
+            "requirement": "countercheck",
+            "support_families": [],
+            "contradict_families": [],
+            "unknown_families": [
+              "family-3"
+            ],
+            "conflicting_families": [],
+            "families": [
+              {
+                "family": "family-3",
+                "documents": [
+                  "C"
+                ],
+                "states": [
+                  "unknown"
+                ],
+                "observations": [
+                  {
+                    "document": "C",
+                    "status": "unknown"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "requirement": "first-link",
+            "support_families": [
+              "family-1"
+            ],
+            "contradict_families": [
+              "family-2"
+            ],
+            "unknown_families": [],
+            "conflicting_families": [],
+            "families": [
+              {
+                "family": "family-1",
+                "documents": [
+                  "A",
+                  "A-copy"
+                ],
+                "states": [
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "A",
+                    "status": "support"
+                  },
+                  {
+                    "document": "A-copy",
+                    "status": "support"
+                  }
+                ]
+              },
+              {
+                "family": "family-2",
+                "documents": [
+                  "B"
+                ],
+                "states": [
+                  "contradict"
+                ],
+                "observations": [
+                  {
+                    "document": "B",
+                    "status": "contradict"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "requirement": "second-link",
+            "support_families": [
+              "family-7",
+              "family-8"
+            ],
+            "contradict_families": [],
+            "unknown_families": [],
+            "conflicting_families": [],
+            "families": [
+              {
+                "family": "family-7",
+                "documents": [
+                  "G"
+                ],
+                "states": [
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "G",
+                    "status": "support"
+                  }
+                ]
+              },
+              {
+                "family": "family-8",
+                "documents": [
+                  "H"
+                ],
+                "states": [
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "H",
+                    "status": "support"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "admitted_fact_links": [
+    {
+      "citation_id": "q-a",
+      "document": "A",
+      "claim": "fictional-path-review",
+      "requirement": "first-link",
+      "subject": "alpha",
+      "predicate": "edge",
+      "object": "beta"
+    },
+    {
+      "citation_id": "q-g",
+      "document": "G",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "subject": "beta",
+      "predicate": "edge",
+      "object": "gamma"
+    },
+    {
+      "citation_id": "q-h",
+      "document": "H",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "subject": "alpha",
+      "predicate": "path",
+      "object": "gamma"
+    }
+  ],
+  "excluded_fact_links": [
+    {
+      "citation_id": "q-d",
+      "document": "D",
+      "claim": "fictional-path-review",
+      "requirement": "second-link",
+      "subject": "beta",
+      "predicate": "edge",
+      "object": "gamma"
+    },
+    {
+      "citation_id": "q-b",
+      "document": "B",
+      "claim": "fictional-path-review",
+      "requirement": "first-link",
+      "subject": "alpha",
+      "predicate": "edge",
+      "object": "beta"
+    }
+  ],
+  "declared_base": [
+    {
+      "subject": "alpha",
+      "predicate": "edge",
+      "object": "beta"
+    },
+    {
+      "subject": "beta",
+      "predicate": "edge",
+      "object": "gamma"
+    },
+    {
+      "subject": "alpha",
+      "predicate": "path",
+      "object": "gamma"
+    }
+  ],
+  "closure": {
+    "facts": [
+      {
+        "triple": {
+          "subject": "alpha",
+          "predicate": "edge",
+          "object": "beta"
+        },
+        "round": 0,
+        "rule": null,
+        "premises": []
+      },
+      {
+        "triple": {
+          "subject": "alpha",
+          "predicate": "path",
+          "object": "gamma"
+        },
+        "round": 0,
+        "rule": null,
+        "premises": []
+      },
+      {
+        "triple": {
+          "subject": "beta",
+          "predicate": "edge",
+          "object": "gamma"
+        },
+        "round": 0,
+        "rule": null,
+        "premises": []
+      }
+    ]
+  },
+  "minimal_supports": {
+    "found": true,
+    "supports": [
+      [
+        2
+      ],
+      [
+        0,
+        1
+      ]
+    ]
+  },
+  "inconsistency_core": {
+    "consistent": false,
+    "core": [
+      2
+    ],
+    "violated": [
+      {
+        "subject": "alpha",
+        "predicate": "path",
+        "object": "gamma"
+      }
+    ]
+  },
+  "repair_suggestion": {
+    "removed": [
+      0,
+      2
+    ],
+    "retained": [
+      1
+    ],
+    "deletion_count": 2
+  }
+}

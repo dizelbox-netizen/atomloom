@@ -1,0 +1,193 @@
+{
+  "schema": 1,
+  "name": "finite_topology_lab",
+  "inputs": {
+    "betti_simplices": "array",
+    "basis_simplices": "array",
+    "basis_dimension": "int64",
+    "persistence_filtration": "records",
+    "relative_simplices": "array",
+    "relative_subcomplex": "array",
+    "inclusion_simplices": "array",
+    "inclusion_subcomplex": "array",
+    "inclusion_dimension": "int64",
+    "rips_distances": "array",
+    "rips_threshold": "int64",
+    "rips_max_dimension": "int64",
+    "nerve_sets": "array",
+    "nerve_max_dimension": "int64",
+    "collapse_simplices": "array",
+    "hodge_simplices": "array",
+    "hodge_dimension": "int64",
+    "bottleneck_left": "records",
+    "bottleneck_right": "records",
+    "landscape_diagram": "records",
+    "landscape_ranks": "int64"
+  },
+  "steps": [
+    {
+      "id": "betti",
+      "use": "math.simplicial_betti_mod2_int@1.0.0",
+      "with": {
+        "simplices": {
+          "ref": "inputs.betti_simplices"
+        }
+      }
+    },
+    {
+      "id": "basis",
+      "use": "math.simplicial_homology_cycle_basis_mod2_int@1.0.0",
+      "with": {
+        "simplices": {
+          "ref": "inputs.basis_simplices"
+        },
+        "dimension": {
+          "ref": "inputs.basis_dimension"
+        }
+      }
+    },
+    {
+      "id": "persistence",
+      "use": "math.simplicial_persistence_intervals_mod2_int@1.0.0",
+      "with": {
+        "filtration": {
+          "ref": "inputs.persistence_filtration"
+        }
+      }
+    },
+    {
+      "id": "relative",
+      "use": "math.simplicial_relative_betti_mod2_int@1.0.0",
+      "with": {
+        "simplices": {
+          "ref": "inputs.relative_simplices"
+        },
+        "subcomplex": {
+          "ref": "inputs.relative_subcomplex"
+        }
+      }
+    },
+    {
+      "id": "inclusion",
+      "use": "math.simplicial_inclusion_homology_rank_mod2_int@1.0.0",
+      "with": {
+        "simplices": {
+          "ref": "inputs.inclusion_simplices"
+        },
+        "subcomplex": {
+          "ref": "inputs.inclusion_subcomplex"
+        },
+        "dimension": {
+          "ref": "inputs.inclusion_dimension"
+        }
+      }
+    },
+    {
+      "id": "rips",
+      "use": "math.vietoris_rips_metric_filtration_int@1.0.0",
+      "with": {
+        "distances": {
+          "ref": "inputs.rips_distances"
+        },
+        "threshold": {
+          "ref": "inputs.rips_threshold"
+        },
+        "max_dimension": {
+          "ref": "inputs.rips_max_dimension"
+        }
+      }
+    },
+    {
+      "id": "nerve",
+      "use": "math.finite_cover_nerve_simplices_int@1.0.0",
+      "with": {
+        "sets": {
+          "ref": "inputs.nerve_sets"
+        },
+        "max_dimension": {
+          "ref": "inputs.nerve_max_dimension"
+        }
+      }
+    },
+    {
+      "id": "collapse",
+      "use": "math.simplicial_elementary_collapse_trace_int@1.0.0",
+      "with": {
+        "simplices": {
+          "ref": "inputs.collapse_simplices"
+        }
+      }
+    },
+    {
+      "id": "hodge",
+      "use": "math.simplicial_hodge_harmonic_basis_int@1.0.0",
+      "with": {
+        "simplices": {
+          "ref": "inputs.hodge_simplices"
+        },
+        "dimension": {
+          "ref": "inputs.hodge_dimension"
+        }
+      }
+    },
+    {
+      "id": "bottleneck",
+      "use": "metrics.persistence_diagram_bottleneck_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.bottleneck_left"
+        },
+        "right": {
+          "ref": "inputs.bottleneck_right"
+        }
+      }
+    },
+    {
+      "id": "landscape",
+      "use": "metrics.persistence_landscape_rank_integrals_int@1.0.0",
+      "with": {
+        "diagram": {
+          "ref": "inputs.landscape_diagram"
+        },
+        "ranks": {
+          "ref": "inputs.landscape_ranks"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "betti": {
+      "ref": "steps.betti"
+    },
+    "basis": {
+      "ref": "steps.basis"
+    },
+    "persistence": {
+      "ref": "steps.persistence"
+    },
+    "relative": {
+      "ref": "steps.relative"
+    },
+    "inclusion": {
+      "ref": "steps.inclusion"
+    },
+    "rips": {
+      "ref": "steps.rips"
+    },
+    "nerve": {
+      "ref": "steps.nerve"
+    },
+    "collapse": {
+      "ref": "steps.collapse"
+    },
+    "hodge": {
+      "ref": "steps.hodge"
+    },
+    "bottleneck": {
+      "ref": "steps.bottleneck"
+    },
+    "landscape": {
+      "ref": "steps.landscape"
+    }
+  }
+}

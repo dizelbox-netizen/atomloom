@@ -1,0 +1,221 @@
+{
+  "schema": 1,
+  "name": "consistency73",
+  "inputs": {
+    "i0_transaction_count": "int64",
+    "i0_observations": "records",
+    "i1_transaction_count": "int64",
+    "i1_events": "records",
+    "i2_transactions": "records",
+    "i3_model": "string",
+    "i3_initial": "array",
+    "i3_operations": "records",
+    "i4_states": "records",
+    "i5_states": "records",
+    "i6_modulus": "int64",
+    "i6_old": "records",
+    "i6_new": "records",
+    "i6_replicas": "int64",
+    "i7_node_count": "int64",
+    "i7_old": "object",
+    "i7_new": "object",
+    "i8_process_lengths": "array",
+    "i8_cut": "array",
+    "i8_links": "records",
+    "i9_servers": "records",
+    "i10_events": "records"
+  },
+  "steps": [
+    {
+      "id": "r0",
+      "use": "records.audit_view_serializability_int@1.0.0",
+      "with": {
+        "transaction_count": {
+          "ref": "inputs.i0_transaction_count"
+        },
+        "observations": {
+          "ref": "inputs.i0_observations"
+        }
+      }
+    },
+    {
+      "id": "r1",
+      "use": "records.audit_transaction_recovery_properties_int@1.0.0",
+      "with": {
+        "transaction_count": {
+          "ref": "inputs.i1_transaction_count"
+        },
+        "events": {
+          "ref": "inputs.i1_events"
+        }
+      }
+    },
+    {
+      "id": "r2",
+      "use": "records.audit_committed_snapshot_isolation_int@1.0.0",
+      "with": {
+        "transactions": {
+          "ref": "inputs.i2_transactions"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "use": "records.check_finite_history_linearizability_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.i3_model"
+        },
+        "initial": {
+          "ref": "inputs.i3_initial"
+        },
+        "operations": {
+          "ref": "inputs.i3_operations"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "use": "records.merge_observed_remove_set_states_int@1.0.0",
+      "with": {
+        "states": {
+          "ref": "inputs.i4_states"
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "use": "records.merge_pn_counter_states_int@1.0.0",
+      "with": {
+        "states": {
+          "ref": "inputs.i5_states"
+        }
+      }
+    },
+    {
+      "id": "r6",
+      "use": "records.plan_consistent_ring_reassignment_int@1.0.0",
+      "with": {
+        "modulus": {
+          "ref": "inputs.i6_modulus"
+        },
+        "old": {
+          "ref": "inputs.i6_old"
+        },
+        "new": {
+          "ref": "inputs.i6_new"
+        },
+        "replicas": {
+          "ref": "inputs.i6_replicas"
+        }
+      }
+    },
+    {
+      "id": "ranges",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r6"
+        },
+        "field": {
+          "value": "ranges"
+        }
+      }
+    },
+    {
+      "id": "range_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.ranges"
+        }
+      }
+    },
+    {
+      "id": "r7",
+      "use": "records.audit_cross_configuration_quorum_intersections_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.i7_node_count"
+        },
+        "old": {
+          "ref": "inputs.i7_old"
+        },
+        "new": {
+          "ref": "inputs.i7_new"
+        }
+      }
+    },
+    {
+      "id": "r8",
+      "use": "records.audit_message_consistent_cut_int@1.0.0",
+      "with": {
+        "process_lengths": {
+          "ref": "inputs.i8_process_lengths"
+        },
+        "cut": {
+          "ref": "inputs.i8_cut"
+        },
+        "links": {
+          "ref": "inputs.i8_links"
+        }
+      }
+    },
+    {
+      "id": "r9",
+      "use": "records.audit_saved_raft_log_invariants_int@1.0.0",
+      "with": {
+        "servers": {
+          "ref": "inputs.i9_servers"
+        }
+      }
+    },
+    {
+      "id": "r10",
+      "use": "records.audit_session_read_guarantees_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.i10_events"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "r0": {
+      "ref": "steps.r0"
+    },
+    "r1": {
+      "ref": "steps.r1"
+    },
+    "r2": {
+      "ref": "steps.r2"
+    },
+    "r3": {
+      "ref": "steps.r3"
+    },
+    "r4": {
+      "ref": "steps.r4"
+    },
+    "r5": {
+      "ref": "steps.r5"
+    },
+    "r6": {
+      "ref": "steps.r6"
+    },
+    "range_count": {
+      "ref": "steps.range_count"
+    },
+    "r7": {
+      "ref": "steps.r7"
+    },
+    "r8": {
+      "ref": "steps.r8"
+    },
+    "r9": {
+      "ref": "steps.r9"
+    },
+    "r10": {
+      "ref": "steps.r10"
+    }
+  }
+}

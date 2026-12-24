@@ -1,0 +1,7 @@
+loom 1;
+formula saved_wig_fixed_step_int;
+input blocks: records;
+let text=file.encode_wig_fixed_step_int@1.0.0(blocks=$inputs.blocks);
+let back=file.decode_wig_fixed_step_int@1.0.0(text=$steps.text);
+output text=$steps.text;
+output blocks=$steps.back;

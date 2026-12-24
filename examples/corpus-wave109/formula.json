@@ -1,0 +1,241 @@
+{
+  "schema": 1,
+  "name": "corpus_wave109",
+  "inputs": {
+    "slop_documents": "records",
+    "slop_query": "array",
+    "slop_max_slop": "int64",
+    "align_documents": "records",
+    "align_units": "records",
+    "align_max_span": "int64",
+    "boolean_documents": "records",
+    "boolean_query": "object",
+    "bm25f_documents": "records",
+    "bm25f_fields": "records",
+    "bm25f_weights": "records",
+    "bm25f_k1_num": "int64",
+    "bm25f_k1_den": "int64",
+    "dirichlet_documents": "records",
+    "dirichlet_query": "array",
+    "dirichlet_mu": "int64",
+    "mmr_documents": "records",
+    "mmr_relevance": "records",
+    "mmr_lambda_num": "int64",
+    "mmr_lambda_den": "int64",
+    "mmr_count": "int64",
+    "cluster_documents": "records",
+    "cluster_shingle_size": "int64",
+    "cluster_threshold_num": "int64",
+    "cluster_threshold_den": "int64",
+    "lcs_left": "array",
+    "lcs_right": "array",
+    "anchors_documents": "records",
+    "anchors_max_length": "int64",
+    "citations_documents": "records",
+    "citations_citations": "records",
+    "evidence_claims": "records",
+    "evidence_evidence": "records"
+  },
+  "steps": [
+    {
+      "id": "slop",
+      "use": "records.query_ordered_slop_phrase_alignments_int@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.slop_documents"
+        },
+        "query": {
+          "ref": "inputs.slop_query"
+        },
+        "max_slop": {
+          "ref": "inputs.slop_max_slop"
+        }
+      }
+    },
+    {
+      "id": "align",
+      "use": "records.align_weighted_ordered_query_units_int@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.align_documents"
+        },
+        "units": {
+          "ref": "inputs.align_units"
+        },
+        "max_span": {
+          "ref": "inputs.align_max_span"
+        }
+      }
+    },
+    {
+      "id": "boolean",
+      "use": "records.evaluate_partial_boolean_term_query@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.boolean_documents"
+        },
+        "query": {
+          "ref": "inputs.boolean_query"
+        }
+      }
+    },
+    {
+      "id": "bm25f",
+      "use": "records.rank_bm25f_explicit_field_idf_int@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.bm25f_documents"
+        },
+        "fields": {
+          "ref": "inputs.bm25f_fields"
+        },
+        "weights": {
+          "ref": "inputs.bm25f_weights"
+        },
+        "k1_num": {
+          "ref": "inputs.bm25f_k1_num"
+        },
+        "k1_den": {
+          "ref": "inputs.bm25f_k1_den"
+        }
+      }
+    },
+    {
+      "id": "dirichlet",
+      "use": "records.rank_dirichlet_query_likelihood_int@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.dirichlet_documents"
+        },
+        "query": {
+          "ref": "inputs.dirichlet_query"
+        },
+        "mu": {
+          "ref": "inputs.dirichlet_mu"
+        }
+      }
+    },
+    {
+      "id": "mmr",
+      "use": "records.rerank_maximal_marginal_relevance_int@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.mmr_documents"
+        },
+        "relevance": {
+          "ref": "inputs.mmr_relevance"
+        },
+        "lambda_num": {
+          "ref": "inputs.mmr_lambda_num"
+        },
+        "lambda_den": {
+          "ref": "inputs.mmr_lambda_den"
+        },
+        "count": {
+          "ref": "inputs.mmr_count"
+        }
+      }
+    },
+    {
+      "id": "cluster",
+      "use": "records.cluster_document_shingles_complete_link_int@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.cluster_documents"
+        },
+        "shingle_size": {
+          "ref": "inputs.cluster_shingle_size"
+        },
+        "threshold_num": {
+          "ref": "inputs.cluster_threshold_num"
+        },
+        "threshold_den": {
+          "ref": "inputs.cluster_threshold_den"
+        }
+      }
+    },
+    {
+      "id": "lcs",
+      "use": "text.audit_all_optimal_token_lcs_alignment_support@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.lcs_left"
+        },
+        "right": {
+          "ref": "inputs.lcs_right"
+        }
+      }
+    },
+    {
+      "id": "anchors",
+      "use": "records.find_shortest_corpus_unique_token_anchors@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.anchors_documents"
+        },
+        "max_length": {
+          "ref": "inputs.anchors_max_length"
+        }
+      }
+    },
+    {
+      "id": "citations",
+      "use": "records.audit_saved_token_citation_offsets@1.0.0",
+      "with": {
+        "documents": {
+          "ref": "inputs.citations_documents"
+        },
+        "citations": {
+          "ref": "inputs.citations_citations"
+        }
+      }
+    },
+    {
+      "id": "evidence",
+      "use": "records.audit_declared_claim_evidence_family_coverage@1.0.0",
+      "with": {
+        "claims": {
+          "ref": "inputs.evidence_claims"
+        },
+        "evidence": {
+          "ref": "inputs.evidence_evidence"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "slop": {
+      "ref": "steps.slop"
+    },
+    "align": {
+      "ref": "steps.align"
+    },
+    "boolean": {
+      "ref": "steps.boolean"
+    },
+    "bm25f": {
+      "ref": "steps.bm25f"
+    },
+    "dirichlet": {
+      "ref": "steps.dirichlet"
+    },
+    "mmr": {
+      "ref": "steps.mmr"
+    },
+    "cluster": {
+      "ref": "steps.cluster"
+    },
+    "lcs": {
+      "ref": "steps.lcs"
+    },
+    "anchors": {
+      "ref": "steps.anchors"
+    },
+    "citations": {
+      "ref": "steps.citations"
+    },
+    "evidence": {
+      "ref": "steps.evidence"
+    }
+  }
+}

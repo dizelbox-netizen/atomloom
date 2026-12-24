@@ -1,0 +1,196 @@
+{
+  "upgma": {
+    "root": 6,
+    "merges": [
+      {
+        "node": 4,
+        "left": 0,
+        "right": 1,
+        "height": "1",
+        "size": 2
+      },
+      {
+        "node": 5,
+        "left": 2,
+        "right": 3,
+        "height": "1",
+        "size": 2
+      },
+      {
+        "node": 6,
+        "left": 4,
+        "right": 5,
+        "height": "3",
+        "size": 4
+      }
+    ]
+  },
+  "nj": {
+    "node_count": 6,
+    "edges": [
+      {
+        "u": 0,
+        "v": 4,
+        "length": "1"
+      },
+      {
+        "u": 1,
+        "v": 4,
+        "length": "1"
+      },
+      {
+        "u": 2,
+        "v": 5,
+        "length": "1"
+      },
+      {
+        "u": 3,
+        "v": 5,
+        "length": "1"
+      },
+      {
+        "u": 4,
+        "v": 5,
+        "length": "4"
+      }
+    ]
+  },
+  "four": {
+    "additive": true
+  },
+  "cophenetic": {
+    "cophenetic": [
+      [
+        0,
+        2,
+        6,
+        6
+      ],
+      [
+        2,
+        0,
+        6,
+        6
+      ],
+      [
+        6,
+        6,
+        0,
+        2
+      ],
+      [
+        6,
+        6,
+        2,
+        0
+      ]
+    ],
+    "squared_error": "0",
+    "max_absolute_error": 0
+  },
+  "rf": {
+    "distance": 4,
+    "left_only": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ]
+    ],
+    "right_only": [
+      [
+        0,
+        2
+      ],
+      [
+        1,
+        3
+      ]
+    ]
+  },
+  "quartet": {
+    "same_resolved": 0,
+    "different_resolved": 1,
+    "both_unresolved": 0,
+    "one_unresolved": 0,
+    "quartets": 1
+  },
+  "consensus": {
+    "tree_count": 3,
+    "clusters": [
+      {
+        "leaves": [
+          0,
+          1
+        ],
+        "support": 2
+      },
+      {
+        "leaves": [
+          2,
+          3
+        ],
+        "support": 2
+      }
+    ]
+  },
+  "support": {
+    "minimum_cost": 2,
+    "optimal_assignments": "2",
+    "state_support": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0
+      ],
+      [
+        1
+      ],
+      [
+        1
+      ],
+      [
+        0
+      ]
+    ]
+  },
+  "edit": {
+    "distance": 1
+  },
+  "mast": {
+    "leaves": [
+      0,
+      1
+    ],
+    "cardinality": 2
+  },
+  "reconcile": {
+    "mapped_reference_nodes": [
+      0,
+      0,
+      0,
+      3,
+      5,
+      4,
+      6
+    ],
+    "duplication_nodes": [
+      0
+    ],
+    "duplications": 1,
+    "losses": 4
+  }
+}

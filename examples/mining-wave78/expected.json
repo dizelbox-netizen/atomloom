@@ -1,0 +1,313 @@
+{
+  "concept": {
+    "concepts": [
+      {
+        "ordinal": 0,
+        "intent": [],
+        "extent": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "ordinal": 1,
+        "intent": [
+          0
+        ],
+        "extent": [
+          1,
+          2
+        ]
+      },
+      {
+        "ordinal": 2,
+        "intent": [
+          0,
+          1
+        ],
+        "extent": [
+          2
+        ]
+      }
+    ],
+    "intent_cover_edges": [
+      {
+        "smaller_intent": 0,
+        "larger_intent": 1
+      },
+      {
+        "smaller_intent": 1,
+        "larger_intent": 2
+      }
+    ]
+  },
+  "basis": [
+    {
+      "premise": [
+        1
+      ],
+      "conclusion": [
+        0
+      ]
+    }
+  ],
+  "sequential": [
+    {
+      "pattern": [
+        0
+      ],
+      "support": 3,
+      "sequences": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "pattern": [
+        1
+      ],
+      "support": 3,
+      "sequences": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "pattern": [
+        0,
+        1
+      ],
+      "support": 2,
+      "sequences": [
+        0,
+        1
+      ]
+    },
+    {
+      "pattern": [
+        1,
+        0
+      ],
+      "support": 2,
+      "sequences": [
+        0,
+        2
+      ]
+    }
+  ],
+  "absent": [
+    {
+      "word": [
+        0,
+        0
+      ]
+    },
+    {
+      "word": [
+        1,
+        1
+      ]
+    }
+  ],
+  "motifs": [
+    {
+      "motif": [
+        0
+      ],
+      "support": 3,
+      "sequences": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "motif": [
+        1
+      ],
+      "support": 3,
+      "sequences": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "motif": [
+        0,
+        1
+      ],
+      "support": 2,
+      "sequences": [
+        0,
+        1
+      ]
+    },
+    {
+      "motif": [
+        1,
+        0
+      ],
+      "support": 2,
+      "sequences": [
+        0,
+        2
+      ]
+    }
+  ],
+  "subgroup": [
+    {
+      "terms": [
+        {
+          "feature": 0,
+          "value": 0
+        }
+      ],
+      "support": 2,
+      "positive_count": 2,
+      "wracc": "1/4"
+    },
+    {
+      "terms": [
+        {
+          "feature": 1,
+          "value": 0
+        }
+      ],
+      "support": 2,
+      "positive_count": 1,
+      "wracc": "0"
+    },
+    {
+      "terms": [
+        {
+          "feature": 1,
+          "value": 1
+        }
+      ],
+      "support": 2,
+      "positive_count": 1,
+      "wracc": "0"
+    },
+    {
+      "terms": [
+        {
+          "feature": 0,
+          "value": 1
+        }
+      ],
+      "support": 2,
+      "positive_count": 0,
+      "wracc": "-1/4"
+    }
+  ],
+  "distinguish": [
+    {
+      "features": [
+        1
+      ]
+    },
+    {
+      "features": [
+        0,
+        2
+      ]
+    }
+  ],
+  "dbscan": {
+    "core_components": [
+      {
+        "component": 0,
+        "core_ordinals": [
+          0,
+          1,
+          2
+        ]
+      }
+    ],
+    "points": [
+      {
+        "ordinal": 0,
+        "neighbor_count_including_self": 3,
+        "kind": "core",
+        "components": [
+          0
+        ]
+      },
+      {
+        "ordinal": 1,
+        "neighbor_count_including_self": 3,
+        "kind": "core",
+        "components": [
+          0
+        ]
+      },
+      {
+        "ordinal": 2,
+        "neighbor_count_including_self": 3,
+        "kind": "core",
+        "components": [
+          0
+        ]
+      },
+      {
+        "ordinal": 3,
+        "neighbor_count_including_self": 1,
+        "kind": "noise",
+        "components": []
+      }
+    ]
+  },
+  "lof": [
+    {
+      "ordinal": 0,
+      "k_distance_squared": "1",
+      "neighbors": [
+        1
+      ],
+      "local_reachability_density": "1",
+      "lof_squared_dissimilarity": "1"
+    },
+    {
+      "ordinal": 1,
+      "k_distance_squared": "1",
+      "neighbors": [
+        0
+      ],
+      "local_reachability_density": "1",
+      "lof_squared_dissimilarity": "1"
+    },
+    {
+      "ordinal": 2,
+      "k_distance_squared": "4",
+      "neighbors": [
+        1
+      ],
+      "local_reachability_density": "1/4",
+      "lof_squared_dissimilarity": "4"
+    }
+  ],
+  "graphlet": [
+    {
+      "canonical_code": 13,
+      "induced_count": 1
+    }
+  ],
+  "depth": [
+    {
+      "ordinal": 0,
+      "depth_count": 2,
+      "coincident_count": 0,
+      "depth_fraction": "1/2"
+    },
+    {
+      "ordinal": 1,
+      "depth_count": 0,
+      "coincident_count": 0,
+      "depth_fraction": "0"
+    }
+  ]
+}

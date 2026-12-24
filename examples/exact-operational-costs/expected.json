@@ -1,0 +1,141 @@
+{
+  "arrangement": {
+    "cost_decimal": "14",
+    "order": [
+      1,
+      3,
+      0,
+      2
+    ]
+  },
+  "prefix": {
+    "feasible": true,
+    "cost_decimal": "38",
+    "lengths": [
+      1,
+      3,
+      3,
+      3,
+      3
+    ]
+  },
+  "extents": {
+    "overread": 3,
+    "extents": [
+      {
+        "start": 0,
+        "end": 9
+      },
+      {
+        "start": 14,
+        "end": 23
+      }
+    ]
+  },
+  "references": {
+    "events": [
+      {
+        "ordinal": 0,
+        "status": "underflow_refused",
+        "transition": "none",
+        "balance_decimal": "0"
+      },
+      {
+        "ordinal": 1,
+        "status": "accepted",
+        "transition": "zero_to_positive",
+        "balance_decimal": "3"
+      },
+      {
+        "ordinal": 2,
+        "status": "accepted",
+        "transition": "zero_to_positive",
+        "balance_decimal": "1"
+      },
+      {
+        "ordinal": 3,
+        "status": "accepted",
+        "transition": "none",
+        "balance_decimal": "1"
+      },
+      {
+        "ordinal": 4,
+        "status": "underflow_refused",
+        "transition": "none",
+        "balance_decimal": "1"
+      },
+      {
+        "ordinal": 5,
+        "status": "accepted",
+        "transition": "positive_to_zero",
+        "balance_decimal": "0"
+      },
+      {
+        "ordinal": 6,
+        "status": "accepted",
+        "transition": "none",
+        "balance_decimal": "6"
+      }
+    ],
+    "summary": [
+      {
+        "key": 4,
+        "balance_decimal": "0",
+        "peak_decimal": "3"
+      },
+      {
+        "key": 2,
+        "balance_decimal": "6",
+        "peak_decimal": "6"
+      }
+    ]
+  },
+  "trail": {
+    "feasible": true,
+    "start": 0,
+    "arc_ordinals": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ]
+  },
+  "clipping": {
+    "final": 5,
+    "overflow_decimal": "4",
+    "underflow_decimal": "8",
+    "rows": [
+      {
+        "ordinal": 0,
+        "applied": -2,
+        "stock": 0,
+        "unapplied_magnitude_decimal": "2"
+      },
+      {
+        "ordinal": 1,
+        "applied": 6,
+        "stock": 6,
+        "unapplied_magnitude_decimal": "4"
+      },
+      {
+        "ordinal": 2,
+        "applied": -3,
+        "stock": 3,
+        "unapplied_magnitude_decimal": "0"
+      },
+      {
+        "ordinal": 3,
+        "applied": -3,
+        "stock": 0,
+        "unapplied_magnitude_decimal": "6"
+      },
+      {
+        "ordinal": 4,
+        "applied": 5,
+        "stock": 5,
+        "unapplied_magnitude_decimal": "0"
+      }
+    ]
+  }
+}

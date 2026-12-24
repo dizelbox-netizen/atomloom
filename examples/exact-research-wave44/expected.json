@@ -1,0 +1,157 @@
+{
+  "ht": {
+    "sample_count": 2,
+    "total_estimate": {
+      "numerator": "9",
+      "denominator": "1"
+    },
+    "variance_estimate": {
+      "numerator": "72",
+      "denominator": "1"
+    }
+  },
+  "cox": {
+    "event_count": 3,
+    "score": {
+      "numerator": "-1",
+      "denominator": "1"
+    },
+    "information": {
+      "numerator": "5",
+      "denominator": "2"
+    },
+    "event_times": [
+      {
+        "time": 1,
+        "risk_count": 4,
+        "event_count": 2,
+        "score": {
+          "numerator": "-1",
+          "denominator": "1"
+        },
+        "information": {
+          "numerator": "5",
+          "denominator": "2"
+        }
+      },
+      {
+        "time": 3,
+        "risk_count": 1,
+        "event_count": 1,
+        "score": {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        "information": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "dirichlet": {
+    "posterior_parameters": [
+      "3",
+      "3"
+    ],
+    "posterior_total": "6",
+    "means": [
+      {
+        "numerator": "1",
+        "denominator": "2"
+      },
+      {
+        "numerator": "1",
+        "denominator": "2"
+      }
+    ],
+    "covariance": [
+      [
+        {
+          "numerator": "1",
+          "denominator": "28"
+        },
+        {
+          "numerator": "-1",
+          "denominator": "28"
+        }
+      ],
+      [
+        {
+          "numerator": "-1",
+          "denominator": "28"
+        },
+        {
+          "numerator": "1",
+          "denominator": "28"
+        }
+      ]
+    ]
+  },
+  "split": {
+    "total_count": "8",
+    "parent_gini": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "weighted_child_gini": {
+      "numerator": "3",
+      "denominator": "8"
+    },
+    "gain": {
+      "numerator": "1",
+      "denominator": "8"
+    },
+    "partitions": [
+      {
+        "partition": 0,
+        "count": "4",
+        "gini": {
+          "numerator": "3",
+          "denominator": "8"
+        }
+      },
+      {
+        "partition": 1,
+        "count": "4",
+        "gini": {
+          "numerator": "3",
+          "denominator": "8"
+        }
+      }
+    ]
+  },
+  "ipcw": {
+    "count": 3,
+    "eligible_count": 2,
+    "excluded_count": 1,
+    "weighted_sum": {
+      "numerator": "5",
+      "denominator": "8"
+    },
+    "weight_sum": {
+      "numerator": "4",
+      "denominator": "1"
+    },
+    "ipcw_brier": {
+      "numerator": "5",
+      "denominator": "24"
+    }
+  },
+  "cluster": {
+    "cluster_count": 2,
+    "individual_count": "6",
+    "size_weighted_cluster_mean": {
+      "numerator": "10",
+      "denominator": "3"
+    },
+    "design_effect": {
+      "numerator": "13",
+      "denominator": "6"
+    },
+    "effective_sample_size": {
+      "numerator": "36",
+      "denominator": "13"
+    }
+  }
+}

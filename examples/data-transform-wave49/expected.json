@@ -1,0 +1,226 @@
+{
+  "overlap": [
+    {
+      "features": [
+        "red",
+        "small",
+        ""
+      ],
+      "partitions": [
+        {
+          "partition": "train",
+          "ids": [
+            "1",
+            "2"
+          ]
+        },
+        {
+          "partition": "validation",
+          "ids": [
+            "3"
+          ]
+        }
+      ]
+    }
+  ],
+  "near": [
+    {
+      "left_id": "1",
+      "right_id": "3",
+      "left_partition": "train",
+      "right_partition": "validation",
+      "distance": 0,
+      "different_features": [],
+      "same_label": true
+    },
+    {
+      "left_id": "1",
+      "right_id": "4",
+      "left_partition": "train",
+      "right_partition": "holdout",
+      "distance": 2,
+      "different_features": [
+        "color",
+        "token"
+      ],
+      "same_label": false
+    },
+    {
+      "left_id": "1",
+      "right_id": "5",
+      "left_partition": "train",
+      "right_partition": "holdout",
+      "distance": 1,
+      "different_features": [
+        "size"
+      ],
+      "same_label": false
+    },
+    {
+      "left_id": "2",
+      "right_id": "3",
+      "left_partition": "train",
+      "right_partition": "validation",
+      "distance": 0,
+      "different_features": [],
+      "same_label": false
+    },
+    {
+      "left_id": "2",
+      "right_id": "4",
+      "left_partition": "train",
+      "right_partition": "holdout",
+      "distance": 2,
+      "different_features": [
+        "color",
+        "token"
+      ],
+      "same_label": true
+    },
+    {
+      "left_id": "2",
+      "right_id": "5",
+      "left_partition": "train",
+      "right_partition": "holdout",
+      "distance": 1,
+      "different_features": [
+        "size"
+      ],
+      "same_label": true
+    },
+    {
+      "left_id": "3",
+      "right_id": "4",
+      "left_partition": "validation",
+      "right_partition": "holdout",
+      "distance": 2,
+      "different_features": [
+        "color",
+        "token"
+      ],
+      "same_label": false
+    },
+    {
+      "left_id": "3",
+      "right_id": "5",
+      "left_partition": "validation",
+      "right_partition": "holdout",
+      "distance": 1,
+      "different_features": [
+        "size"
+      ],
+      "same_label": false
+    },
+    {
+      "left_id": "3",
+      "right_id": "6",
+      "left_partition": "validation",
+      "right_partition": "train",
+      "distance": 2,
+      "different_features": [
+        "color",
+        "size"
+      ],
+      "same_label": false
+    },
+    {
+      "left_id": "4",
+      "right_id": "6",
+      "left_partition": "holdout",
+      "right_partition": "train",
+      "distance": 2,
+      "different_features": [
+        "size",
+        "token"
+      ],
+      "same_label": true
+    },
+    {
+      "left_id": "5",
+      "right_id": "6",
+      "left_partition": "holdout",
+      "right_partition": "train",
+      "distance": 1,
+      "different_features": [
+        "color"
+      ],
+      "same_label": true
+    }
+  ],
+  "support_gaps": [
+    {
+      "reference_partition": "train",
+      "target_partition": "holdout",
+      "feature": "token",
+      "category": "🍊",
+      "target_count": 1
+    }
+  ],
+  "nearest_evidence": [
+    {
+      "id": "3",
+      "target_partition": "validation",
+      "reference_partition": "train",
+      "distance": 0,
+      "nearest_ids": [
+        "1",
+        "2"
+      ],
+      "label_evidence": [
+        {
+          "label": "no",
+          "count": 1
+        },
+        {
+          "label": "yes",
+          "count": 1
+        }
+      ],
+      "unanimous": false
+    },
+    {
+      "id": "4",
+      "target_partition": "holdout",
+      "reference_partition": "train",
+      "distance": 2,
+      "nearest_ids": [
+        "1",
+        "2",
+        "6"
+      ],
+      "label_evidence": [
+        {
+          "label": "no",
+          "count": 2
+        },
+        {
+          "label": "yes",
+          "count": 1
+        }
+      ],
+      "unanimous": false
+    },
+    {
+      "id": "5",
+      "target_partition": "holdout",
+      "reference_partition": "train",
+      "distance": 1,
+      "nearest_ids": [
+        "1",
+        "2",
+        "6"
+      ],
+      "label_evidence": [
+        {
+          "label": "no",
+          "count": 2
+        },
+        {
+          "label": "yes",
+          "count": 1
+        }
+      ],
+      "unanimous": false
+    }
+  ]
+}

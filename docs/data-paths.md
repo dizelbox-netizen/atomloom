@@ -169,7 +169,14 @@ JPEG; `width` and `height` describe the PNG.
 The result includes `exif_orientation`, canonical Base64 `png`,
 `source_sha256` of all supplied JPEG bytes, and `png_sha256` of the
 exact PNG bytes. These hashes identify bytes, not a listing or the
-photo's provenance. Failure returns no thumbnail or partial result.
+photo's provenance. A newly encoded PNG's compressed bytes can differ
+between Go standard-library encoder versions even when its dimensions
+and every decoded pixel are identical. `image.resize_png_contain` and
+`image.diff_mask_png_rgba8` likewise produce PNGs through the current
+standard-library encoder, not a cross-toolchain canonical PNG byte stream.
+Verify a PNG byte pin against the exact returned bytes; for a portable
+pixel fixture, compare the decoded dimensions and every pixel instead.
+Failure returns no thumbnail or partial result.
 The atom opens no URL or file, writes no assets, and does not
 change the saved-card Studio photo workflow.
 [Try the local thumbnail fixture](../examples/saved-jpeg-thumbnail).

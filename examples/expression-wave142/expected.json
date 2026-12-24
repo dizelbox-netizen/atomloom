@@ -1,0 +1,193 @@
+{
+  "gradient": {
+    "value": "4/3",
+    "gradient": [
+      "2/3",
+      "2/9"
+    ]
+  },
+  "hessian": {
+    "value": "4/3",
+    "gradient": [
+      "2/3",
+      "2/9"
+    ],
+    "directional_derivative": "4/9",
+    "hessian_vector": [
+      "-1/9",
+      "7/27"
+    ]
+  },
+  "taylor": {
+    "coefficients": [
+      "4/3",
+      "4/9",
+      "-5/27",
+      "-5/81",
+      "-5/243",
+      "-5/729"
+    ]
+  },
+  "polynomial": {
+    "terms": [
+      {
+        "powers": [
+          0,
+          1
+        ],
+        "coefficient": "-1"
+      },
+      {
+        "powers": [
+          1,
+          1
+        ],
+        "coefficient": "1"
+      },
+      {
+        "powers": [
+          2,
+          0
+        ],
+        "coefficient": "1"
+      }
+    ]
+  },
+  "identity": {
+    "status": "equal_on_common_defined_domain",
+    "difference_terms": []
+  },
+  "interval": {
+    "status": "enclosed",
+    "node": null,
+    "range": [
+      "0",
+      "2"
+    ]
+  },
+  "affine": {
+    "center": "0",
+    "coefficients": [
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0"
+    ],
+    "range": [
+      "0",
+      "0"
+    ]
+  },
+  "contract": {
+    "status": "fixed_box_enclosure",
+    "node": null,
+    "box": [
+      [
+        "3",
+        "5"
+      ],
+      [
+        "3",
+        "5"
+      ]
+    ],
+    "iterations": 2
+  },
+  "bernstein": {
+    "degrees": [
+      2,
+      1
+    ],
+    "coefficients": [
+      {
+        "index": [
+          0,
+          0
+        ],
+        "coefficient": "0"
+      },
+      {
+        "index": [
+          0,
+          1
+        ],
+        "coefficient": "-1"
+      },
+      {
+        "index": [
+          1,
+          0
+        ],
+        "coefficient": "0"
+      },
+      {
+        "index": [
+          1,
+          1
+        ],
+        "coefficient": "0"
+      },
+      {
+        "index": [
+          2,
+          0
+        ],
+        "coefficient": "4"
+      },
+      {
+        "index": [
+          2,
+          1
+        ],
+        "coefficient": "5"
+      }
+    ],
+    "range": [
+      "-1",
+      "5"
+    ]
+  },
+  "interval_gradient": {
+    "status": "enclosed",
+    "node": null,
+    "gradient": [
+      [
+        "1/3",
+        "1"
+      ],
+      [
+        "-1",
+        "1"
+      ]
+    ],
+    "signs": [
+      "nondecreasing",
+      "unknown_sign"
+    ]
+  },
+  "branch": {
+    "status": "enclosed",
+    "node": null,
+    "leaf_count": 8,
+    "outer_range": [
+      "-1",
+      "11/2"
+    ],
+    "sample_range": [
+      "-1/2",
+      "29/8"
+    ],
+    "minimum_sample_point": [
+      "1/4",
+      "3/4"
+    ],
+    "maximum_sample_point": [
+      "7/4",
+      "3/4"
+    ],
+    "minimum_gap": "1/2",
+    "maximum_gap": "15/8"
+  }
+}

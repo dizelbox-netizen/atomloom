@@ -30,7 +30,121 @@
       <a href="#compose" data-studio-nav="compose">Конструктор</a>
       <a href="#results" data-studio-nav="results">Карта и результат</a>
       <a href="#sources" data-studio-nav="sources">Источники</a>
+      <a href="#lab" data-studio-nav="lab">Лаборатория</a>
     </nav>
+    <section id="lab" class="studio-project-lab" aria-labelledby="project-lab-title" lang="ru">
+      <header class="pl-header">
+        <div><p class="eyebrow">ИССЛЕДОВАНИЯ</p><h2 id="project-lab-title">Лаборатория</h2><p>Проверяйте гипотезы на своих данных. Формулы, критерии и независимая проверка остаются открытыми.</p></div>
+        <span class="pl-badge">Локально · проекты в памяти</span>
+      </header>
+      <div class="pl-shell">
+        <aside class="pl-sidebar" aria-label="Исследовательские проекты">
+          <h3>Исследования</h3>
+          <button type="button" id="project-lab-new" class="primary">＋ Новое исследование</button>
+          <button type="button" id="project-lab-list">Загрузить список</button>
+          <div id="project-lab-project-list" class="pl-project-list" role="list" aria-label="Исследовательские проекты"><p class="hint">Загрузите список или создайте исследование.</p></div>
+          <details id="project-lab-native-chooser"><summary>Список ID проектов</summary><label>Проект<select id="project-lab-choose" aria-label="Список исследований"></select></label></details>
+          <button type="button" id="project-lab-open">Открыть проект</button>
+          <p class="hint">Каталог содержит готовые формулы. Здесь — пользовательские проекты и их проверки. Два встроенных проекта используют вымышленные данные.</p>
+          <details>
+            <summary>Импорт готового проекта</summary>
+            <label>JSON проекта<input id="project-lab-import" type="file" accept=".json,application/json"></label>
+            <label>Независимый SHA-256<input id="project-lab-import-pin" autocomplete="off" maxlength="64"></label>
+            <button type="button" id="project-lab-register">Зарегистрировать проект</button>
+          </details>
+          <p class="hint">Текущий реестр временный. После перезапуска скачанные исходники и квитанции остаются у вас, но проекты нужно зарегистрировать снова.</p>
+        </aside>
+        <section class="pl-main" aria-label="Рабочая область исследования">
+          <ol class="pl-flow" aria-label="Этапы исследования">
+            <li id="project-lab-stage-setup"><b>01</b> Проект и данные</li><li id="project-lab-stage-inspect"><b>02</b> Проверка структуры</li><li id="project-lab-stage-select"><b>03</b> Отбор кандидатов</li><li id="project-lab-stage-verify"><b>04</b> Независимая проверка</li>
+          </ol>
+          <section class="pl-card" id="project-lab-wizard" hidden aria-labelledby="project-lab-wizard-title">
+            <div class="pl-card-head"><div><p class="eyebrow">НОВЫЙ ПРОЕКТ</p><h3 id="project-lab-wizard-title">Соберите исследование</h3></div><button type="button" id="project-lab-wizard-close">Закрыть</button></div>
+            <p class="hint">Выберите данные, скомпилируйте варианты и задайте правила оценки. Ничего не запускается автоматически.</p>
+            <fieldset class="pl-step" data-pl-step="1"><legend>1. Данные</legend>
+              <div class="pl-fields">
+                <label>Имя исследования<input id="project-lab-w-title" maxlength="128" placeholder="Например, Проверка гипотезы"></label>
+                <label>ID проекта<input id="project-lab-w-id" maxlength="64" placeholder="study-01"></label>
+                <label>Набор данных<input id="project-lab-w-dataset" maxlength="64" placeholder="dataset"></label>
+                <label>Ревизия<input id="project-lab-w-revision" maxlength="64" placeholder="v1"></label>
+                <label>ID проверочных данных<input id="project-lab-w-validation-id" maxlength="64"></label>
+                <label>SHA-256 проверочных данных<input id="project-lab-w-validation-pin" maxlength="64" autocomplete="off" spellcheck="false"></label>
+                <label>ID независимой выборки<input id="project-lab-w-holdout-id" maxlength="64"></label>
+                <label>SHA-256 независимой выборки<input id="project-lab-w-holdout-pin" maxlength="64" autocomplete="off" spellcheck="false"></label>
+                <label>Граница между validation и holdout (UTC)<input id="project-lab-w-cutoff" type="datetime-local" step="1"></label>
+                <label>JSON проверочных данных<input id="project-lab-w-validation-file" type="file" accept=".json,application/json"></label>
+              </div>
+              <p class="hint">Файл независимой выборки появится только на этапе независимой проверки. Нужны отдельные ID и независимо закреплённые SHA-256. Validation JSON содержит schema, dataset, revision, split, cases; каждый случай — id, group, as_of_unix, input, expected.</p>
+              <div class="pl-actions"><button type="button" id="project-lab-w-register-validation">Зарегистрировать проверочные данные</button><button type="button" id="project-lab-w-register-holdout">Закрепить независимую выборку</button></div>
+            </fieldset>
+            <fieldset class="pl-step" data-pl-step="2" hidden><legend>2. Формулы и параметры</legend>
+              <p>Добавьте 2–8 разных чистых формул с одинаковыми типами входов и выходов. Код можно вставить из редактора. Компиляция не выполняет формулу.</p>
+              <div class="pl-fields"><label>ID кандидата<input id="project-lab-w-candidate-id" maxlength="64"></label><label>Файл формулы (JSON или .loom)<input id="project-lab-w-formula-file" type="file" accept=".json,.loom,application/json,text/plain"></label></div>
+              <div class="pl-actions"><button type="button" id="project-lab-w-copy-formula">Взять из редактора</button><button type="button" id="project-lab-w-read-formula">Прочитать файл</button></div>
+              <label>Исходник кандидата<textarea id="project-lab-w-formula" rows="7" spellcheck="false"></textarea></label>
+              <button type="button" id="project-lab-w-add-candidate">Проверить и добавить вариант</button>
+              <div id="project-lab-w-candidates" class="pl-candidate-list" aria-live="polite"></div>
+              <details><summary>Сетка параметров (два целых литерала плоской формулы)</summary>
+                <p class="hint">Нативный генератор компилирует варианты без выполнения. Для вложенных формул добавляйте отдельные явно отредактированные варианты.</p>
+                <button type="button" id="project-lab-w-grid-slots">Найти допустимые параметры текущего исходника</button>
+                <div class="pl-fields"><label>Параметр 1<select id="project-lab-w-axis-a"></select></label><label>Значения 1, через запятую<input id="project-lab-w-values-a" maxlength="96"></label><label>Параметр 2<select id="project-lab-w-axis-b"></select></label><label>Значения 2, через запятую<input id="project-lab-w-values-b" maxlength="96"></label></div>
+                <button type="button" id="project-lab-w-grid-generate">Сгенерировать и добавить сетку (до 8)</button>
+              </details>
+            </fieldset>
+            <fieldset class="pl-step" data-pl-step="3" hidden><legend>3. Критерии и ограничения</legend>
+              <label>Описание проверяемой гипотезы<textarea id="project-lab-w-description" rows="2" maxlength="1024"></textarea></label>
+              <label>Чистая проверяющая формула (actual, expected: object → score: int64)<textarea id="project-lab-w-scorer" rows="7" spellcheck="false"></textarea></label>
+              <div class="pl-actions"><button type="button" id="project-lab-w-copy-scorer">Взять проверяющую формулу из редактора</button><button type="button" id="project-lab-w-inspect-scorer">Проверить критерий без запуска</button></div>
+              <div class="pl-fields"><label>Минимальный средний балл отбора<input id="project-lab-w-validation-floor" inputmode="numeric" maxlength="7" value="0"></label><label>Минимальный средний балл проверки<input id="project-lab-w-holdout-floor" inputmode="numeric" maxlength="7" value="0"></label>
+                <label>Отбор: вызовы<input id="project-lab-w-v-calls" inputmode="numeric" maxlength="13" value="100000"></label><label>Проверка: вызовы<input id="project-lab-w-h-calls" inputmode="numeric" maxlength="13" value="100000"></label>
+                <label>Отбор: шаги<input id="project-lab-w-v-steps" inputmode="numeric" maxlength="13" value="100000"></label><label>Проверка: шаги<input id="project-lab-w-h-steps" inputmode="numeric" maxlength="13" value="100000"></label>
+                <label>Отбор: байты результата<input id="project-lab-w-v-bytes" inputmode="numeric" maxlength="13" value="1000000"></label><label>Проверка: байты результата<input id="project-lab-w-h-bytes" inputmode="numeric" maxlength="13" value="1000000"></label>
+              </div><p class="hint">Больше баллов — лучше. Учитываются все завершённые случаи и три нативных счётчика. При ничьей или отсутствии допустимого варианта — отказ от выбора. Это постфактум-счётчики атомов, не лимиты CPU/памяти.</p>
+            </fieldset>
+            <fieldset class="pl-step" data-pl-step="4" hidden><legend>4. Проверка проекта перед регистрацией</legend>
+              <p>Соберите точный JSON проекта. Проверьте список кандидатов, критерии, границы и пины. Регистрация не запускает исследование.</p>
+              <button type="button" id="project-lab-w-build">Собрать проект и SHA-256</button>
+              <p id="project-lab-w-digest" class="pl-digest"></p>
+              <details><summary>Исходный документ проекта</summary><textarea id="project-lab-w-document" readonly rows="10"></textarea></details>
+              <div class="pl-actions"><button type="button" id="project-lab-w-download" disabled>Скачать JSON проекта</button><button type="button" id="project-lab-w-register" disabled class="primary">Зарегистрировать точный проект</button></div>
+            </fieldset>
+            <nav class="pl-actions" aria-label="Шаги создания проекта"><button type="button" id="project-lab-w-back">Назад</button><span id="project-lab-w-step-info">Шаг 1 из 4</span><button type="button" id="project-lab-w-next" class="primary">Далее</button></nav>
+            <p id="project-lab-w-status" role="status" aria-live="polite"></p>
+          </section>
+          <section class="pl-card" aria-labelledby="project-lab-current-title">
+            <div class="pl-card-head"><div><p class="eyebrow">ТЕКУЩИЙ ПРОЕКТ</p><h3 id="project-lab-current-title">Выберите исследование</h3></div><span class="pl-badge" id="project-lab-current-state">Не открыт</span></div>
+            <p id="project-lab-summary">Откройте готовый проект или создайте свой. Сначала проверьте структуру, затем отдельно запустите отбор.</p>
+            <div class="pl-actions"><button type="button" id="project-lab-inspect">Проверить граф без исполнения</button><button type="button" id="project-lab-select" class="primary">Отбор на проверочных данных</button></div>
+            <div id="project-lab-progress" class="pl-progress" hidden><progress aria-label="Выполняется нативная проверка"></progress><span>Выполняется. Процент завершения не измеряется.</span></div>
+            <p id="project-lab-status" role="status" aria-live="polite"></p>
+            <div class="pl-actions"><button type="button" id="project-lab-recover">Восстановить последнее задание</button><button type="button" id="project-lab-refresh">Обновить состояние</button><button type="button" id="project-lab-cancel">Отменить</button></div>
+          </section>
+          <section class="pl-card" aria-labelledby="project-lab-results-title"><h3 id="project-lab-results-title">Результаты</h3><p id="project-lab-result-summary" class="hint">Исследование ещё не запущено.</p><div id="project-lab-result-table" class="pl-table"></div>
+            <details><summary>Точный отчёт и квитанция</summary><pre id="project-lab-report"></pre></details>
+            <button type="button" id="project-lab-report-download">Скачать точную квитанцию</button>
+          </section>
+          <section class="pl-card" aria-labelledby="project-lab-holdout-title">
+            <h3 id="project-lab-holdout-title">Независимая проверка</h3><p>Только после отбора и закрепления победителя. При отсутствии подходящего варианта артефакта нет. Независимая проверка не повторяет отбор; совпадение хеша не доказывает независимость происхождения данных.</p>
+            <details id="project-lab-holdout-details"><summary>Точные контрольные хеши и файл независимой выборки</summary>
+            <div class="pl-fields">
+              <label>SHA-256 закрепления<input id="project-lab-freeze-pin" maxlength="64"></label><label>SHA-256 нативного артефакта<input id="project-lab-artifact-pin" maxlength="64"></label>
+              <label>SHA-256 плана<input id="project-lab-plan-pin" maxlength="64"></label><label>SHA-256 проверяющей формулы<input id="project-lab-scorer-pin" maxlength="64"></label>
+              <label>ID независимой выборки<input id="project-lab-holdout-id" maxlength="64"></label><label>SHA-256 независимой выборки<input id="project-lab-holdout-pin" maxlength="64"></label>
+              <label>JSON независимой выборки<input id="project-lab-holdout-file" type="file" accept=".json,application/json"></label>
+            </div><div class="pl-actions"><button type="button" id="project-lab-download">Скачать закрепление и артефакт</button><button type="button" id="project-lab-verify" class="primary">Проверить независимую выборку</button></div></details>
+          </section>
+        </section>
+        <aside class="pl-inspector" aria-label="Детали проекта"><h3>Детали</h3><p id="project-lab-identity" class="hint">Нет открытого проекта</p>
+          <details><summary>Контракт, данные и ограничения</summary><pre id="project-lab-contract"></pre></details>
+          <details><summary>Точный исходный JSON проекта</summary><textarea id="project-lab-document" rows="10" readonly aria-label="Исходный JSON проекта"></textarea></details>
+          <details><summary>Дополнительная регистрация ревизий данных</summary>
+            <label>Непрозрачный ID<input id="project-lab-dataset-id" maxlength="64"></label><label>Набор<input id="project-lab-dataset-name" maxlength="64"></label><label>Ревизия<input id="project-lab-dataset-rev" maxlength="64"></label><label>Роль<select id="project-lab-dataset-role"><option>validation</option><option>holdout</option></select></label><label>SHA-256<input id="project-lab-dataset-pin" maxlength="64"></label><label>JSON проверочных данных<input id="project-lab-dataset-file" type="file" accept=".json,application/json"></label><button type="button" id="project-lab-register-dataset">Зарегистрировать данные / метаданные holdout</button>
+            <p class="hint">Новый ID для новой ревизии. Неизвестный ID не заменяется последними данными.</p>
+          </details>
+          <p class="hint">Граф показывает шаги и типы при компиляции. Отчёт содержит агрегированные счётчики, а не полную трассу каждого случая.</p>
+        </aside>
+      </div>
+    </section>
     <section id="catalog" class="studio-catalog" aria-labelledby="catalog-title" lang="ru">
       <div class="studio-hero">
         <div>
@@ -45,6 +159,8 @@
         <div><b>02</b><strong>Атомы</strong><span>Соедини операции и проверь зависимости</span></div>
         <div><b>03</b><strong>Результат</strong><span>Явно запусти и посмотри, что вернулось</span></div>
       </div>
+      <p id="lab-cookbook-launch" class="hint" lang="ru"><a href="/lab-cookbook" target="_blank" rel="noopener">Открыть каталог исследовательских лабораторий ↗</a> · 13 лабораторий, 41 проверенный синтетический сценарий; инспекция без запуска, явный импорт Workspace.</p>
+      <p class="hint" lang="ru"><a href="#lab">Создать исследовательский проект в Лаборатории</a> · свои формулы, данные, критерии, validation и отдельный holdout.</p>
       <div class="studio-catalog-head">
         <div><h2>Библиотека формул</h2><p class="hint">Встроенные примеры. Открытие только загружает код и входы, не запускает их.</p></div>
         <div class="studio-search catalog-filters" role="group" aria-label="Фильтры библиотеки">
@@ -246,6 +362,7 @@
             <select id="builtin-example" aria-describedby="builtin-example-cue builtin-example-help">
               <option value="unicode">Unicode text: trim and count</option>
               <option value="int64">Exact int64: advance inventory count</option>
+              <option value="durable-counter">Локальное приложение: счётчик с состоянием</option>
               <option value="money">Money: split minor units fairly</option>
               <option value="sqlite-prepare-batch">Подготовить запросы SQLite</option>
               <option value="dsv-delimiter-audit">Проверить разделители табличного файла</option>
@@ -709,8 +826,9 @@
               <legend>Sample values</legend>
               <div id="sample-fields"></div>
               <p id="sample-int-help" class="hint" hidden>Enter a decimal integer from −9223372036854775808 to 9223372036854775807. No plus sign, leading zeros, or negative zero.</p>
+              <p id="sample-structured-help" class="hint" hidden>Each field is an exact JSON fragment. Load a valid sample first, change any fields, then validate and confirm Apply. Integer values remain exact, including inside arrays and objects. Validation never runs the formula. JSON formatting may change; unedited decoded values do not.</p>
             </fieldset>
-            <button form="editor-form" type="submit" value="sample-fields">Load sample values from JSON</button>
+            <button id="sample-load" form="editor-form" type="submit" value="sample-fields">Load sample values from JSON</button>
             <button id="sample-apply" type="submit">Apply typed sample</button>
           </form>
           <section id="sample-schema-guide" aria-labelledby="sample-schema-heading" hidden>
@@ -863,6 +981,59 @@
               <textarea id="studio-worker-service-commands" rows="5" readonly spellcheck="false"></textarea>
             </section>
           </details>
+          <details id="event-worker-review-panel" lang="ru">
+            <summary>Подготовить событие → Worker</summary>
+            <p class="hint">Проверка двух точных переносимых JSON-формул. Событие должно выдавать единственный объект result, который впоследствии может стать входом Worker. Совпадение статических типов не проверяет поля будущего объекта, источник события или его полномочия. Никакие формулы, очередь и службы не запускаются, хранилище не открывается.</p>
+            <form id="event-worker-review-form">
+              <fieldset><legend>Формула события</legend>
+                <label for="event-worker-review-event-file">Переносимый JSON (до 256 КиБ)</label>
+                <input id="event-worker-review-event-file" type="file" accept=".json,application/json" required>
+                <label for="event-worker-review-event-document">Независимый SHA-256 точного файла</label>
+                <input id="event-worker-review-event-document" maxlength="64" minlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+                <label for="event-worker-review-event-plan">Независимый SHA-256 плана</label>
+                <input id="event-worker-review-event-plan" maxlength="64" minlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+              </fieldset>
+              <fieldset><legend>Формула Worker</legend>
+                <label for="event-worker-review-worker-file">Переносимый JSON (до 256 КиБ)</label>
+                <input id="event-worker-review-worker-file" type="file" accept=".json,application/json" required>
+                <label for="event-worker-review-worker-document">Независимый SHA-256 точного файла</label>
+                <input id="event-worker-review-worker-document" maxlength="64" minlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+                <label for="event-worker-review-worker-plan">Независимый SHA-256 плана</label>
+                <input id="event-worker-review-worker-plan" maxlength="64" minlength="64" pattern="[0-9a-f]{64}" spellcheck="false" required>
+              </fieldset>
+              <p class="hint">Подготовьте переносимые документы командой <code>compile-text</code>, затем независимо сверяйте точные SHA-256 и хеши планов с <code>validate</code>. Профиль local-v1: local-a/local-b, аренда 20 секунд, задержка повторной попытки 1 секунда.</p>
+              <label for="event-worker-review-attempts">Попытки Worker (1–16)</label>
+              <input id="event-worker-review-attempts" type="number" min="1" max="16" step="1" value="2" required>
+              <fieldset><legend>Отдельное объявление окна события (черновик)</legend>
+                <label for="event-worker-review-source">Метка источника (не учётные данные)</label>
+                <input id="event-worker-review-source" maxlength="256" spellcheck="false" placeholder="urn:example:synthetic-review" required>
+                <label for="event-worker-review-type">Тип события</label>
+                <input id="event-worker-review-type" maxlength="128" spellcheck="false" placeholder="example.review.v1" required>
+                <label for="event-worker-review-not-before">Начало окна RFC3339Nano с часовым поясом</label>
+                <input id="event-worker-review-not-before" maxlength="40" spellcheck="false" placeholder="2027-01-01T12:00:00Z" required>
+                <label for="event-worker-review-deadline">Конец окна RFC3339Nano с часовым поясом</label>
+                <input id="event-worker-review-deadline" maxlength="40" spellcheck="false" placeholder="2027-01-01T12:05:00Z" required>
+                <p class="hint">Проверяется только объявленный интервал [начало, конец), без текущих часов. Это не расписание запуска. Метки и окно не входят в привязку route binding; проверка не аутентифицирует доставку и не создаёт маршрут.</p>
+              </fieldset>
+              <button id="event-worker-review-check" type="submit">Проверить маршрут без запуска</button>
+              <button id="event-worker-review-cancel" type="button" disabled>Отменить / очистить</button>
+            </form>
+            <p id="event-worker-review-status" class="hint" role="status" aria-live="polite"></p>
+            <section id="event-worker-review-result" hidden>
+              <pre id="event-worker-review-contracts" aria-label="Типизированные контракты события и Worker"></pre>
+              <p>SHA-256 привязки: <code id="event-worker-review-binding"></code></p>
+              <p>SHA-256 спецификации маршрута: <code id="event-worker-review-spec-pin"></code></p>
+              <label for="event-worker-review-spec">Точный route-spec.json</label>
+              <textarea id="event-worker-review-spec" rows="8" readonly spellcheck="false"></textarea>
+              <button id="event-worker-review-download" type="button" disabled>Скачать спецификацию маршрута JSON</button>
+              <p>Отдельное объявление окна события:</p>
+              <pre id="event-worker-review-trigger"></pre>
+              <button id="event-worker-review-download-trigger" type="button" disabled>Скачать черновик объявления окна JSON</button>
+              <p class="hint">Спецификация содержит хеши документов, не сами формулы. Сохраните исходные проверенные файлы отдельно. Черновик окна не является командой, подписанным разрешением или частью привязки. Далее только явно выбранные владельцем терминальные действия в отдельном приватном хранилище: review, arm, signal, advance, status и run для точно принятого задания. Studio их не выполняет.</p>
+              <label for="event-worker-review-command">Ручная команда повторной инертной проверки</label>
+              <textarea id="event-worker-review-command" rows="3" readonly spellcheck="false"></textarea>
+            </section>
+          </details>
           <details id="service-status-viewer" lang="ru">
             <summary>Посмотреть сохранённый снимок расписания + Worker</summary>
             <p class="hint">Выберите точный приватный пакет и сохранённый JSON команды watch-worker-service-status, укажите независимо полученные SHA-256 обоих файлов. Только локальное чтение явно выбранных файлов при нажатии кнопки. Это сохранённые сведения, не монитор процесса, не проверка свежести и не разрешение запуска. Входы, результаты и содержимое пакета не отображаются.</p>
@@ -952,6 +1123,45 @@ atomloom checkpoint-task-result --id RUN_ID --store PRIVATE_STORE --expect-plan 
             <section id="watch-report-result" aria-label="Снимок расписания Watch" hidden>
               <p>Это расчёт по последней зафиксированной записи, а не состояние на дату в прошлом, проверка свежести или подтверждение запуска.</p>
               <dl id="watch-report-values"></dl>
+            </section>
+          </details>
+          <details id="durable-reducer-panel">
+            <summary>Локальное приложение с сохранением состояния</summary>
+            <p>Формула принимает текущий <code>state</code> и JSON-запрос <code>request</code>, возвращает новый <code>state</code> и <code>result</code>. Нативный сервер сохраняет состояние и результат одного запроса вместе. Повтор того же ID и точных байтов возвращает первоначальный результат.</p>
+            <button type="button" id="durable-reducer-example">Загрузить пример счётчика в редактор</button>
+            <p class="hint">Учебный пример: начальное <code>{"count":0}</code>, запрос <code>{"delta":2}</code> даёт 2, следующий <code>{"delta":3}</code> даёт 5. Осмотрите четыре атома и их параметры в обычном редакторе. Preview не сохраняет состояние. Нативный запуск только вручную, вне браузера.</p>
+            <form id="durable-reducer-form">
+              <label for="durable-reducer-initial-mode">Начальное состояние</label>
+              <select id="durable-reducer-initial-mode" required><option value="">Выберите источник</option><option value="sample">Учебный счётчик: {"count":0}</option><option value="file">Мой JSON-файл</option></select>
+              <label for="durable-reducer-initial-file">Свой объект JSON (до 256 КиБ)</label>
+              <input id="durable-reducer-initial-file" type="file" accept=".json,application/json" disabled>
+              <p class="hint">Выбранный файл и текущая формула уйдут в локальный Studio только по кнопке проверки. Не указывайте ключи, токены или пароли. Здесь не создаётся база данных и не запускается сервер.</p>
+              <button type="button" id="durable-reducer-hash">Рассчитать SHA-256 текущих байтов (без отправки)</button>
+              <pre id="durable-reducer-observed" tabindex="0"></pre>
+              <label for="durable-reducer-source-pin">SHA-256 проверенных байтов формулы</label>
+              <input id="durable-reducer-source-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <label for="durable-reducer-initial-pin">SHA-256 проверенных байтов начального JSON</label>
+              <input id="durable-reducer-initial-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <label for="durable-reducer-plan-pin">SHA-256 проверенного плана (скопируйте из Inspect)</label>
+              <input id="durable-reducer-plan-pin" type="text" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <label for="durable-reducer-cap">Максимум сохранённых запросов (1–32, без удаления старых)</label>
+              <input id="durable-reducer-cap" type="number" min="1" max="32" step="1" value="16" required>
+              <button type="submit" id="durable-reducer-prepare">Проверить и подготовить локальный запуск</button>
+              <button type="button" id="durable-reducer-cancel" disabled>Отменить</button>
+            </form>
+            <p id="durable-reducer-status" class="hint" role="status"></p>
+            <section id="durable-reducer-result" aria-label="Проверенный контракт редуктора" hidden>
+              <h4>Контракт формулы</h4><pre id="durable-reducer-contract" tabindex="0"></pre>
+              <p>Адрес: только 127.0.0.1, порт назначается при старте. POST /api/apply, JSON-объект, отдельный Idempotency-Key, bearer для нативного клиента. Результат формулы может содержать данные из state/request; проверьте его перед запуском.</p>
+              <h4>Скачайте точные файлы</h4>
+              <button type="button" id="durable-reducer-download-formula">Формула</button>
+              <button type="button" id="durable-reducer-download-initial">Начальный JSON</button>
+              <button type="button" id="durable-reducer-download-receipt">Отчёт подготовки</button>
+              <h4>Команда для самостоятельного запуска</h4>
+              <p class="hint">Скачайте файлы в пустой каталог и проверьте точные имена reducer-formula.txt и reducer-initial.json (браузер может добавить суффикс к дубликату). Сверьте SHA-256 файла формулы с отчётом подготовки: нативная команда проверяет SHA-256 скомпилированного плана, а не точных байтов формулы, и SHA-256 точных байтов начального JSON. При изменении формулы проверьте и подготовьте её заново. В терминале укажите свои приватные пути PRIVATE_STORE и PRIVATE_TOKEN_FILE вне Studio (см. документацию durable-reducer-http.md), перейдите в каталог файлов и выполните команду. Не вставляйте значение токена в браузер или команду.</p>
+              <pre id="durable-reducer-command" tabindex="0"></pre>
+              <button type="button" id="durable-reducer-copy">Скопировать команду</button>
+              <p class="hint">Подготовка не означает, что приложение уже запущено или проверен его результат. Для редуктора требуется отдельный нативный процесс.</p>
             </section>
           </details>
           <details id="studio-api-pair">
@@ -1098,6 +1308,42 @@ atomloom checkpoint-task-result --id RUN_ID --store PRIVATE_STORE --expect-plan 
               <option value="grid">Сетка: два литерала формулы редактора</option>
             </select>
             <p class="hint">При смене профиля текущий текст цели не преобразуется: отредактируйте его или подставьте учебную цель, затем заново закрепите SHA-256.</p>
+            <details id="lab-goal-builder-panel">
+              <summary>Собрать типизированную цель из атомов</summary>
+              <p class="hint">Выберите типы входов и результата, допустимые версии атомов и литералы. Поиск только читает каталог. Совпадение типов не означает совпадение смысла. Сборка изменит только текст цели, не формулу или пример входов. Генерация, оценка и открытие кандидата остаются отдельными действиями.</p>
+              <fieldset>
+                <legend>Контракт цели</legend>
+                <label for="lab-goal-builder-name-a">Имя первого входа</label><input id="lab-goal-builder-name-a" value="value" maxlength="64" disabled>
+                <label for="lab-goal-builder-kind-a">Тип первого входа</label><select id="lab-goal-builder-kind-a"></select>
+                <div id="lab-goal-builder-second" hidden>
+                  <label for="lab-goal-builder-name-b">Имя второго входа</label><input id="lab-goal-builder-name-b" value="baseline" maxlength="64">
+                  <label for="lab-goal-builder-kind-b">Тип второго входа</label><select id="lab-goal-builder-kind-b"></select>
+                </div>
+                <label for="lab-goal-builder-output">Тип результата</label><select id="lab-goal-builder-output"></select>
+                <label for="lab-goal-builder-depth">Максимум атомов на путь / вызовов (1–3)</label><input id="lab-goal-builder-depth" type="number" min="1" max="3" step="1" value="2">
+                <label for="lab-goal-builder-states">Максимум состояний (1–4096)</label><input id="lab-goal-builder-states" type="number" min="1" max="4096" step="1" value="64">
+                <label for="lab-goal-builder-candidates">Максимум вариантов (1–8)</label><input id="lab-goal-builder-candidates" type="number" min="1" max="8" step="1" value="8">
+              </fieldset>
+              <fieldset>
+                <legend>Разрешённые атомы (1–12)</legend>
+                <label for="lab-goal-builder-query">Название атома или часть ключа</label><input id="lab-goal-builder-query" maxlength="128" spellcheck="false">
+                <label for="lab-goal-builder-search-output">Фильтр по типу выхода атома</label><select id="lab-goal-builder-search-output"></select>
+                <button type="button" id="lab-goal-builder-search">Искать в каталоге</button>
+                <button type="button" id="lab-goal-builder-next" disabled>Следующая страница</button>
+                <ul id="lab-goal-builder-results" aria-label="Найденные атомы"></ul>
+                <ol id="lab-goal-builder-atoms" aria-label="Выбранные атомы"></ol>
+              </fieldset>
+              <fieldset>
+                <legend>Явные литералы (1–8 для цепочки, 1–4 для выражения)</legend>
+                <label for="lab-goal-builder-literal-kind">Тип литерала</label><select id="lab-goal-builder-literal-kind"><option value="string">string</option><option value="int64">int64</option><option value="bool">bool</option></select>
+                <label for="lab-goal-builder-literal-value">Значение (целое число без округления; true/false; строка без кавычек)</label><input id="lab-goal-builder-literal-value" maxlength="256" spellcheck="false">
+                <button type="button" id="lab-goal-builder-add-literal">Добавить литерал</button>
+                <ol id="lab-goal-builder-literals" aria-label="Выбранные литералы"></ol>
+              </fieldset>
+              <button type="button" id="lab-goal-builder-build">Собрать цель (без запуска)</button>
+              <button type="button" id="lab-goal-builder-clear">Очистить конструктор</button>
+              <p id="lab-goal-builder-status" class="hint" role="status" aria-live="polite"></p>
+            </details>
             <section id="lab-grid-fields" hidden>
               <p class="hint">Точная плоская JSON-формула из редактора, без преобразования .loom. Сначала инспектируйте её и отдельно закрепите исходник и план. Укажите контракт, затем выберите два реальные целочисленные литерала. Никаких тестов на этой стадии.</p>
               <label for="lab-grid-base-pin">SHA-256 исходника JSON</label><input id="lab-grid-base-pin" maxlength="64" spellcheck="false">
@@ -1183,6 +1429,176 @@ atomloom checkpoint-task-result --id RUN_ID --store PRIVATE_STORE --expect-plan 
               </details>
             </section>
           </details>
+          <details id="crossover-panel" lang="ru">
+            <summary>Скрещивание двух формул по атомам</summary>
+            <p class="hint">Замените один атом первой формулы цепочкой атомов второй. Результат — новый непроверенный кандидат с явными связями и происхождением шагов. Никакого запуска, оценки, автоматического импорта или изменения редактора.</p>
+            <p>Учебные формулы: скачайте и выберите оба файла. Для проверки планов используйте Inspect или нативные <code>contract-text</code>/<code>contract</code> и SHA-256 точных файлов.</p>
+            <button type="button" id="crossover-example-receiver">Скачать учебную формулу-получатель</button>
+            <button type="button" id="crossover-example-donor">Скачать учебную формулу-донор</button>
+            <form id="crossover-inspect-form">
+              <fieldset><legend>Получатель</legend>
+                <label>Файл .loom или плоский JSON, до 256 КиБ <input id="crossover-receiver-file" type="file" accept=".loom,.json,application/json,text/plain" required></label>
+                <label>SHA-256 проверенных байтов <input id="crossover-receiver-sha" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false"></label>
+                <label>SHA-256 проверенного плана <input id="crossover-receiver-plan" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false"></label>
+              </fieldset>
+              <fieldset><legend>Донор</legend>
+                <label>Файл .loom или плоский JSON, до 256 КиБ <input id="crossover-donor-file" type="file" accept=".loom,.json,application/json,text/plain" required></label>
+                <label>SHA-256 проверенных байтов <input id="crossover-donor-sha" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false"></label>
+                <label>SHA-256 проверенного плана <input id="crossover-donor-plan" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false"></label>
+              </fieldset>
+              <button type="button" id="crossover-hash">Рассчитать SHA-256 выбранных файлов без отправки</button>
+              <pre id="crossover-observed" tabindex="0"></pre>
+              <button type="submit" id="crossover-inspect">1. Проверить планы и показать графы</button>
+            </form>
+            <button type="button" id="crossover-cancel" disabled>Отменить</button>
+            <p id="crossover-status" role="status" class="hint"></p>
+            <section id="crossover-choices" hidden aria-label="Выбор связи между формулами">
+              <pre id="crossover-graphs" tabindex="0"></pre>
+              <p>Допустимые атомы обеих формул (точные версии):</p><pre id="crossover-allow" tabindex="0"></pre>
+              <label><input id="crossover-ack" type="checkbox">Я проверил этот список чистых атомов</label>
+              <label for="crossover-target">Заменяемый атом получателя</label><select id="crossover-target"></select>
+              <label for="crossover-output">Выход донора того же типа</label><select id="crossover-output"></select>
+              <fieldset id="crossover-bindings"><legend>Явные связи входов выбранной цепочки</legend></fieldset>
+              <p class="hint">Типы должны совпадать. Нельзя связывать с заменяемым атомом или с шагом, который от него зависит.</p>
+              <button type="button" id="crossover-request">2. Составить точный запрос</button>
+              <section id="crossover-request-view" hidden>
+                <pre id="crossover-request-json" tabindex="0"></pre>
+                <p>SHA-256 запроса: <code id="crossover-request-sha"></code></p>
+                <label for="crossover-request-pin">Запишите и введите проверенный SHA-256 запроса</label>
+                <input id="crossover-request-pin" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false">
+                <button type="button" id="crossover-prepare">3. Подготовить дочернюю формулу без запуска</button>
+              </section>
+            </section>
+            <section id="crossover-result" hidden>
+              <h4>Непроверенный кандидат: происхождение атомов</h4><pre id="crossover-lineage" tabindex="0"></pre>
+              <p>Удалённый target — старая реализация; её ID сохраняется за новым корневым атомом. Независимые ветви структурно сохранены, но результат выполнения не гарантирован.</p>
+              <pre id="crossover-child" tabindex="0"></pre>
+              <button type="button" id="crossover-download-child">Скачать дочернюю формулу</button>
+              <button type="button" id="crossover-download-request">Скачать точный запрос</button>
+              <button type="button" id="crossover-download-report">Скачать отчёт происхождения</button>
+              <p class="hint">Откройте скачанный файл обычным импортом формулы с подтверждением замены редактора. Затем отдельно создайте тесты в Lab. Скрещивание не доказывает качество, прибыль или будущую точность.</p>
+            </section>
+          </details>
+          <details id="lab-budgeted-panel" lang="ru">
+            <summary>Lab: сравнить качество и вычислительные расходы</summary>
+            <p class="hint">Сравните от 2 до 8 чистых плоских JSON-формул на проверочных данных. Пакеты с вложенными определениями и текстовый DSL в этом профиле не поддерживаются. Выбирается только единственный вариант, который не уступает остальным сразу по качеству и трём измеренным расходам. При равенстве или несовместимых преимуществах выбора нет. Лимиты проверяются после выполнения и не являются квотами времени, памяти или денег.</p>
+            <p class="hint">Учебный набор расположен в <code>examples/budgeted-maintenance-lab</code> (спецификация и отдельный отложенный файл) и <code>examples/scored-maintenance-lab</code> (scorer, conservative, restrictive, validation). Это синтетические данные и проверяемый числовой пример, а не прогноз реальной эффективности. Никакие файлы не читаются автоматически.</p>
+            <form id="lab-budgeted-select-form">
+              <label for="lab-budgeted-spec">Спецификация (JSON, до 32 КиБ)</label>
+              <input id="lab-budgeted-spec" type="file" accept=".json,application/json" required>
+              <label for="lab-budgeted-spec-pin">SHA-256 спецификации</label>
+              <input id="lab-budgeted-spec-pin" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <button type="button" id="lab-budgeted-spec-hash">Вычислить SHA-256 локально</button>
+              <label for="lab-budgeted-scorer">Формула оценки качества (scorer, плоский JSON, до 256 КиБ)</label>
+              <input id="lab-budgeted-scorer" type="file" accept=".json,application/json" required>
+              <label for="lab-budgeted-validation">Проверочная выборка (JSON, до 256 КиБ)</label>
+              <input id="lab-budgeted-validation" type="file" accept=".json,application/json" required>
+              <p class="hint">Формула оценки и обе выборки закреплены SHA-256 в спецификации. Укажите уникальные идентификаторы вариантов и точные хеши файлов. Локально вычисленный хеш подтверждает только текущие байты.</p>
+              <div id="lab-budgeted-candidates" aria-label="Кандидаты"></div>
+              <template id="lab-budgeted-row">
+                <fieldset>
+                  <legend>Кандидат</legend>
+                  <label>Идентификатор <input data-budgeted-id required maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\-]{0,63}" autocomplete="off" spellcheck="false"></label>
+                  <label>Файл формулы (плоский JSON, до 256 КиБ) <input data-budgeted-file type="file" accept=".json,application/json" required></label>
+                  <label>SHA-256 файла <input data-budgeted-pin required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false"></label>
+                  <button data-budgeted-hash type="button">Вычислить SHA-256 локально</button>
+                  <button data-budgeted-remove type="button">Убрать кандидата</button>
+                </fieldset>
+              </template>
+              <button type="button" id="lab-budgeted-add">Добавить кандидата</button>
+              <button id="lab-budgeted-select" type="submit">1. Выполнить сравнение на проверочных данных</button>
+            </form>
+            <section id="lab-budgeted-result" hidden aria-label="Результаты проверочного эксперимента">
+              <p id="lab-budgeted-summary"></p>
+              <table aria-label="Качество и измеренные расходы"><thead><tr><th>Кандидат и план</th><th>Баллы</th><th>Оценено</th><th>Ошибки</th><th>Вызовы атомов</th><th>Шаги</th><th>Байты результата</th><th>Граница выбора</th></tr></thead><tbody id="lab-budgeted-scores"></tbody></table>
+              <form id="lab-budgeted-freeze-form" hidden>
+                <p>SHA-256 выбранного артефакта: <code id="lab-budgeted-artifact"></code></p>
+                <button type="button" id="lab-budgeted-download">Скачать артефакт выбора</button>
+                <p class="hint">Сохраните артефакт и независимо запишите этот SHA-256 до обращения к отложенной выборке. Studio не подтверждает происхождение данных или отсутствие подглядывания.</p>
+                <label for="lab-budgeted-trusted-pin">Введите отдельно записанный SHA-256 артефакта</label>
+                <input id="lab-budgeted-trusted-pin" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+                <button id="lab-budgeted-freeze" type="submit">2. Проверить закреплённый план без выполнения</button>
+              </form>
+              <form id="lab-budgeted-verify-form" hidden>
+                <dl>
+                  <dt>Закреплённая формула</dt><dd><code id="lab-budgeted-winner-plan"></code></dd>
+                  <dt>Закреплённая формула оценки</dt><dd><code id="lab-budgeted-scorer-plan"></code></dd>
+                  <dt>Закреплённая отложенная выборка</dt><dd><code id="lab-budgeted-holdout-pin"></code></dd>
+                </dl>
+                <label for="lab-budgeted-holdout">Отдельная отложенная выборка (JSON, до 256 КиБ)</label>
+                <input id="lab-budgeted-holdout" type="file" accept=".json,application/json" required disabled>
+                <button id="lab-budgeted-verify" type="submit" disabled>3. Проверить только закреплённый вариант</button>
+              </form>
+              <p id="lab-budgeted-evaluation" role="status" hidden></p>
+            </section>
+            <button type="button" id="lab-budgeted-cancel">Отменить / очистить результат</button>
+            <p id="lab-budgeted-status" class="hint" role="status" aria-live="polite"></p>
+            <p class="hint">Файлы передаются только локальному Studio при явном выборе действия. Максимум HTTP-запроса 1 МиБ и артефакта 384 КиБ. Для более крупных нативных артефактов используйте CLI или Python SDK. Редактор, внешние сервисы и публикация не затрагиваются. Результаты не переоцениваются после отложенной проверки.</p>
+          </details>
+
+          <details id="reference-procedure-panel" lang="ru">
+            <summary>Открыть закреплённую процедуру</summary>
+            <p class="hint">Выберите капсулу процедуры (не более 80 КиБ) и отдельно записанные SHA-256 капсулы и плана. Проверяются точные байты, текущий каталог и чистый план. Свежие случаи здесь не проверяются повторно; хеши не доказывают авторство или пригодность для новых данных. Никакого запуска, сохранения или установки процедуры.</p>
+            <form id="reference-procedure-inspect-form">
+              <label for="reference-procedure-capsule">Капсула (JSON)</label>
+              <input id="reference-procedure-capsule" type="file" accept=".json,application/json" required>
+              <label for="reference-procedure-pin">Независимо записанный SHA-256 капсулы</label>
+              <input id="reference-procedure-pin" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <label for="reference-procedure-plan-pin">Независимо записанный SHA-256 плана</label>
+              <input id="reference-procedure-plan-pin" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <button id="reference-procedure-inspect" type="submit">1. Проверить без выполнения</button>
+            </form>
+            <section id="reference-procedure-ready" hidden>
+              <dl>
+                <dt>Процедура</dt><dd><code id="reference-procedure-identity"></code></dd>
+                <dt>SHA-256 капсулы</dt><dd><code id="reference-procedure-procedure"></code></dd>
+                <dt>SHA-256 плана</dt><dd><code id="reference-procedure-plan"></code></dd>
+                <dt>SHA-256 каталога</dt><dd><code id="reference-procedure-catalog"></code></dd>
+                <dt>SHA-256 исходной ссылки</dt><dd><code id="reference-procedure-reference"></code></dd>
+                <dt>Свежие случаи (записанные в капсуле, без повторной проверки)</dt><dd id="reference-procedure-fresh"></dd>
+                <dt>Типизированные входы</dt><dd><pre id="reference-procedure-inputs"></pre></dd>
+                <dt>Типизированные выходы</dt><dd><pre id="reference-procedure-outputs"></pre></dd>
+                <dt>SHA-256 исходника</dt><dd><code id="reference-procedure-document-pin"></code></dd>
+              </dl>
+              <label for="reference-procedure-source">Точный исходник формулы (только чтение)</label>
+              <textarea id="reference-procedure-source" rows="8" readonly spellcheck="false"></textarea>
+              <button id="reference-procedure-open" type="button" disabled>2. Открыть формулу в редакторе с пустыми входами</button>
+            </section>
+            <button id="reference-procedure-cancel" type="button">Отменить / очистить проверку</button>
+            <p id="reference-procedure-status" role="status" aria-live="polite"></p>
+          </details>
+
+          <details id="lab-budgeted-resume-panel" lang="ru">
+            <summary>Продолжить сохранённый эксперимент Lab с лимитами расходов</summary>
+            <p class="hint">Выберите ранее сохранённый артефакт и введите SHA-256, независимо записанный до обращения к отложенной выборке. Проверка компилирует только закреплённые чистые планы, не повторяет выбор и не запускает формулы. Совпадение байтов не доказывает происхождение или отсутствие подглядывания.</p>
+            <form id="lab-budgeted-resume-open-form">
+              <label for="lab-budgeted-resume-artifact">Сохранённый артефакт (JSON, до 384 КиБ)</label>
+              <input id="lab-budgeted-resume-artifact" type="file" accept=".json,application/json" required>
+              <label for="lab-budgeted-resume-pin">Независимо записанный SHA-256</label>
+              <input id="lab-budgeted-resume-pin" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false">
+              <button id="lab-budgeted-resume-open" type="submit">1. Проверить сохранённый план без выполнения</button>
+            </form>
+            <section id="lab-budgeted-resume-ready" hidden>
+              <dl>
+                <dt>Выбранный вариант</dt><dd><code id="lab-budgeted-resume-winner"></code></dd>
+                <dt>SHA артефакта</dt><dd><code id="lab-budgeted-resume-artifact-pin"></code></dd>
+                <dt>SHA плана</dt><dd><code id="lab-budgeted-resume-plan"></code></dd>
+                <dt>SHA плана оценки</dt><dd><code id="lab-budgeted-resume-scorer"></code></dd>
+                <dt>SHA отложенной выборки</dt><dd><code id="lab-budgeted-resume-holdout-pin"></code></dd>
+                <dt>Минимальная средняя оценка и потолки расходов после исполнения</dt><dd id="lab-budgeted-resume-policy"></dd>
+              </dl>
+              <form id="lab-budgeted-resume-verify-form">
+                <label for="lab-budgeted-resume-holdout">Отложенная выборка (JSON, до 256 КиБ)</label>
+                <input id="lab-budgeted-resume-holdout" type="file" accept=".json,application/json" required disabled>
+                <button id="lab-budgeted-resume-verify" type="submit" disabled>2. Проверить только закреплённый вариант</button>
+              </form>
+              <p id="lab-budgeted-resume-evaluation" role="status" hidden></p>
+            </section>
+            <button id="lab-budgeted-resume-cancel" type="button">Отменить / очистить результат</button>
+            <p id="lab-budgeted-resume-status" role="status" aria-live="polite"></p>
+            <p class="hint">Нет автоматического чтения файлов или запуска. Редактор не изменяется. Общий запрос до 1 МиБ; потолки расходов не являются квотами ресурсов.</p>
+          </details>
+
           <details id="lab-resume-panel" lang="ru">
             <summary>Продолжить сохранённый эксперимент Lab</summary>
             <p class="hint">Откройте ранее скачанный артефакт выбора и введите SHA-256, записанный отдельно при выборе. Проверка компилирует закреплённый чистый план, не повторяет выбор и не запускает формулу. Хеш подтверждает совпадение байтов, а не происхождение или достоверность эксперимента.</p>
@@ -1676,8 +2092,30 @@ atomloom checkpoint-task-result --id RUN_ID --store PRIVATE_STORE --expect-plan 
             <summary>Таблица выбранного выхода</summary>
             <label>Выход с записями <select id="studio-selected-table-output"></select></label>
             <button id="studio-selected-table-show" type="button" disabled>Показать таблицу</button>
+            <fieldset id="studio-selected-table-filter" hidden>
+              <legend>Фильтр строк (локально)</legend>
+              <label>Столбец <select id="studio-selected-table-filter-column"></select></label>
+              <label>Условие <select id="studio-selected-table-filter-mode">
+                <option value="contains">Текст содержит</option>
+                <option value="string">Точное значение текста</option>
+                <option value="int64">Точное целое int64</option>
+                <option value="bool">Логическое значение true/false</option>
+                <option value="null">Значение null</option>
+                <option value="missing">Поле отсутствует</option>
+              </select></label>
+              <label>Значение <textarea id="studio-selected-table-filter-value" rows="2" maxlength="256" autocomplete="off" spellcheck="false"></textarea></label>
+              <button id="studio-selected-table-filter-apply" type="button" disabled>Применить фильтр</button>
+              <button id="studio-selected-table-filter-reset" type="button" disabled>Сбросить фильтр</button>
+              <p id="studio-selected-table-filter-status" class="hint" role="status"></p>
+              <p class="hint">Фильтруются все строки выбранного выхода, до разбиения на страницы. JSON не меняется, новый запуск не выполняется.</p>
+            </fieldset>
             <p id="studio-selected-table-status" class="hint" role="status"></p>
             <div id="studio-selected-table-region" class="record-table-region" tabindex="0" role="region" aria-label="Таблица выбранного выхода" hidden></div>
+            <div id="studio-selected-table-pager" role="group" aria-label="Страницы таблицы" hidden>
+              <button id="studio-selected-table-prev" type="button" disabled>Предыдущие 20 строк</button>
+              <button id="studio-selected-table-next" type="button" disabled>Следующие 20 строк</button>
+            </div>
+            <p class="hint">До 512 записей и 12 общих столбцов, 64 КиБ выбранного выхода; не более 20 строк на странице. Порядок не меняется. Исходный JSON ниже.</p>
           </details>
           <pre id="result" tabindex="0" aria-label="Preview result JSON" aria-describedby="preview-copy-status" hidden></pre>
         </section>

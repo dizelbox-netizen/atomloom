@@ -1,0 +1,7 @@
+loom 1;
+formula saved_newick_labeled_tree;
+input nodes: records;
+let text=file.encode_newick_labeled_tree@1.0.0(nodes=$inputs.nodes);
+let back=file.decode_newick_labeled_tree@1.0.0(text=$steps.text);
+output text=$steps.text;
+output nodes=$steps.back;

@@ -1,0 +1,168 @@
+{
+  "wilks": {
+    "lower": 1,
+    "upper": 8,
+    "content_confidence": "233/729"
+  },
+  "envelope": {
+    "feasible": true,
+    "rows": [
+      {
+        "x": 0,
+        "lower": "0",
+        "upper": "1"
+      },
+      {
+        "x": 1,
+        "lower": "1",
+        "upper": "2"
+      },
+      {
+        "x": 2,
+        "lower": "2",
+        "upper": "3"
+      },
+      {
+        "x": 3,
+        "lower": "2",
+        "upper": "4"
+      }
+    ]
+  },
+  "corner": {
+    "pair_variances": [
+      "4/3",
+      "14/3",
+      "2"
+    ],
+    "noise_variances": [
+      "2",
+      "-2/3",
+      "8/3"
+    ],
+    "nonnegative": false
+  },
+  "noise": {
+    "identifiable": true,
+    "variances": [
+      "0",
+      "3",
+      "4"
+    ],
+    "residual_sse": "3"
+  },
+  "box": {
+    "group_determinants": [
+      "4/3",
+      "9/2"
+    ],
+    "pooled_determinant": "91/30",
+    "determinant_power_ratio": "3936600000/6240321451",
+    "degrees_of_freedom": 5
+  },
+  "delete": {
+    "fits": 10,
+    "rows": [
+      {
+        "lower": "10/3",
+        "upper": "31/7",
+        "lower_deleted": [
+          0,
+          1
+        ],
+        "upper_deleted": [
+          0,
+          2
+        ]
+      },
+      {
+        "lower": "8",
+        "upper": "141/14",
+        "lower_deleted": [
+          3,
+          4
+        ],
+        "upper_deleted": [
+          2,
+          4
+        ]
+      }
+    ]
+  },
+  "affine": {
+    "feasible": true,
+    "vertices": [
+      {
+        "slope": "1/2",
+        "intercept": "2"
+      },
+      {
+        "slope": "3/2",
+        "intercept": "0"
+      },
+      {
+        "slope": "3/2",
+        "intercept": "2"
+      },
+      {
+        "slope": "5/2",
+        "intercept": "0"
+      }
+    ]
+  },
+  "latent": {
+    "status": "compatible_rational_witness",
+    "witnesses": [
+      {
+        "class0_positive": [
+          "0",
+          "1/4",
+          "1/2"
+        ],
+        "class1_positive": [
+          "1",
+          "3/4",
+          "0"
+        ]
+      }
+    ]
+  },
+  "simulation": {
+    "mean_difference": "-3/2",
+    "paired_variance": "5/4",
+    "product_variance": "289/36",
+    "covariance": "61/18"
+  },
+  "cdf": {
+    "strata": [
+      {
+        "stratum": 0,
+        "distance": "1",
+        "threshold": 1
+      },
+      {
+        "stratum": 1,
+        "distance": "1",
+        "threshold": 1
+      }
+    ],
+    "worst_distance": "1",
+    "pooled_distance": "0",
+    "pooled_threshold": 0
+  },
+  "weights": {
+    "defined": true,
+    "lower": "1",
+    "upper": "4",
+    "lower_weights": [
+      2,
+      1,
+      0
+    ],
+    "upper_weights": [
+      0,
+      1,
+      1
+    ]
+  }
+}

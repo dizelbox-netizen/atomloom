@@ -1,0 +1,111 @@
+{
+  "signatures": [
+    {
+      "id": "records.unique_by",
+      "inputs": [
+        "RawRows",
+        "Key",
+        "Policy"
+      ],
+      "output": "UniqueRows",
+      "cost": 3
+    },
+    {
+      "id": "records.count",
+      "inputs": [
+        "UniqueRows"
+      ],
+      "output": "Count",
+      "cost": 1
+    },
+    {
+      "id": "records.count_distinct",
+      "inputs": [
+        "RawRows",
+        "Key"
+      ],
+      "output": "Count",
+      "cost": 5
+    },
+    {
+      "id": "integer.multiply",
+      "inputs": [
+        "Count",
+        "Count"
+      ],
+      "output": "PairBudget",
+      "cost": 1
+    }
+  ],
+  "initial_sources": [
+    "RawRows",
+    "Policy"
+  ],
+  "source_candidates": [
+    {
+      "type": "Key",
+      "cost": 1
+    },
+    {
+      "type": "Count",
+      "cost": 9
+    }
+  ],
+  "target": "PairBudget",
+  "targets": [
+    "PairBudget"
+  ],
+  "max_nodes": 11,
+  "authored_plan": {
+    "inputs": [
+      "RawRows",
+      "Key",
+      "Policy"
+    ],
+    "steps": [
+      {
+        "operation": "records.unique_by",
+        "args": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "operation": "records.count",
+        "args": [
+          3
+        ]
+      },
+      {
+        "operation": "records.unique_by",
+        "args": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "operation": "records.count",
+        "args": [
+          5
+        ]
+      },
+      {
+        "operation": "integer.multiply",
+        "args": [
+          4,
+          6
+        ]
+      }
+    ],
+    "outputs": [
+      7
+    ]
+  },
+  "mutation_step": 1,
+  "cut_selected": [
+    0,
+    1
+  ]
+}

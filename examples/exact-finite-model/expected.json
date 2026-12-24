@@ -1,0 +1,93 @@
+{
+  "irreducible": true,
+  "inverse": {
+    "invertible": true,
+    "inverse": [
+      1,
+      1
+    ]
+  },
+  "hmm": {
+    "defined": true,
+    "evidence_probability": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "steps": [
+      {
+        "step": 0,
+        "posterior": [
+          {
+            "numerator": "1",
+            "denominator": "2"
+          },
+          {
+            "numerator": "1",
+            "denominator": "2"
+          }
+        ]
+      },
+      {
+        "step": 1,
+        "posterior": [
+          {
+            "numerator": "1",
+            "denominator": "2"
+          },
+          {
+            "numerator": "1",
+            "denominator": "2"
+          }
+        ]
+      }
+    ]
+  },
+  "lump": {
+    "lumpable": true,
+    "groups": [
+      7
+    ],
+    "transition": [
+      [
+        {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      ]
+    ],
+    "witness": null
+  },
+  "poisson": {
+    "total_count": 4,
+    "observed_probability": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "lower_tail": {
+      "numerator": "5",
+      "denominator": "16"
+    },
+    "upper_tail": {
+      "numerator": "15",
+      "denominator": "16"
+    },
+    "two_sided_probability_ordering": {
+      "numerator": "5",
+      "denominator": "8"
+    }
+  },
+  "trend": {
+    "score": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "variance": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "statistic_squared": {
+      "numerator": "1",
+      "denominator": "1"
+    }
+  }
+}

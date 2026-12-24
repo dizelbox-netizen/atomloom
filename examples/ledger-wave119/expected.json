@@ -1,0 +1,422 @@
+{
+  "journal": {
+    "entries_balanced": false,
+    "entries": [
+      {
+        "entry": "t",
+        "currency": "USD",
+        "debits": 10,
+        "credits": 10,
+        "difference": 0
+      },
+      {
+        "entry": "u",
+        "currency": "EUR",
+        "debits": 2,
+        "credits": 0,
+        "difference": 2
+      }
+    ],
+    "accounts": [
+      {
+        "account": "cash",
+        "currency": "EUR",
+        "opening": 0,
+        "debits": 2,
+        "credits": 0,
+        "closing": 2
+      },
+      {
+        "account": "cash",
+        "currency": "USD",
+        "opening": 5,
+        "debits": 10,
+        "credits": 0,
+        "closing": 15
+      },
+      {
+        "account": "equity",
+        "currency": "USD",
+        "opening": -5,
+        "debits": 0,
+        "credits": 0,
+        "closing": -5
+      },
+      {
+        "account": "sales",
+        "currency": "USD",
+        "opening": 0,
+        "debits": 0,
+        "credits": 10,
+        "closing": -10
+      }
+    ],
+    "trial": [
+      {
+        "currency": "EUR",
+        "opening": 0,
+        "debits": 2,
+        "credits": 0,
+        "closing": 2
+      },
+      {
+        "currency": "USD",
+        "opening": 0,
+        "debits": 10,
+        "credits": 10,
+        "closing": 0
+      }
+    ]
+  },
+  "reverse": {
+    "rows": [
+      {
+        "original": "a",
+        "account": "cash",
+        "currency": "USD",
+        "original_amount": 10,
+        "reversal_amount": -6,
+        "residual": 4,
+        "status": "partial"
+      },
+      {
+        "original": "a",
+        "account": "sales",
+        "currency": "USD",
+        "original_amount": -10,
+        "reversal_amount": 6,
+        "residual": -4,
+        "status": "partial"
+      }
+    ]
+  },
+  "allocate": {
+    "allocations": [
+      {
+        "payment": "p",
+        "invoice": "a",
+        "amount": 5,
+        "tick": 0
+      },
+      {
+        "payment": "r",
+        "invoice": "c",
+        "amount": 4,
+        "tick": 1
+      },
+      {
+        "payment": "q",
+        "invoice": "b",
+        "amount": 4,
+        "tick": 2
+      }
+    ],
+    "payments": [
+      {
+        "payment": "p",
+        "unapplied": 2
+      },
+      {
+        "payment": "r",
+        "unapplied": 1
+      },
+      {
+        "payment": "q",
+        "unapplied": 0
+      }
+    ],
+    "invoices": [
+      {
+        "invoice": "a",
+        "outstanding": 0
+      },
+      {
+        "invoice": "b",
+        "outstanding": 4
+      },
+      {
+        "invoice": "c",
+        "outstanding": 0
+      }
+    ]
+  },
+  "match": {
+    "matched_statements": 2,
+    "matched_lines": 3,
+    "total_lag": 2,
+    "optimal_count": "2",
+    "assignment": [
+      {
+        "statement": "s1",
+        "lines": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "statement": "s2",
+        "lines": [
+          "c"
+        ]
+      }
+    ]
+  },
+  "aging": {
+    "invoices": [
+      {
+        "invoice": "a",
+        "age": 2,
+        "bucket": 2,
+        "outstanding": 3
+      },
+      {
+        "invoice": "b",
+        "age": 1,
+        "bucket": 1,
+        "outstanding": 7
+      },
+      {
+        "invoice": "c",
+        "age": 2,
+        "bucket": 2,
+        "outstanding": 4
+      }
+    ],
+    "currency_totals": [
+      {
+        "currency": "EUR",
+        "buckets": [
+          0,
+          0,
+          4,
+          0
+        ]
+      },
+      {
+        "currency": "USD",
+        "buckets": [
+          0,
+          7,
+          3,
+          0
+        ]
+      }
+    ]
+  },
+  "tax": {
+    "lines": [
+      {
+        "ordinal": 0,
+        "net": "5",
+        "tax": "5/2",
+        "gross": "15/2",
+        "rounded_net": "5",
+        "rounded_tax": "3",
+        "rounded_gross": "8"
+      },
+      {
+        "ordinal": 1,
+        "net": "10/3",
+        "tax": "5/3",
+        "gross": "5",
+        "rounded_net": "3",
+        "rounded_tax": "2",
+        "rounded_gross": "5"
+      }
+    ],
+    "exact_net": "25/3",
+    "exact_tax": "25/6",
+    "line_rounded_gross": "13",
+    "aggregate_rounded_gross": "12",
+    "line_minus_aggregate": "1"
+  },
+  "fifo": {
+    "events": [
+      {
+        "ordinal": 0,
+        "cogs": 0,
+        "remaining_quantity": 3,
+        "remaining_value": 6,
+        "lots_used": []
+      },
+      {
+        "ordinal": 1,
+        "cogs": 0,
+        "remaining_quantity": 5,
+        "remaining_value": 16,
+        "lots_used": []
+      },
+      {
+        "ordinal": 2,
+        "cogs": 11,
+        "remaining_quantity": 1,
+        "remaining_value": 5,
+        "lots_used": [
+          {
+            "receipt": 0,
+            "quantity": 3,
+            "cost": 6
+          },
+          {
+            "receipt": 1,
+            "quantity": 1,
+            "cost": 5
+          }
+        ]
+      },
+      {
+        "ordinal": 3,
+        "cogs": 0,
+        "remaining_quantity": 3,
+        "remaining_value": 13,
+        "lots_used": []
+      },
+      {
+        "ordinal": 4,
+        "cogs": 5,
+        "remaining_quantity": 2,
+        "remaining_value": 8,
+        "lots_used": [
+          {
+            "receipt": 1,
+            "quantity": 1,
+            "cost": 5
+          }
+        ]
+      }
+    ],
+    "remaining_lots": [
+      {
+        "receipt": 3,
+        "quantity": 2,
+        "unit_cost": 4
+      }
+    ],
+    "total_cogs": 16
+  },
+  "avg": {
+    "events": [
+      {
+        "ordinal": 0,
+        "cogs": "0",
+        "remaining_quantity": 3,
+        "remaining_value": "6",
+        "average_unit_cost": "2"
+      },
+      {
+        "ordinal": 1,
+        "cogs": "0",
+        "remaining_quantity": 5,
+        "remaining_value": "16",
+        "average_unit_cost": "16/5"
+      },
+      {
+        "ordinal": 2,
+        "cogs": "64/5",
+        "remaining_quantity": 1,
+        "remaining_value": "16/5",
+        "average_unit_cost": "16/5"
+      },
+      {
+        "ordinal": 3,
+        "cogs": "0",
+        "remaining_quantity": 3,
+        "remaining_value": "56/5",
+        "average_unit_cost": "56/15"
+      },
+      {
+        "ordinal": 4,
+        "cogs": "56/15",
+        "remaining_quantity": 2,
+        "remaining_value": "112/15",
+        "average_unit_cost": "56/15"
+      }
+    ],
+    "total_cogs": "248/15"
+  },
+  "fx": {
+    "settlements": [
+      {
+        "ordinal": 0,
+        "booked_base": "4",
+        "settled_base": "5",
+        "difference": "1"
+      },
+      {
+        "ordinal": 1,
+        "booked_base": "2",
+        "settled_base": "1",
+        "difference": "-1"
+      }
+    ],
+    "remaining_foreign": 3,
+    "remaining_booked_base": "6",
+    "total_difference": "0"
+  },
+  "accrual": {
+    "periods": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 1,
+        "expected": 2,
+        "observed": 2,
+        "observation_count": 1,
+        "difference": 0
+      },
+      {
+        "index": 1,
+        "start": 1,
+        "end": 3,
+        "expected": 3,
+        "observed": null,
+        "observation_count": 0,
+        "difference": null
+      },
+      {
+        "index": 2,
+        "start": 3,
+        "end": 6,
+        "expected": 5,
+        "observed": 4,
+        "observation_count": 1,
+        "difference": -1
+      }
+    ],
+    "observed_total": 6,
+    "complete": false,
+    "total_difference": null
+  },
+  "three": {
+    "orders": [
+      {
+        "order": "a",
+        "ordered": 5,
+        "received": 3,
+        "invoiced": 4,
+        "receipt_minus_order": -2,
+        "invoice_minus_receipt": 1,
+        "invoice_minus_order": -1
+      },
+      {
+        "order": "b",
+        "ordered": 4,
+        "received": 0,
+        "invoiced": 1,
+        "receipt_minus_order": -4,
+        "invoice_minus_receipt": 1,
+        "invoice_minus_order": -3
+      }
+    ],
+    "unknown_receipts": [
+      "r2"
+    ],
+    "unknown_invoices": [],
+    "price_mismatches": [
+      "i1"
+    ],
+    "currency_mismatches": [
+      "i2"
+    ]
+  }
+}

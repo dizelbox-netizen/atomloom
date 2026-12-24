@@ -1,0 +1,70 @@
+{
+  "rows": [
+    {
+      "entity": "home-17",
+      "source": "feed-b",
+      "tick": 30,
+      "value": "listed"
+    },
+    {
+      "entity": "home-17",
+      "source": "feed-a",
+      "tick": 10,
+      "value": "listed"
+    },
+    {
+      "entity": "home-17",
+      "source": "feed-a",
+      "tick": 20,
+      "value": "price-changed"
+    },
+    {
+      "entity": "home-17",
+      "source": "feed-a",
+      "tick": 30,
+      "value": "listed"
+    },
+    {
+      "entity": "home-17",
+      "source": "feed-b",
+      "tick": 10,
+      "value": "listed"
+    },
+    {
+      "entity": "home-17",
+      "source": "feed-b",
+      "tick": 20,
+      "value": "listed"
+    },
+    {
+      "entity": "home-17",
+      "source": "feed-b",
+      "tick": 25,
+      "value": "price-changed"
+    },
+    {
+      "entity": "home-17",
+      "source": "feed-a",
+      "tick": 35,
+      "value": "explicit-removal-report"
+    },
+    {
+      "entity": "home-29",
+      "source": "feed-b",
+      "tick": 10,
+      "value": "listed"
+    },
+    {
+      "entity": "home-45",
+      "source": "feed-a",
+      "tick": 10,
+      "value": "listed"
+    },
+    {
+      "entity": "home-45",
+      "source": "feed-b",
+      "tick": 10,
+      "value": "listed"
+    }
+  ]
+}

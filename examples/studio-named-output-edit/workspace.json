@@ -1,0 +1,6 @@
+{
+  "format": "atomloom.studio.workspace",
+  "version": 1,
+  "formula": "loom bundle 1;\n\n# Add an ordinary text.trim step here using inputs.second.\n# Then redirect this named output from steps.first to steps.inserted.\ndef local.chosen@1.0.0 {\n  loom 1;\n  formula chosen;\n  input first: string;\n  input second: string;\n  input sibling: string;\n  let first = text.trim@1.0.0(text=$inputs.first);\n  output value = $steps.first;\n}\n\ndef local.other@1.0.0 {\n  loom 1;\n  formula other;\n  input first: string;\n  input second: string;\n  input sibling: string;\n  let value = text.trim@1.0.0(text=$inputs.sibling);\n  output value = $steps.value;\n}\n\nentry {\n  loom 1;\n  formula named_output_demo;\n  input first: string;\n  input second: string;\n  input sibling: string;\n  parallel both workers 2 first local.chosen@1.0.0 case sibling = local.other@1.0.0(first=$inputs.first,second=$inputs.second,sibling=$inputs.sibling);\n  output result = $steps.both;\n}\n",
+  "inputs": "{\n  \"first\": \" one \",\n  \"second\": \" два \",\n  \"sibling\": \" unchanged \"\n}\n"
+}

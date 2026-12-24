@@ -1,0 +1,271 @@
+{
+  "bases": {
+    "merge_bases": [
+      2,
+      3
+    ],
+    "common_count": 4
+  },
+  "fingerprint": {
+    "fingerprints": [
+      "d06f1b4289ae455b7e16b59e9cbd919f1767fa208debb859270cadd99ca90875",
+      "3d18ef0a8dcbb5305056c222b67bef8e2d67f8172c22ecf98e29f6b4c2bd2b33",
+      "2b6631d5f8cec78e613f5cf194d0f0faf83dc121d5759fb677e0e64b487b9ce4"
+    ]
+  },
+  "receipts": {
+    "groups": [
+      {
+        "ordinals": [
+          0,
+          1
+        ],
+        "status": "divergent",
+        "outputs": [
+          "7902699be42c8a8e46fbbb4501726517e86b22c56a189f7625a6da49081b2451",
+          "e7f6c011776e8db7cd330b54174fd76f7d0216b612387a5ffcfb81e6f0919683"
+        ]
+      },
+      {
+        "ordinals": [
+          3
+        ],
+        "status": "single",
+        "outputs": [
+          "e7f6c011776e8db7cd330b54174fd76f7d0216b612387a5ffcfb81e6f0919683"
+        ]
+      }
+    ],
+    "incomplete": [
+      2
+    ]
+  },
+  "frontier": {
+    "rows": [
+      {
+        "node": 0,
+        "status": "same_pin_divergent",
+        "upstream_discrepancy": false
+      },
+      {
+        "node": 1,
+        "status": "same_pin_matching",
+        "upstream_discrepancy": true
+      },
+      {
+        "node": 2,
+        "status": "changed_pin",
+        "upstream_discrepancy": true
+      },
+      {
+        "node": 3,
+        "status": "incomplete",
+        "upstream_discrepancy": true
+      }
+    ],
+    "frontier": [
+      0
+    ]
+  },
+  "replica": {
+    "found": true,
+    "cost": 12,
+    "additions": [
+      {
+        "content": 0,
+        "store": 1
+      },
+      {
+        "content": 1,
+        "store": 2
+      }
+    ]
+  },
+  "cuts": {
+    "initially_reconstructible": true,
+    "minimal_loss_sets": [
+      [
+        0,
+        2
+      ],
+      [
+        1,
+        2
+      ]
+    ]
+  },
+  "migration": {
+    "paths": 2,
+    "agree": false,
+    "first_disagreement": 0,
+    "rows": [
+      {
+        "input": 0,
+        "outcomes": [
+          {
+            "value": null,
+            "path": [
+              2,
+              3
+            ]
+          },
+          {
+            "value": 1,
+            "path": [
+              0,
+              1
+            ]
+          }
+        ]
+      },
+      {
+        "input": 1,
+        "outcomes": [
+          {
+            "value": 0,
+            "path": [
+              0,
+              1
+            ]
+          },
+          {
+            "value": 1,
+            "path": [
+              2,
+              3
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "polynomial": {
+    "terms": [
+      {
+        "exponents": [
+          0,
+          2
+        ],
+        "coefficient": "1"
+      },
+      {
+        "exponents": [
+          1,
+          0
+        ],
+        "coefficient": "1"
+      },
+      {
+        "exponents": [
+          1,
+          1
+        ],
+        "coefficient": "2"
+      },
+      {
+        "exponents": [
+          2,
+          0
+        ],
+        "coefficient": "1"
+      }
+    ]
+  },
+  "leakage": {
+    "shared_sources": [
+      {
+        "source": 0,
+        "left_path": [
+          4,
+          2,
+          0
+        ],
+        "right_path": [
+          5,
+          2,
+          0
+        ]
+      }
+    ],
+    "exempt_shared_sources": [
+      {
+        "source": 1,
+        "left_path": [
+          4,
+          2,
+          1
+        ],
+        "right_path": [
+          5,
+          2,
+          1
+        ]
+      }
+    ]
+  },
+  "merkle": {
+    "computed_old_root": "b6748f6ed7a99de7da84fd97e1a3bac6fab8999f4a43695cab9528a2de431147",
+    "computed_new_root": "65b07199c8192c9a287a06327b03fd799c694b9953aae4fc19c968a1700cf0d5",
+    "old_matches": true,
+    "new_matches": true,
+    "consistent": true
+  },
+  "retention": {
+    "contents": [
+      {
+        "digest": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a",
+        "windows": [
+          {
+            "start": -5,
+            "end": 10
+          }
+        ],
+        "last_needed_until": 10
+      },
+      {
+        "digest": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9",
+        "windows": [
+          {
+            "start": -5,
+            "end": 20
+          },
+          {
+            "start": 30,
+            "end": 40
+          }
+        ],
+        "last_needed_until": 40
+      },
+      {
+        "digest": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+        "windows": [
+          {
+            "start": -5,
+            "end": 20
+          }
+        ],
+        "last_needed_until": 20
+      },
+      {
+        "digest": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35",
+        "windows": [
+          {
+            "start": -5,
+            "end": 20
+          }
+        ],
+        "last_needed_until": 20
+      },
+      {
+        "digest": "ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d",
+        "windows": [
+          {
+            "start": 10,
+            "end": 20
+          }
+        ],
+        "last_needed_until": 20
+      }
+    ]
+  }
+}

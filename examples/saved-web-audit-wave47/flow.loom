@@ -1,0 +1,15 @@
+loom 1;
+formula saved_web_audit_wave47;
+input x1_text: string;
+input x2_text: string;
+input x3_html: string;
+input x4_text: string;
+input x4_name: string;
+let result_1 = http.audit_saved_set_cookie_name_repetitions@1.0.0(text=$inputs.x1_text);
+let result_2 = api.audit_saved_graphql_error_location_bounds@1.0.0(text=$inputs.x2_text);
+let result_3 = html.audit_authored_script_attribute_conflicts@1.0.0(html=$inputs.x3_html);
+let result_4 = openapi.audit_named_example_required_coverage@1.0.0(text=$inputs.x4_text,name=$inputs.x4_name);
+output result_1=$steps.result_1;
+output result_2=$steps.result_2;
+output result_3=$steps.result_3;
+output result_4=$steps.result_4;

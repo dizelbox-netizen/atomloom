@@ -1,0 +1,276 @@
+{
+  "betti": {
+    "simplex_counts": [
+      3,
+      3,
+      0,
+      0
+    ],
+    "boundary_ranks": [
+      0,
+      2,
+      0,
+      0
+    ],
+    "betti": [
+      1,
+      1,
+      0,
+      0
+    ]
+  },
+  "basis": {
+    "dimension": 1,
+    "betti": 1,
+    "cycles": [
+      [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ]
+    ]
+  },
+  "persistence": {
+    "intervals": [
+      {
+        "dimension": 0,
+        "birth": 0,
+        "death": null,
+        "birth_simplex": [
+          0
+        ],
+        "death_simplex": null
+      },
+      {
+        "dimension": 0,
+        "birth": 0,
+        "death": 1,
+        "birth_simplex": [
+          1
+        ],
+        "death_simplex": [
+          0,
+          1
+        ]
+      },
+      {
+        "dimension": 0,
+        "birth": 0,
+        "death": 1,
+        "birth_simplex": [
+          2
+        ],
+        "death_simplex": [
+          0,
+          2
+        ]
+      },
+      {
+        "dimension": 1,
+        "birth": 1,
+        "death": 2,
+        "birth_simplex": [
+          1,
+          2
+        ],
+        "death_simplex": [
+          0,
+          1,
+          2
+        ]
+      }
+    ]
+  },
+  "relative": {
+    "relative_simplex_counts": [
+      0,
+      0,
+      1,
+      0
+    ],
+    "relative_boundary_ranks": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "relative_betti": [
+      0,
+      0,
+      1,
+      0
+    ]
+  },
+  "inclusion": {
+    "dimension": 1,
+    "image_rank": 0
+  },
+  "rips": {
+    "filtration": [
+      {
+        "simplex": [
+          0
+        ],
+        "time": 0
+      },
+      {
+        "simplex": [
+          1
+        ],
+        "time": 0
+      },
+      {
+        "simplex": [
+          2
+        ],
+        "time": 0
+      },
+      {
+        "simplex": [
+          0,
+          1
+        ],
+        "time": 1
+      },
+      {
+        "simplex": [
+          1,
+          2
+        ],
+        "time": 1
+      },
+      {
+        "simplex": [
+          0,
+          2
+        ],
+        "time": 2
+      },
+      {
+        "simplex": [
+          0,
+          1,
+          2
+        ],
+        "time": 2
+      }
+    ]
+  },
+  "nerve": {
+    "simplices": [
+      [
+        0
+      ],
+      [
+        1
+      ],
+      [
+        2
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ],
+      [
+        1,
+        2
+      ]
+    ]
+  },
+  "collapse": {
+    "collapses": [
+      {
+        "free_face": [
+          0,
+          1
+        ],
+        "coface": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "free_face": [
+          0
+        ],
+        "coface": [
+          0,
+          2
+        ]
+      },
+      {
+        "free_face": [
+          1
+        ],
+        "coface": [
+          1,
+          2
+        ]
+      }
+    ],
+    "residual": [
+      [
+        2
+      ]
+    ]
+  },
+  "hodge": {
+    "dimension": 1,
+    "simplices": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ],
+      [
+        1,
+        2
+      ]
+    ],
+    "basis": [
+      [
+        "1",
+        "-1",
+        "1"
+      ]
+    ]
+  },
+  "bottleneck": {
+    "distance": "1",
+    "left_matches": [
+      {
+        "left": 0,
+        "right": 0
+      },
+      {
+        "left": 1,
+        "right": null
+      }
+    ],
+    "unmatched_right": []
+  },
+  "landscape": {
+    "rank_integrals": [
+      "7/4",
+      "1/4"
+    ],
+    "total": "2"
+  }
+}

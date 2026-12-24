@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "name": "exact_statistical_design",
+  "inputs": {
+    "samples": "array",
+    "max_lag": "int64",
+    "nodes": "array",
+    "at": "int64",
+    "degree": "int64",
+    "order": "int64",
+    "counts": "array",
+    "groups": "array"
+  },
+  "steps": [
+    {
+      "id": "pacf",
+      "use": "metrics.partial_autocorrelation_sequence_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.samples"
+        },
+        "max_lag": {
+          "ref": "inputs.max_lag"
+        }
+      }
+    },
+    {
+      "id": "weights",
+      "use": "math.local_polynomial_derivative_weights_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.nodes"
+        },
+        "at": {
+          "ref": "inputs.at"
+        },
+        "degree": {
+          "ref": "inputs.degree"
+        },
+        "order": {
+          "ref": "inputs.order"
+        }
+      }
+    },
+    {
+      "id": "bowker",
+      "use": "metrics.bowker_symmetry_statistic_int@1.0.0",
+      "with": {
+        "counts": {
+          "ref": "inputs.counts"
+        }
+      }
+    },
+    {
+      "id": "stuart",
+      "use": "metrics.stuart_maxwell_marginal_homogeneity_int@1.0.0",
+      "with": {
+        "counts": {
+          "ref": "inputs.counts"
+        }
+      }
+    },
+    {
+      "id": "welch",
+      "use": "metrics.welch_one_way_anova_statistic_int@1.0.0",
+      "with": {
+        "groups": {
+          "ref": "inputs.groups"
+        }
+      }
+    },
+    {
+      "id": "brown",
+      "use": "metrics.brown_forsythe_dispersion_statistic_int@1.0.0",
+      "with": {
+        "groups": {
+          "ref": "inputs.groups"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "pacf": {
+      "ref": "steps.pacf"
+    },
+    "weights": {
+      "ref": "steps.weights"
+    },
+    "bowker": {
+      "ref": "steps.bowker"
+    },
+    "stuart": {
+      "ref": "steps.stuart"
+    },
+    "welch": {
+      "ref": "steps.welch"
+    },
+    "brown": {
+      "ref": "steps.brown"
+    }
+  }
+}

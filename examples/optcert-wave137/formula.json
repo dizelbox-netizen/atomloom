@@ -1,0 +1,241 @@
+{
+  "schema": 1,
+  "name": "optcert_wave137",
+  "inputs": {
+    "ilp_lower": "array",
+    "ilp_upper": "array",
+    "ilp_constraints": "records",
+    "ilp_objective": "array",
+    "frontier_lower": "array",
+    "frontier_upper": "array",
+    "frontier_constraints": "records",
+    "frontier_objectives": "array",
+    "iis_lower": "array",
+    "iis_upper": "array",
+    "iis_constraints": "records",
+    "farkas_constraints": "records",
+    "farkas_multipliers": "array",
+    "dual_lower": "array",
+    "dual_upper": "array",
+    "dual_constraints": "records",
+    "dual_objective": "array",
+    "dual_point": "array",
+    "dual_row_dual": "array",
+    "dual_lower_dual": "array",
+    "dual_upper_dual": "array",
+    "tu_matrix": "array",
+    "circulation_balances": "array",
+    "circulation_arcs": "records",
+    "hoffman_balances": "array",
+    "hoffman_arcs": "records",
+    "assignment_capacities": "array",
+    "assignment_choices": "array",
+    "recourse_plans": "records",
+    "recourse_scenarios": "records",
+    "cover_weights": "array",
+    "cover_capacity": "int64",
+    "cover_point": "array"
+  },
+  "steps": [
+    {
+      "id": "ilp",
+      "use": "optimization.bounded_integer_linear_program_int@1.0.0",
+      "with": {
+        "lower": {
+          "ref": "inputs.ilp_lower"
+        },
+        "upper": {
+          "ref": "inputs.ilp_upper"
+        },
+        "constraints": {
+          "ref": "inputs.ilp_constraints"
+        },
+        "objective": {
+          "ref": "inputs.ilp_objective"
+        }
+      }
+    },
+    {
+      "id": "frontier",
+      "use": "optimization.bounded_integer_biobjective_nondominated_witnesses_int@1.0.0",
+      "with": {
+        "lower": {
+          "ref": "inputs.frontier_lower"
+        },
+        "upper": {
+          "ref": "inputs.frontier_upper"
+        },
+        "constraints": {
+          "ref": "inputs.frontier_constraints"
+        },
+        "objectives": {
+          "ref": "inputs.frontier_objectives"
+        }
+      }
+    },
+    {
+      "id": "iis",
+      "use": "optimization.enumerate_minimal_integer_infeasible_constraint_subsets_int@1.0.0",
+      "with": {
+        "lower": {
+          "ref": "inputs.iis_lower"
+        },
+        "upper": {
+          "ref": "inputs.iis_upper"
+        },
+        "constraints": {
+          "ref": "inputs.iis_constraints"
+        }
+      }
+    },
+    {
+      "id": "farkas",
+      "use": "optimization.audit_rational_farkas_infeasibility_certificate_int@1.0.0",
+      "with": {
+        "constraints": {
+          "ref": "inputs.farkas_constraints"
+        },
+        "multipliers": {
+          "ref": "inputs.farkas_multipliers"
+        }
+      }
+    },
+    {
+      "id": "dual",
+      "use": "optimization.audit_bounded_linear_primal_dual_optimality_certificate_int@1.0.0",
+      "with": {
+        "lower": {
+          "ref": "inputs.dual_lower"
+        },
+        "upper": {
+          "ref": "inputs.dual_upper"
+        },
+        "constraints": {
+          "ref": "inputs.dual_constraints"
+        },
+        "objective": {
+          "ref": "inputs.dual_objective"
+        },
+        "point": {
+          "ref": "inputs.dual_point"
+        },
+        "row_dual": {
+          "ref": "inputs.dual_row_dual"
+        },
+        "lower_dual": {
+          "ref": "inputs.dual_lower_dual"
+        },
+        "upper_dual": {
+          "ref": "inputs.dual_upper_dual"
+        }
+      }
+    },
+    {
+      "id": "tu",
+      "use": "math.audit_total_unimodularity_minor_witness_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.tu_matrix"
+        }
+      }
+    },
+    {
+      "id": "circulation",
+      "use": "optimization.minimum_cost_lower_bounded_directed_circulation_int@1.0.0",
+      "with": {
+        "balances": {
+          "ref": "inputs.circulation_balances"
+        },
+        "arcs": {
+          "ref": "inputs.circulation_arcs"
+        }
+      }
+    },
+    {
+      "id": "hoffman",
+      "use": "graph.maximum_hoffman_circulation_cut_deficit_int@1.0.0",
+      "with": {
+        "balances": {
+          "ref": "inputs.hoffman_balances"
+        },
+        "arcs": {
+          "ref": "inputs.hoffman_arcs"
+        }
+      }
+    },
+    {
+      "id": "assignment",
+      "use": "optimization.minimum_cost_generalized_assignment_resource_capacities_int@1.0.0",
+      "with": {
+        "capacities": {
+          "ref": "inputs.assignment_capacities"
+        },
+        "choices": {
+          "ref": "inputs.assignment_choices"
+        }
+      }
+    },
+    {
+      "id": "recourse",
+      "use": "optimization.minimum_cost_two_stage_finite_scenario_integer_recourse_int@1.0.0",
+      "with": {
+        "plans": {
+          "ref": "inputs.recourse_plans"
+        },
+        "scenarios": {
+          "ref": "inputs.recourse_scenarios"
+        }
+      }
+    },
+    {
+      "id": "cover",
+      "use": "optimization.maximum_violated_binary_knapsack_cover_cut_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.cover_weights"
+        },
+        "capacity": {
+          "ref": "inputs.cover_capacity"
+        },
+        "point": {
+          "ref": "inputs.cover_point"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "ilp": {
+      "ref": "steps.ilp"
+    },
+    "frontier": {
+      "ref": "steps.frontier"
+    },
+    "iis": {
+      "ref": "steps.iis"
+    },
+    "farkas": {
+      "ref": "steps.farkas"
+    },
+    "dual": {
+      "ref": "steps.dual"
+    },
+    "tu": {
+      "ref": "steps.tu"
+    },
+    "circulation": {
+      "ref": "steps.circulation"
+    },
+    "hoffman": {
+      "ref": "steps.hoffman"
+    },
+    "assignment": {
+      "ref": "steps.assignment"
+    },
+    "recourse": {
+      "ref": "steps.recourse"
+    },
+    "cover": {
+      "ref": "steps.cover"
+    }
+  }
+}

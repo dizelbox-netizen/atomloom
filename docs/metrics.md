@@ -6,11 +6,13 @@ infrastructure. Choose one integer unit per report (milliseconds below).
 Neither fractional values nor numeric strings are rounded or coerced.
 
 For already-saved metrics text, the
-[Prometheus sample importer](../examples/saved-prometheus-samples/README.md)
+[Prometheus parser](../std/prometheus_text.go)
 preserves a finite decimal token as a string and the optional millisecond
 timestamp as an exact int64. It is separate from the integer-only arithmetic
-below and does not fetch an endpoint.
-[Compare two saved snapshots](../examples/prometheus-snapshot-diff/README.md)
+below and does not fetch an endpoint. The [standalone checker source](../examples/saved-prometheus-samples/check.py)
+illustrates its exact sample expectations, but the companion sample formula
+is not in this snapshot.
+[Compare two saved snapshots with this formula](../examples/prometheus-snapshot-diff/flow.loom)
 uses the importer twice and makes its identity and timestamp policy editable.
 
 | Atom | Inputs | Output and rule |
@@ -49,7 +51,7 @@ Pooled nearest-rank p95 is 100 ms; averaging the individual 100 ms and
 
 ## Compare slopes on saved measurements
 
-The [calibration example](../examples/robust-calibration-slope/README.md)
+The [calibration formula](../examples/robust-calibration-slope/flow.loom)
 runs the ordinary least-squares fit and the median of pairwise slopes on
 the same samples. The latter takes 2–128 exact signed integer pairs with
 unique x values and returns a reduced rational slope without rounding.
@@ -238,12 +240,14 @@ contains every bin (including empty bins), with inclusive `from` and
 exclusive `until`. Values below the first edge and at or above the last
 edge have separate counts, so the sum accounts for every observation.
 This describes the distribution of the supplied sample, not the shape
-inside each bin. See the [latency example](../examples/latency-distribution/flow.loom).
+inside each bin. See the [portable latency formula](../examples/latency-distribution/flow.loom.json).
 
 
-The [latency board](../examples/latency-distribution/board.loom) reuses
-those same bins in JSON and a static HTML table. The application replay
-checks that both routes reference the same plan, and neither opens a listener.
+The [latency board checker source](../examples/latency-distribution/smoke.py)
+describes JSON and static HTML rendering of the same bins, with a common
+pinned plan and no listener. Its board formula is not in this source
+snapshot. Only the portable histogram formula and its [fixture](../examples/latency-distribution/input.json)
+are available here for direct replay.
 
 ### Distinct values by group
 

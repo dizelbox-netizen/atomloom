@@ -1,0 +1,221 @@
+{
+  "schema": 1,
+  "name": "causal_wave62",
+  "inputs": {
+    "node_count": "int64",
+    "arcs": "records",
+    "left": "array",
+    "right": "array",
+    "conditioned": "array",
+    "exposure": "int64",
+    "outcome": "int64",
+    "candidates": "array",
+    "mediators": "array",
+    "other_arcs": "records",
+    "instrument": "int64",
+    "tables": "array",
+    "scale": "int64",
+    "evidence": "records",
+    "query": "records",
+    "intervention": "records",
+    "mechanisms": "array",
+    "noise_weights": "array",
+    "cells": "records"
+  },
+  "steps": [
+    {
+      "id": "separation",
+      "use": "causal.audit_d_separation@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.node_count"
+        },
+        "arcs": {
+          "ref": "inputs.arcs"
+        },
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        },
+        "conditioned": {
+          "ref": "inputs.conditioned"
+        }
+      }
+    },
+    {
+      "id": "backdoor",
+      "use": "causal.enumerate_minimal_backdoor_sets@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.node_count"
+        },
+        "arcs": {
+          "ref": "inputs.arcs"
+        },
+        "exposure": {
+          "ref": "inputs.exposure"
+        },
+        "outcome": {
+          "ref": "inputs.outcome"
+        },
+        "candidates": {
+          "ref": "inputs.candidates"
+        }
+      }
+    },
+    {
+      "id": "frontdoor",
+      "use": "causal.audit_frontdoor_criterion@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.node_count"
+        },
+        "arcs": {
+          "ref": "inputs.arcs"
+        },
+        "exposure": {
+          "ref": "inputs.exposure"
+        },
+        "outcome": {
+          "ref": "inputs.outcome"
+        },
+        "mediators": {
+          "ref": "inputs.mediators"
+        }
+      }
+    },
+    {
+      "id": "equivalence",
+      "use": "causal.audit_dag_markov_equivalence@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.node_count"
+        },
+        "arcs": {
+          "ref": "inputs.arcs"
+        },
+        "other_arcs": {
+          "ref": "inputs.other_arcs"
+        }
+      }
+    },
+    {
+      "id": "instrument_check",
+      "use": "causal.audit_graphical_instrument_criterion@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.node_count"
+        },
+        "arcs": {
+          "ref": "inputs.arcs"
+        },
+        "instrument": {
+          "ref": "inputs.instrument"
+        },
+        "exposure": {
+          "ref": "inputs.exposure"
+        },
+        "outcome": {
+          "ref": "inputs.outcome"
+        },
+        "conditioned": {
+          "ref": "inputs.conditioned"
+        }
+      }
+    },
+    {
+      "id": "bayes",
+      "use": "probability.binary_bayesian_dag_query_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.node_count"
+        },
+        "arcs": {
+          "ref": "inputs.arcs"
+        },
+        "tables": {
+          "ref": "inputs.tables"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        },
+        "evidence": {
+          "ref": "inputs.evidence"
+        },
+        "query": {
+          "ref": "inputs.query"
+        },
+        "intervention": {
+          "ref": "inputs.intervention"
+        }
+      }
+    },
+    {
+      "id": "counterfactual",
+      "use": "causal.binary_scm_counterfactual_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.node_count"
+        },
+        "arcs": {
+          "ref": "inputs.arcs"
+        },
+        "mechanisms": {
+          "ref": "inputs.mechanisms"
+        },
+        "noise_weights": {
+          "ref": "inputs.noise_weights"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        },
+        "evidence": {
+          "ref": "inputs.evidence"
+        },
+        "query": {
+          "ref": "inputs.query"
+        },
+        "intervention": {
+          "ref": "inputs.intervention"
+        }
+      }
+    },
+    {
+      "id": "empirical",
+      "use": "metrics.audit_empirical_conditional_independence_int@1.0.0",
+      "with": {
+        "cells": {
+          "ref": "inputs.cells"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "separation": {
+      "ref": "steps.separation"
+    },
+    "backdoor": {
+      "ref": "steps.backdoor"
+    },
+    "frontdoor": {
+      "ref": "steps.frontdoor"
+    },
+    "equivalence": {
+      "ref": "steps.equivalence"
+    },
+    "instrument_check": {
+      "ref": "steps.instrument_check"
+    },
+    "bayes": {
+      "ref": "steps.bayes"
+    },
+    "counterfactual": {
+      "ref": "steps.counterfactual"
+    },
+    "empirical": {
+      "ref": "steps.empirical"
+    }
+  }
+}

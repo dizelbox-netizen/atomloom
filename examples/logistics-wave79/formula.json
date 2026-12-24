@@ -1,0 +1,277 @@
+{
+  "schema": 1,
+  "name": "logistics79",
+  "inputs": {
+    "i0_stock_length": "int64",
+    "i0_kerf": "int64",
+    "i0_pieces": "array",
+    "i1_width": "int64",
+    "i1_height_limit": "int64",
+    "i1_rectangles": "records",
+    "i2_quantity": "int64",
+    "i2_suppliers": "records",
+    "i3_supply": "array",
+    "i3_demand": "array",
+    "i3_lanes": "array",
+    "i4_travel": "array",
+    "i4_requests": "records",
+    "i4_capacity": "int64",
+    "i4_start": "int64",
+    "i4_deadline": "int64",
+    "i5_distances": "array",
+    "i5_count": "int64",
+    "i6_distances": "array",
+    "i6_weights": "array",
+    "i6_radius": "int64",
+    "i6_count": "int64",
+    "i7_scenarios": "records",
+    "i7_underage": "int64",
+    "i7_overage": "int64",
+    "i7_maximum_order": "int64",
+    "i8_lots": "records",
+    "i8_demands": "records",
+    "i8_horizon": "int64",
+    "i9_periods": "array",
+    "i9_service_numerator": "int64",
+    "i9_service_denominator": "int64",
+    "i10_capacity": "array",
+    "i10_initial": "array",
+    "i10_terminal": "array",
+    "i10_periods": "records"
+  },
+  "steps": [
+    {
+      "id": "r0",
+      "use": "optimization.minimum_kerf_cutting_stock_bars_int@1.0.0",
+      "with": {
+        "stock_length": {
+          "ref": "inputs.i0_stock_length"
+        },
+        "kerf": {
+          "ref": "inputs.i0_kerf"
+        },
+        "pieces": {
+          "ref": "inputs.i0_pieces"
+        }
+      }
+    },
+    {
+      "id": "bars",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r0"
+        },
+        "field": {
+          "value": "bars"
+        }
+      }
+    },
+    {
+      "id": "bar_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.bars"
+        }
+      }
+    },
+    {
+      "id": "r1",
+      "use": "optimization.minimum_integral_strip_packing_height_int@1.0.0",
+      "with": {
+        "width": {
+          "ref": "inputs.i1_width"
+        },
+        "height_limit": {
+          "ref": "inputs.i1_height_limit"
+        },
+        "rectangles": {
+          "ref": "inputs.i1_rectangles"
+        }
+      }
+    },
+    {
+      "id": "r2",
+      "use": "optimization.minimum_all_units_supplier_order_cost_int@1.0.0",
+      "with": {
+        "quantity": {
+          "ref": "inputs.i2_quantity"
+        },
+        "suppliers": {
+          "ref": "inputs.i2_suppliers"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "use": "optimization.minimum_fixed_charge_transport_int@1.0.0",
+      "with": {
+        "supply": {
+          "ref": "inputs.i3_supply"
+        },
+        "demand": {
+          "ref": "inputs.i3_demand"
+        },
+        "lanes": {
+          "ref": "inputs.i3_lanes"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "use": "optimization.minimum_pickup_delivery_time_window_tour_int@1.0.0",
+      "with": {
+        "travel": {
+          "ref": "inputs.i4_travel"
+        },
+        "requests": {
+          "ref": "inputs.i4_requests"
+        },
+        "capacity": {
+          "ref": "inputs.i4_capacity"
+        },
+        "start": {
+          "ref": "inputs.i4_start"
+        },
+        "deadline": {
+          "ref": "inputs.i4_deadline"
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "use": "optimization.discrete_candidate_p_center_int@1.0.0",
+      "with": {
+        "distances": {
+          "ref": "inputs.i5_distances"
+        },
+        "count": {
+          "ref": "inputs.i5_count"
+        }
+      }
+    },
+    {
+      "id": "r6",
+      "use": "optimization.maximum_fixed_count_service_coverage_int@1.0.0",
+      "with": {
+        "distances": {
+          "ref": "inputs.i6_distances"
+        },
+        "weights": {
+          "ref": "inputs.i6_weights"
+        },
+        "radius": {
+          "ref": "inputs.i6_radius"
+        },
+        "count": {
+          "ref": "inputs.i6_count"
+        }
+      }
+    },
+    {
+      "id": "r7",
+      "use": "optimization.minimum_empirical_newsvendor_cost_int@1.0.0",
+      "with": {
+        "scenarios": {
+          "ref": "inputs.i7_scenarios"
+        },
+        "underage": {
+          "ref": "inputs.i7_underage"
+        },
+        "overage": {
+          "ref": "inputs.i7_overage"
+        },
+        "maximum_order": {
+          "ref": "inputs.i7_maximum_order"
+        }
+      }
+    },
+    {
+      "id": "r8",
+      "use": "records.replay_fefo_expiring_stock_int@1.0.0",
+      "with": {
+        "lots": {
+          "ref": "inputs.i8_lots"
+        },
+        "demands": {
+          "ref": "inputs.i8_demands"
+        },
+        "horizon": {
+          "ref": "inputs.i8_horizon"
+        }
+      }
+    },
+    {
+      "id": "r9",
+      "use": "optimization.minimum_independent_demand_reorder_point_int@1.0.0",
+      "with": {
+        "periods": {
+          "ref": "inputs.i9_periods"
+        },
+        "service_numerator": {
+          "ref": "inputs.i9_service_numerator"
+        },
+        "service_denominator": {
+          "ref": "inputs.i9_service_denominator"
+        }
+      }
+    },
+    {
+      "id": "r10",
+      "use": "optimization.minimum_two_item_joint_replenishment_int@1.0.0",
+      "with": {
+        "capacity": {
+          "ref": "inputs.i10_capacity"
+        },
+        "initial": {
+          "ref": "inputs.i10_initial"
+        },
+        "terminal": {
+          "ref": "inputs.i10_terminal"
+        },
+        "periods": {
+          "ref": "inputs.i10_periods"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "r0": {
+      "ref": "steps.r0"
+    },
+    "bar_count": {
+      "ref": "steps.bar_count"
+    },
+    "r1": {
+      "ref": "steps.r1"
+    },
+    "r2": {
+      "ref": "steps.r2"
+    },
+    "r3": {
+      "ref": "steps.r3"
+    },
+    "r4": {
+      "ref": "steps.r4"
+    },
+    "r5": {
+      "ref": "steps.r5"
+    },
+    "r6": {
+      "ref": "steps.r6"
+    },
+    "r7": {
+      "ref": "steps.r7"
+    },
+    "r8": {
+      "ref": "steps.r8"
+    },
+    "r9": {
+      "ref": "steps.r9"
+    },
+    "r10": {
+      "ref": "steps.r10"
+    }
+  }
+}

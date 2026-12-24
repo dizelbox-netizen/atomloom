@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "name": "research_wave47",
+  "inputs": {
+    "sampling_values": "array",
+    "sampling_joint_weights": "array",
+    "sampling_scale": "int64",
+    "censored_order_left": "records",
+    "censored_order_right": "records",
+    "nonadditivity_table": "array",
+    "occupation_initial_weights": "array",
+    "occupation_transition_weights": "array",
+    "occupation_target_state": "int64",
+    "occupation_steps": "int64"
+  },
+  "steps": [
+    {
+      "id": "sampling",
+      "use": "metrics.horvitz_thompson_total_variance_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.sampling_values"
+        },
+        "joint_weights": {
+          "ref": "inputs.sampling_joint_weights"
+        },
+        "scale": {
+          "ref": "inputs.sampling_scale"
+        }
+      }
+    },
+    {
+      "id": "censored_order",
+      "use": "metrics.gehan_wilcoxon_statistic_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.censored_order_left"
+        },
+        "right": {
+          "ref": "inputs.censored_order_right"
+        }
+      }
+    },
+    {
+      "id": "nonadditivity",
+      "use": "metrics.tukey_one_degree_nonadditivity_int@1.0.0",
+      "with": {
+        "table": {
+          "ref": "inputs.nonadditivity_table"
+        }
+      }
+    },
+    {
+      "id": "occupation",
+      "use": "probability.markov_occupation_count_pmf_int@1.0.0",
+      "with": {
+        "initial_weights": {
+          "ref": "inputs.occupation_initial_weights"
+        },
+        "transition_weights": {
+          "ref": "inputs.occupation_transition_weights"
+        },
+        "target_state": {
+          "ref": "inputs.occupation_target_state"
+        },
+        "steps": {
+          "ref": "inputs.occupation_steps"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "sampling": {
+      "ref": "steps.sampling"
+    },
+    "censored_order": {
+      "ref": "steps.censored_order"
+    },
+    "nonadditivity": {
+      "ref": "steps.nonadditivity"
+    },
+    "occupation": {
+      "ref": "steps.occupation"
+    }
+  }
+}

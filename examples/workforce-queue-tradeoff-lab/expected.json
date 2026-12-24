@@ -1,0 +1,1299 @@
+{
+  "options": [
+    {
+      "id": "flexible",
+      "worker_ids": [
+        "Alpha",
+        "Beta",
+        "Gamma"
+      ],
+      "fixed_cost": 7,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 1
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "8",
+        "workers": [
+          2,
+          1,
+          0,
+          2
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 2
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 2
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true
+    },
+    {
+      "id": "lean",
+      "worker_ids": [
+        "Alpha",
+        "Beta"
+      ],
+      "fixed_cost": 0,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 1
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": false,
+        "cost": null,
+        "workers": []
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [],
+      "normal_unassigned": [],
+      "stress_unassigned": [
+        "triage",
+        "validate",
+        "summarize",
+        "review"
+      ],
+      "robust_feasible": false
+    },
+    {
+      "id": "premium",
+      "worker_ids": [
+        "Alpha",
+        "Beta",
+        "Gamma"
+      ],
+      "fixed_cost": 12,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 1
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "8",
+        "workers": [
+          2,
+          1,
+          0,
+          2
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 2
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 2
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true
+    },
+    {
+      "id": "steady",
+      "worker_ids": [
+        "Alpha",
+        "Beta"
+      ],
+      "fixed_cost": 2,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "14",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true
+    }
+  ],
+  "robust_feasible": [
+    {
+      "id": "flexible",
+      "worker_ids": [
+        "Alpha",
+        "Beta",
+        "Gamma"
+      ],
+      "fixed_cost": 7,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 1
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "8",
+        "workers": [
+          2,
+          1,
+          0,
+          2
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 2
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 2
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true,
+      "normal_cost": 4,
+      "stress_cost": 8,
+      "worst_cost": 8,
+      "worst_total": 15
+    },
+    {
+      "id": "premium",
+      "worker_ids": [
+        "Alpha",
+        "Beta",
+        "Gamma"
+      ],
+      "fixed_cost": 12,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 1
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "8",
+        "workers": [
+          2,
+          1,
+          0,
+          2
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 2
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 2
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true,
+      "normal_cost": 4,
+      "stress_cost": 8,
+      "worst_cost": 8,
+      "worst_total": 20
+    },
+    {
+      "id": "steady",
+      "worker_ids": [
+        "Alpha",
+        "Beta"
+      ],
+      "fixed_cost": 2,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "14",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true,
+      "normal_cost": 4,
+      "stress_cost": 14,
+      "worst_cost": 14,
+      "worst_total": 16
+    }
+  ],
+  "infeasible": [
+    {
+      "id": "lean",
+      "worker_ids": [
+        "Alpha",
+        "Beta"
+      ],
+      "fixed_cost": 0,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 1
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": false,
+        "cost": null,
+        "workers": []
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [],
+      "normal_unassigned": [],
+      "stress_unassigned": [
+        "triage",
+        "validate",
+        "summarize",
+        "review"
+      ],
+      "robust_feasible": false
+    }
+  ],
+  "frontier": [
+    {
+      "id": "flexible",
+      "worker_ids": [
+        "Alpha",
+        "Beta",
+        "Gamma"
+      ],
+      "fixed_cost": 7,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 1
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "8",
+        "workers": [
+          2,
+          1,
+          0,
+          2
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 2
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 2
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true,
+      "normal_cost": 4,
+      "stress_cost": 8,
+      "worst_cost": 8,
+      "worst_total": 15
+    },
+    {
+      "id": "steady",
+      "worker_ids": [
+        "Alpha",
+        "Beta"
+      ],
+      "fixed_cost": 2,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "14",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true,
+      "normal_cost": 4,
+      "stress_cost": 14,
+      "worst_cost": 14,
+      "worst_total": 16
+    }
+  ],
+  "eligible": [
+    {
+      "id": "flexible",
+      "worker_ids": [
+        "Alpha",
+        "Beta",
+        "Gamma"
+      ],
+      "fixed_cost": 7,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 1
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "8",
+        "workers": [
+          2,
+          1,
+          0,
+          2
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 2
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 2
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true,
+      "normal_cost": 4,
+      "stress_cost": 8,
+      "worst_cost": 8,
+      "worst_total": 15
+    },
+    {
+      "id": "steady",
+      "worker_ids": [
+        "Alpha",
+        "Beta"
+      ],
+      "fixed_cost": 2,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "14",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true,
+      "normal_cost": 4,
+      "stress_cost": 14,
+      "worst_cost": 14,
+      "worst_total": 16
+    }
+  ],
+  "shortlist": [
+    {
+      "id": "flexible",
+      "worker_ids": [
+        "Alpha",
+        "Beta",
+        "Gamma"
+      ],
+      "fixed_cost": 7,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 1
+        },
+        {
+          "left": "Gamma",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "8",
+        "workers": [
+          2,
+          1,
+          0,
+          2
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 2
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 2
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true,
+      "normal_cost": 4,
+      "stress_cost": 8,
+      "worst_cost": 8,
+      "worst_total": 15
+    },
+    {
+      "id": "steady",
+      "worker_ids": [
+        "Alpha",
+        "Beta"
+      ],
+      "fixed_cost": 2,
+      "normal_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "stress_capacity": [
+        {
+          "left": "Alpha",
+          "right": 2
+        },
+        {
+          "left": "Beta",
+          "right": 2
+        }
+      ],
+      "normal_roster": {
+        "feasible": true,
+        "cost": "4",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "stress_roster": {
+        "feasible": true,
+        "cost": "14",
+        "workers": [
+          0,
+          1,
+          0,
+          1
+        ]
+      },
+      "normal_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "stress_assignments": [
+        {
+          "left": "triage",
+          "right": 0
+        },
+        {
+          "left": "validate",
+          "right": 1
+        },
+        {
+          "left": "summarize",
+          "right": 0
+        },
+        {
+          "left": "review",
+          "right": 1
+        }
+      ],
+      "normal_unassigned": [],
+      "stress_unassigned": [],
+      "robust_feasible": true,
+      "normal_cost": 4,
+      "stress_cost": 14,
+      "worst_cost": 14,
+      "worst_total": 16
+    }
+  ],
+  "shortlist_count": 2,
+  "decision": "review_recourse_shortlist"
+}

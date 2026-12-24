@@ -1,0 +1,356 @@
+{
+  "mlf": {
+    "timeline": [
+      {
+        "ordinal": 0,
+        "level": 0
+      },
+      {
+        "ordinal": 2,
+        "level": 0
+      },
+      {
+        "ordinal": 1,
+        "level": 0
+      },
+      {
+        "ordinal": 0,
+        "level": 1
+      },
+      {
+        "ordinal": 0,
+        "level": 1
+      },
+      {
+        "ordinal": 2,
+        "level": 1
+      },
+      {
+        "ordinal": 2,
+        "level": 1
+      },
+      {
+        "ordinal": 0,
+        "level": 1
+      },
+      {
+        "ordinal": 0,
+        "level": 1
+      }
+    ],
+    "jobs": [
+      {
+        "ordinal": 0,
+        "completion": 9,
+        "remaining": 0
+      },
+      {
+        "ordinal": 1,
+        "completion": 3,
+        "remaining": 0
+      },
+      {
+        "ordinal": 2,
+        "completion": 7,
+        "remaining": 0
+      }
+    ]
+  },
+  "srpt": {
+    "timeline": [
+      0,
+      2,
+      1,
+      2,
+      2,
+      0,
+      0,
+      0,
+      0
+    ],
+    "jobs": [
+      {
+        "ordinal": 0,
+        "completion": 9,
+        "remaining": 0
+      },
+      {
+        "ordinal": 1,
+        "completion": 3,
+        "remaining": 0
+      },
+      {
+        "ordinal": 2,
+        "completion": 5,
+        "remaining": 0
+      }
+    ]
+  },
+  "fork": {
+    "jobs": [
+      {
+        "ordinal": 0,
+        "starts": [
+          0,
+          0
+        ],
+        "completions": [
+          3,
+          1
+        ],
+        "join": 3
+      },
+      {
+        "ordinal": 1,
+        "starts": [
+          3,
+          1
+        ],
+        "completions": [
+          4,
+          4
+        ],
+        "join": 4
+      }
+    ]
+  },
+  "poll": {
+    "timeline": [
+      {
+        "queue": 0,
+        "ordinal": 0
+      },
+      {
+        "queue": 0,
+        "ordinal": 0
+      },
+      null,
+      {
+        "queue": 1,
+        "ordinal": 2
+      },
+      null,
+      {
+        "queue": 0,
+        "ordinal": 1
+      },
+      null
+    ],
+    "jobs": [
+      {
+        "ordinal": 0,
+        "completion": 2,
+        "remaining": 0
+      },
+      {
+        "ordinal": 1,
+        "completion": 6,
+        "remaining": 0
+      },
+      {
+        "ordinal": 2,
+        "completion": 4,
+        "remaining": 0
+      }
+    ]
+  },
+  "bulk": {
+    "batches": [
+      {
+        "start": 1,
+        "end": 4,
+        "ordinals": [
+          0,
+          1
+        ]
+      },
+      {
+        "start": 4,
+        "end": 7,
+        "ordinals": [
+          2,
+          3
+        ]
+      }
+    ],
+    "jobs": [
+      {
+        "ordinal": 0,
+        "completion": 4
+      },
+      {
+        "ordinal": 1,
+        "completion": 4
+      },
+      {
+        "ordinal": 2,
+        "completion": 7
+      },
+      {
+        "ordinal": 3,
+        "completion": 7
+      }
+    ]
+  },
+  "hedge": {
+    "jobs": [
+      {
+        "ordinal": 0,
+        "completion": 5,
+        "winner": 0,
+        "work": [
+          5,
+          1
+        ]
+      },
+      {
+        "ordinal": 1,
+        "completion": 4,
+        "winner": 1,
+        "work": [
+          0,
+          3
+        ]
+      }
+    ],
+    "timeline": [
+      [
+        0,
+        null
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        null,
+        null
+      ]
+    ]
+  },
+  "age": {
+    "area": "13/2",
+    "mean": "13/10",
+    "end_age": 1,
+    "fresh": [
+      0,
+      2
+    ],
+    "stale": [
+      1
+    ]
+  },
+  "buffer": {
+    "timeline": [
+      {
+        "tick": 0,
+        "pmf": [
+          "0",
+          "1",
+          "0"
+        ],
+        "total_expected_loss": "0"
+      },
+      {
+        "tick": 1,
+        "pmf": [
+          "1/3",
+          "1/3",
+          "1/3"
+        ],
+        "total_expected_loss": "0"
+      },
+      {
+        "tick": 2,
+        "pmf": [
+          "2/9",
+          "1/3",
+          "4/9"
+        ],
+        "total_expected_loss": "1/9"
+      },
+      {
+        "tick": 3,
+        "pmf": [
+          "5/27",
+          "1/3",
+          "13/27"
+        ],
+        "total_expected_loss": "7/27"
+      }
+    ]
+  },
+  "renew": {
+    "up_probability": [
+      "1",
+      "1/2",
+      "1/2",
+      "3/4",
+      "1/2",
+      "5/8"
+    ],
+    "first_failure_survival": [
+      "1",
+      "1/2",
+      "0",
+      "0",
+      "0",
+      "0"
+    ],
+    "expected_down_ticks": "7/4"
+  },
+  "repair": {
+    "failed_count_pmf": [
+      [
+        "0",
+        "1",
+        "0"
+      ],
+      [
+        "1/4",
+        "1/2",
+        "1/4"
+      ],
+      [
+        "3/16",
+        "1/2",
+        "5/16"
+      ],
+      [
+        "11/64",
+        "1/2",
+        "21/64"
+      ]
+    ]
+  },
+  "spare": {
+    "survival": [
+      "1",
+      "3/4",
+      "1/2",
+      "1/4",
+      "0",
+      "0"
+    ],
+    "failed_switch_cdf": [
+      "0",
+      "1/4",
+      "1/2",
+      "1/2",
+      "1/2",
+      "1/2"
+    ]
+  }
+}

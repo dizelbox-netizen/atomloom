@@ -1,0 +1,207 @@
+{
+  "gyo": {
+    "acyclic": true,
+    "steps": [
+      {
+        "kind": "vertex",
+        "edge": 0,
+        "field": "a"
+      },
+      {
+        "kind": "edge",
+        "edge": 0,
+        "contained_in": 1
+      },
+      {
+        "kind": "vertex",
+        "edge": 1,
+        "field": "b"
+      },
+      {
+        "kind": "edge",
+        "edge": 1,
+        "contained_in": 2
+      },
+      {
+        "kind": "vertex",
+        "edge": 2,
+        "field": "c"
+      },
+      {
+        "kind": "vertex",
+        "edge": 2,
+        "field": "d"
+      },
+      {
+        "kind": "empty",
+        "edge": 2
+      }
+    ],
+    "remaining": []
+  },
+  "semi": {
+    "relations": [
+      {
+        "relation": 0,
+        "ordinals": [
+          0
+        ]
+      },
+      {
+        "relation": 1,
+        "ordinals": [
+          0
+        ]
+      },
+      {
+        "relation": 2,
+        "ordinals": [
+          0
+        ]
+      }
+    ],
+    "join_empty": false
+  },
+  "cover": {
+    "weights": [
+      "1/2",
+      "1/2",
+      "1/2"
+    ],
+    "cost": "3/2",
+    "coverage": [
+      {
+        "field": "a",
+        "coverage": "1"
+      },
+      {
+        "field": "b",
+        "coverage": "1"
+      },
+      {
+        "field": "c",
+        "coverage": "1"
+      }
+    ]
+  },
+  "hist": {
+    "inner_rows": "20",
+    "matched_left": 4,
+    "matched_right": 5,
+    "unmatched_left": 5,
+    "unmatched_right": 3
+  },
+  "merge": {
+    "groups": [
+      {
+        "key": 1,
+        "buffer_side": "left",
+        "buffer_rows": 4,
+        "spill_writes": 2,
+        "spill_reads": "10"
+      }
+    ],
+    "spill_writes": 2,
+    "spill_reads": "10"
+  },
+  "hash": {
+    "partitions": [
+      {
+        "partition": 0,
+        "build_side": "right",
+        "status": "resident",
+        "modeled_extra_io_rows": 0
+      },
+      {
+        "partition": 1,
+        "build_side": "left",
+        "status": "needs_repartition",
+        "modeled_extra_io_rows": 22
+      },
+      {
+        "partition": 2,
+        "build_side": "none",
+        "status": "empty",
+        "modeled_extra_io_rows": 0
+      }
+    ],
+    "modeled_extra_io_rows": 22
+  },
+  "index": {
+    "prefix_predicates": [
+      1,
+      2
+    ],
+    "residual_predicates": [
+      0
+    ],
+    "covering": true,
+    "seek_prefix_length": 2
+  },
+  "portfolio": {
+    "selected": [
+      2
+    ],
+    "bytes": 4,
+    "cost": 4,
+    "savings": 15,
+    "query_costs": [
+      0,
+      4
+    ]
+  },
+  "predicate": {
+    "truth": [
+      "false",
+      "true",
+      "unknown",
+      "false"
+    ],
+    "selected": [
+      1
+    ]
+  },
+  "anti": {
+    "truth": [
+      {
+        "not_in": "unknown",
+        "not_exists": "true"
+      },
+      {
+        "not_in": "false",
+        "not_exists": "false"
+      },
+      {
+        "not_in": "unknown",
+        "not_exists": "true"
+      },
+      {
+        "not_in": "false",
+        "not_exists": "false"
+      }
+    ],
+    "not_in_selected": [],
+    "not_exists_selected": [
+      0,
+      2
+    ]
+  },
+  "provenance": {
+    "rows": [
+      {
+        "values": [
+          1
+        ],
+        "minimal_supports": [
+          [
+            "x"
+          ],
+          [
+            "y",
+            "z"
+          ]
+        ]
+      }
+    ]
+  }
+}

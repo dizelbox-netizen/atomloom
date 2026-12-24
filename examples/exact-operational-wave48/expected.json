@@ -1,0 +1,73 @@
+{
+  "commodity": {
+    "feasible": true,
+    "cost": "10",
+    "paths": [
+      [
+        0,
+        1,
+        4
+      ],
+      [
+        3,
+        2,
+        4
+      ]
+    ],
+    "arc_loads": [
+      2,
+      2,
+      0,
+      2,
+      0,
+      2
+    ]
+  },
+  "intervals": {
+    "feasible": true,
+    "cost": "9",
+    "choices": [
+      0,
+      1,
+      0
+    ]
+  },
+  "augment": {
+    "feasible": true,
+    "cost": "5",
+    "selected": [
+      0,
+      1
+    ]
+  },
+  "tree": {
+    "feasible": true,
+    "cost": "5",
+    "cut_children": [
+      2,
+      3
+    ],
+    "component_for_node": [
+      0,
+      0,
+      2,
+      3,
+      0,
+      2
+    ],
+    "loads": [
+      {
+        "component": 0,
+        "load": 4
+      },
+      {
+        "component": 2,
+        "load": 3
+      },
+      {
+        "component": 3,
+        "load": 2
+      }
+    ]
+  }
+}

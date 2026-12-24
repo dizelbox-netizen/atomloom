@@ -1,0 +1,90 @@
+{
+  "alignment": {
+    "score": 14,
+    "ranges": {
+      "first_start": 1,
+      "second_start": 1,
+      "first_end": 6,
+      "second_end": 5
+    }
+  },
+  "matching": {
+    "weight_decimal": "15",
+    "pairs": [
+      {
+        "left": 0,
+        "right": 1
+      },
+      {
+        "left": 2,
+        "right": 3
+      }
+    ]
+  },
+  "cut": {
+    "weight_decimal": "3",
+    "left": [
+      0
+    ],
+    "right": [
+      1,
+      2,
+      3,
+      4
+    ]
+  },
+  "fill": {
+    "order": [
+      4,
+      0,
+      1,
+      2,
+      3
+    ],
+    "fill_edges": [
+      {
+        "removed": 0,
+        "left": 1,
+        "right": 3
+      }
+    ]
+  },
+  "route": {
+    "reachable": true,
+    "turns": 1,
+    "steps": 5,
+    "path": [
+      {
+        "row": 0,
+        "column": 0
+      },
+      {
+        "row": 0,
+        "column": 1
+      },
+      {
+        "row": 0,
+        "column": 2
+      },
+      {
+        "row": 0,
+        "column": 3
+      },
+      {
+        "row": 1,
+        "column": 3
+      },
+      {
+        "row": 2,
+        "column": 3
+      }
+    ]
+  },
+  "stabbing": {
+    "count": 2,
+    "points": [
+      1,
+      5
+    ]
+  }
+}

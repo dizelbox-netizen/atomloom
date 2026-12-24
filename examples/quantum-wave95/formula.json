@@ -1,0 +1,222 @@
+{
+  "schema": 1,
+  "name": "quantum_lab",
+  "inputs": {
+    "circuit_qubits": "int64",
+    "circuit_basis": "int64",
+    "circuit_gates": "records",
+    "marginal_subset": "array",
+    "expectation_pauli": "string",
+    "density_subset": "array",
+    "schmidt_subset": "array",
+    "stabilizer_qubits": "int64",
+    "stabilizer_generators": "records",
+    "syndrome_qubits": "int64",
+    "syndrome_generators": "records",
+    "syndrome_error": "string",
+    "decode_qubits": "int64",
+    "decode_generators": "records",
+    "css_qubits": "int64",
+    "css_x_checks": "array",
+    "css_z_checks": "array",
+    "conjugate_pauli": "string",
+    "conjugate_sign": "int64",
+    "fidelity_right": "object"
+  },
+  "steps": [
+    {
+      "id": "circuit",
+      "use": "quantum.clifford_basis_statevector_int@1.0.0",
+      "with": {
+        "qubits": {
+          "ref": "inputs.circuit_qubits"
+        },
+        "basis": {
+          "ref": "inputs.circuit_basis"
+        },
+        "gates": {
+          "ref": "inputs.circuit_gates"
+        }
+      }
+    },
+    {
+      "id": "marginal",
+      "use": "quantum.basis_subset_marginals_int@1.0.0",
+      "with": {
+        "state": {
+          "ref": "steps.circuit"
+        },
+        "subset": {
+          "ref": "inputs.marginal_subset"
+        }
+      }
+    },
+    {
+      "id": "expectation",
+      "use": "quantum.pauli_expectation_int@1.0.0",
+      "with": {
+        "state": {
+          "ref": "steps.circuit"
+        },
+        "pauli": {
+          "ref": "inputs.expectation_pauli"
+        }
+      }
+    },
+    {
+      "id": "density",
+      "use": "quantum.reduced_density_matrix_int@1.0.0",
+      "with": {
+        "state": {
+          "ref": "steps.circuit"
+        },
+        "subset": {
+          "ref": "inputs.density_subset"
+        }
+      }
+    },
+    {
+      "id": "schmidt",
+      "use": "quantum.pure_bipartition_schmidt_rank_int@1.0.0",
+      "with": {
+        "state": {
+          "ref": "steps.circuit"
+        },
+        "subset": {
+          "ref": "inputs.schmidt_subset"
+        }
+      }
+    },
+    {
+      "id": "stabilizer",
+      "use": "quantum.stabilizer_commutation_rank_int@1.0.0",
+      "with": {
+        "qubits": {
+          "ref": "inputs.stabilizer_qubits"
+        },
+        "generators": {
+          "ref": "inputs.stabilizer_generators"
+        }
+      }
+    },
+    {
+      "id": "syndrome",
+      "use": "quantum.pauli_error_syndrome_int@1.0.0",
+      "with": {
+        "qubits": {
+          "ref": "inputs.syndrome_qubits"
+        },
+        "generators": {
+          "ref": "inputs.syndrome_generators"
+        },
+        "error": {
+          "ref": "inputs.syndrome_error"
+        }
+      }
+    },
+    {
+      "id": "observed_syndrome",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.syndrome"
+        },
+        "field": {
+          "value": "syndrome"
+        }
+      }
+    },
+    {
+      "id": "decode",
+      "use": "quantum.minimum_weight_pauli_syndrome_int@1.0.0",
+      "with": {
+        "qubits": {
+          "ref": "inputs.decode_qubits"
+        },
+        "generators": {
+          "ref": "inputs.decode_generators"
+        },
+        "syndrome": {
+          "ref": "steps.observed_syndrome"
+        }
+      }
+    },
+    {
+      "id": "css",
+      "use": "quantum.css_logical_distances_int@1.0.0",
+      "with": {
+        "qubits": {
+          "ref": "inputs.css_qubits"
+        },
+        "x_checks": {
+          "ref": "inputs.css_x_checks"
+        },
+        "z_checks": {
+          "ref": "inputs.css_z_checks"
+        }
+      }
+    },
+    {
+      "id": "conjugate",
+      "use": "quantum.clifford_conjugate_pauli_int@1.0.0",
+      "with": {
+        "pauli": {
+          "ref": "inputs.conjugate_pauli"
+        },
+        "sign": {
+          "ref": "inputs.conjugate_sign"
+        },
+        "gates": {
+          "ref": "inputs.circuit_gates"
+        }
+      }
+    },
+    {
+      "id": "fidelity",
+      "use": "quantum.pure_state_fidelity_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.circuit"
+        },
+        "right": {
+          "ref": "inputs.fidelity_right"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "circuit": {
+      "ref": "steps.circuit"
+    },
+    "marginal": {
+      "ref": "steps.marginal"
+    },
+    "expectation": {
+      "ref": "steps.expectation"
+    },
+    "density": {
+      "ref": "steps.density"
+    },
+    "schmidt": {
+      "ref": "steps.schmidt"
+    },
+    "stabilizer": {
+      "ref": "steps.stabilizer"
+    },
+    "syndrome": {
+      "ref": "steps.syndrome"
+    },
+    "decode": {
+      "ref": "steps.decode"
+    },
+    "css": {
+      "ref": "steps.css"
+    },
+    "conjugate": {
+      "ref": "steps.conjugate"
+    },
+    "fidelity": {
+      "ref": "steps.fidelity"
+    }
+  }
+}

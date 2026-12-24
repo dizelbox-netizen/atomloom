@@ -1,0 +1,310 @@
+{
+  "index": {
+    "documents": [
+      {
+        "id": "A",
+        "length": 4
+      },
+      {
+        "id": "B",
+        "length": 3
+      },
+      {
+        "id": "empty",
+        "length": 0
+      }
+    ],
+    "postings": [
+      {
+        "token": "oak",
+        "postings": [
+          {
+            "id": "A",
+            "positions": [
+              1
+            ]
+          },
+          {
+            "id": "B",
+            "positions": [
+              0,
+              2
+            ]
+          }
+        ]
+      },
+      {
+        "token": "pine",
+        "postings": [
+          {
+            "id": "A",
+            "positions": [
+              3
+            ]
+          }
+        ]
+      },
+      {
+        "token": "red",
+        "postings": [
+          {
+            "id": "A",
+            "positions": [
+              0,
+              2
+            ]
+          },
+          {
+            "id": "B",
+            "positions": [
+              1
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "phrases": [
+    {
+      "id": "A",
+      "starts": [
+        0
+      ]
+    },
+    {
+      "id": "B",
+      "starts": [
+        1
+      ]
+    }
+  ],
+  "ordered": [
+    {
+      "id": "A",
+      "span": 3,
+      "windows": [
+        {
+          "start": 1,
+          "end": 4
+        }
+      ]
+    }
+  ],
+  "unordered": [
+    {
+      "id": "A",
+      "span": 3,
+      "windows": [
+        {
+          "start": 0,
+          "end": 3
+        }
+      ]
+    }
+  ],
+  "bm25": [
+    {
+      "id": "A",
+      "length": 4,
+      "score": {
+        "numerator": "11",
+        "denominator": "3"
+      },
+      "contributions": [
+        {
+          "token": "oak",
+          "frequency": 1,
+          "contribution": {
+            "numerator": "1",
+            "denominator": "1"
+          }
+        },
+        {
+          "token": "red",
+          "frequency": 2,
+          "contribution": {
+            "numerator": "8",
+            "denominator": "3"
+          }
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "length": 3,
+      "score": {
+        "numerator": "10",
+        "denominator": "3"
+      },
+      "contributions": [
+        {
+          "token": "oak",
+          "frequency": 2,
+          "contribution": {
+            "numerator": "4",
+            "denominator": "3"
+          }
+        },
+        {
+          "token": "red",
+          "frequency": 1,
+          "contribution": {
+            "numerator": "2",
+            "denominator": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "empty",
+      "length": 0,
+      "score": {
+        "numerator": "0",
+        "denominator": "1"
+      },
+      "contributions": []
+    }
+  ],
+  "fusion": [
+    {
+      "id": "B",
+      "score": {
+        "numerator": "5",
+        "denominator": "6"
+      },
+      "source_count": 2,
+      "positions": [
+        {
+          "source": "s1",
+          "rank": 2
+        },
+        {
+          "source": "s2",
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "id": "A",
+      "score": {
+        "numerator": "1",
+        "denominator": "2"
+      },
+      "source_count": 1,
+      "positions": [
+        {
+          "source": "s1",
+          "rank": 1
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "score": {
+        "numerator": "1",
+        "denominator": "3"
+      },
+      "source_count": 1,
+      "positions": [
+        {
+          "source": "s2",
+          "rank": 2
+        }
+      ]
+    }
+  ],
+  "rbp": {
+    "observed": {
+      "numerator": "5",
+      "denominator": "8"
+    },
+    "unobserved_tail_mass": {
+      "numerator": "1",
+      "denominator": "8"
+    }
+  },
+  "err": {
+    "err": {
+      "numerator": "25",
+      "denominator": "32"
+    },
+    "continuation_probability": {
+      "numerator": "3",
+      "denominator": "16"
+    }
+  },
+  "ap_bounds": {
+    "minimum": {
+      "score": {
+        "numerator": "1",
+        "denominator": "3"
+      },
+      "unjudged_positive_positions": []
+    },
+    "maximum": {
+      "score": {
+        "numerator": "5",
+        "denominator": "6"
+      },
+      "unjudged_positive_positions": [
+        0
+      ]
+    },
+    "possible_no_relevant": false
+  },
+  "shingles": [
+    {
+      "left": "A",
+      "right": "B",
+      "intersection": 2,
+      "union": 3,
+      "jaccard": {
+        "numerator": "2",
+        "denominator": "3"
+      }
+    },
+    {
+      "left": "A",
+      "right": "empty",
+      "intersection": 0,
+      "union": 3,
+      "jaccard": {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    },
+    {
+      "left": "B",
+      "right": "empty",
+      "intersection": 0,
+      "union": 2,
+      "jaccard": {
+        "numerator": "0",
+        "denominator": "1"
+      }
+    }
+  ],
+  "passages": [
+    {
+      "left": "A",
+      "right": "B",
+      "length": 2,
+      "left_start": 0,
+      "right_start": 1
+    },
+    {
+      "left": "A",
+      "right": "empty",
+      "length": 0,
+      "left_start": null,
+      "right_start": null
+    },
+    {
+      "left": "B",
+      "right": "empty",
+      "length": 0,
+      "left_start": null,
+      "right_start": null
+    }
+  ]
+}

@@ -1,0 +1,263 @@
+{
+  "quad": {
+    "rows": [
+      {
+        "center": 0,
+        "observations": 2,
+        "level": null,
+        "slope": null,
+        "curvature": null
+      },
+      {
+        "center": 2,
+        "observations": 4,
+        "level": "9",
+        "slope": "6",
+        "curvature": "2"
+      },
+      {
+        "center": 4,
+        "observations": 2,
+        "level": null,
+        "slope": null,
+        "curvature": null
+      }
+    ]
+  },
+  "season": {
+    "phase_medians": [
+      "3",
+      "10"
+    ],
+    "training_counts": [
+      3,
+      1
+    ],
+    "holdout": [
+      {
+        "index": 5,
+        "baseline": "10",
+        "actual": "20",
+        "absolute_error": "10"
+      },
+      {
+        "index": 6,
+        "baseline": "3",
+        "actual": null,
+        "absolute_error": null
+      },
+      {
+        "index": 7,
+        "baseline": "10",
+        "actual": "30",
+        "absolute_error": "20"
+      }
+    ],
+    "scored": 2,
+    "mae": "15"
+  },
+  "holt": {
+    "rows": [
+      {
+        "index": 0,
+        "prior": "1",
+        "residual": "2",
+        "level": "2",
+        "trend": "3/2"
+      },
+      {
+        "index": 1,
+        "prior": "7/2",
+        "residual": null,
+        "level": "7/2",
+        "trend": "3/2"
+      },
+      {
+        "index": 2,
+        "prior": "5",
+        "residual": "2",
+        "level": "6",
+        "trend": "2"
+      },
+      {
+        "index": 3,
+        "prior": "8",
+        "residual": "-7",
+        "level": "9/2",
+        "trend": "1/4"
+      }
+    ]
+  },
+  "ar": {
+    "rows": [
+      {
+        "index": 2,
+        "prediction": "8",
+        "residual": null
+      },
+      {
+        "index": 3,
+        "prediction": "16",
+        "residual": "-4"
+      },
+      {
+        "index": 4,
+        "prediction": "32",
+        "residual": "-12"
+      }
+    ]
+  },
+  "nested": {
+    "training_indices": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "holdout_indices": [
+      6
+    ],
+    "restricted": [
+      "3",
+      "-5/7"
+    ],
+    "augmented": [
+      "139/73",
+      "-113/219",
+      "128/219"
+    ],
+    "training_restricted_sse": "30/7",
+    "training_augmented_sse": "646/219",
+    "holdout_restricted_sse": "1/49",
+    "holdout_augmented_sse": "2209/5329"
+  },
+  "hinge": {
+    "breakpoint": 2,
+    "coefficients": [
+      "0",
+      "1",
+      "2"
+    ],
+    "training_sse": "0",
+    "holdout": [
+      {
+        "index": 5,
+        "prediction": "11",
+        "residual": null
+      },
+      {
+        "index": 6,
+        "prediction": "14",
+        "residual": "0"
+      },
+      {
+        "index": 7,
+        "prediction": "17",
+        "residual": "0"
+      }
+    ]
+  },
+  "analog": {
+    "eligible": 4,
+    "neighbors": [
+      {
+        "start": 0,
+        "distance_squared": "0",
+        "successor": "4"
+      },
+      {
+        "start": 3,
+        "distance_squared": "0",
+        "successor": "8"
+      }
+    ],
+    "mean_successor": "6"
+  },
+  "tv": {
+    "objective": 3,
+    "levels": [
+      0,
+      0,
+      3,
+      3
+    ]
+  },
+  "held": {
+    "overlap_ticks": 3,
+    "left_mean": "5/3",
+    "right_mean": "10/3",
+    "covariance": "4/9"
+  },
+  "clip": {
+    "clipped_count": 2,
+    "rows": [
+      {
+        "index": 0,
+        "prior": "0",
+        "residual": "8",
+        "used": "2",
+        "clipped": true,
+        "center": "1"
+      },
+      {
+        "index": 1,
+        "prior": "1",
+        "residual": null,
+        "used": null,
+        "clipped": false,
+        "center": "1"
+      },
+      {
+        "index": 2,
+        "prior": "1",
+        "residual": "-8",
+        "used": "-2",
+        "clipped": true,
+        "center": "0"
+      },
+      {
+        "index": 3,
+        "prior": "0",
+        "residual": "2",
+        "used": "2",
+        "clipped": false,
+        "center": "1"
+      }
+    ]
+  },
+  "bridge": {
+    "rows": [
+      {
+        "index": 0,
+        "lower": -2,
+        "upper": 2
+      },
+      {
+        "index": 1,
+        "lower": 0,
+        "upper": 0
+      },
+      {
+        "index": 2,
+        "lower": -1,
+        "upper": 2
+      },
+      {
+        "index": 3,
+        "lower": 1,
+        "upper": 4
+      },
+      {
+        "index": 4,
+        "lower": 3,
+        "upper": 3
+      },
+      {
+        "index": 5,
+        "lower": 1,
+        "upper": 5
+      }
+    ]
+  }
+}

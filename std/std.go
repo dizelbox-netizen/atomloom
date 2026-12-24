@@ -26,6 +26,471 @@ func Registry() *al.Registry {
 }
 
 func Register(r *al.Registry) error {
+	if err := registerSurveyWave147(r); err != nil {
+		return err
+	}
+	if err := registerLatticeWave141(r); err != nil {
+		return err
+	}
+	if err := registerExpressionWave142(r); err != nil {
+		return err
+	}
+	if err := registerPlanarWave143(r); err != nil {
+		return err
+	}
+	if err := registerDecisionWave144(r); err != nil {
+		return err
+	}
+	if err := registerOptCertWave137(r); err != nil {
+		return err
+	}
+	if err := registerProcessWave138(r); err != nil {
+		return err
+	}
+	if err := registerCFGWave139(r); err != nil {
+		return err
+	}
+	if err := registerDiscretizationWave140(r); err != nil {
+		return err
+	}
+	if err := registerTerrainWave133(r); err != nil {
+		return err
+	}
+	if err := registerExperimentWave134(r); err != nil {
+		return err
+	}
+	if err := registerMediaWave135(r); err != nil {
+		return err
+	}
+	if err := registerRelationalTestingWave136(r); err != nil {
+		return err
+	}
+	if err := registerEditorWave129(r); err != nil {
+		return err
+	}
+	if err := registerSynthesisWave130(r); err != nil {
+		return err
+	}
+	if err := registerBibliographyWave131(r); err != nil {
+		return err
+	}
+	if err := registerReproducibilityWave132(r); err != nil {
+		return err
+	}
+	if err := registerIdentityWave125(r); err != nil {
+		return err
+	}
+	if err := registerAPIWireWave126(r); err != nil {
+		return err
+	}
+	if err := registerObservationalWave127(r); err != nil {
+		return err
+	}
+	if err := registerMeasurementWave128(r); err != nil {
+		return err
+	}
+	if err := registerResearchWave121(r); err != nil {
+		return err
+	}
+	if err := registerNumericalWave122(r); err != nil {
+		return err
+	}
+	if err := registerMessagingWave123(r); err != nil {
+		return err
+	}
+	if err := registerRelationalWave124(r); err != nil {
+		return err
+	}
+	if err := registerPolicyWave117(r); err != nil {
+		return err
+	}
+	if err := registerWorkflowWave118(r); err != nil {
+		return err
+	}
+	if err := registerLedgerWave119(r); err != nil {
+		return err
+	}
+	if err := registerAstronomyWave120(r); err != nil {
+		return err
+	}
+	if err := registerCorpusWave109(r); err != nil {
+		return err
+	}
+	if err := registerKnowledgeWave110(r); err != nil {
+		return err
+	}
+	if err := registerQueueModelWave111(r); err != nil {
+		return err
+	}
+	if err := registerTimeseriesWave112(r); err != nil {
+		return err
+	}
+	if err := registerPlanningWave105(r); err != nil {
+		return err
+	}
+	if err := registerDOMWave106(r); err != nil {
+		return err
+	}
+	if err := registerSynthesisWave107(r); err != nil {
+		return err
+	}
+	if err := registerObservabilityWave108(r); err != nil {
+		return err
+	}
+	if err := registerPrivacyWave101(r); err != nil {
+		return err
+	}
+	if err := registerFormalWave102(r); err != nil {
+		return err
+	}
+	if err := registerExperimentWave103(r); err != nil {
+		return err
+	}
+	if err := registerIngestionWave104(r); err != nil {
+		return err
+	}
+	if err := registerStorageWave99(r); err != nil {
+		return err
+	}
+	if err := registerCollectiveWave97(r); err != nil {
+		return err
+	}
+	if err := registerQuantumWave95(r); err != nil {
+		return err
+	}
+	if err := registerInspectionWave93(r); err != nil {
+		return err
+	}
+	if err := registerEnergyWave91(r); err != nil {
+		return err
+	}
+	if err := registerLayoutWave89(r); err != nil {
+		return err
+	}
+	if err := registerQueueingWave87(r); err != nil {
+		return err
+	}
+	if err := registerTensorWave85(r); err != nil {
+		return err
+	}
+	if err := registerTestEngineeringWave83(r); err != nil {
+		return err
+	}
+	if err := registerPackageWave81(r); err != nil {
+		return err
+	}
+	if err := registerLogisticsWave79(r); err != nil {
+		return err
+	}
+	if err := registerWorksheetWave77(r); err != nil {
+		return err
+	}
+	if err := registerRasterScienceWave75(r); err != nil {
+		return err
+	}
+	if err := registerConsistencyWave73(r); err != nil {
+		return err
+	}
+	if err := registerTextWave71(r); err != nil {
+		return err
+	}
+	if err := registerGeometryWave69(r); err != nil {
+		return err
+	}
+	if err := registerConstraintWave67(r); err != nil {
+		return err
+	}
+	if err := registerFiniteModelWave65(r); err != nil {
+		return err
+	}
+	if err := registerFiniteGameWave63(r); err != nil {
+		return err
+	}
+	if err := registerSystemsReplayWave61(r); err != nil {
+		return err
+	}
+	if err := registerTransferIntegrityWave59(r); err != nil {
+		return err
+	}
+	if err := registerSpatialCADWave100(r); err != nil {
+		return err
+	}
+	if err := registerHierarchyWave98(r); err != nil {
+		return err
+	}
+	if err := registerCombinatorialWave96(r); err != nil {
+		return err
+	}
+	if err := registerCodecWave94(r); err != nil {
+		return err
+	}
+	if err := registerTopologyWave92(r); err != nil {
+		return err
+	}
+	if err := registerNetworkWave90(r); err != nil {
+		return err
+	}
+	if err := registerDSPWave88(r); err != nil {
+		return err
+	}
+	if err := registerFactorWave86(r); err != nil {
+		return err
+	}
+	if err := registerSpectralWave84(r); err != nil {
+		return err
+	}
+	if err := registerSamplingWave82(r); err != nil {
+		return err
+	}
+	if err := registerRobustWave80(r); err != nil {
+		return err
+	}
+	if err := registerMiningWave78(r); err != nil {
+		return err
+	}
+	if err := registerScienceWave76(r); err != nil {
+		return err
+	}
+	if err := registerDecisionWave74(r); err != nil {
+		return err
+	}
+	if err := registerFinanceWave72(r); err != nil {
+		return err
+	}
+	if err := registerMLWave70(r); err != nil {
+		return err
+	}
+	if err := registerTimeSeriesWave68(r); err != nil {
+		return err
+	}
+	if err := registerReliabilityWave66(r); err != nil {
+		return err
+	}
+	if err := registerSpatialWave64(r); err != nil {
+		return err
+	}
+	if err := registerCausalWave62(r); err != nil {
+		return err
+	}
+	if err := registerMeasurementWave60(r); err != nil {
+		return err
+	}
+	if err := registerRelationalSchemaWave58(r); err != nil {
+		return err
+	}
+	if err := registerPlanningWave57(r); err != nil {
+		return err
+	}
+	if err := registerStreamObservabilityWave56(r); err != nil {
+		return err
+	}
+	if err := registerWebContractWave55(r); err != nil {
+		return err
+	}
+	if err := registerRasterMaskWave54(r); err != nil {
+		return err
+	}
+	if err := registerFiniteProtocolWave53(r); err != nil {
+		return err
+	}
+	if err := registerExactResearchWave52(r); err != nil {
+		return err
+	}
+	if err := registerDocumentRetrievalWave51(r); err != nil {
+		return err
+	}
+	if err := registerGraphDiagnosticsWave50(r); err != nil {
+		return err
+	}
+	if err := registerSavedFormatsWave48(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave48(r); err != nil {
+		return err
+	}
+	if err := registerExactResearchWave48(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalWave48(r); e != nil {
+		return e
+	}
+	if err := registerSavedFormatsWave49(r); err != nil {
+		return err
+	}
+	if err := registerDataTransformWave49(r); err != nil {
+		return err
+	}
+	if err := registerExactResearchWave49(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalWave47(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave47(r); err != nil {
+		return err
+	}
+	if err := registerSavedFormatsWave47(r); err != nil {
+		return err
+	}
+	if err := registerExactResearchWave47(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalWave46(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave46(r); err != nil {
+		return err
+	}
+	if err := registerSavedFormatsWave46(r); err != nil {
+		return err
+	}
+	if err := registerExactResearchWave46(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalWave45(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave45(r); err != nil {
+		return err
+	}
+	if err := registerSavedFormatsWave45(r); err != nil {
+		return err
+	}
+	if err := registerExactResearchWave45(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalWave44(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave44(r); err != nil {
+		return err
+	}
+	if err := registerSavedFormatsWave44(r); err != nil {
+		return err
+	}
+	if err := registerExactResearchWave44(r); err != nil {
+		return err
+	}
+	if e := registerExactCoordinationModels(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave43(r); err != nil {
+		return err
+	}
+	if err := registerSavedTFRecordGLBAvro(r); err != nil {
+		return err
+	}
+	if err := registerExactCausalReliability(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalProtocols(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave42(r); err != nil {
+		return err
+	}
+	if err := registerSavedPCDNiftiDDS(r); err != nil {
+		return err
+	}
+	if err := registerExactCalibrationDesign(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalDiagnostics(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave41(r); err != nil {
+		return err
+	}
+	if err := registerSavedGISVolume(r); err != nil {
+		return err
+	}
+	if err := registerExactRankEvidence(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalRuntimeModels(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave40(r); err != nil {
+		return err
+	}
+	if err := registerSavedIndexedWaveMap(r); err != nil {
+		return err
+	}
+	if err := registerExactStatisticalDesign(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalCosts(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave39(r); err != nil {
+		return err
+	}
+	if err := registerSavedCUEY4M(r); err != nil {
+		return err
+	}
+	if err := registerExactFiniteModel(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalModels(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave38(r); err != nil {
+		return err
+	}
+	if err := registerSavedASCIIASN1(r); err != nil {
+		return err
+	}
+	if err := registerExactModelInference(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalComposition(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave37(r); err != nil {
+		return err
+	}
+	if err := registerSavedLineInterchange(r); err != nil {
+		return err
+	}
+	if err := registerExactInverseDesign(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationalPatterns(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave36(r); err != nil {
+		return err
+	}
+	if err := registerSavedLegacyWriters(r); err != nil {
+		return err
+	}
+	if err := registerExactMomentsHermite(r); err != nil {
+		return err
+	}
+	if e := registerExactOperationsAudit(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave35(r); err != nil {
+		return err
+	}
+	if err := registerSavedXMLInterchange(r); err != nil {
+		return err
+	}
+	if err := registerExactScientificModel(r); err != nil {
+		return err
+	}
+	if e := registerExactStructurePlans(r); e != nil {
+		return e
+	}
+	if err := registerDataTransformWave34(r); err != nil {
+		return err
+	}
+	if err := registerSavedTextProfiles(r); err != nil {
+		return err
+	}
+	if err := registerExactModelComposition(r); err != nil {
+		return err
+	}
 	if e := registerExactOperationalStructures(r); e != nil {
 		return e
 	}

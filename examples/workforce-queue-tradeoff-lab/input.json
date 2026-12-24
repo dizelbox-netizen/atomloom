@@ -1,0 +1,242 @@
+{
+  "task_ids": [
+    "triage",
+    "validate",
+    "summarize",
+    "review"
+  ],
+  "scenarios": [
+    {
+      "id": "lean",
+      "worker_ids": [
+        "Alpha",
+        "Beta"
+      ],
+      "fixed_cost": 0,
+      "normal_costs": [
+        [
+          1,
+          8
+        ],
+        [
+          8,
+          1
+        ],
+        [
+          1,
+          8
+        ],
+        [
+          8,
+          1
+        ]
+      ],
+      "normal_max_shifts": [
+        2,
+        2
+      ],
+      "stress_costs": [
+        [
+          4,
+          8
+        ],
+        [
+          8,
+          3
+        ],
+        [
+          4,
+          8
+        ],
+        [
+          8,
+          3
+        ]
+      ],
+      "stress_max_shifts": [
+        2,
+        1
+      ]
+    },
+    {
+      "id": "steady",
+      "worker_ids": [
+        "Alpha",
+        "Beta"
+      ],
+      "fixed_cost": 2,
+      "normal_costs": [
+        [
+          1,
+          8
+        ],
+        [
+          8,
+          1
+        ],
+        [
+          1,
+          8
+        ],
+        [
+          8,
+          1
+        ]
+      ],
+      "normal_max_shifts": [
+        2,
+        2
+      ],
+      "stress_costs": [
+        [
+          4,
+          8
+        ],
+        [
+          8,
+          3
+        ],
+        [
+          4,
+          8
+        ],
+        [
+          8,
+          3
+        ]
+      ],
+      "stress_max_shifts": [
+        2,
+        2
+      ]
+    },
+    {
+      "id": "flexible",
+      "worker_ids": [
+        "Alpha",
+        "Beta",
+        "Gamma"
+      ],
+      "fixed_cost": 7,
+      "normal_costs": [
+        [
+          1,
+          8,
+          3
+        ],
+        [
+          8,
+          1,
+          2
+        ],
+        [
+          1,
+          null,
+          2
+        ],
+        [
+          8,
+          1,
+          2
+        ]
+      ],
+      "normal_max_shifts": [
+        2,
+        2,
+        2
+      ],
+      "stress_costs": [
+        [
+          5,
+          null,
+          2
+        ],
+        [
+          8,
+          1,
+          2
+        ],
+        [
+          3,
+          null,
+          2
+        ],
+        [
+          8,
+          2,
+          2
+        ]
+      ],
+      "stress_max_shifts": [
+        2,
+        1,
+        2
+      ]
+    },
+    {
+      "id": "premium",
+      "worker_ids": [
+        "Alpha",
+        "Beta",
+        "Gamma"
+      ],
+      "fixed_cost": 12,
+      "normal_costs": [
+        [
+          1,
+          8,
+          3
+        ],
+        [
+          8,
+          1,
+          2
+        ],
+        [
+          1,
+          null,
+          2
+        ],
+        [
+          8,
+          1,
+          2
+        ]
+      ],
+      "normal_max_shifts": [
+        2,
+        2,
+        2
+      ],
+      "stress_costs": [
+        [
+          5,
+          null,
+          2
+        ],
+        [
+          8,
+          1,
+          2
+        ],
+        [
+          3,
+          null,
+          2
+        ],
+        [
+          8,
+          2,
+          2
+        ]
+      ],
+      "stress_max_shifts": [
+        2,
+        1,
+        2
+      ]
+    }
+  ],
+  "fixed_budget": 7,
+  "worst_total_budget": 16
+}

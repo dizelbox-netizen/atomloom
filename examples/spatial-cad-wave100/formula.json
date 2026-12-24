@@ -1,0 +1,201 @@
+{
+  "schema": 1,
+  "name": "spatial_cad_lab",
+  "inputs": {
+    "plane_a": "array",
+    "plane_b": "array",
+    "plane_normal": "array",
+    "plane_offset": "int64",
+    "triangle_a": "array",
+    "triangle_b": "array",
+    "triangle_triangle": "array",
+    "nearest_point": "array",
+    "nearest_triangle": "array",
+    "segments_a": "array",
+    "segments_b": "array",
+    "segments_c": "array",
+    "segments_d": "array",
+    "boxes_boxes": "records",
+    "moments_vertices": "array",
+    "section_vertices": "array",
+    "section_normal": "array",
+    "section_offset": "int64",
+    "hull_points": "array",
+    "sphere_points": "array",
+    "delaunay_points": "array",
+    "voxel_dimensions": "array",
+    "voxel_occupied": "array"
+  },
+  "steps": [
+    {
+      "id": "plane",
+      "use": "math.spatial_segment_plane_intersection_int@1.0.0",
+      "with": {
+        "a": {
+          "ref": "inputs.plane_a"
+        },
+        "b": {
+          "ref": "inputs.plane_b"
+        },
+        "normal": {
+          "ref": "inputs.plane_normal"
+        },
+        "offset": {
+          "ref": "inputs.plane_offset"
+        }
+      }
+    },
+    {
+      "id": "triangle",
+      "use": "math.spatial_segment_triangle_intersection_int@1.0.0",
+      "with": {
+        "a": {
+          "ref": "inputs.triangle_a"
+        },
+        "b": {
+          "ref": "inputs.triangle_b"
+        },
+        "triangle": {
+          "ref": "inputs.triangle_triangle"
+        }
+      }
+    },
+    {
+      "id": "nearest",
+      "use": "math.spatial_closest_point_triangle_int@1.0.0",
+      "with": {
+        "point": {
+          "ref": "inputs.nearest_point"
+        },
+        "triangle": {
+          "ref": "inputs.nearest_triangle"
+        }
+      }
+    },
+    {
+      "id": "segments",
+      "use": "math.spatial_closest_segment_pair_int@1.0.0",
+      "with": {
+        "a": {
+          "ref": "inputs.segments_a"
+        },
+        "b": {
+          "ref": "inputs.segments_b"
+        },
+        "c": {
+          "ref": "inputs.segments_c"
+        },
+        "d": {
+          "ref": "inputs.segments_d"
+        }
+      }
+    },
+    {
+      "id": "boxes",
+      "use": "math.spatial_axis_box_union_volume_int@1.0.0",
+      "with": {
+        "boxes": {
+          "ref": "inputs.boxes_boxes"
+        }
+      }
+    },
+    {
+      "id": "moments",
+      "use": "math.spatial_tetrahedron_uniform_second_moments_int@1.0.0",
+      "with": {
+        "vertices": {
+          "ref": "inputs.moments_vertices"
+        }
+      }
+    },
+    {
+      "id": "section",
+      "use": "math.spatial_tetrahedron_plane_section_int@1.0.0",
+      "with": {
+        "vertices": {
+          "ref": "inputs.section_vertices"
+        },
+        "normal": {
+          "ref": "inputs.section_normal"
+        },
+        "offset": {
+          "ref": "inputs.section_offset"
+        }
+      }
+    },
+    {
+      "id": "hull",
+      "use": "math.spatial_convex_hull_support_facets_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.hull_points"
+        }
+      }
+    },
+    {
+      "id": "sphere",
+      "use": "math.spatial_minimum_enclosing_sphere_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.sphere_points"
+        }
+      }
+    },
+    {
+      "id": "delaunay",
+      "use": "math.spatial_delaunay_tetrahedra_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.delaunay_points"
+        }
+      }
+    },
+    {
+      "id": "voxel",
+      "use": "math.voxel_exterior_cavity_faces_int@1.0.0",
+      "with": {
+        "dimensions": {
+          "ref": "inputs.voxel_dimensions"
+        },
+        "occupied": {
+          "ref": "inputs.voxel_occupied"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "plane": {
+      "ref": "steps.plane"
+    },
+    "triangle": {
+      "ref": "steps.triangle"
+    },
+    "nearest": {
+      "ref": "steps.nearest"
+    },
+    "segments": {
+      "ref": "steps.segments"
+    },
+    "boxes": {
+      "ref": "steps.boxes"
+    },
+    "moments": {
+      "ref": "steps.moments"
+    },
+    "section": {
+      "ref": "steps.section"
+    },
+    "hull": {
+      "ref": "steps.hull"
+    },
+    "sphere": {
+      "ref": "steps.sphere"
+    },
+    "delaunay": {
+      "ref": "steps.delaunay"
+    },
+    "voxel": {
+      "ref": "steps.voxel"
+    }
+  }
+}

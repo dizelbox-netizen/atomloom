@@ -1,0 +1,106 @@
+{
+  "circuit": {
+    "qubits": 2,
+    "amplitudes": [
+      {
+        "real": 1,
+        "imag": 0
+      },
+      {
+        "real": 0,
+        "imag": 0
+      },
+      {
+        "real": 0,
+        "imag": 0
+      },
+      {
+        "real": 1,
+        "imag": 0
+      }
+    ],
+    "norm_squared": "2"
+  },
+  "marginal": {
+    "distribution": [
+      {
+        "basis": 0,
+        "probability": "1/2"
+      },
+      {
+        "basis": 1,
+        "probability": "1/2"
+      }
+    ]
+  },
+  "expectation": {
+    "expectation": "-1"
+  },
+  "density": {
+    "matrix": [
+      [
+        {
+          "real": "1/2",
+          "imag": "0"
+        },
+        {
+          "real": "0",
+          "imag": "0"
+        }
+      ],
+      [
+        {
+          "real": "0",
+          "imag": "0"
+        },
+        {
+          "real": "1/2",
+          "imag": "0"
+        }
+      ]
+    ],
+    "dimension": 2
+  },
+  "schmidt": {
+    "rank": 2,
+    "product_state": false
+  },
+  "stabilizer": {
+    "commutation_conflicts": [],
+    "consistent": true,
+    "rank": 2,
+    "logical_qubits": 0
+  },
+  "syndrome": {
+    "syndrome": [
+      0,
+      1
+    ]
+  },
+  "decode": {
+    "feasible": true,
+    "weight": 1,
+    "pauli": "IX",
+    "minimum_weight_count": 2
+  },
+  "css": {
+    "x_rank": 0,
+    "z_rank": 2,
+    "logical_qubits": 1,
+    "x_distance": {
+      "weight": 3,
+      "mask": 7
+    },
+    "z_distance": {
+      "weight": 1,
+      "mask": 1
+    }
+  },
+  "conjugate": {
+    "pauli": "ZI",
+    "sign": 1
+  },
+  "fidelity": {
+    "fidelity": "0"
+  }
+}

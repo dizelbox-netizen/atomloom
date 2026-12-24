@@ -1,0 +1,193 @@
+{
+  "schema": 1,
+  "name": "hierarchy_lab",
+  "inputs": {
+    "upgma_distances": "array",
+    "nj_distances": "array",
+    "four_distances": "array",
+    "cophenetic_tree": "object",
+    "cophenetic_heights": "array",
+    "cophenetic_distances": "array",
+    "rf_left": "object",
+    "rf_right": "object",
+    "quartet_left": "object",
+    "quartet_right": "object",
+    "consensus_trees": "array",
+    "support_tree": "object",
+    "support_leaf_states": "array",
+    "support_transition_costs": "array",
+    "edit_left": "object",
+    "edit_right": "object",
+    "mast_left": "object",
+    "mast_right": "object",
+    "reconcile_lineage": "object",
+    "reconcile_reference": "object",
+    "reconcile_leaf_mapping": "array"
+  },
+  "steps": [
+    {
+      "id": "upgma",
+      "use": "math.upgma_average_linkage_dendrogram_int@1.0.0",
+      "with": {
+        "distances": {
+          "ref": "inputs.upgma_distances"
+        }
+      }
+    },
+    {
+      "id": "nj",
+      "use": "math.neighbor_joining_distance_tree_int@1.0.0",
+      "with": {
+        "distances": {
+          "ref": "inputs.nj_distances"
+        }
+      }
+    },
+    {
+      "id": "four",
+      "use": "math.additive_tree_metric_four_point_audit_int@1.0.0",
+      "with": {
+        "distances": {
+          "ref": "inputs.four_distances"
+        }
+      }
+    },
+    {
+      "id": "cophenetic",
+      "use": "metrics.dendrogram_cophenetic_distortion_int@1.0.0",
+      "with": {
+        "tree": {
+          "ref": "inputs.cophenetic_tree"
+        },
+        "heights": {
+          "ref": "inputs.cophenetic_heights"
+        },
+        "distances": {
+          "ref": "inputs.cophenetic_distances"
+        }
+      }
+    },
+    {
+      "id": "rf",
+      "use": "metrics.rooted_tree_cluster_distance_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.rf_left"
+        },
+        "right": {
+          "ref": "inputs.rf_right"
+        }
+      }
+    },
+    {
+      "id": "quartet",
+      "use": "metrics.unrooted_tree_quartet_agreement_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.quartet_left"
+        },
+        "right": {
+          "ref": "inputs.quartet_right"
+        }
+      }
+    },
+    {
+      "id": "consensus",
+      "use": "math.rooted_tree_majority_consensus_clusters_int@1.0.0",
+      "with": {
+        "trees": {
+          "ref": "inputs.consensus_trees"
+        }
+      }
+    },
+    {
+      "id": "support",
+      "use": "math.rooted_tree_optimal_state_support_int@1.0.0",
+      "with": {
+        "tree": {
+          "ref": "inputs.support_tree"
+        },
+        "leaf_states": {
+          "ref": "inputs.support_leaf_states"
+        },
+        "transition_costs": {
+          "ref": "inputs.support_transition_costs"
+        }
+      }
+    },
+    {
+      "id": "edit",
+      "use": "text.ordered_labeled_tree_edit_distance_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.edit_left"
+        },
+        "right": {
+          "ref": "inputs.edit_right"
+        }
+      }
+    },
+    {
+      "id": "mast",
+      "use": "math.rooted_tree_maximum_agreement_leaf_subset_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.mast_left"
+        },
+        "right": {
+          "ref": "inputs.mast_right"
+        }
+      }
+    },
+    {
+      "id": "reconcile",
+      "use": "math.rooted_binary_tree_reconciliation_int@1.0.0",
+      "with": {
+        "lineage": {
+          "ref": "inputs.reconcile_lineage"
+        },
+        "reference": {
+          "ref": "inputs.reconcile_reference"
+        },
+        "leaf_mapping": {
+          "ref": "inputs.reconcile_leaf_mapping"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "upgma": {
+      "ref": "steps.upgma"
+    },
+    "nj": {
+      "ref": "steps.nj"
+    },
+    "four": {
+      "ref": "steps.four"
+    },
+    "cophenetic": {
+      "ref": "steps.cophenetic"
+    },
+    "rf": {
+      "ref": "steps.rf"
+    },
+    "quartet": {
+      "ref": "steps.quartet"
+    },
+    "consensus": {
+      "ref": "steps.consensus"
+    },
+    "support": {
+      "ref": "steps.support"
+    },
+    "edit": {
+      "ref": "steps.edit"
+    },
+    "mast": {
+      "ref": "steps.mast"
+    },
+    "reconcile": {
+      "ref": "steps.reconcile"
+    }
+  }
+}

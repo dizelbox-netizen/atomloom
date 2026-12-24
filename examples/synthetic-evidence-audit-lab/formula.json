@@ -1,0 +1,789 @@
+{
+  "schema": 1,
+  "name": "synthetic_evidence_audit_lab",
+  "inputs": {
+    "claims": "records",
+    "discovery": "records",
+    "evidence": "records"
+  },
+  "steps": [
+    {
+      "id": "unique_claims",
+      "use": "records.unique_by@1.0.0",
+      "with": {
+        "key": {
+          "value": "claim_id"
+        },
+        "policy": {
+          "value": "error"
+        },
+        "rows": {
+          "ref": "inputs.claims"
+        }
+      }
+    },
+    {
+      "id": "unique_discovery_signals",
+      "use": "records.unique_by@1.0.0",
+      "with": {
+        "key": {
+          "value": "signal_id"
+        },
+        "policy": {
+          "value": "error"
+        },
+        "rows": {
+          "ref": "inputs.discovery"
+        }
+      }
+    },
+    {
+      "id": "unique_evidence_records",
+      "use": "records.unique_by@1.0.0",
+      "with": {
+        "key": {
+          "value": "record_id"
+        },
+        "policy": {
+          "value": "error"
+        },
+        "rows": {
+          "ref": "inputs.evidence"
+        }
+      }
+    },
+    {
+      "id": "known_discovery",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.unique_discovery_signals"
+        },
+        "right": {
+          "ref": "steps.unique_claims"
+        },
+        "left_keys": {
+          "value": [
+            "claim_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "claim_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "orphan_discovery",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.unique_discovery_signals"
+        },
+        "right": {
+          "ref": "steps.unique_claims"
+        },
+        "left_keys": {
+          "value": [
+            "claim_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "claim_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "known_evidence",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.unique_evidence_records"
+        },
+        "right": {
+          "ref": "steps.unique_claims"
+        },
+        "left_keys": {
+          "value": [
+            "claim_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "claim_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "orphan_evidence",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.unique_evidence_records"
+        },
+        "right": {
+          "ref": "steps.unique_claims"
+        },
+        "left_keys": {
+          "value": [
+            "claim_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "claim_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "discovery_with_work_id",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.known_discovery"
+        },
+        "pointer": {
+          "value": "/work_id"
+        },
+        "pattern": {
+          "value": "^work-[A-Z][0-9]+$"
+        }
+      }
+    },
+    {
+      "id": "listed_discovery_links",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.discovery_with_work_id"
+        },
+        "pointer": {
+          "value": "/url"
+        },
+        "pattern": {
+          "value": "^https://example[.]invalid/[A-Za-z0-9/_-]+$"
+        }
+      }
+    },
+    {
+      "id": "discovery_unknowns",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.known_discovery"
+        },
+        "right": {
+          "ref": "steps.listed_discovery_links"
+        },
+        "left_keys": {
+          "value": [
+            "signal_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "signal_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "discovery_work_counts",
+      "use": "records.group_distinct_count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.listed_discovery_links"
+        },
+        "group": {
+          "value": "claim_id"
+        },
+        "field": {
+          "value": "work_id"
+        }
+      }
+    },
+    {
+      "id": "discovery_url_counts",
+      "use": "records.group_distinct_count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.listed_discovery_links"
+        },
+        "group": {
+          "value": "claim_id"
+        },
+        "field": {
+          "value": "url"
+        }
+      }
+    },
+    {
+      "id": "evidence_role_only",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.known_evidence"
+        },
+        "pointer": {
+          "value": "/role"
+        },
+        "pattern": {
+          "value": "^source_evidence$"
+        }
+      }
+    },
+    {
+      "id": "reviewed_access_grade",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.evidence_role_only"
+        },
+        "pointer": {
+          "value": "/access_grade"
+        },
+        "pattern": {
+          "value": "^reviewed_excerpt$"
+        }
+      }
+    },
+    {
+      "id": "source_work_id",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.reviewed_access_grade"
+        },
+        "pointer": {
+          "value": "/work_id"
+        },
+        "pattern": {
+          "value": "^work-[A-Z][0-9]+$"
+        }
+      }
+    },
+    {
+      "id": "source_url_syntax",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.source_work_id"
+        },
+        "pointer": {
+          "value": "/url"
+        },
+        "pattern": {
+          "value": "^https://example[.]invalid/[A-Za-z0-9/_-]+$"
+        }
+      }
+    },
+    {
+      "id": "supplied_locator",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.source_url_syntax"
+        },
+        "pointer": {
+          "value": "/locator"
+        },
+        "pattern": {
+          "value": "^section-[1-9][0-9]*$"
+        }
+      }
+    },
+    {
+      "id": "labeled_support",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.supplied_locator"
+        },
+        "pointer": {
+          "value": "/relation"
+        },
+        "pattern": {
+          "value": "^supports$"
+        }
+      }
+    },
+    {
+      "id": "declared_independence_only",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.labeled_support"
+        },
+        "pointer": {
+          "value": "/independence_label"
+        },
+        "pattern": {
+          "value": "^declared_independent$"
+        }
+      }
+    },
+    {
+      "id": "qualified_support",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.declared_independence_only"
+        },
+        "pointer": {
+          "value": "/evidence_family"
+        },
+        "pattern": {
+          "value": "^family-[A-Z][0-9]+$"
+        }
+      }
+    },
+    {
+      "id": "reviewed_contradictions",
+      "use": "records.where_pointer_regex@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.supplied_locator"
+        },
+        "pointer": {
+          "value": "/relation"
+        },
+        "pattern": {
+          "value": "^contradicts$"
+        }
+      }
+    },
+    {
+      "id": "classified_evidence",
+      "use": "records.concat@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.qualified_support"
+        },
+        "more": {
+          "ref": "steps.reviewed_contradictions"
+        }
+      }
+    },
+    {
+      "id": "unknown_or_unqualified_evidence",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.known_evidence"
+        },
+        "right": {
+          "ref": "steps.classified_evidence"
+        },
+        "left_keys": {
+          "value": [
+            "record_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "record_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "support_distinct_work_counts",
+      "use": "records.group_distinct_count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.qualified_support"
+        },
+        "group": {
+          "value": "claim_id"
+        },
+        "field": {
+          "value": "work_id"
+        }
+      }
+    },
+    {
+      "id": "support_distinct_url_counts",
+      "use": "records.group_distinct_count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.qualified_support"
+        },
+        "group": {
+          "value": "claim_id"
+        },
+        "field": {
+          "value": "url"
+        }
+      }
+    },
+    {
+      "id": "support_labeled_family_counts",
+      "use": "records.group_distinct_count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.qualified_support"
+        },
+        "group": {
+          "value": "claim_id"
+        },
+        "field": {
+          "value": "evidence_family"
+        }
+      }
+    },
+    {
+      "id": "work_family_counts",
+      "use": "records.group_distinct_count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.qualified_support"
+        },
+        "group": {
+          "value": "work_id"
+        },
+        "field": {
+          "value": "evidence_family"
+        }
+      }
+    },
+    {
+      "id": "conflicting_work_family_labels",
+      "use": "records.where_int_range@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.work_family_counts"
+        },
+        "field": {
+          "value": "distinct"
+        },
+        "lower": {
+          "value": 2
+        },
+        "upper": {
+          "value": 9223372036854775807
+        }
+      }
+    },
+    {
+      "id": "url_work_counts",
+      "use": "records.group_distinct_count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.qualified_support"
+        },
+        "group": {
+          "value": "url"
+        },
+        "field": {
+          "value": "work_id"
+        }
+      }
+    },
+    {
+      "id": "conflicting_url_work_labels",
+      "use": "records.where_int_range@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.url_work_counts"
+        },
+        "field": {
+          "value": "distinct"
+        },
+        "lower": {
+          "value": 2
+        },
+        "upper": {
+          "value": 9223372036854775807
+        }
+      }
+    },
+    {
+      "id": "support_with_conflicting_family",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.qualified_support"
+        },
+        "right": {
+          "ref": "steps.conflicting_work_family_labels"
+        },
+        "left_keys": {
+          "value": [
+            "work_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "group"
+          ]
+        }
+      }
+    },
+    {
+      "id": "support_with_conflicting_url",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.qualified_support"
+        },
+        "right": {
+          "ref": "steps.conflicting_url_work_labels"
+        },
+        "left_keys": {
+          "value": [
+            "url"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "group"
+          ]
+        }
+      }
+    },
+    {
+      "id": "identity_label_conflicts",
+      "use": "records.concat@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.support_with_conflicting_family"
+        },
+        "more": {
+          "ref": "steps.support_with_conflicting_url"
+        }
+      }
+    },
+    {
+      "id": "work_threshold",
+      "use": "records.where_int_range@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.support_distinct_work_counts"
+        },
+        "field": {
+          "value": "distinct"
+        },
+        "lower": {
+          "value": 2
+        },
+        "upper": {
+          "value": 9223372036854775807
+        }
+      }
+    },
+    {
+      "id": "family_threshold",
+      "use": "records.where_int_range@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.support_labeled_family_counts"
+        },
+        "field": {
+          "value": "distinct"
+        },
+        "lower": {
+          "value": 2
+        },
+        "upper": {
+          "value": 9223372036854775807
+        }
+      }
+    },
+    {
+      "id": "claims_with_two_works",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.unique_claims"
+        },
+        "right": {
+          "ref": "steps.work_threshold"
+        },
+        "left_keys": {
+          "value": [
+            "claim_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "group"
+          ]
+        }
+      }
+    },
+    {
+      "id": "claims_with_two_labeled_families",
+      "use": "records.join_semi@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.claims_with_two_works"
+        },
+        "right": {
+          "ref": "steps.family_threshold"
+        },
+        "left_keys": {
+          "value": [
+            "claim_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "group"
+          ]
+        }
+      }
+    },
+    {
+      "id": "claims_without_unknown_evidence",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.claims_with_two_labeled_families"
+        },
+        "right": {
+          "ref": "steps.unknown_or_unqualified_evidence"
+        },
+        "left_keys": {
+          "value": [
+            "claim_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "claim_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "claims_without_reviewed_contradiction",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.claims_without_unknown_evidence"
+        },
+        "right": {
+          "ref": "steps.reviewed_contradictions"
+        },
+        "left_keys": {
+          "value": [
+            "claim_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "claim_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "ready_for_human_review",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.claims_without_reviewed_contradiction"
+        },
+        "right": {
+          "ref": "steps.identity_label_conflicts"
+        },
+        "left_keys": {
+          "value": [
+            "claim_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "claim_id"
+          ]
+        }
+      }
+    },
+    {
+      "id": "needs_evidence_review",
+      "use": "records.join_anti@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.unique_claims"
+        },
+        "right": {
+          "ref": "steps.ready_for_human_review"
+        },
+        "left_keys": {
+          "value": [
+            "claim_id"
+          ]
+        },
+        "right_keys": {
+          "value": [
+            "claim_id"
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "known_discovery": {
+      "ref": "steps.known_discovery"
+    },
+    "orphan_discovery": {
+      "ref": "steps.orphan_discovery"
+    },
+    "discovery_unknowns": {
+      "ref": "steps.discovery_unknowns"
+    },
+    "discovery_work_counts": {
+      "ref": "steps.discovery_work_counts"
+    },
+    "discovery_url_counts": {
+      "ref": "steps.discovery_url_counts"
+    },
+    "known_evidence": {
+      "ref": "steps.known_evidence"
+    },
+    "orphan_evidence": {
+      "ref": "steps.orphan_evidence"
+    },
+    "qualified_support": {
+      "ref": "steps.qualified_support"
+    },
+    "reviewed_contradictions": {
+      "ref": "steps.reviewed_contradictions"
+    },
+    "unknown_or_unqualified_evidence": {
+      "ref": "steps.unknown_or_unqualified_evidence"
+    },
+    "support_distinct_work_counts": {
+      "ref": "steps.support_distinct_work_counts"
+    },
+    "support_distinct_url_counts": {
+      "ref": "steps.support_distinct_url_counts"
+    },
+    "support_labeled_family_counts": {
+      "ref": "steps.support_labeled_family_counts"
+    },
+    "conflicting_work_family_labels": {
+      "ref": "steps.conflicting_work_family_labels"
+    },
+    "conflicting_url_work_labels": {
+      "ref": "steps.conflicting_url_work_labels"
+    },
+    "support_with_conflicting_family": {
+      "ref": "steps.support_with_conflicting_family"
+    },
+    "support_with_conflicting_url": {
+      "ref": "steps.support_with_conflicting_url"
+    },
+    "ready_for_human_review": {
+      "ref": "steps.ready_for_human_review"
+    },
+    "needs_evidence_review": {
+      "ref": "steps.needs_evidence_review"
+    }
+  }
+}

@@ -1,0 +1,117 @@
+{
+  "expected": [
+    0
+  ],
+  "observed": [
+    -3,
+    1
+  ],
+  "max_lag": 3,
+  "jobs": [
+    {
+      "release": 0,
+      "duration": 5,
+      "due": 10
+    },
+    {
+      "release": 1,
+      "duration": 1,
+      "due": 2
+    }
+  ],
+  "left": [
+    1,
+    2,
+    3
+  ],
+  "right": [
+    1,
+    2,
+    3
+  ],
+  "assignments": [
+    {
+      "block": "A",
+      "value": 3,
+      "treated": true
+    },
+    {
+      "block": "A",
+      "value": 1,
+      "treated": false
+    },
+    {
+      "block": "B",
+      "value": 5,
+      "treated": true
+    },
+    {
+      "block": "B",
+      "value": 2,
+      "treated": false
+    }
+  ],
+  "classifications": [
+    {
+      "group": "A",
+      "actual": true,
+      "predicted": true
+    },
+    {
+      "group": "A",
+      "actual": false,
+      "predicted": false
+    },
+    {
+      "group": "B",
+      "actual": true,
+      "predicted": false
+    },
+    {
+      "group": "B",
+      "actual": false,
+      "predicted": true
+    }
+  ],
+  "scores": [
+    {
+      "stratum": "A",
+      "positive": true,
+      "score": 9
+    },
+    {
+      "stratum": "A",
+      "positive": false,
+      "score": 9
+    },
+    {
+      "stratum": "A",
+      "positive": false,
+      "score": 1
+    },
+    {
+      "stratum": "B",
+      "positive": true,
+      "score": 0
+    },
+    {
+      "stratum": "B",
+      "positive": false,
+      "score": 1
+    }
+  ],
+  "losses": [
+    [
+      0,
+      2
+    ],
+    [
+      3,
+      0
+    ]
+  ],
+  "chosen": [
+    1,
+    0
+  ]
+}

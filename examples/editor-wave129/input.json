@@ -1,0 +1,403 @@
+{
+  "decode_frames_wire": "Content-Length: 66\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":9223372036854775807,\"result\":\"привет\"}Content-Length: 38\r\n\r\n[{\"jsonrpc\":\"2.0\",\"method\":\"example\"}]",
+  "encode_frames_bodies": [
+    "{\"jsonrpc\":\"2.0\",\"id\":9223372036854775807,\"result\":\"привет\"}",
+    "[{\"jsonrpc\":\"2.0\",\"method\":\"example\"}]"
+  ],
+  "positions_text": "A😀\r\nβx\nend",
+  "positions_encoding": "utf16",
+  "positions_positions": [
+    {
+      "line": 0,
+      "character": 0
+    },
+    {
+      "line": 0,
+      "character": 1
+    },
+    {
+      "line": 0,
+      "character": 3
+    },
+    {
+      "line": 1,
+      "character": 0
+    },
+    {
+      "line": 2,
+      "character": 3
+    }
+  ],
+  "offsets_text": "A😀\r\nβx\nend",
+  "offsets_encoding": "utf16",
+  "offsets_offsets": [
+    0,
+    1,
+    5,
+    7,
+    14
+  ],
+  "changes_text": "A😀\r\nβx\nend",
+  "changes_base_sha256": "449454ba03ba1ecfb718853267159e3e9c0284ed415e1b2cb7f2fc555c9b20dc",
+  "changes_encoding": "utf16",
+  "changes_version": 7,
+  "changes_updates": [
+    {
+      "version": 8,
+      "changes": [
+        {
+          "range": {
+            "start": {
+              "line": 0,
+              "character": 1
+            },
+            "end": {
+              "line": 0,
+              "character": 3
+            }
+          },
+          "text": "Ω",
+          "range_length": 2
+        },
+        {
+          "range": {
+            "start": {
+              "line": 0,
+              "character": 2
+            },
+            "end": {
+              "line": 0,
+              "character": 2
+            }
+          },
+          "text": "!"
+        }
+      ]
+    },
+    {
+      "version": 10,
+      "changes": [
+        {
+          "range": {
+            "start": {
+              "line": 1,
+              "character": 0
+            },
+            "end": {
+              "line": 1,
+              "character": 2
+            }
+          },
+          "text": "z"
+        }
+      ]
+    }
+  ],
+  "edits_text": "A😀\r\nβx\nend",
+  "edits_base_sha256": "449454ba03ba1ecfb718853267159e3e9c0284ed415e1b2cb7f2fc555c9b20dc",
+  "edits_encoding": "utf16",
+  "edits_edits": [
+    {
+      "range": {
+        "start": {
+          "line": 1,
+          "character": 0
+        },
+        "end": {
+          "line": 1,
+          "character": 1
+        }
+      },
+      "text": "γγ"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 0,
+          "character": 0
+        },
+        "end": {
+          "line": 0,
+          "character": 0
+        }
+      },
+      "text": "!"
+    }
+  ],
+  "decode_tokens_text": "ab😀c\nx yz",
+  "decode_tokens_encoding": "utf16",
+  "decode_tokens_legend": {
+    "types": [
+      "word",
+      "symbol"
+    ],
+    "modifiers": [
+      "decl",
+      "local"
+    ]
+  },
+  "decode_tokens_data": [
+    0,
+    0,
+    2,
+    0,
+    1,
+    0,
+    2,
+    2,
+    1,
+    0,
+    1,
+    0,
+    1,
+    0,
+    2,
+    0,
+    2,
+    2,
+    0,
+    3
+  ],
+  "encode_tokens_text": "ab😀c\nx yz",
+  "encode_tokens_encoding": "utf16",
+  "encode_tokens_legend": {
+    "types": [
+      "word",
+      "symbol"
+    ],
+    "modifiers": [
+      "decl",
+      "local"
+    ]
+  },
+  "encode_tokens_tokens": [
+    {
+      "line": 0,
+      "character": 0,
+      "length": 2,
+      "type": 0,
+      "modifiers": 1
+    },
+    {
+      "line": 0,
+      "character": 2,
+      "length": 2,
+      "type": 1,
+      "modifiers": 0
+    },
+    {
+      "line": 1,
+      "character": 0,
+      "length": 1,
+      "type": 0,
+      "modifiers": 2
+    },
+    {
+      "line": 1,
+      "character": 2,
+      "length": 2,
+      "type": 0,
+      "modifiers": 3
+    }
+  ],
+  "delta_text": "ab😀c\nx yz",
+  "delta_encoding": "utf16",
+  "delta_legend": {
+    "types": [
+      "word",
+      "symbol"
+    ],
+    "modifiers": [
+      "decl",
+      "local"
+    ]
+  },
+  "delta_data": [
+    0,
+    0,
+    2,
+    0,
+    1,
+    0,
+    2,
+    2,
+    1,
+    0,
+    1,
+    0,
+    1,
+    0,
+    2,
+    0,
+    2,
+    2,
+    0,
+    3
+  ],
+  "delta_base_sha256": "ef9bb557abe9b766778fbbd2ffe0771904da861a9844d09faee6dc822315405c",
+  "delta_edits": [
+    {
+      "start": 19,
+      "delete_count": 1,
+      "data": [
+        1
+      ]
+    },
+    {
+      "start": 3,
+      "delete_count": 1,
+      "data": [
+        1
+      ]
+    }
+  ],
+  "symbols_text": "root:\n  a\n  b\n",
+  "symbols_encoding": "utf16",
+  "symbols_symbols": [
+    {
+      "name": "root",
+      "parent": -1,
+      "range": {
+        "start": {
+          "line": 0,
+          "character": 0
+        },
+        "end": {
+          "line": 3,
+          "character": 0
+        }
+      },
+      "selection_range": {
+        "start": {
+          "line": 0,
+          "character": 0
+        },
+        "end": {
+          "line": 0,
+          "character": 4
+        }
+      }
+    },
+    {
+      "name": "a",
+      "parent": 0,
+      "range": {
+        "start": {
+          "line": 1,
+          "character": 2
+        },
+        "end": {
+          "line": 1,
+          "character": 3
+        }
+      },
+      "selection_range": {
+        "start": {
+          "line": 1,
+          "character": 2
+        },
+        "end": {
+          "line": 1,
+          "character": 3
+        }
+      }
+    },
+    {
+      "name": "b",
+      "parent": 0,
+      "range": {
+        "start": {
+          "line": 2,
+          "character": 2
+        },
+        "end": {
+          "line": 2,
+          "character": 3
+        }
+      },
+      "selection_range": {
+        "start": {
+          "line": 2,
+          "character": 2
+        },
+        "end": {
+          "line": 2,
+          "character": 3
+        }
+      }
+    }
+  ],
+  "symbols_cursor": {
+    "line": 2,
+    "character": 2
+  },
+  "diagnostics_text": "A😀\r\nβx\nend",
+  "diagnostics_base_sha256": "449454ba03ba1ecfb718853267159e3e9c0284ed415e1b2cb7f2fc555c9b20dc",
+  "diagnostics_encoding": "utf16",
+  "diagnostics_edits": [
+    {
+      "range": {
+        "start": {
+          "line": 1,
+          "character": 0
+        },
+        "end": {
+          "line": 1,
+          "character": 1
+        }
+      },
+      "text": "γγ"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 0,
+          "character": 0
+        },
+        "end": {
+          "line": 0,
+          "character": 0
+        }
+      },
+      "text": "!"
+    }
+  ],
+  "diagnostics_diagnostics": [
+    {
+      "range": {
+        "start": {
+          "line": 0,
+          "character": 1
+        },
+        "end": {
+          "line": 0,
+          "character": 3
+        }
+      }
+    },
+    {
+      "range": {
+        "start": {
+          "line": 1,
+          "character": 0
+        },
+        "end": {
+          "line": 1,
+          "character": 1
+        }
+      }
+    },
+    {
+      "range": {
+        "start": {
+          "line": 2,
+          "character": 0
+        },
+        "end": {
+          "line": 2,
+          "character": 3
+        }
+      }
+    }
+  ]
+}

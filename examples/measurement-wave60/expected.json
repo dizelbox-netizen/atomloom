@@ -1,0 +1,89 @@
+{
+  "cross": {
+    "part_mean_square": "242",
+    "operator_mean_square": "18",
+    "interaction_mean_square": "2",
+    "repeat_mean_square": "2",
+    "part_variance": "60",
+    "operator_variance": "4",
+    "interaction_variance": "0",
+    "repeat_variance": "2"
+  },
+  "nested": {
+    "lab_mean_square": "242",
+    "nested_part_mean_square": "10",
+    "repeat_mean_square": "2",
+    "lab_variance": "58",
+    "nested_part_variance": "4",
+    "repeat_variance": "2"
+  },
+  "uncertainty": {
+    "variance": "1",
+    "rank": 1,
+    "ldl_pivots": [
+      "1",
+      "0"
+    ]
+  },
+  "guard": [
+    {
+      "ordinal": 0,
+      "interval_lower": "0",
+      "interval_upper": "10",
+      "decision": "inside"
+    },
+    {
+      "ordinal": 1,
+      "interval_lower": "-1",
+      "interval_upper": "1",
+      "decision": "indeterminate"
+    },
+    {
+      "ordinal": 2,
+      "interval_lower": "11",
+      "interval_upper": "13",
+      "decision": "outside"
+    }
+  ],
+  "capability": {
+    "mean": "5",
+    "sample_variance": "4",
+    "cp_squared": "25/36",
+    "cpk_squared": "25/36",
+    "cpk_sign": 1
+  },
+  "mandel": [
+    {
+      "ordinal": 0,
+      "h_squared": "121/201",
+      "h_sign": -1,
+      "k_squared": "1/2"
+    },
+    {
+      "ordinal": 1,
+      "h_squared": "25/201",
+      "h_sign": -1,
+      "k_squared": "2"
+    },
+    {
+      "ordinal": 2,
+      "h_squared": "256/201",
+      "h_sign": 1,
+      "k_squared": "1/2"
+    }
+  ],
+  "cochran": {
+    "ratio": "2/3",
+    "largest_variance": "8",
+    "largest_ordinals": [
+      1
+    ]
+  },
+  "deming": {
+    "x_mean": "1",
+    "y_mean": "3",
+    "slope_offset": "6",
+    "slope_radicand": "100",
+    "slope_divisor": "8"
+  }
+}

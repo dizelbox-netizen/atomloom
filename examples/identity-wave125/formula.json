@@ -1,0 +1,245 @@
+{
+  "schema": 1,
+  "name": "identity_wave125",
+  "inputs": {
+    "matching_left_count": "int64",
+    "matching_right_count": "int64",
+    "matching_edges": "records",
+    "partition_sources": "array",
+    "partition_pairs": "records",
+    "partition_cannot_link": "records",
+    "repair_node_count": "int64",
+    "repair_evidence": "records",
+    "track_nodes": "records",
+    "track_links": "records",
+    "blocking_truth": "records",
+    "blocking_passes": "array",
+    "blocking_left_count": "int64",
+    "blocking_right_count": "int64",
+    "transitions_states": "array",
+    "duration_ticks": "array",
+    "duration_states": "array",
+    "duration_end": "int64",
+    "duration_budget": "int64",
+    "price_before": "records",
+    "price_after": "records",
+    "price_before_tick": "int64",
+    "price_after_tick": "int64",
+    "rand_predicted": "array",
+    "rand_known": "array",
+    "coverage_candidates": "records",
+    "coverage_requirements": "records",
+    "coverage_budget": "int64",
+    "capture_first": "int64",
+    "capture_second": "int64",
+    "capture_overlap": "int64",
+    "capture_maximum_population": "int64",
+    "capture_alpha_numerator": "int64",
+    "capture_alpha_denominator": "int64"
+  },
+  "steps": [
+    {
+      "id": "matching",
+      "use": "records.optimal_weighted_bipartite_link_support_int@1.0.0",
+      "with": {
+        "left_count": {
+          "ref": "inputs.matching_left_count"
+        },
+        "right_count": {
+          "ref": "inputs.matching_right_count"
+        },
+        "edges": {
+          "ref": "inputs.matching_edges"
+        }
+      }
+    },
+    {
+      "id": "partition",
+      "use": "records.maximum_weight_multisource_identity_partition_int@1.0.0",
+      "with": {
+        "sources": {
+          "ref": "inputs.partition_sources"
+        },
+        "pairs": {
+          "ref": "inputs.partition_pairs"
+        },
+        "cannot_link": {
+          "ref": "inputs.partition_cannot_link"
+        }
+      }
+    },
+    {
+      "id": "repair",
+      "use": "records.minimum_weight_identity_constraint_deletion_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.repair_node_count"
+        },
+        "evidence": {
+          "ref": "inputs.repair_evidence"
+        }
+      }
+    },
+    {
+      "id": "track",
+      "use": "records.minimum_cost_temporal_track_cover_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.track_nodes"
+        },
+        "links": {
+          "ref": "inputs.track_links"
+        }
+      }
+    },
+    {
+      "id": "blocking",
+      "use": "records.audit_labeled_blocking_pass_coverage@1.0.0",
+      "with": {
+        "truth": {
+          "ref": "inputs.blocking_truth"
+        },
+        "passes": {
+          "ref": "inputs.blocking_passes"
+        },
+        "left_count": {
+          "ref": "inputs.blocking_left_count"
+        },
+        "right_count": {
+          "ref": "inputs.blocking_right_count"
+        }
+      }
+    },
+    {
+      "id": "transitions",
+      "use": "metrics.discrete_unknown_state_transition_bounds_int@1.0.0",
+      "with": {
+        "states": {
+          "ref": "inputs.transitions_states"
+        }
+      }
+    },
+    {
+      "id": "duration",
+      "use": "metrics.transition_budget_held_presence_duration_bounds_int@1.0.0",
+      "with": {
+        "ticks": {
+          "ref": "inputs.duration_ticks"
+        },
+        "states": {
+          "ref": "inputs.duration_states"
+        },
+        "end": {
+          "ref": "inputs.duration_end"
+        },
+        "budget": {
+          "ref": "inputs.duration_budget"
+        }
+      }
+    },
+    {
+      "id": "price",
+      "use": "metrics.matched_comparable_bilateral_price_indices_int@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.price_before"
+        },
+        "after": {
+          "ref": "inputs.price_after"
+        },
+        "before_tick": {
+          "ref": "inputs.price_before_tick"
+        },
+        "after_tick": {
+          "ref": "inputs.price_after_tick"
+        }
+      }
+    },
+    {
+      "id": "rand",
+      "use": "metrics.partial_label_rand_agreement_bounds_int@1.0.0",
+      "with": {
+        "predicted": {
+          "ref": "inputs.rand_predicted"
+        },
+        "known": {
+          "ref": "inputs.rand_known"
+        }
+      }
+    },
+    {
+      "id": "coverage",
+      "use": "records.maximum_budgeted_source_family_evidence_coverage_int@1.0.0",
+      "with": {
+        "candidates": {
+          "ref": "inputs.coverage_candidates"
+        },
+        "requirements": {
+          "ref": "inputs.coverage_requirements"
+        },
+        "budget": {
+          "ref": "inputs.coverage_budget"
+        }
+      }
+    },
+    {
+      "id": "capture",
+      "use": "metrics.finite_capture_overlap_population_compatibility_int@1.0.0",
+      "with": {
+        "first": {
+          "ref": "inputs.capture_first"
+        },
+        "second": {
+          "ref": "inputs.capture_second"
+        },
+        "overlap": {
+          "ref": "inputs.capture_overlap"
+        },
+        "maximum_population": {
+          "ref": "inputs.capture_maximum_population"
+        },
+        "alpha_numerator": {
+          "ref": "inputs.capture_alpha_numerator"
+        },
+        "alpha_denominator": {
+          "ref": "inputs.capture_alpha_denominator"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "matching": {
+      "ref": "steps.matching"
+    },
+    "partition": {
+      "ref": "steps.partition"
+    },
+    "repair": {
+      "ref": "steps.repair"
+    },
+    "track": {
+      "ref": "steps.track"
+    },
+    "blocking": {
+      "ref": "steps.blocking"
+    },
+    "transitions": {
+      "ref": "steps.transitions"
+    },
+    "duration": {
+      "ref": "steps.duration"
+    },
+    "price": {
+      "ref": "steps.price"
+    },
+    "rand": {
+      "ref": "steps.rand"
+    },
+    "coverage": {
+      "ref": "steps.coverage"
+    },
+    "capture": {
+      "ref": "steps.capture"
+    }
+  }
+}

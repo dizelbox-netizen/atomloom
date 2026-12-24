@@ -1,0 +1,210 @@
+{
+  "schema": 1,
+  "name": "web_contract55",
+  "inputs": {
+    "before": "string",
+    "target": "string",
+    "ordered_patch": "string",
+    "routes": "records",
+    "method": "string",
+    "segments": "array",
+    "total_bytes": "int64",
+    "fragments": "records"
+  },
+  "steps": [
+    {
+      "id": "merge_plan",
+      "use": "json.build_representable_merge_patch@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.before"
+        },
+        "after": {
+          "ref": "inputs.target"
+        }
+      }
+    },
+    {
+      "id": "merge_patch_json",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.merge_plan"
+        },
+        "field": {
+          "value": "patch_json"
+        }
+      }
+    },
+    {
+      "id": "merge",
+      "use": "json.apply_saved_merge_patch@1.0.0",
+      "with": {
+        "document": {
+          "ref": "inputs.before"
+        },
+        "patch": {
+          "ref": "steps.merge_patch_json"
+        }
+      }
+    },
+    {
+      "id": "merged_json",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.merge"
+        },
+        "field": {
+          "value": "document_json"
+        }
+      }
+    },
+    {
+      "id": "ordered",
+      "use": "json.apply_ordered_saved_patch@1.0.0",
+      "with": {
+        "document": {
+          "ref": "steps.merged_json"
+        },
+        "patch": {
+          "ref": "inputs.ordered_patch"
+        }
+      }
+    },
+    {
+      "id": "rollback",
+      "use": "json.invert_ordered_saved_patch@1.0.0",
+      "with": {
+        "document": {
+          "ref": "steps.merged_json"
+        },
+        "patch": {
+          "ref": "inputs.ordered_patch"
+        }
+      }
+    },
+    {
+      "id": "changed_json",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.rollback"
+        },
+        "field": {
+          "value": "document_json"
+        }
+      }
+    },
+    {
+      "id": "inverse_json",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.rollback"
+        },
+        "field": {
+          "value": "inverse_json"
+        }
+      }
+    },
+    {
+      "id": "restored",
+      "use": "json.apply_ordered_saved_patch@1.0.0",
+      "with": {
+        "document": {
+          "ref": "steps.changed_json"
+        },
+        "patch": {
+          "ref": "steps.inverse_json"
+        }
+      }
+    },
+    {
+      "id": "intersections",
+      "use": "api.audit_route_table_intersections@1.0.0",
+      "with": {
+        "routes": {
+          "ref": "inputs.routes"
+        }
+      }
+    },
+    {
+      "id": "dispatch",
+      "use": "api.dispatch_decoded_route_table@1.0.0",
+      "with": {
+        "routes": {
+          "ref": "inputs.routes"
+        },
+        "method": {
+          "ref": "inputs.method"
+        },
+        "segments": {
+          "ref": "inputs.segments"
+        }
+      }
+    },
+    {
+      "id": "exclusives",
+      "use": "api.synthesize_exclusive_route_paths@1.0.0",
+      "with": {
+        "routes": {
+          "ref": "inputs.routes"
+        }
+      }
+    },
+    {
+      "id": "fragments",
+      "use": "http.reassemble_saved_byte_fragments@1.0.0",
+      "with": {
+        "total_bytes": {
+          "ref": "inputs.total_bytes"
+        },
+        "fragments": {
+          "ref": "inputs.fragments"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "merge_plan": {
+      "ref": "steps.merge_plan"
+    },
+    "merge_patch_json": {
+      "ref": "steps.merge_patch_json"
+    },
+    "merge": {
+      "ref": "steps.merge"
+    },
+    "merged_json": {
+      "ref": "steps.merged_json"
+    },
+    "ordered": {
+      "ref": "steps.ordered"
+    },
+    "rollback": {
+      "ref": "steps.rollback"
+    },
+    "changed_json": {
+      "ref": "steps.changed_json"
+    },
+    "inverse_json": {
+      "ref": "steps.inverse_json"
+    },
+    "restored": {
+      "ref": "steps.restored"
+    },
+    "intersections": {
+      "ref": "steps.intersections"
+    },
+    "dispatch": {
+      "ref": "steps.dispatch"
+    },
+    "exclusives": {
+      "ref": "steps.exclusives"
+    },
+    "fragments": {
+      "ref": "steps.fragments"
+    }
+  }
+}

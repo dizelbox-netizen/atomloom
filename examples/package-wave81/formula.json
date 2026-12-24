@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "name": "package81",
+  "inputs": {
+    "i0_versions": "array",
+    "i0_constraint": "object",
+    "i1_repository": "records",
+    "i1_roots": "records",
+    "i2_repository": "records",
+    "i2_roots": "records",
+    "i3_repository": "records",
+    "i3_roots": "records",
+    "i3_prior": "records",
+    "i4_repository": "records",
+    "i4_roots": "records",
+    "i5_repository": "records",
+    "i5_roots": "records",
+    "i5_lock": "records",
+    "i5_target": "string",
+    "i6_repository": "records",
+    "i6_roots": "records",
+    "i6_lock": "records",
+    "i7_before": "records",
+    "i7_after": "records",
+    "i8_tasks": "records",
+    "i9_entries": "records",
+    "i10_os": "string",
+    "i10_arch": "string",
+    "i10_features": "array",
+    "i10_variants": "records"
+  },
+  "steps": [
+    {
+      "id": "r0",
+      "use": "version.filter_saved_semver_constraints@1.0.0",
+      "with": {
+        "versions": {
+          "ref": "inputs.i0_versions"
+        },
+        "constraint": {
+          "ref": "inputs.i0_constraint"
+        }
+      }
+    },
+    {
+      "id": "r1",
+      "use": "package.resolve_saved_single_version_dependencies@1.0.0",
+      "with": {
+        "repository": {
+          "ref": "inputs.i1_repository"
+        },
+        "roots": {
+          "ref": "inputs.i1_roots"
+        }
+      }
+    },
+    {
+      "id": "resolved_lock",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r1"
+        },
+        "field": {
+          "value": "lock"
+        }
+      }
+    },
+    {
+      "id": "r2",
+      "use": "package.audit_saved_dependency_lock@1.0.0",
+      "with": {
+        "repository": {
+          "ref": "inputs.i2_repository"
+        },
+        "roots": {
+          "ref": "inputs.i2_roots"
+        },
+        "lock": {
+          "ref": "steps.resolved_lock"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "use": "package.minimum_churn_saved_dependency_resolution@1.0.0",
+      "with": {
+        "repository": {
+          "ref": "inputs.i3_repository"
+        },
+        "roots": {
+          "ref": "inputs.i3_roots"
+        },
+        "prior": {
+          "ref": "inputs.i3_prior"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "use": "package.find_deletion_minimal_root_conflict@1.0.0",
+      "with": {
+        "repository": {
+          "ref": "inputs.i4_repository"
+        },
+        "roots": {
+          "ref": "inputs.i4_roots"
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "use": "package.explain_locked_dependency_path@1.0.0",
+      "with": {
+        "repository": {
+          "ref": "inputs.i5_repository"
+        },
+        "roots": {
+          "ref": "inputs.i5_roots"
+        },
+        "lock": {
+          "ref": "inputs.i5_lock"
+        },
+        "target": {
+          "ref": "inputs.i5_target"
+        }
+      }
+    },
+    {
+      "id": "r6",
+      "use": "package.plan_prune_unreachable_locked_packages@1.0.0",
+      "with": {
+        "repository": {
+          "ref": "inputs.i6_repository"
+        },
+        "roots": {
+          "ref": "inputs.i6_roots"
+        },
+        "lock": {
+          "ref": "inputs.i6_lock"
+        }
+      }
+    },
+    {
+      "id": "r7",
+      "use": "package.compare_saved_dependency_locks@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.i7_before"
+        },
+        "after": {
+          "ref": "inputs.i7_after"
+        }
+      }
+    },
+    {
+      "id": "r8",
+      "use": "build.plan_saved_content_addressed_rebuild@1.0.0",
+      "with": {
+        "tasks": {
+          "ref": "inputs.i8_tasks"
+        }
+      }
+    },
+    {
+      "id": "r9",
+      "use": "package.audit_saved_file_ownership_conflicts@1.0.0",
+      "with": {
+        "entries": {
+          "ref": "inputs.i9_entries"
+        }
+      }
+    },
+    {
+      "id": "r10",
+      "use": "package.select_saved_platform_artifact_variant@1.0.0",
+      "with": {
+        "os": {
+          "ref": "inputs.i10_os"
+        },
+        "arch": {
+          "ref": "inputs.i10_arch"
+        },
+        "features": {
+          "ref": "inputs.i10_features"
+        },
+        "variants": {
+          "ref": "inputs.i10_variants"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "r0": {
+      "ref": "steps.r0"
+    },
+    "r1": {
+      "ref": "steps.r1"
+    },
+    "r2": {
+      "ref": "steps.r2"
+    },
+    "r3": {
+      "ref": "steps.r3"
+    },
+    "r4": {
+      "ref": "steps.r4"
+    },
+    "r5": {
+      "ref": "steps.r5"
+    },
+    "r6": {
+      "ref": "steps.r6"
+    },
+    "r7": {
+      "ref": "steps.r7"
+    },
+    "r8": {
+      "ref": "steps.r8"
+    },
+    "r9": {
+      "ref": "steps.r9"
+    },
+    "r10": {
+      "ref": "steps.r10"
+    }
+  }
+}

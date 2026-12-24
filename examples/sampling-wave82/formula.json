@@ -1,0 +1,245 @@
+{
+  "schema": 1,
+  "name": "sampling_design_lab",
+  "inputs": {
+    "rejective_weights": "array",
+    "rejective_count": "int64",
+    "pps_sizes": "array",
+    "pps_count": "int64",
+    "twostage_population": "array",
+    "twostage_draws": "array",
+    "twostage_units_per_cluster": "int64",
+    "hh_values": "array",
+    "hh_weights": "array",
+    "hh_draws": "array",
+    "difference_sample": "records",
+    "difference_population_size": "int64",
+    "difference_auxiliary_total": "int64",
+    "difference_coefficient_numerator": "int64",
+    "difference_coefficient_denominator": "int64",
+    "calibration_features": "array",
+    "calibration_base_weights": "array",
+    "calibration_target": "array",
+    "calibration_allow_negative": "bool",
+    "rr_positive_count": "int64",
+    "rr_sample_count": "int64",
+    "rr_yes_if_true": "int64",
+    "rr_yes_if_false": "int64",
+    "rr_scale": "int64",
+    "rr_true_prevalence": "int64",
+    "aoptimal_candidates": "array",
+    "aoptimal_count": "int64",
+    "coptimal_candidates": "array",
+    "coptimal_count": "int64",
+    "coptimal_contrast": "array",
+    "lhs_ranks": "array",
+    "oa_runs": "array",
+    "oa_levels": "int64",
+    "oa_strength": "int64"
+  },
+  "steps": [
+    {
+      "id": "rejective",
+      "use": "design.product_weight_fixed_size_inclusion_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.rejective_weights"
+        },
+        "count": {
+          "ref": "inputs.rejective_count"
+        }
+      }
+    },
+    {
+      "id": "pps",
+      "use": "design.systematic_pps_inclusion_int@1.0.0",
+      "with": {
+        "sizes": {
+          "ref": "inputs.pps_sizes"
+        },
+        "count": {
+          "ref": "inputs.pps_count"
+        }
+      }
+    },
+    {
+      "id": "twostage",
+      "use": "design.two_stage_srs_total_int@1.0.0",
+      "with": {
+        "population": {
+          "ref": "inputs.twostage_population"
+        },
+        "draws": {
+          "ref": "inputs.twostage_draws"
+        },
+        "units_per_cluster": {
+          "ref": "inputs.twostage_units_per_cluster"
+        }
+      }
+    },
+    {
+      "id": "hh",
+      "use": "metrics.hansen_hurwitz_total_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.hh_values"
+        },
+        "weights": {
+          "ref": "inputs.hh_weights"
+        },
+        "draws": {
+          "ref": "inputs.hh_draws"
+        }
+      }
+    },
+    {
+      "id": "difference",
+      "use": "metrics.srs_difference_total_int@1.0.0",
+      "with": {
+        "sample": {
+          "ref": "inputs.difference_sample"
+        },
+        "population_size": {
+          "ref": "inputs.difference_population_size"
+        },
+        "auxiliary_total": {
+          "ref": "inputs.difference_auxiliary_total"
+        },
+        "coefficient_numerator": {
+          "ref": "inputs.difference_coefficient_numerator"
+        },
+        "coefficient_denominator": {
+          "ref": "inputs.difference_coefficient_denominator"
+        }
+      }
+    },
+    {
+      "id": "calibration",
+      "use": "design.linear_chi_square_calibration_int@1.0.0",
+      "with": {
+        "features": {
+          "ref": "inputs.calibration_features"
+        },
+        "base_weights": {
+          "ref": "inputs.calibration_base_weights"
+        },
+        "target": {
+          "ref": "inputs.calibration_target"
+        },
+        "allow_negative": {
+          "ref": "inputs.calibration_allow_negative"
+        }
+      }
+    },
+    {
+      "id": "rr",
+      "use": "metrics.binary_randomized_response_prevalence_int@1.0.0",
+      "with": {
+        "positive_count": {
+          "ref": "inputs.rr_positive_count"
+        },
+        "sample_count": {
+          "ref": "inputs.rr_sample_count"
+        },
+        "yes_if_true": {
+          "ref": "inputs.rr_yes_if_true"
+        },
+        "yes_if_false": {
+          "ref": "inputs.rr_yes_if_false"
+        },
+        "scale": {
+          "ref": "inputs.rr_scale"
+        },
+        "true_prevalence": {
+          "ref": "inputs.rr_true_prevalence"
+        }
+      }
+    },
+    {
+      "id": "aoptimal",
+      "use": "design.a_optimal_subset_int@1.0.0",
+      "with": {
+        "candidates": {
+          "ref": "inputs.aoptimal_candidates"
+        },
+        "count": {
+          "ref": "inputs.aoptimal_count"
+        }
+      }
+    },
+    {
+      "id": "coptimal",
+      "use": "design.c_optimal_subset_int@1.0.0",
+      "with": {
+        "candidates": {
+          "ref": "inputs.coptimal_candidates"
+        },
+        "count": {
+          "ref": "inputs.coptimal_count"
+        },
+        "contrast": {
+          "ref": "inputs.coptimal_contrast"
+        }
+      }
+    },
+    {
+      "id": "lhs",
+      "use": "design.latin_hypercube_centered_discrepancy_int@1.0.0",
+      "with": {
+        "ranks": {
+          "ref": "inputs.lhs_ranks"
+        }
+      }
+    },
+    {
+      "id": "oa",
+      "use": "design.orthogonal_array_strength_audit_int@1.0.0",
+      "with": {
+        "runs": {
+          "ref": "inputs.oa_runs"
+        },
+        "levels": {
+          "ref": "inputs.oa_levels"
+        },
+        "strength": {
+          "ref": "inputs.oa_strength"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "rejective": {
+      "ref": "steps.rejective"
+    },
+    "pps": {
+      "ref": "steps.pps"
+    },
+    "twostage": {
+      "ref": "steps.twostage"
+    },
+    "hh": {
+      "ref": "steps.hh"
+    },
+    "difference": {
+      "ref": "steps.difference"
+    },
+    "calibration": {
+      "ref": "steps.calibration"
+    },
+    "rr": {
+      "ref": "steps.rr"
+    },
+    "aoptimal": {
+      "ref": "steps.aoptimal"
+    },
+    "coptimal": {
+      "ref": "steps.coptimal"
+    },
+    "lhs": {
+      "ref": "steps.lhs"
+    },
+    "oa": {
+      "ref": "steps.oa"
+    }
+  }
+}

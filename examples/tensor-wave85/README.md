@@ -1,0 +1,2 @@
+# Tensor engineering lab
+All inputs are fictional numerical arrays. Edit either formula.loom or formula.json and input.json. Eleven typed atom calculations plus a visible two-step view-to-scan composition yield 12 outputs. No external files are read by the atoms, no network or real numerical device allocation. Run check.py --oracle-only for independent reference validation, or pass a separately built atomloom executable to run both DSLs and compare exact expected outputs. Native pending in this source draft. See docs/tensor-wave85.md for limits.

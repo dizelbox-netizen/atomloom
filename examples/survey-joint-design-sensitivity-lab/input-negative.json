@@ -1,0 +1,35 @@
+{
+  "sample": [
+    {
+      "value": 1,
+      "p_numerator": 50,
+      "p_denominator": 100
+    },
+    {
+      "value": 1,
+      "p_numerator": 50,
+      "p_denominator": 100
+    }
+  ],
+  "baseline_joint": [
+    [
+      50,
+      1
+    ],
+    [
+      1,
+      50
+    ]
+  ],
+  "candidate_joint": [
+    [
+      50,
+      25
+    ],
+    [
+      25,
+      50
+    ]
+  ],
+  "scale": 100
+}

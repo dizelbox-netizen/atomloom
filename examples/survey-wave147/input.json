@@ -1,0 +1,112 @@
+{
+  "pps_weights": [
+    1,
+    2,
+    3
+  ],
+  "pps_count": 2,
+  "pivotal_denominator": 5,
+  "pivotal_inclusion_numerators": [
+    2,
+    3,
+    5
+  ],
+  "quota_unit_count": 4,
+  "quota_count": 2,
+  "quota_quotas": [
+    [
+      3,
+      1,
+      1
+    ],
+    [
+      5,
+      0,
+      1
+    ]
+  ],
+  "union_unit_count": 3,
+  "union_frame_a": 3,
+  "union_frame_b": 6,
+  "union_count_a": 1,
+  "union_count_b": 1,
+  "ratio_unit_count": 3,
+  "ratio_mask_weights": [
+    1,
+    1,
+    1,
+    0,
+    1,
+    2,
+    0,
+    1
+  ],
+  "ratio_auxiliary": [
+    0,
+    1,
+    3
+  ],
+  "ratio_values": [
+    -2,
+    5,
+    4
+  ],
+  "worst_unit_count": 3,
+  "worst_mask_weights": [
+    1,
+    1,
+    1,
+    0,
+    1,
+    2,
+    0,
+    1
+  ],
+  "worst_bounds": [
+    [
+      -2,
+      3
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      -1,
+      1
+    ]
+  ],
+  "exchange_unit_count": 3,
+  "exchange_mask_weights": [
+    1,
+    1,
+    1,
+    0,
+    1,
+    2,
+    0,
+    1
+  ],
+  "exchange_groups": [
+    0,
+    0,
+    1
+  ],
+  "response_unit_count": 3,
+  "response_mask_weights": [
+    1,
+    1,
+    1,
+    0,
+    1,
+    2,
+    0,
+    1
+  ],
+  "response_denominator": 3,
+  "response_response_numerators": [
+    0,
+    1,
+    3
+  ]
+}

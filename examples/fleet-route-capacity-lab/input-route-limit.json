@@ -1,0 +1,96 @@
+{
+  "customer_ids": [
+    "A-north",
+    "B-north",
+    "C-south",
+    "D-south"
+  ],
+  "demands": [
+    2,
+    2,
+    2,
+    2
+  ],
+  "costs": [
+    [
+      0,
+      10,
+      10,
+      10,
+      10
+    ],
+    [
+      10,
+      0,
+      1,
+      6,
+      6
+    ],
+    [
+      10,
+      1,
+      0,
+      6,
+      6
+    ],
+    [
+      10,
+      6,
+      6,
+      0,
+      1
+    ],
+    [
+      10,
+      6,
+      6,
+      1,
+      0
+    ]
+  ],
+  "scenarios": [
+    {
+      "id": "one-truck",
+      "capacity": 8,
+      "vehicle_count": 1,
+      "reservation_per_vehicle": 14,
+      "mobilization": 1,
+      "cost_per_route_unit": 1
+    },
+    {
+      "id": "two-vans",
+      "capacity": 4,
+      "vehicle_count": 2,
+      "reservation_per_vehicle": 3,
+      "mobilization": 1,
+      "cost_per_route_unit": 1
+    },
+    {
+      "id": "four-small",
+      "capacity": 2,
+      "vehicle_count": 4,
+      "reservation_per_vehicle": 1,
+      "mobilization": 0,
+      "cost_per_route_unit": 1
+    },
+    {
+      "id": "three-small",
+      "capacity": 2,
+      "vehicle_count": 3,
+      "reservation_per_vehicle": 1,
+      "mobilization": 0,
+      "cost_per_route_unit": 1
+    },
+    {
+      "id": "premium-two",
+      "capacity": 4,
+      "vehicle_count": 2,
+      "reservation_per_vehicle": 7,
+      "mobilization": 2,
+      "cost_per_route_unit": 2
+    }
+  ],
+  "fixed_budget": 15,
+  "total_budget": 50,
+  "max_route_units": 30
+}

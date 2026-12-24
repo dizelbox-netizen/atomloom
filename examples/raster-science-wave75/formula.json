@@ -1,0 +1,272 @@
+{
+  "schema": 1,
+  "name": "raster75",
+  "inputs": {
+    "i0_grid": "array",
+    "i0_rows": "int64",
+    "i0_columns": "int64",
+    "i1_grid": "array",
+    "i1_inverse": "bool",
+    "i2_grid": "array",
+    "i2_dx": "int64",
+    "i2_dy": "int64",
+    "i3_grid": "array",
+    "i3_template": "array",
+    "i4_marker": "array",
+    "i4_mask": "array",
+    "i4_mode": "string",
+    "i4_connectivity": "int64",
+    "i5_grid": "array",
+    "i5_seeds": "records",
+    "i5_connectivity": "int64",
+    "i6_grid": "array",
+    "i6_levels": "int64",
+    "i6_dx": "int64",
+    "i6_dy": "int64",
+    "i7_grid": "array",
+    "i7_radius": "int64",
+    "i7_k_numerator": "int64",
+    "i7_k_denominator": "int64",
+    "i7_dynamic_range": "int64",
+    "i8_grid": "array",
+    "i8_radius": "int64",
+    "i8_k_numerator": "int64",
+    "i8_k_denominator": "int64",
+    "i9_grid": "array",
+    "i9_connectivity": "int64",
+    "i10_grid": "array",
+    "i10_background": "int64"
+  },
+  "steps": [
+    {
+      "id": "r0",
+      "use": "image.resample_pixel_area_average_exact_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.i0_grid"
+        },
+        "rows": {
+          "ref": "inputs.i0_rows"
+        },
+        "columns": {
+          "ref": "inputs.i0_columns"
+        }
+      }
+    },
+    {
+      "id": "r1",
+      "use": "image.integer_cdf53_lifting_grid_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.i1_grid"
+        },
+        "inverse": {
+          "ref": "inputs.i1_inverse"
+        }
+      }
+    },
+    {
+      "id": "coefficients",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r1"
+        },
+        "field": {
+          "value": "grid"
+        }
+      }
+    },
+    {
+      "id": "recovered",
+      "use": "image.integer_cdf53_lifting_grid_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "steps.coefficients"
+        },
+        "inverse": {
+          "value": true
+        }
+      }
+    },
+    {
+      "id": "r2",
+      "use": "image.discrete_radon_line_sums_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.i2_grid"
+        },
+        "dx": {
+          "ref": "inputs.i2_dx"
+        },
+        "dy": {
+          "ref": "inputs.i2_dy"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "use": "image.signed_squared_template_correlation_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.i3_grid"
+        },
+        "template": {
+          "ref": "inputs.i3_template"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "use": "image.grayscale_geodesic_reconstruction_int@1.0.0",
+      "with": {
+        "marker": {
+          "ref": "inputs.i4_marker"
+        },
+        "mask": {
+          "ref": "inputs.i4_mask"
+        },
+        "mode": {
+          "ref": "inputs.i4_mode"
+        },
+        "connectivity": {
+          "ref": "inputs.i4_connectivity"
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "use": "image.seeded_minimax_topographic_flood_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.i5_grid"
+        },
+        "seeds": {
+          "ref": "inputs.i5_seeds"
+        },
+        "connectivity": {
+          "ref": "inputs.i5_connectivity"
+        }
+      }
+    },
+    {
+      "id": "r6",
+      "use": "image.gray_level_cooccurrence_texture_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.i6_grid"
+        },
+        "levels": {
+          "ref": "inputs.i6_levels"
+        },
+        "dx": {
+          "ref": "inputs.i6_dx"
+        },
+        "dy": {
+          "ref": "inputs.i6_dy"
+        }
+      }
+    },
+    {
+      "id": "r7",
+      "use": "image.sauvola_dark_threshold_exact_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.i7_grid"
+        },
+        "radius": {
+          "ref": "inputs.i7_radius"
+        },
+        "k_numerator": {
+          "ref": "inputs.i7_k_numerator"
+        },
+        "k_denominator": {
+          "ref": "inputs.i7_k_denominator"
+        },
+        "dynamic_range": {
+          "ref": "inputs.i7_dynamic_range"
+        }
+      }
+    },
+    {
+      "id": "r8",
+      "use": "image.local_structure_tensor_harris_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.i8_grid"
+        },
+        "radius": {
+          "ref": "inputs.i8_radius"
+        },
+        "k_numerator": {
+          "ref": "inputs.i8_k_numerator"
+        },
+        "k_denominator": {
+          "ref": "inputs.i8_k_denominator"
+        }
+      }
+    },
+    {
+      "id": "r9",
+      "use": "image.superlevel_component_persistence_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.i9_grid"
+        },
+        "connectivity": {
+          "ref": "inputs.i9_connectivity"
+        }
+      }
+    },
+    {
+      "id": "r10",
+      "use": "image.label_region_geometric_moments_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.i10_grid"
+        },
+        "background": {
+          "ref": "inputs.i10_background"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "r0": {
+      "ref": "steps.r0"
+    },
+    "r1": {
+      "ref": "steps.r1"
+    },
+    "recovered": {
+      "ref": "steps.recovered"
+    },
+    "r2": {
+      "ref": "steps.r2"
+    },
+    "r3": {
+      "ref": "steps.r3"
+    },
+    "r4": {
+      "ref": "steps.r4"
+    },
+    "r5": {
+      "ref": "steps.r5"
+    },
+    "r6": {
+      "ref": "steps.r6"
+    },
+    "r7": {
+      "ref": "steps.r7"
+    },
+    "r8": {
+      "ref": "steps.r8"
+    },
+    "r9": {
+      "ref": "steps.r9"
+    },
+    "r10": {
+      "ref": "steps.r10"
+    }
+  }
+}

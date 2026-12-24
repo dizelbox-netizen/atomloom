@@ -1,0 +1,228 @@
+{
+  "induce": {
+    "objective": 2,
+    "weighted_errors": 2,
+    "nodes": 1,
+    "tree": {
+      "class": 1
+    }
+  },
+  "prune": {
+    "profiles": [
+      {
+        "alpha": "0",
+        "risk": 2,
+        "leaves": 3,
+        "objective": "2",
+        "terminal_nodes": [
+          3,
+          4,
+          2
+        ]
+      },
+      {
+        "alpha": "1",
+        "risk": 2,
+        "leaves": 3,
+        "objective": "5",
+        "terminal_nodes": [
+          3,
+          4,
+          2
+        ]
+      },
+      {
+        "alpha": "2",
+        "risk": 2,
+        "leaves": 3,
+        "objective": "8",
+        "terminal_nodes": [
+          3,
+          4,
+          2
+        ]
+      },
+      {
+        "alpha": "3",
+        "risk": 8,
+        "leaves": 1,
+        "objective": "11",
+        "terminal_nodes": [
+          0
+        ]
+      },
+      {
+        "alpha": "3/2",
+        "risk": 2,
+        "leaves": 3,
+        "objective": "13/2",
+        "terminal_nodes": [
+          3,
+          4,
+          2
+        ]
+      }
+    ]
+  },
+  "disagreement": {
+    "counts": [
+      [
+        "0",
+        "2",
+        "4"
+      ],
+      [
+        "0",
+        "0",
+        "0"
+      ],
+      [
+        "0",
+        "1",
+        "2"
+      ]
+    ],
+    "disagreement_count": "7",
+    "total_count": "9"
+  },
+  "votes": {
+    "winner_counts": [
+      6,
+      0,
+      3
+    ],
+    "first_winner_points": [
+      [
+        0,
+        0
+      ],
+      null,
+      [
+        2,
+        0
+      ]
+    ],
+    "margin_counts": [
+      {
+        "margin": 0,
+        "count": 2
+      },
+      {
+        "margin": 1,
+        "count": 4
+      },
+      {
+        "margin": 2,
+        "count": 2
+      },
+      {
+        "margin": 4,
+        "count": 1
+      }
+    ],
+    "ties": 2
+  },
+  "shapley": {
+    "baseline": "11/16",
+    "point_vote_share": "1",
+    "shapley": [
+      "1/8",
+      "3/16"
+    ],
+    "coalition_values_mask_order": [
+      "11/16",
+      "13/16",
+      "7/8",
+      "1"
+    ]
+  },
+  "certificates": {
+    "winner": 2,
+    "minimum_features": 1,
+    "certificates_mask_order": [
+      [
+        0
+      ]
+    ]
+  },
+  "counter": {
+    "minimum_cost": 4,
+    "count": 1,
+    "first_points": [
+      [
+        2,
+        0
+      ]
+    ],
+    "truncated_witnesses": false
+  },
+  "monotone": {
+    "tested_adjacent_pairs": [
+      6,
+      6
+    ],
+    "violation_counts": [
+      0,
+      0
+    ],
+    "first_violations": [
+      null,
+      null
+    ]
+  },
+  "subset": {
+    "minimum_cost": 2,
+    "retained": [
+      0
+    ],
+    "optimal_subset_count": 1,
+    "checked_points": 9
+  },
+  "decision_list": {
+    "objective": 2,
+    "weighted_errors": 2,
+    "rule_ordinals": [],
+    "default_class": 1
+  },
+  "leaf_regions": {
+    "leaves": [
+      {
+        "leaf": 2,
+        "class": 2,
+        "box": [
+          [
+            1,
+            2
+          ],
+          [
+            0,
+            2
+          ]
+        ],
+        "count": "6"
+      },
+      {
+        "leaf": 3,
+        "class": 0,
+        "box": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            2
+          ]
+        ],
+        "count": "3"
+      },
+      {
+        "leaf": 4,
+        "class": 1,
+        "box": null,
+        "count": "0"
+      }
+    ],
+    "total_count": "9"
+  }
+}

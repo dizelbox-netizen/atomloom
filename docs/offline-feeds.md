@@ -66,14 +66,12 @@ each element on one explicit path into a single record. The caller
 supplies up to 32 output column names with namespace URIs and local
 names. It preserves document order and preserves missing attributes as
 null, separately from a present empty value. Unlike separate attribute
-arrays it keeps fields from one element together. See the [XML status
-table](../examples/xml-attribute-table/flow.loom) for an offline example.
-From the repository root, run either representation against the same
-fixture and expected output:
+arrays it keeps fields from one element together. See the [portable XML status table](../examples/xml-attribute-table/flow.loom.json)
+for an offline example. The authored text formula is not in this snapshot.
+From the repository root, use an installed AtomLoom CLI with the saved input:
 
 ```sh
-go run ./examples xml-attribute-table
-go run ./examples --text xml-attribute-table
+atomloom run examples/xml-attribute-table/flow.loom.json --input examples/xml-attribute-table/input.json
 ```
 
 The example yields `A: "ready"`, `B: null`, and `C: ""` in source order.

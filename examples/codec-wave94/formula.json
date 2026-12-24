@@ -1,0 +1,209 @@
+{
+  "schema": 1,
+  "name": "codec_lab",
+  "inputs": {
+    "book_lengths": "array",
+    "prefix_encode_lengths": "array",
+    "prefix_encode_data_base64": "string",
+    "rice_encode_values": "array",
+    "rice_encode_remainder_bits": "int64",
+    "lz_encode_data_base64": "string",
+    "lz_encode_window": "int64",
+    "lz_encode_maximum_match": "int64",
+    "delta_encode_values": "array",
+    "mtf_encode_data_base64": "string"
+  },
+  "steps": [
+    {
+      "id": "book",
+      "use": "encoding.canonical_prefix_codebook_int@1.0.0",
+      "with": {
+        "lengths": {
+          "ref": "inputs.book_lengths"
+        }
+      }
+    },
+    {
+      "id": "prefix_encode",
+      "use": "encoding.canonical_prefix_encode_bytes@1.0.0",
+      "with": {
+        "lengths": {
+          "ref": "inputs.prefix_encode_lengths"
+        },
+        "data_base64": {
+          "ref": "inputs.prefix_encode_data_base64"
+        }
+      }
+    },
+    {
+      "id": "prefix_decode",
+      "use": "encoding.canonical_prefix_decode_bytes@1.0.0",
+      "with": {
+        "lengths": {
+          "ref": "inputs.prefix_encode_lengths"
+        },
+        "stream": {
+          "ref": "steps.prefix_encode"
+        }
+      }
+    },
+    {
+      "id": "rice_encode",
+      "use": "encoding.signed_rice_encode_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.rice_encode_values"
+        },
+        "remainder_bits": {
+          "ref": "inputs.rice_encode_remainder_bits"
+        }
+      }
+    },
+    {
+      "id": "rice_decode",
+      "use": "encoding.signed_rice_decode_int@1.0.0",
+      "with": {
+        "stream": {
+          "ref": "steps.rice_encode"
+        },
+        "remainder_bits": {
+          "ref": "inputs.rice_encode_remainder_bits"
+        }
+      }
+    },
+    {
+      "id": "lz_encode",
+      "use": "encoding.lz77_greedy_tokenize_bytes@1.0.0",
+      "with": {
+        "data_base64": {
+          "ref": "inputs.lz_encode_data_base64"
+        },
+        "window": {
+          "ref": "inputs.lz_encode_window"
+        },
+        "maximum_match": {
+          "ref": "inputs.lz_encode_maximum_match"
+        }
+      }
+    },
+    {
+      "id": "lz_tokens",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.lz_encode"
+        },
+        "field": {
+          "value": "tokens"
+        }
+      }
+    },
+    {
+      "id": "lz_size",
+      "use": "object.get_int64@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.lz_encode"
+        },
+        "field": {
+          "value": "size"
+        }
+      }
+    },
+    {
+      "id": "lz_decode",
+      "use": "encoding.lz77_reconstruct_tokens_bytes@1.0.0",
+      "with": {
+        "tokens": {
+          "ref": "steps.lz_tokens"
+        },
+        "expected_size": {
+          "ref": "steps.lz_size"
+        }
+      }
+    },
+    {
+      "id": "delta_encode",
+      "use": "encoding.signed_delta2_encode_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.delta_encode_values"
+        }
+      }
+    },
+    {
+      "id": "delta_decode",
+      "use": "encoding.signed_delta2_decode_int@1.0.0",
+      "with": {
+        "stream": {
+          "ref": "steps.delta_encode"
+        }
+      }
+    },
+    {
+      "id": "mtf_encode",
+      "use": "encoding.byte_move_to_front_encode@1.0.0",
+      "with": {
+        "data_base64": {
+          "ref": "inputs.mtf_encode_data_base64"
+        }
+      }
+    },
+    {
+      "id": "mtf_indices",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.mtf_encode"
+        },
+        "field": {
+          "value": "indices_base64"
+        }
+      }
+    },
+    {
+      "id": "mtf_decode",
+      "use": "encoding.byte_move_to_front_decode@1.0.0",
+      "with": {
+        "indices_base64": {
+          "ref": "steps.mtf_indices"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "book": {
+      "ref": "steps.book"
+    },
+    "prefix_encode": {
+      "ref": "steps.prefix_encode"
+    },
+    "prefix_decode": {
+      "ref": "steps.prefix_decode"
+    },
+    "rice_encode": {
+      "ref": "steps.rice_encode"
+    },
+    "rice_decode": {
+      "ref": "steps.rice_decode"
+    },
+    "lz_encode": {
+      "ref": "steps.lz_encode"
+    },
+    "lz_decode": {
+      "ref": "steps.lz_decode"
+    },
+    "delta_encode": {
+      "ref": "steps.delta_encode"
+    },
+    "delta_decode": {
+      "ref": "steps.delta_decode"
+    },
+    "mtf_encode": {
+      "ref": "steps.mtf_encode"
+    },
+    "mtf_decode": {
+      "ref": "steps.mtf_decode"
+    }
+  }
+}

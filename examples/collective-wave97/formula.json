@@ -1,0 +1,213 @@
+{
+  "schema": 1,
+  "name": "collective_lab",
+  "inputs": {
+    "pairs_preferences": "array",
+    "peaked_axis": "array",
+    "peaked_ballots": "array",
+    "delete_candidate_count": "int64",
+    "delete_candidate": "int64",
+    "delete_ballots": "records",
+    "grade_grades": "array",
+    "pav_candidate_count": "int64",
+    "pav_committee_size": "int64",
+    "pav_ballots": "records",
+    "hamilton_weights": "array",
+    "hamilton_seats": "int64",
+    "divisor_weights": "array",
+    "divisor_seats": "int64",
+    "match_applicant_preferences": "array",
+    "match_recipient_preferences": "array",
+    "match_capacities": "array",
+    "envy_valuations": "array",
+    "envy_owners": "array",
+    "nash_valuations": "array"
+  },
+  "steps": [
+    {
+      "id": "pairs",
+      "use": "decision.ranked_pairs_lock_trace_int@1.0.0",
+      "with": {
+        "preferences": {
+          "ref": "inputs.pairs_preferences"
+        }
+      }
+    },
+    {
+      "id": "peaked",
+      "use": "decision.single_peaked_axis_audit_int@1.0.0",
+      "with": {
+        "axis": {
+          "ref": "inputs.peaked_axis"
+        },
+        "ballots": {
+          "ref": "inputs.peaked_ballots"
+        }
+      }
+    },
+    {
+      "id": "delete",
+      "use": "decision.minimum_conflicting_preference_row_removal_int@1.0.0",
+      "with": {
+        "candidate_count": {
+          "ref": "inputs.delete_candidate_count"
+        },
+        "candidate": {
+          "ref": "inputs.delete_candidate"
+        },
+        "ballots": {
+          "ref": "inputs.delete_ballots"
+        }
+      }
+    },
+    {
+      "id": "grade",
+      "use": "decision.majority_grade_median_sequence_int@1.0.0",
+      "with": {
+        "grades": {
+          "ref": "inputs.grade_grades"
+        }
+      }
+    },
+    {
+      "id": "pav",
+      "use": "decision.maximum_proportional_approval_committee_int@1.0.0",
+      "with": {
+        "candidate_count": {
+          "ref": "inputs.pav_candidate_count"
+        },
+        "committee_size": {
+          "ref": "inputs.pav_committee_size"
+        },
+        "ballots": {
+          "ref": "inputs.pav_ballots"
+        }
+      }
+    },
+    {
+      "id": "hamilton",
+      "use": "decision.hamilton_largest_remainder_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.hamilton_weights"
+        },
+        "seats": {
+          "ref": "inputs.hamilton_seats"
+        }
+      }
+    },
+    {
+      "id": "divisor",
+      "use": "decision.sainte_lague_divisor_allocation_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.divisor_weights"
+        },
+        "seats": {
+          "ref": "inputs.divisor_seats"
+        }
+      }
+    },
+    {
+      "id": "match",
+      "use": "decision.many_to_one_deferred_acceptance_int@1.0.0",
+      "with": {
+        "applicant_preferences": {
+          "ref": "inputs.match_applicant_preferences"
+        },
+        "recipient_preferences": {
+          "ref": "inputs.match_recipient_preferences"
+        },
+        "capacities": {
+          "ref": "inputs.match_capacities"
+        }
+      }
+    },
+    {
+      "id": "match_assignment",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.match"
+        },
+        "field": {
+          "value": "assignment"
+        }
+      }
+    },
+    {
+      "id": "audit",
+      "use": "decision.audit_many_to_one_blocking_pairs_int@1.0.0",
+      "with": {
+        "applicant_preferences": {
+          "ref": "inputs.match_applicant_preferences"
+        },
+        "recipient_preferences": {
+          "ref": "inputs.match_recipient_preferences"
+        },
+        "capacities": {
+          "ref": "inputs.match_capacities"
+        },
+        "assignment": {
+          "ref": "steps.match_assignment"
+        }
+      }
+    },
+    {
+      "id": "envy",
+      "use": "decision.audit_additive_envy_ef1_efx_int@1.0.0",
+      "with": {
+        "valuations": {
+          "ref": "inputs.envy_valuations"
+        },
+        "owners": {
+          "ref": "inputs.envy_owners"
+        }
+      }
+    },
+    {
+      "id": "nash",
+      "use": "decision.maximum_positive_nash_welfare_int@1.0.0",
+      "with": {
+        "valuations": {
+          "ref": "inputs.nash_valuations"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "pairs": {
+      "ref": "steps.pairs"
+    },
+    "peaked": {
+      "ref": "steps.peaked"
+    },
+    "delete": {
+      "ref": "steps.delete"
+    },
+    "grade": {
+      "ref": "steps.grade"
+    },
+    "pav": {
+      "ref": "steps.pav"
+    },
+    "hamilton": {
+      "ref": "steps.hamilton"
+    },
+    "divisor": {
+      "ref": "steps.divisor"
+    },
+    "match": {
+      "ref": "steps.match"
+    },
+    "audit": {
+      "ref": "steps.audit"
+    },
+    "envy": {
+      "ref": "steps.envy"
+    },
+    "nash": {
+      "ref": "steps.nash"
+    }
+  }
+}

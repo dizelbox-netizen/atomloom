@@ -1,0 +1,168 @@
+{
+  "path": {
+    "feasible": true,
+    "cost_decimal": "5",
+    "units": 2,
+    "nodes": [
+      0,
+      2,
+      3
+    ]
+  },
+  "blocks": {
+    "versions": [
+      {
+        "version": 0,
+        "parent": null,
+        "blocks": [
+          0,
+          1,
+          2
+        ],
+        "new_blocks": 3
+      },
+      {
+        "version": 1,
+        "parent": 0,
+        "blocks": [
+          3,
+          1,
+          4
+        ],
+        "new_blocks": 2
+      },
+      {
+        "version": 2,
+        "parent": 0,
+        "blocks": [
+          0,
+          5,
+          2
+        ],
+        "new_blocks": 1
+      },
+      {
+        "version": 3,
+        "parent": 1,
+        "blocks": [
+          3,
+          1,
+          4
+        ],
+        "new_blocks": 0
+      }
+    ],
+    "unique_blocks": 6,
+    "shared_blocks": 5,
+    "logical_block_references": 12
+  },
+  "parallel": {
+    "makespan": 5,
+    "jobs": [
+      {
+        "job": 0,
+        "start": 0,
+        "end": 2
+      },
+      {
+        "job": 1,
+        "start": 0,
+        "end": 1
+      },
+      {
+        "job": 2,
+        "start": 2,
+        "end": 5
+      },
+      {
+        "job": 3,
+        "start": 1,
+        "end": 3
+      }
+    ]
+  },
+  "controlled": [
+    {
+      "remaining": 1,
+      "state": 0,
+      "action_ordinal": 1,
+      "value_rational": "1"
+    },
+    {
+      "remaining": 1,
+      "state": 1,
+      "action_ordinal": 3,
+      "value_rational": "4"
+    },
+    {
+      "remaining": 2,
+      "state": 0,
+      "action_ordinal": 0,
+      "value_rational": "5/2"
+    },
+    {
+      "remaining": 2,
+      "state": 1,
+      "action_ordinal": 2,
+      "value_rational": "7"
+    },
+    {
+      "remaining": 3,
+      "state": 0,
+      "action_ordinal": 0,
+      "value_rational": "19/4"
+    },
+    {
+      "remaining": 3,
+      "state": 1,
+      "action_ordinal": 2,
+      "value_rational": "10"
+    }
+  ],
+  "batch": {
+    "batches": [
+      {
+        "first_ordinal": 0,
+        "count": 3,
+        "dispatch_tick": 0,
+        "reason": "count",
+        "wait_decimal": "3"
+      },
+      {
+        "first_ordinal": 3,
+        "count": 1,
+        "dispatch_tick": 7,
+        "reason": "timeout",
+        "wait_decimal": "3"
+      }
+    ],
+    "pending_count": 2
+  },
+  "barriers": [
+    {
+      "barrier": 7,
+      "observed": 2,
+      "missing": [],
+      "release": -3,
+      "waits": [
+        {
+          "participant": 0,
+          "wait_decimal": "5"
+        },
+        {
+          "participant": 1,
+          "wait_decimal": "0"
+        }
+      ]
+    },
+    {
+      "barrier": 9,
+      "observed": 1,
+      "missing": [
+        1
+      ],
+      "release": null,
+      "waits": null
+    }
+  ]
+}

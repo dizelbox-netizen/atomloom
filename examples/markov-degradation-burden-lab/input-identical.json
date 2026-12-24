@@ -1,0 +1,28 @@
+{
+  "initial_weights": [
+    1,
+    1
+  ],
+  "baseline_transitions": [
+    [
+      9,
+      1
+    ],
+    [
+      1,
+      9
+    ]
+  ],
+  "candidate_transitions": [
+    [
+      9,
+      1
+    ],
+    [
+      1,
+      9
+    ]
+  ],
+  "steps": 7,
+  "high_burden_threshold": 6
+}

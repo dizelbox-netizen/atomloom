@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "name": "exact_operational_wave45",
+  "inputs": {
+    "band_node_count": "int64",
+    "band_edges": "records",
+    "packing_sets": "array",
+    "packing_weights": "array",
+    "robust_scenarios": "array",
+    "disp_distances": "array",
+    "disp_count": "int64",
+    "degree_degrees": "array",
+    "degree_edges": "records",
+    "machines_jobs": "records"
+  },
+  "steps": [
+    {
+      "id": "step_band",
+      "use": "optimization.minimum_undirected_graph_bandwidth@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.band_node_count"
+        },
+        "edges": {
+          "ref": "inputs.band_edges"
+        }
+      }
+    },
+    {
+      "id": "step_packing",
+      "use": "optimization.maximum_weight_disjoint_set_packing_int@1.0.0",
+      "with": {
+        "sets": {
+          "ref": "inputs.packing_sets"
+        },
+        "weights": {
+          "ref": "inputs.packing_weights"
+        }
+      }
+    },
+    {
+      "id": "step_robust",
+      "use": "optimization.minimum_worst_scenario_assignment_int@1.0.0",
+      "with": {
+        "scenarios": {
+          "ref": "inputs.robust_scenarios"
+        }
+      }
+    },
+    {
+      "id": "step_disp",
+      "use": "optimization.maximum_fixed_cardinality_pair_dispersion_int@1.0.0",
+      "with": {
+        "distances": {
+          "ref": "inputs.disp_distances"
+        },
+        "count": {
+          "ref": "inputs.disp_count"
+        }
+      }
+    },
+    {
+      "id": "step_degree",
+      "use": "optimization.maximum_weight_degree_bounded_subgraph_int@1.0.0",
+      "with": {
+        "degrees": {
+          "ref": "inputs.degree_degrees"
+        },
+        "edges": {
+          "ref": "inputs.degree_edges"
+        }
+      }
+    },
+    {
+      "id": "step_machines",
+      "use": "optimization.minimum_unrelated_two_machine_weighted_completion_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.machines_jobs"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "band": {
+      "ref": "steps.step_band"
+    },
+    "packing": {
+      "ref": "steps.step_packing"
+    },
+    "robust": {
+      "ref": "steps.step_robust"
+    },
+    "disp": {
+      "ref": "steps.step_disp"
+    },
+    "degree": {
+      "ref": "steps.step_degree"
+    },
+    "machines": {
+      "ref": "steps.step_machines"
+    }
+  }
+}

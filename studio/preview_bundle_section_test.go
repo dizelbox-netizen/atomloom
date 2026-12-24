@@ -72,7 +72,8 @@ output result=$steps.direct; }`
 		if rec.Code != status || err != nil {
 			t.Fatalf("%s status=%d want=%d decode=%v", where, rec.Code, status, err)
 		}
-		if where == "authoring" && (bytes.Contains(rec.Body.Bytes(), []byte("9223372036854775807")) ||
+		reveal := bytes.Contains(b, []byte(`"action":"inspect_portable_bundle_step_expression"`)) && status == 200
+		if where == "authoring" && ((!reveal && bytes.Contains(rec.Body.Bytes(), []byte("9223372036854775807"))) ||
 			bytes.Contains(rec.Body.Bytes(), []byte("SYNTHETIC_UNREACHABLE"))) {
 			t.Fatal("section endpoint leaked fixture data")
 		}
@@ -119,6 +120,26 @@ output result=$steps.direct; }`
 		bindings[0].(al.Inputs)["kind"] != "int64" || bindings[0].(al.Inputs)["ref"] != nil {
 		t.Fatal("literal port must show exact type and no value")
 	}
+	expression := func(path any, section any, step string) al.Inputs {
+		return al.Inputs{"action": "inspect_portable_bundle_step_expression", "formula": string(raw),
+			"expected_source": visualBundleIdentity(string(raw)), "expected_entry": entry.Hash(),
+			"path": path, "expected_section": section, "step": step}
+	}
+	expressions := post("authoring", origin, marshal(expression([]any{direct}, a["section_plan_sha256"], "dup")), 200)
+	if len(expressions) != 6 || expressions["step"] != "dup" ||
+		!reflect.DeepEqual(expressions["arguments"], al.Inputs{"n": al.Inputs{"kind": "int64", "expression": "9223372036854775807"}}) {
+		t.Fatal("explicit selected expression not exact")
+	}
+	for _, wrong := range []al.Inputs{
+		expression([]any{direct}, b["section_plan_sha256"], "dup"),
+		expression([]any{direct}, a["section_plan_sha256"], "missing"),
+		expression([]any{item("direct", "call", "local.dormant@1.0.0")}, a["section_plan_sha256"], "dup"),
+	} {
+		post("authoring", origin, marshal(wrong), 422)
+	}
+	noInputs := expression([]any{direct}, a["section_plan_sha256"], "dup")
+	noInputs["inputs"] = "{}"
+	post("authoring", origin, marshal(noInputs), 400)
 	for _, wrong := range []al.Inputs{
 		request(item("fan", "beta", alpha)), request(item("fan", "missing", beta)),
 		request(item("direct", "call", "local.dormant@1.0.0")),
@@ -150,5 +171,28 @@ output result=$steps.direct; }`
 		preview["hash"] != entry.Hash() {
 		t.Fatalf("ordinary Preview: result_match=%t calls=%d hash_match=%t decode_ok=%t",
 			reflect.DeepEqual(result, wantResult), calls.Load(), preview["hash"] == entry.Hash(), err == nil)
+	}
+}
+
+func TestPortableStepExpressionsSelected(t *testing.T) {
+	raw := []byte(`{"steps":[{"id":"first","with":{"x":{"value":{"min":-9223372036854775808,"nil":null}},"y":{"ref":"inputs.n"}}},{"id":"other","with":{"hidden":{"value":"SYNTHETIC_UNRELATED"}}}]}`)
+	graph := graphView{PortBindings: map[string][]compiledPortBinding{
+		"first": {{Port: "x", Kind: al.Object}, {Port: "y", Kind: al.Int, Ref: "inputs.n"}},
+		"other": {{Port: "hidden", Kind: al.String}},
+	}}
+	got, err := portableStepExpressions(raw, graph, "first")
+	want := al.Inputs{"x": al.Inputs{"kind": al.Object, "expression": `{"min":-9223372036854775808,"nil":null}`},
+		"y": al.Inputs{"kind": al.Int, "expression": "$inputs.n"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("selected source mismatch: %v, %v", got, err)
+	}
+	graph.PortBindings["first"][1].Ref = "inputs.other"
+	if _, err := portableStepExpressions(raw, graph, "first"); !al.Is(err, al.Invalid) {
+		t.Fatal("binding mismatch accepted", err)
+	}
+	raw = []byte(`{"steps":[{"id":"first","with":{"x":{"value":"` + strings.Repeat("x", 4097) + `"}}}]}`)
+	graph.PortBindings["first"] = []compiledPortBinding{{Port: "x", Kind: al.String}}
+	if _, err := portableStepExpressions(raw, graph, "first"); !al.Is(err, al.Limit) {
+		t.Fatal("oversize expression accepted", err)
 	}
 }

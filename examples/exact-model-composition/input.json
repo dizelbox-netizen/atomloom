@@ -1,0 +1,1 @@
+{"series":[-1,2,3,4],"points":[{"x":0,"y":1},{"x":2,"y":5}],"control_points":[{"x":0,"y":1},{"x":2,"y":5}],"numerator":1,"denominator":2,"initial_weights":[1,0],"transition_weights":[[1,1],[0,1]],"steps":2,"rewards":[0,2],"weights":[1,1],"payoffs":[[2,0],[0,3]],"spatial_points":[{"x":0,"y":0,"value":2},{"x":1,"y":0,"value":4}],"bounds":[0,2]}

@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input image:object;
+let data=image.encode_netpbm_ascii_samples@1.0.0(image=$inputs.image);
+let decoded=image.decode_netpbm_ascii_samples@1.0.0(data=$steps.data);
+output data=$steps.data;
+output image=$steps.decoded;

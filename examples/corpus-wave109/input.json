@@ -1,0 +1,491 @@
+{
+  "slop_documents": [
+    {
+      "id": "A",
+      "tokens": [
+        "alpha",
+        "x",
+        "beta",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "B",
+      "tokens": [
+        "alpha",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "C",
+      "tokens": [
+        "beta",
+        "gamma",
+        "delta"
+      ]
+    },
+    {
+      "id": "D",
+      "tokens": []
+    }
+  ],
+  "slop_query": [
+    "alpha",
+    "beta",
+    "gamma"
+  ],
+  "slop_max_slop": 2,
+  "align_documents": [
+    {
+      "id": "A",
+      "tokens": [
+        "alpha",
+        "x",
+        "beta",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "B",
+      "tokens": [
+        "alpha",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "C",
+      "tokens": [
+        "beta",
+        "gamma",
+        "delta"
+      ]
+    },
+    {
+      "id": "D",
+      "tokens": []
+    }
+  ],
+  "align_units": [
+    {
+      "alternatives": [
+        "alpha"
+      ],
+      "required": true,
+      "weight": 2
+    },
+    {
+      "alternatives": [
+        "x",
+        "beta"
+      ],
+      "required": false,
+      "weight": 3
+    },
+    {
+      "alternatives": [
+        "gamma"
+      ],
+      "required": true,
+      "weight": 1
+    }
+  ],
+  "align_max_span": 4,
+  "boolean_documents": [
+    {
+      "id": "A",
+      "present": [
+        "a"
+      ],
+      "absent": [
+        "b"
+      ]
+    },
+    {
+      "id": "B",
+      "present": [
+        "b"
+      ],
+      "absent": []
+    },
+    {
+      "id": "C",
+      "present": [],
+      "absent": [
+        "a"
+      ]
+    }
+  ],
+  "boolean_query": {
+    "op": "and",
+    "args": [
+      {
+        "term": "a"
+      },
+      {
+        "op": "not",
+        "args": [
+          {
+            "term": "b"
+          }
+        ]
+      }
+    ]
+  },
+  "bm25f_documents": [
+    {
+      "id": "A",
+      "fields": {
+        "title": [
+          "alpha"
+        ],
+        "body": [
+          "alpha",
+          "beta",
+          "beta"
+        ]
+      }
+    },
+    {
+      "id": "B",
+      "fields": {
+        "title": [
+          "beta"
+        ],
+        "body": [
+          "alpha"
+        ]
+      }
+    },
+    {
+      "id": "C",
+      "fields": {
+        "title": [],
+        "body": []
+      }
+    }
+  ],
+  "bm25f_fields": [
+    {
+      "field": "title",
+      "weight_num": 2,
+      "weight_den": 1,
+      "b_num": 1,
+      "b_den": 2
+    },
+    {
+      "field": "body",
+      "weight_num": 1,
+      "weight_den": 1,
+      "b_num": 1,
+      "b_den": 2
+    }
+  ],
+  "bm25f_weights": [
+    {
+      "term": "alpha",
+      "numerator": 1,
+      "denominator": 1
+    },
+    {
+      "term": "beta",
+      "numerator": 2,
+      "denominator": 1
+    }
+  ],
+  "bm25f_k1_num": 1,
+  "bm25f_k1_den": 1,
+  "dirichlet_documents": [
+    {
+      "id": "A",
+      "tokens": [
+        "alpha",
+        "x",
+        "beta",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "B",
+      "tokens": [
+        "alpha",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "C",
+      "tokens": [
+        "beta",
+        "gamma",
+        "delta"
+      ]
+    },
+    {
+      "id": "D",
+      "tokens": []
+    }
+  ],
+  "dirichlet_query": [
+    "alpha",
+    "beta",
+    "beta"
+  ],
+  "dirichlet_mu": 3,
+  "mmr_documents": [
+    {
+      "id": "A",
+      "tokens": [
+        "alpha",
+        "x",
+        "beta",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "B",
+      "tokens": [
+        "alpha",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "C",
+      "tokens": [
+        "beta",
+        "gamma",
+        "delta"
+      ]
+    },
+    {
+      "id": "D",
+      "tokens": []
+    }
+  ],
+  "mmr_relevance": [
+    {
+      "id": "A",
+      "numerator": 9,
+      "denominator": 10
+    },
+    {
+      "id": "B",
+      "numerator": 8,
+      "denominator": 10
+    },
+    {
+      "id": "C",
+      "numerator": 7,
+      "denominator": 10
+    },
+    {
+      "id": "D",
+      "numerator": 1,
+      "denominator": 10
+    }
+  ],
+  "mmr_lambda_num": 1,
+  "mmr_lambda_den": 2,
+  "mmr_count": 3,
+  "cluster_documents": [
+    {
+      "id": "A",
+      "tokens": [
+        "alpha",
+        "x",
+        "beta",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "B",
+      "tokens": [
+        "alpha",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "C",
+      "tokens": [
+        "beta",
+        "gamma",
+        "delta"
+      ]
+    },
+    {
+      "id": "D",
+      "tokens": []
+    }
+  ],
+  "cluster_shingle_size": 1,
+  "cluster_threshold_num": 1,
+  "cluster_threshold_den": 2,
+  "lcs_left": [
+    "a",
+    "a",
+    "b"
+  ],
+  "lcs_right": [
+    "a",
+    "b"
+  ],
+  "anchors_documents": [
+    {
+      "id": "A",
+      "tokens": [
+        "alpha",
+        "x",
+        "beta",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "B",
+      "tokens": [
+        "alpha",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "C",
+      "tokens": [
+        "beta",
+        "gamma",
+        "delta"
+      ]
+    },
+    {
+      "id": "D",
+      "tokens": []
+    }
+  ],
+  "anchors_max_length": 3,
+  "citations_documents": [
+    {
+      "id": "A",
+      "tokens": [
+        "alpha",
+        "x",
+        "beta",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "B",
+      "tokens": [
+        "alpha",
+        "beta",
+        "gamma"
+      ]
+    },
+    {
+      "id": "C",
+      "tokens": [
+        "beta",
+        "gamma",
+        "delta"
+      ]
+    },
+    {
+      "id": "D",
+      "tokens": []
+    }
+  ],
+  "citations_citations": [
+    {
+      "id": "ok",
+      "document": "B",
+      "start": 0,
+      "end": 2,
+      "tokens": [
+        "alpha",
+        "beta"
+      ]
+    },
+    {
+      "id": "stale",
+      "document": "B",
+      "start": 0,
+      "end": 1,
+      "tokens": [
+        "gamma"
+      ]
+    },
+    {
+      "id": "amb",
+      "document": "A",
+      "start": 0,
+      "end": 1,
+      "tokens": [
+        "beta"
+      ]
+    },
+    {
+      "id": "missing",
+      "document": "Z",
+      "start": 0,
+      "end": 1,
+      "tokens": [
+        "a"
+      ]
+    }
+  ],
+  "evidence_claims": [
+    {
+      "id": "claim",
+      "requirements": [
+        "date",
+        "amount",
+        "place"
+      ]
+    }
+  ],
+  "evidence_evidence": [
+    {
+      "claim": "claim",
+      "requirement": "date",
+      "document": "A",
+      "family": "F1",
+      "status": "support"
+    },
+    {
+      "claim": "claim",
+      "requirement": "date",
+      "document": "B",
+      "family": "F1",
+      "status": "support"
+    },
+    {
+      "claim": "claim",
+      "requirement": "date",
+      "document": "C",
+      "family": "F1",
+      "status": "contradict"
+    },
+    {
+      "claim": "claim",
+      "requirement": "amount",
+      "document": "D",
+      "family": "F2",
+      "status": "support"
+    },
+    {
+      "claim": "claim",
+      "requirement": "place",
+      "document": "E",
+      "family": "F3",
+      "status": "unknown"
+    }
+  ]
+}

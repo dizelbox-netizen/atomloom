@@ -1,0 +1,314 @@
+{
+  "betti_simplices": [
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "basis_simplices": [
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "basis_dimension": 1,
+  "persistence_filtration": [
+    {
+      "simplex": [
+        0
+      ],
+      "time": 0
+    },
+    {
+      "simplex": [
+        1
+      ],
+      "time": 0
+    },
+    {
+      "simplex": [
+        2
+      ],
+      "time": 0
+    },
+    {
+      "simplex": [
+        0,
+        1
+      ],
+      "time": 1
+    },
+    {
+      "simplex": [
+        0,
+        2
+      ],
+      "time": 1
+    },
+    {
+      "simplex": [
+        1,
+        2
+      ],
+      "time": 1
+    },
+    {
+      "simplex": [
+        0,
+        1,
+        2
+      ],
+      "time": 2
+    }
+  ],
+  "relative_simplices": [
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      0,
+      1,
+      2
+    ]
+  ],
+  "relative_subcomplex": [
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "inclusion_simplices": [
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      0,
+      1,
+      2
+    ]
+  ],
+  "inclusion_subcomplex": [
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "inclusion_dimension": 1,
+  "rips_distances": [
+    [
+      0,
+      1,
+      2
+    ],
+    [
+      1,
+      0,
+      1
+    ],
+    [
+      2,
+      1,
+      0
+    ]
+  ],
+  "rips_threshold": 2,
+  "rips_max_dimension": 2,
+  "nerve_sets": [
+    [
+      1,
+      2
+    ],
+    [
+      2,
+      3
+    ],
+    [
+      1,
+      3
+    ]
+  ],
+  "nerve_max_dimension": 2,
+  "collapse_simplices": [
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      0,
+      1,
+      2
+    ]
+  ],
+  "hodge_simplices": [
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "hodge_dimension": 1,
+  "bottleneck_left": [
+    {
+      "birth": 0,
+      "death": 4
+    },
+    {
+      "birth": 1,
+      "death": 3
+    }
+  ],
+  "bottleneck_right": [
+    {
+      "birth": 0,
+      "death": 3
+    }
+  ],
+  "landscape_diagram": [
+    {
+      "birth": 0,
+      "death": 2
+    },
+    {
+      "birth": 1,
+      "death": 3
+    }
+  ],
+  "landscape_ranks": 2
+}

@@ -1,0 +1,1 @@
+{"polygon":[{"x":0,"y":0},{"x":2,"y":0},{"x":2,"y":2},{"x":0,"y":2}],"triangle":[{"x":0,"y":0,"z":0},{"x":2,"y":0,"z":0},{"x":0,"y":2,"z":0}],"points":[{"x":0,"y":0,"derivative":0},{"x":1,"y":1,"derivative":2}],"matrix":[[1,1],[0,1]],"exponent":2,"trials":[{"numerator":1,"denominator":2},{"numerator":1,"denominator":3}],"successes":1,"rows":[{"x":1,"y":2},{"x":2,"y":1}],"bins":2}

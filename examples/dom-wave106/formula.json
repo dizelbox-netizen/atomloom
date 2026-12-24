@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "name": "dom_wave106",
+  "inputs": {
+    "bind_nodes": "records",
+    "bind_owners": "array",
+    "bind_candidates": "records",
+    "repeat_nodes": "records",
+    "predicates_nodes": "records",
+    "predicates_positive": "array",
+    "predicates_negative": "array",
+    "predicates_predicates": "records",
+    "address_nodes": "records",
+    "address_target": "int64",
+    "address_anchor_attribute": "string",
+    "changes_before": "records",
+    "changes_after": "records",
+    "changes_identity_attribute": "string",
+    "cardinality_owners": "array",
+    "cardinality_rules": "records",
+    "choice_candidates": "records",
+    "choice_slot_width": "int64",
+    "choice_dpr_milli": "int64",
+    "image_audit_observations": "records",
+    "pages_start": "string",
+    "pages_pages": "records",
+    "headers_before": "array",
+    "headers_after": "array",
+    "headers_rows": "array",
+    "text_runs": "records"
+  },
+  "steps": [
+    {
+      "id": "bind",
+      "use": "html.bind_saved_dom_fields_to_nearest_owner@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.bind_nodes"
+        },
+        "owners": {
+          "ref": "inputs.bind_owners"
+        },
+        "candidates": {
+          "ref": "inputs.bind_candidates"
+        }
+      }
+    },
+    {
+      "id": "repeat",
+      "use": "html.group_repeated_sibling_subtree_shapes@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.repeat_nodes"
+        }
+      }
+    },
+    {
+      "id": "predicates",
+      "use": "html.minimum_labeled_dom_predicate_conjunction@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.predicates_nodes"
+        },
+        "positive": {
+          "ref": "inputs.predicates_positive"
+        },
+        "negative": {
+          "ref": "inputs.predicates_negative"
+        },
+        "predicates": {
+          "ref": "inputs.predicates_predicates"
+        }
+      }
+    },
+    {
+      "id": "address",
+      "use": "html.build_unique_anchor_relative_dom_address@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.address_nodes"
+        },
+        "target": {
+          "ref": "inputs.address_target"
+        },
+        "anchor_attribute": {
+          "ref": "inputs.address_anchor_attribute"
+        }
+      }
+    },
+    {
+      "id": "changes",
+      "use": "html.audit_stable_identity_dom_changes@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.changes_before"
+        },
+        "after": {
+          "ref": "inputs.changes_after"
+        },
+        "identity_attribute": {
+          "ref": "inputs.changes_identity_attribute"
+        }
+      }
+    },
+    {
+      "id": "bound_fields",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.bind"
+        },
+        "field": {
+          "value": "bindings"
+        }
+      }
+    },
+    {
+      "id": "cardinality",
+      "use": "html.audit_owned_field_cardinality_and_uniqueness@1.0.0",
+      "with": {
+        "owners": {
+          "ref": "inputs.cardinality_owners"
+        },
+        "bindings": {
+          "ref": "steps.bound_fields"
+        },
+        "rules": {
+          "ref": "inputs.cardinality_rules"
+        }
+      }
+    },
+    {
+      "id": "choice",
+      "use": "html.choose_declared_responsive_image_candidate_int@1.0.0",
+      "with": {
+        "candidates": {
+          "ref": "inputs.choice_candidates"
+        },
+        "slot_width": {
+          "ref": "inputs.choice_slot_width"
+        },
+        "dpr_milli": {
+          "ref": "inputs.choice_dpr_milli"
+        }
+      }
+    },
+    {
+      "id": "image_audit",
+      "use": "html.audit_saved_image_descriptor_dimensions_int@1.0.0",
+      "with": {
+        "observations": {
+          "ref": "inputs.image_audit_observations"
+        }
+      }
+    },
+    {
+      "id": "pages",
+      "use": "html.audit_saved_pagination_link_graph@1.0.0",
+      "with": {
+        "start": {
+          "ref": "inputs.pages_start"
+        },
+        "pages": {
+          "ref": "inputs.pages_pages"
+        }
+      }
+    },
+    {
+      "id": "headers",
+      "use": "html.align_saved_hierarchical_header_rows@1.0.0",
+      "with": {
+        "before": {
+          "ref": "inputs.headers_before"
+        },
+        "after": {
+          "ref": "inputs.headers_after"
+        },
+        "rows": {
+          "ref": "inputs.headers_rows"
+        }
+      }
+    },
+    {
+      "id": "text",
+      "use": "html.normalize_saved_text_runs_with_source_spans@1.0.0",
+      "with": {
+        "runs": {
+          "ref": "inputs.text_runs"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "bind": {
+      "ref": "steps.bind"
+    },
+    "repeat": {
+      "ref": "steps.repeat"
+    },
+    "predicates": {
+      "ref": "steps.predicates"
+    },
+    "address": {
+      "ref": "steps.address"
+    },
+    "changes": {
+      "ref": "steps.changes"
+    },
+    "cardinality": {
+      "ref": "steps.cardinality"
+    },
+    "choice": {
+      "ref": "steps.choice"
+    },
+    "image_audit": {
+      "ref": "steps.image_audit"
+    },
+    "pages": {
+      "ref": "steps.pages"
+    },
+    "headers": {
+      "ref": "steps.headers"
+    },
+    "text": {
+      "ref": "steps.text"
+    }
+  }
+}

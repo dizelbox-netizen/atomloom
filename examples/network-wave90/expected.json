@@ -1,0 +1,233 @@
+{
+  "between": {
+    "vertex_betweenness": [
+      "0",
+      "1",
+      "0"
+    ],
+    "edge_betweenness": [
+      {
+        "from": 0,
+        "to": 1,
+        "betweenness": "2"
+      },
+      {
+        "from": 1,
+        "to": 2,
+        "betweenness": "2"
+      }
+    ]
+  },
+  "harmonic": {
+    "nodes": [
+      {
+        "node": 0,
+        "harmonic_centrality": "3/2",
+        "reachable_other_count": 2,
+        "component_eccentricity": 2
+      },
+      {
+        "node": 1,
+        "harmonic_centrality": "2",
+        "reachable_other_count": 2,
+        "component_eccentricity": 1
+      },
+      {
+        "node": 2,
+        "harmonic_centrality": "3/2",
+        "reachable_other_count": 2,
+        "component_eccentricity": 2
+      }
+    ]
+  },
+  "katz": {
+    "centrality": [
+      "10/7",
+      "12/7",
+      "10/7"
+    ]
+  },
+  "pagerank": {
+    "probabilities": [
+      "4/17",
+      "6/17",
+      "7/17"
+    ]
+  },
+  "modularity": {
+    "modularity": "1/2",
+    "groups": [
+      {
+        "label": 0,
+        "nodes": [
+          0,
+          1
+        ],
+        "internal_edges": 1,
+        "volume": 2,
+        "contribution": "1/4"
+      },
+      {
+        "label": 1,
+        "nodes": [
+          2,
+          3
+        ],
+        "internal_edges": 1,
+        "volume": 2,
+        "contribution": "1/4"
+      }
+    ]
+  },
+  "greedy": {
+    "initial_modularity": "-1/4",
+    "merges": [
+      {
+        "left_label": 0,
+        "right_label": 1,
+        "gain": "3/8",
+        "modularity": "1/8"
+      },
+      {
+        "left_label": 2,
+        "right_label": 3,
+        "gain": "3/8",
+        "modularity": "1/2"
+      }
+    ],
+    "modularity": "1/2",
+    "groups": [
+      {
+        "label": 0,
+        "nodes": [
+          0,
+          1
+        ],
+        "internal_edges": 1,
+        "volume": 2,
+        "contribution": "1/4"
+      },
+      {
+        "label": 2,
+        "nodes": [
+          2,
+          3
+        ],
+        "internal_edges": 1,
+        "volume": 2,
+        "contribution": "1/4"
+      }
+    ]
+  },
+  "cut": {
+    "left": [
+      0,
+      1
+    ],
+    "right": [
+      2,
+      3
+    ],
+    "cut_edges": 0,
+    "left_volume": 2,
+    "right_volume": 2,
+    "normalized_cut": "0"
+  },
+  "truss": {
+    "edges": [
+      {
+        "from": 0,
+        "to": 1,
+        "truss_number": 3
+      },
+      {
+        "from": 0,
+        "to": 2,
+        "truss_number": 3
+      },
+      {
+        "from": 1,
+        "to": 2,
+        "truss_number": 3
+      }
+    ]
+  },
+  "triad": {
+    "triads": [
+      {
+        "canonical_mask": 0,
+        "count": 0
+      },
+      {
+        "canonical_mask": 1,
+        "count": 0
+      },
+      {
+        "canonical_mask": 3,
+        "count": 0
+      },
+      {
+        "canonical_mask": 5,
+        "count": 0
+      },
+      {
+        "canonical_mask": 6,
+        "count": 0
+      },
+      {
+        "canonical_mask": 7,
+        "count": 0
+      },
+      {
+        "canonical_mask": 10,
+        "count": 0
+      },
+      {
+        "canonical_mask": 11,
+        "count": 0
+      },
+      {
+        "canonical_mask": 15,
+        "count": 0
+      },
+      {
+        "canonical_mask": 21,
+        "count": 0
+      },
+      {
+        "canonical_mask": 23,
+        "count": 0
+      },
+      {
+        "canonical_mask": 25,
+        "count": 1
+      },
+      {
+        "canonical_mask": 27,
+        "count": 0
+      },
+      {
+        "canonical_mask": 30,
+        "count": 0
+      },
+      {
+        "canonical_mask": 31,
+        "count": 0
+      },
+      {
+        "canonical_mask": 63,
+        "count": 0
+      }
+    ]
+  },
+  "burt": {
+    "constraints": [
+      "9/8",
+      "9/8",
+      "9/8"
+    ]
+  },
+  "assort": {
+    "degree_assortativity": "-1"
+  }
+}

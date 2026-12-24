@@ -1,0 +1,576 @@
+{
+ "i0_versions": [
+  "1.0.0-beta",
+  "1.0.0+z",
+  "1.0.0+a",
+  "2.0.0"
+ ],
+ "i0_constraint": {
+  "allow_prerelease": false,
+  "any": [
+   [
+    {
+     "op": "=",
+     "version": "1.0.0"
+    }
+   ]
+  ]
+ },
+ "i1_repository": [
+  {
+   "name": "a",
+   "version": "2.0.0",
+   "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "2.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "a",
+   "version": "1.0.0",
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "1.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "b",
+   "version": "1.0.0",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "requires": []
+  },
+  {
+   "name": "b",
+   "version": "2.0.0",
+   "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "requires": []
+  }
+ ],
+ "i1_roots": [
+  {
+   "name": "a",
+   "constraint": {
+    "allow_prerelease": false,
+    "any": [
+     []
+    ]
+   }
+  }
+ ],
+ "i2_repository": [
+  {
+   "name": "a",
+   "version": "2.0.0",
+   "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "2.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "a",
+   "version": "1.0.0",
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "1.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "b",
+   "version": "1.0.0",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "requires": []
+  },
+  {
+   "name": "b",
+   "version": "2.0.0",
+   "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "requires": []
+  }
+ ],
+ "i2_roots": [
+  {
+   "name": "a",
+   "constraint": {
+    "allow_prerelease": false,
+    "any": [
+     []
+    ]
+   }
+  }
+ ],
+ "i3_repository": [
+  {
+   "name": "a",
+   "version": "2.0.0",
+   "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "2.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "a",
+   "version": "1.0.0",
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "1.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "b",
+   "version": "1.0.0",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "requires": []
+  },
+  {
+   "name": "b",
+   "version": "2.0.0",
+   "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "requires": []
+  }
+ ],
+ "i3_roots": [
+  {
+   "name": "a",
+   "constraint": {
+    "allow_prerelease": false,
+    "any": [
+     []
+    ]
+   }
+  }
+ ],
+ "i3_prior": [
+  {
+   "name": "a",
+   "version": "1.0.0",
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  {
+   "name": "b",
+   "version": "1.0.0",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+ ],
+ "i4_repository": [
+  {
+   "name": "a",
+   "version": "2.0.0",
+   "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "2.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "a",
+   "version": "1.0.0",
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "1.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "b",
+   "version": "1.0.0",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "requires": []
+  },
+  {
+   "name": "b",
+   "version": "2.0.0",
+   "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "requires": []
+  }
+ ],
+ "i4_roots": [
+  {
+   "name": "a",
+   "constraint": {
+    "allow_prerelease": false,
+    "any": [
+     [
+      {
+       "op": "=",
+       "version": "1.0.0"
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "name": "a",
+   "constraint": {
+    "allow_prerelease": false,
+    "any": [
+     [
+      {
+       "op": "=",
+       "version": "2.0.0"
+      }
+     ]
+    ]
+   }
+  }
+ ],
+ "i5_repository": [
+  {
+   "name": "a",
+   "version": "2.0.0",
+   "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "2.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "a",
+   "version": "1.0.0",
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "1.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "b",
+   "version": "1.0.0",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "requires": []
+  },
+  {
+   "name": "b",
+   "version": "2.0.0",
+   "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "requires": []
+  }
+ ],
+ "i5_roots": [
+  {
+   "name": "a",
+   "constraint": {
+    "allow_prerelease": false,
+    "any": [
+     []
+    ]
+   }
+  }
+ ],
+ "i5_lock": [
+  {
+   "name": "a",
+   "version": "1.0.0",
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  {
+   "name": "b",
+   "version": "1.0.0",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+ ],
+ "i5_target": "b",
+ "i6_repository": [
+  {
+   "name": "a",
+   "version": "2.0.0",
+   "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "2.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "a",
+   "version": "1.0.0",
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "requires": [
+    {
+     "name": "b",
+     "constraint": {
+      "allow_prerelease": false,
+      "any": [
+       [
+        {
+         "op": "=",
+         "version": "1.0.0"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "b",
+   "version": "1.0.0",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "requires": []
+  },
+  {
+   "name": "b",
+   "version": "2.0.0",
+   "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "requires": []
+  }
+ ],
+ "i6_roots": [
+  {
+   "name": "b",
+   "constraint": {
+    "allow_prerelease": false,
+    "any": [
+     [
+      {
+       "op": "=",
+       "version": "1.0.0"
+      }
+     ]
+    ]
+   }
+  }
+ ],
+ "i6_lock": [
+  {
+   "name": "a",
+   "version": "1.0.0",
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  {
+   "name": "b",
+   "version": "1.0.0",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+ ],
+ "i7_before": [
+  {
+   "name": "a",
+   "version": "1.0.0",
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  {
+   "name": "b",
+   "version": "1.0.0",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+ ],
+ "i7_after": [
+  {
+   "name": "a",
+   "version": "2.0.0",
+   "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "name": "b",
+   "version": "2.0.0",
+   "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  }
+ ],
+ "i8_tasks": [
+  {
+   "name": "b",
+   "recipe_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "input_digests": [],
+   "dependencies": [
+    "a"
+   ],
+   "cached_key": null
+  },
+  {
+   "name": "a",
+   "recipe_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "input_digests": [
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+   ],
+   "dependencies": [],
+   "cached_key": null
+  }
+ ],
+ "i9_entries": [
+  {
+   "package": "a",
+   "path": "x",
+   "kind": "file",
+   "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "package": "b",
+   "path": "x/y",
+   "kind": "directory"
+  },
+  {
+   "package": "a",
+   "path": "z",
+   "kind": "file",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  {
+   "package": "b",
+   "path": "z",
+   "kind": "file",
+   "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+ ],
+ "i10_os": "linux",
+ "i10_arch": "arm64",
+ "i10_features": [
+  "fast"
+ ],
+ "i10_variants": [
+  {
+   "id": "a",
+   "os": "linux",
+   "arch": "arm64",
+   "features": [
+    "fast"
+   ],
+   "priority": 0,
+   "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "id": "b",
+   "os": "*",
+   "arch": "arm64",
+   "features": [],
+   "priority": 0,
+   "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+ ]
+}

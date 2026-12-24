@@ -1,0 +1,361 @@
+{
+  "bind_header_rule": {
+    "explode": true,
+    "fields": {
+      "active": "bool",
+      "n": "int64"
+    },
+    "item": "",
+    "kind": "object",
+    "name": "h",
+    "required": true,
+    "style": "simple"
+  },
+  "bind_header_wire": "active=false,n=-8",
+  "bind_path_rule": {
+    "explode": true,
+    "fields": {
+      "flag": "bool",
+      "num": "int64"
+    },
+    "item": "",
+    "kind": "object",
+    "name": "params",
+    "required": true,
+    "style": "matrix"
+  },
+  "bind_path_wire": ";flag=false;num=-7",
+  "bind_query_rules": [
+    {
+      "explode": true,
+      "fields": {},
+      "item": "int64",
+      "kind": "array",
+      "name": "ids",
+      "required": true,
+      "style": "form"
+    },
+    {
+      "explode": true,
+      "fields": {
+        "active": "bool",
+        "tag": "string"
+      },
+      "item": "",
+      "kind": "object",
+      "name": "filter",
+      "required": true,
+      "style": "deepObject"
+    },
+    {
+      "explode": false,
+      "fields": {},
+      "item": "string",
+      "kind": "array",
+      "name": "sort",
+      "required": false,
+      "style": "pipeDelimited"
+    },
+    {
+      "explode": false,
+      "fields": {},
+      "item": "string",
+      "kind": "scalar",
+      "name": "note",
+      "required": false,
+      "style": "form"
+    }
+  ],
+  "bind_query_wire": "ids=-9223372036854775808&ids=9223372036854775807&filter%5Bactive%5D=false&filter%5Btag%5D=a%26b%2C%20c&sort=x%2Cy%7Cspace%20ok&note=",
+  "collisions_rules": [
+    {
+      "explode": true,
+      "fields": {
+        "id": "string",
+        "tag": "string"
+      },
+      "item": "",
+      "kind": "object",
+      "name": "filter",
+      "required": true,
+      "style": "form"
+    },
+    {
+      "explode": true,
+      "fields": {},
+      "item": "int64",
+      "kind": "array",
+      "name": "id",
+      "required": true,
+      "style": "form"
+    }
+  ],
+  "compare_after": [
+    {
+      "explode": false,
+      "fields": {},
+      "item": "int64",
+      "kind": "array",
+      "name": "ids",
+      "required": false,
+      "style": "form"
+    }
+  ],
+  "compare_before": [
+    {
+      "explode": true,
+      "fields": {},
+      "item": "int64",
+      "kind": "array",
+      "name": "ids",
+      "required": false,
+      "style": "form"
+    }
+  ],
+  "compare_witnesses": [
+    {
+      "ids": [
+        1
+      ]
+    },
+    {
+      "ids": [
+        1,
+        2
+      ]
+    },
+    {},
+    {
+      "ids": null
+    }
+  ],
+  "encode_header_input": {
+    "value": {
+      "active": false,
+      "n": -8
+    }
+  },
+  "encode_header_rule": {
+    "explode": true,
+    "fields": {
+      "active": "bool",
+      "n": "int64"
+    },
+    "item": "",
+    "kind": "object",
+    "name": "h",
+    "required": true,
+    "style": "simple"
+  },
+  "encode_path_input": {
+    "value": [
+      "north east",
+      "x,y"
+    ]
+  },
+  "encode_path_rule": {
+    "explode": true,
+    "fields": {},
+    "item": "string",
+    "kind": "array",
+    "name": "places",
+    "required": true,
+    "style": "label"
+  },
+  "encode_query_rules": [
+    {
+      "explode": true,
+      "fields": {},
+      "item": "int64",
+      "kind": "array",
+      "name": "ids",
+      "required": true,
+      "style": "form"
+    },
+    {
+      "explode": true,
+      "fields": {
+        "active": "bool",
+        "tag": "string"
+      },
+      "item": "",
+      "kind": "object",
+      "name": "filter",
+      "required": true,
+      "style": "deepObject"
+    },
+    {
+      "explode": false,
+      "fields": {},
+      "item": "string",
+      "kind": "array",
+      "name": "sort",
+      "required": false,
+      "style": "pipeDelimited"
+    },
+    {
+      "explode": false,
+      "fields": {},
+      "item": "string",
+      "kind": "scalar",
+      "name": "note",
+      "required": false,
+      "style": "form"
+    }
+  ],
+  "encode_query_values": {
+    "filter": {
+      "active": false,
+      "tag": "a&b, c"
+    },
+    "ids": [
+      -9223372036854775808,
+      9223372036854775807
+    ],
+    "note": "",
+    "sort": [
+      "x,y",
+      "space ok"
+    ]
+  },
+  "expression_exchange": {
+    "request": {
+      "body": null,
+      "header": {
+        "x-demo": "hello"
+      },
+      "method": "GET",
+      "path": {
+        "id": 7
+      },
+      "query": {
+        "page": 1
+      }
+    },
+    "response": {
+      "body": {
+        "data": [
+          {
+            "x": null
+          }
+        ]
+      },
+      "header": {},
+      "status": 200
+    }
+  },
+  "expression_expression": "$response.body#/data/0/x",
+  "graphql_input_schema": {
+    "fields": {
+      "explicit": {
+        "type": {
+          "kind": "scalar",
+          "nullable": true,
+          "scalar": "String"
+        }
+      },
+      "id": {
+        "type": {
+          "kind": "scalar",
+          "nullable": false,
+          "scalar": "ID"
+        }
+      },
+      "items": {
+        "type": {
+          "element": {
+            "kind": "scalar",
+            "nullable": false,
+            "scalar": "Int"
+          },
+          "kind": "list",
+          "nullable": false
+        }
+      },
+      "mode": {
+        "default": "fast",
+        "type": {
+          "kind": "enum",
+          "nullable": false,
+          "values": [
+            "fast",
+            "slow"
+          ]
+        }
+      },
+      "optional": {
+        "type": {
+          "kind": "scalar",
+          "nullable": true,
+          "scalar": "String"
+        }
+      }
+    },
+    "kind": "object",
+    "nullable": false
+  },
+  "graphql_input_values": {
+    "explicit": null,
+    "id": 42,
+    "items": 7
+  },
+  "graphql_null_declarations": [
+    {
+      "nullable": true,
+      "path": []
+    },
+    {
+      "nullable": true,
+      "path": [
+        "data"
+      ]
+    },
+    {
+      "nullable": false,
+      "path": [
+        "data",
+        "items"
+      ]
+    },
+    {
+      "nullable": false,
+      "path": [
+        "data",
+        "items",
+        0
+      ]
+    },
+    {
+      "nullable": false,
+      "path": [
+        "data",
+        "items",
+        0,
+        "name"
+      ]
+    },
+    {
+      "nullable": true,
+      "path": [
+        "other"
+      ]
+    }
+  ],
+  "graphql_null_envelope": {
+    "data": {
+      "data": null,
+      "other": "unexpected"
+    }
+  },
+  "graphql_null_error_paths": [
+    [
+      "data",
+      "items",
+      0,
+      "name"
+    ],
+    [
+      "other"
+    ]
+  ]
+}

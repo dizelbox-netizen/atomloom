@@ -1,0 +1,493 @@
+{
+  "schema_entities": [
+    {
+      "id": "a",
+      "types": [
+        "A"
+      ]
+    },
+    {
+      "id": "b",
+      "types": [
+        "B"
+      ]
+    },
+    {
+      "id": "c",
+      "types": [
+        "A"
+      ]
+    }
+  ],
+  "schema_triples": [
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "b"
+    },
+    {
+      "subject": "b",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "c",
+      "predicate": "q",
+      "object": "d"
+    }
+  ],
+  "schema_schema": [
+    {
+      "predicate": "p",
+      "domain": "A",
+      "range": "B",
+      "min_out": 1,
+      "max_out": 1
+    }
+  ],
+  "path_triples": [
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "b"
+    },
+    {
+      "subject": "b",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "c",
+      "predicate": "q",
+      "object": "d"
+    }
+  ],
+  "path_starts": [
+    "a"
+  ],
+  "path_path": [
+    {
+      "predicate": "p",
+      "reverse": false
+    },
+    {
+      "predicate": "q",
+      "reverse": false
+    }
+  ],
+  "closure_triples": [
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "b"
+    },
+    {
+      "subject": "b",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "c",
+      "predicate": "q",
+      "object": "d"
+    }
+  ],
+  "closure_rules": [
+    {
+      "id": "trans",
+      "kind": "compose",
+      "left": "p",
+      "right": "p",
+      "output": "p"
+    },
+    {
+      "id": "inv",
+      "kind": "inverse",
+      "left": "p",
+      "right": "",
+      "output": "back"
+    },
+    {
+      "id": "link",
+      "kind": "compose",
+      "left": "p",
+      "right": "q",
+      "output": "r"
+    }
+  ],
+  "equal_triples": [
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "b"
+    },
+    {
+      "subject": "b",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "c",
+      "predicate": "q",
+      "object": "d"
+    }
+  ],
+  "equal_equal": [
+    {
+      "left": "a",
+      "right": "b"
+    },
+    {
+      "left": "b",
+      "right": "c"
+    }
+  ],
+  "equal_different": [
+    {
+      "left": "a",
+      "right": "c"
+    },
+    {
+      "left": "a",
+      "right": "d"
+    }
+  ],
+  "types_types": [
+    {
+      "entity": "x",
+      "type": "Child"
+    },
+    {
+      "entity": "x",
+      "type": "Other"
+    }
+  ],
+  "types_subclasses": [
+    {
+      "child": "Child",
+      "parent": "Parent"
+    },
+    {
+      "child": "Parent",
+      "parent": "Top"
+    }
+  ],
+  "types_disjoint": [
+    {
+      "left": "Top",
+      "right": "Other"
+    }
+  ],
+  "temporal_facts": [
+    {
+      "subject": "a",
+      "predicate": "status",
+      "object": "x",
+      "start": 0,
+      "end": 3,
+      "source": "one"
+    },
+    {
+      "subject": "a",
+      "predicate": "status",
+      "object": "y",
+      "start": 2,
+      "end": 5,
+      "source": "two"
+    },
+    {
+      "subject": "a",
+      "predicate": "status",
+      "object": "z",
+      "start": 5,
+      "end": 6,
+      "source": "three"
+    },
+    {
+      "subject": "a",
+      "predicate": "status",
+      "object": "x",
+      "start": 1,
+      "end": 4,
+      "source": "same"
+    }
+  ],
+  "temporal_exclusive_predicates": [
+    "status"
+  ],
+  "supports_triples": [
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "b"
+    },
+    {
+      "subject": "b",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "c",
+      "predicate": "q",
+      "object": "d"
+    }
+  ],
+  "supports_rules": [
+    {
+      "id": "trans",
+      "kind": "compose",
+      "left": "p",
+      "right": "p",
+      "output": "p"
+    },
+    {
+      "id": "inv",
+      "kind": "inverse",
+      "left": "p",
+      "right": "",
+      "output": "back"
+    },
+    {
+      "id": "link",
+      "kind": "compose",
+      "left": "p",
+      "right": "q",
+      "output": "r"
+    }
+  ],
+  "supports_target": {
+    "subject": "a",
+    "predicate": "r",
+    "object": "d"
+  },
+  "core_triples": [
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "b"
+    },
+    {
+      "subject": "b",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "c",
+      "predicate": "q",
+      "object": "d"
+    }
+  ],
+  "core_rules": [
+    {
+      "id": "trans",
+      "kind": "compose",
+      "left": "p",
+      "right": "p",
+      "output": "p"
+    },
+    {
+      "id": "inv",
+      "kind": "inverse",
+      "left": "p",
+      "right": "",
+      "output": "back"
+    },
+    {
+      "id": "link",
+      "kind": "compose",
+      "left": "p",
+      "right": "q",
+      "output": "r"
+    }
+  ],
+  "core_forbidden": [
+    {
+      "subject": "a",
+      "predicate": "r",
+      "object": "d"
+    },
+    {
+      "subject": "c",
+      "predicate": "back",
+      "object": "a"
+    }
+  ],
+  "repair_triples": [
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "b"
+    },
+    {
+      "subject": "b",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "c",
+      "predicate": "q",
+      "object": "d"
+    }
+  ],
+  "repair_rules": [
+    {
+      "id": "trans",
+      "kind": "compose",
+      "left": "p",
+      "right": "p",
+      "output": "p"
+    },
+    {
+      "id": "inv",
+      "kind": "inverse",
+      "left": "p",
+      "right": "",
+      "output": "back"
+    },
+    {
+      "id": "link",
+      "kind": "compose",
+      "left": "p",
+      "right": "q",
+      "output": "r"
+    }
+  ],
+  "repair_forbidden": [
+    {
+      "subject": "a",
+      "predicate": "r",
+      "object": "d"
+    },
+    {
+      "subject": "c",
+      "predicate": "back",
+      "object": "a"
+    }
+  ],
+  "join_triples": [
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "b"
+    },
+    {
+      "subject": "b",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "a",
+      "predicate": "p",
+      "object": "c"
+    },
+    {
+      "subject": "c",
+      "predicate": "q",
+      "object": "d"
+    }
+  ],
+  "join_patterns": [
+    {
+      "subject": {
+        "var": "x"
+      },
+      "predicate": "p",
+      "object": {
+        "var": "y"
+      }
+    },
+    {
+      "subject": {
+        "var": "y"
+      },
+      "predicate": "q",
+      "object": {
+        "var": "z"
+      }
+    }
+  ],
+  "homo_source": [
+    {
+      "subject": {
+        "var": "x"
+      },
+      "predicate": "p",
+      "object": {
+        "var": "y"
+      }
+    },
+    {
+      "subject": {
+        "var": "y"
+      },
+      "predicate": "q",
+      "object": {
+        "const": "d"
+      }
+    }
+  ],
+  "homo_target": [
+    {
+      "subject": {
+        "const": "a"
+      },
+      "predicate": "p",
+      "object": {
+        "var": "u"
+      }
+    },
+    {
+      "subject": {
+        "var": "u"
+      },
+      "predicate": "q",
+      "object": {
+        "const": "d"
+      }
+    },
+    {
+      "subject": {
+        "var": "z"
+      },
+      "predicate": "p",
+      "object": {
+        "var": "z"
+      }
+    }
+  ]
+}

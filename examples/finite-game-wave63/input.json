@@ -1,0 +1,120 @@
+{
+  "minimax_payoffs": [
+    [
+      1,
+      -1
+    ],
+    [
+      -1,
+      1
+    ]
+  ],
+  "pure_row_payoffs": [
+    [
+      3,
+      0
+    ],
+    [
+      0,
+      2
+    ]
+  ],
+  "pure_column_payoffs": [
+    [
+      2,
+      0
+    ],
+    [
+      0,
+      3
+    ]
+  ],
+  "dominance_row_payoffs": [
+    [
+      3,
+      2
+    ],
+    [
+      1,
+      0
+    ]
+  ],
+  "dominance_column_payoffs": [
+    [
+      1,
+      4
+    ],
+    [
+      2,
+      5
+    ]
+  ],
+  "correlated_row_payoffs": [
+    [
+      3,
+      0
+    ],
+    [
+      0,
+      2
+    ]
+  ],
+  "correlated_column_payoffs": [
+    [
+      2,
+      0
+    ],
+    [
+      0,
+      3
+    ]
+  ],
+  "regret_row_payoffs": [
+    [
+      1,
+      -1
+    ],
+    [
+      -1,
+      1
+    ]
+  ],
+  "regret_column_payoffs": [
+    [
+      -1,
+      1
+    ],
+    [
+      1,
+      -1
+    ]
+  ],
+  "regret_row_weights": [
+    1,
+    2
+  ],
+  "regret_column_weights": [
+    3,
+    1
+  ],
+  "shapley_coalition_values": [
+    0,
+    1,
+    2,
+    3,
+    3,
+    4,
+    5,
+    10
+  ],
+  "least_values": [
+    0,
+    0,
+    0,
+    1,
+    0,
+    1,
+    1,
+    1
+  ]
+}

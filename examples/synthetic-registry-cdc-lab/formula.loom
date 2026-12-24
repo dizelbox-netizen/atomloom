@@ -1,0 +1,77 @@
+loom 1;
+formula synthetic_registry_cdc_lab;
+
+input writer_schema: records;
+input reader_schema: records;
+input previous: records;
+input frontiers: records;
+input declarations: records;
+input batches: records;
+input transactions: records;
+input source_labels: records;
+input top_k: int64;
+
+
+# Audit only the declared schema compatibility.
+let compatibility = schema.audit_stable_field_id_compatibility@1.0.0(old = $inputs.writer_schema, new = $inputs.reader_schema);
+
+# Committed interval coverage is a gate, not a complete listing snapshot.
+let coverage = records.audit_partition_commit_batches_int@1.0.0(frontiers = $inputs.frontiers, transactions = $inputs.declarations, batches = $inputs.batches);
+let coverage_valid = object.get_bool@1.0.0(object = $steps.coverage, field = "valid");
+let committed = records.where_bool@1.0.0(rows = $inputs.declarations, field = "committed", equals = true);
+let declared_tx_ids = records.project@1.0.0(rows = $steps.committed, columns = ["tx"]);
+let event_tx_ids = records.project@1.0.0(rows = $inputs.transactions, columns = ["tx"]);
+let declared_sorted = records.sort_by@1.0.0(rows = $steps.declared_tx_ids, key = "tx");
+let events_sorted = records.sort_by@1.0.0(rows = $steps.event_tx_ids, key = "tx");
+let tx_ids_match = logic.equal_records@1.0.0(a = $steps.declared_sorted, b = $steps.events_sorted);
+let batch_gate = logic.and@1.0.0(a = $steps.coverage_valid, b = $steps.tx_ids_match);
+
+# Rename and fill only explicit field-ID defaults.
+let migrated = records.migrate_stable_field_id_rows@1.0.0(writer = $inputs.writer_schema, reader = $inputs.reader_schema, rows = $inputs.previous);
+let baseline = object.get_records@1.0.0(object = $steps.migrated, field = "rows");
+let baseline_sorted = records.sort_by@1.0.0(rows = $steps.baseline, key = "id");
+let enveloped = records.pack_extra_fields@1.0.0(rows = $steps.baseline_sorted, fields = ["id","version"], extras_field = "value");
+
+# Apply only supplied exact before-image changes, no inferred removal.
+assert replayed when $steps.batch_gate then records.replay_versioned_before_image_transactions_int@1.0.0(base = $steps.enveloped, transactions = $inputs.transactions);
+let versioned_state = object.get_records@1.0.0(object = $steps.replayed, field = "state");
+let receipts = object.get_records@1.0.0(object = $steps.replayed, field = "receipts");
+let flattened = records.unpack_extra_fields@1.0.0(rows = $steps.versioned_state, extras_field = "value");
+let validated = records.migrate_stable_field_id_rows@1.0.0(writer = $inputs.reader_schema, reader = $inputs.reader_schema, rows = $steps.flattened);
+let registry = object.get_records@1.0.0(object = $steps.validated, field = "rows");
+
+# Net structural changes; unchanged means no net change, not freshness.
+let changes = records.snapshot_diff@1.0.0(before = $steps.baseline_sorted, after = $steps.registry, key = "id");
+let net_unchanged = records.difference_by@1.0.0(rows = $steps.registry, exclude = $steps.changes, key = "id");
+
+# Compute exact signed row-support delta from replayed registry.
+let base_counts = records.multiset_diff@1.0.0(before = [], after = $steps.baseline_sorted);
+let base_bag = records.project_mapping@1.0.0(rows = $steps.base_counts, columns = {"row":"row","count":"delta"});
+let change_counts = records.multiset_diff@1.0.0(before = $steps.baseline_sorted, after = $steps.registry);
+let signed_delta = records.project_mapping@1.0.0(rows = $steps.change_counts, columns = {"row":"row","count":"delta"});
+let reconciled_bag = records.apply_signed_bag_multiplicity_delta_int@1.0.0(base = $steps.base_bag, delta = $steps.signed_delta);
+
+# Derived views all use the same computed signed delta.
+let group_change = records.incremental_bag_group_extrema_delta_int@1.0.0(base = $steps.base_bag, delta = $steps.signed_delta, group_field = "source", value_field = "price");
+let house_support_change = records.incremental_distinct_projection_support_int@1.0.0(base = $steps.base_bag, delta = $steps.signed_delta, fields = ["house"]);
+let top_change = records.incremental_bag_top_k_membership_int@1.0.0(base = $steps.base_bag, delta = $steps.signed_delta, score_field = "price", k = $inputs.top_k);
+
+# Optional saved source metadata; unknown source produces null extension.
+let label_counts = records.multiset_diff@1.0.0(before = [], after = $inputs.source_labels);
+let label_bag = records.project_mapping@1.0.0(rows = $steps.label_counts, columns = {"row":"row","count":"delta"});
+let source_label_change = records.incremental_bag_left_outer_join_delta_int@1.0.0(left = $steps.base_bag, left_delta = $steps.signed_delta, right = $steps.label_bag, right_delta = [], left_key = "source", right_key = "source");
+
+output compatibility = $steps.compatibility;
+output coverage = $steps.coverage;
+output migrated = $steps.migrated;
+output receipts = $steps.receipts;
+output versioned_state = $steps.versioned_state;
+output registry = $steps.registry;
+output changes = $steps.changes;
+output net_unchanged = $steps.net_unchanged;
+output signed_delta = $steps.signed_delta;
+output reconciled_bag = $steps.reconciled_bag;
+output group_change = $steps.group_change;
+output house_support_change = $steps.house_support_change;
+output top_change = $steps.top_change;
+output source_label_change = $steps.source_label_change;

@@ -1,0 +1,628 @@
+{
+  "compat_old": [
+    {
+      "id": 1,
+      "name": "old",
+      "kind": "int64",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 2,
+      "name": "retire",
+      "kind": "string",
+      "required": false,
+      "nullable": true,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 3,
+      "name": "maybe",
+      "kind": "bool",
+      "required": false,
+      "nullable": true,
+      "has_default": false,
+      "default": null
+    }
+  ],
+  "compat_new": [
+    {
+      "id": 1,
+      "name": "new",
+      "kind": "int64",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 3,
+      "name": "maybe2",
+      "kind": "bool",
+      "required": false,
+      "nullable": true,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 4,
+      "name": "added",
+      "kind": "string",
+      "required": true,
+      "nullable": false,
+      "has_default": true,
+      "default": "x"
+    }
+  ],
+  "migrate_writer": [
+    {
+      "id": 1,
+      "name": "old",
+      "kind": "int64",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 2,
+      "name": "retire",
+      "kind": "string",
+      "required": false,
+      "nullable": true,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 3,
+      "name": "maybe",
+      "kind": "bool",
+      "required": false,
+      "nullable": true,
+      "has_default": false,
+      "default": null
+    }
+  ],
+  "migrate_reader": [
+    {
+      "id": 1,
+      "name": "new",
+      "kind": "int64",
+      "required": true,
+      "nullable": false,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 3,
+      "name": "maybe2",
+      "kind": "bool",
+      "required": false,
+      "nullable": true,
+      "has_default": false,
+      "default": null
+    },
+    {
+      "id": 4,
+      "name": "added",
+      "kind": "string",
+      "required": true,
+      "nullable": false,
+      "has_default": true,
+      "default": "x"
+    }
+  ],
+  "migrate_rows": [
+    {
+      "old": 3,
+      "retire": null
+    },
+    {
+      "old": 5,
+      "maybe": false
+    },
+    {
+      "old": -2,
+      "maybe": null
+    }
+  ],
+  "bag_base": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": 2
+    },
+    {
+      "row": {
+        "id": "b",
+        "key": 1,
+        "value": 9
+      },
+      "count": 1
+    },
+    {
+      "row": {
+        "id": "c",
+        "key": 2,
+        "value": 1
+      },
+      "count": 1
+    }
+  ],
+  "bag_delta": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": -2
+    },
+    {
+      "row": {
+        "id": "d",
+        "key": 2,
+        "value": 7
+      },
+      "count": 2
+    }
+  ],
+  "inner_left": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": 2
+    },
+    {
+      "row": {
+        "id": "b",
+        "key": 1,
+        "value": 9
+      },
+      "count": 1
+    },
+    {
+      "row": {
+        "id": "c",
+        "key": 2,
+        "value": 1
+      },
+      "count": 1
+    }
+  ],
+  "inner_left_delta": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": -2
+    },
+    {
+      "row": {
+        "id": "d",
+        "key": 2,
+        "value": 7
+      },
+      "count": 2
+    }
+  ],
+  "inner_right": [
+    {
+      "row": {
+        "key": 1,
+        "name": "one"
+      },
+      "count": 2
+    }
+  ],
+  "inner_right_delta": [
+    {
+      "row": {
+        "key": 1,
+        "name": "one"
+      },
+      "count": -2
+    },
+    {
+      "row": {
+        "key": 2,
+        "name": "two"
+      },
+      "count": 3
+    }
+  ],
+  "inner_left_key": "key",
+  "inner_right_key": "key",
+  "outer_left": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": 2
+    },
+    {
+      "row": {
+        "id": "b",
+        "key": 1,
+        "value": 9
+      },
+      "count": 1
+    },
+    {
+      "row": {
+        "id": "c",
+        "key": 2,
+        "value": 1
+      },
+      "count": 1
+    }
+  ],
+  "outer_left_delta": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": -2
+    },
+    {
+      "row": {
+        "id": "d",
+        "key": 2,
+        "value": 7
+      },
+      "count": 2
+    }
+  ],
+  "outer_right": [
+    {
+      "row": {
+        "key": 1,
+        "name": "one"
+      },
+      "count": 2
+    }
+  ],
+  "outer_right_delta": [
+    {
+      "row": {
+        "key": 1,
+        "name": "one"
+      },
+      "count": -2
+    },
+    {
+      "row": {
+        "key": 2,
+        "name": "two"
+      },
+      "count": 3
+    }
+  ],
+  "outer_left_key": "key",
+  "outer_right_key": "key",
+  "group_base": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": 2
+    },
+    {
+      "row": {
+        "id": "b",
+        "key": 1,
+        "value": 9
+      },
+      "count": 1
+    },
+    {
+      "row": {
+        "id": "c",
+        "key": 2,
+        "value": 1
+      },
+      "count": 1
+    }
+  ],
+  "group_delta": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": -2
+    },
+    {
+      "row": {
+        "id": "d",
+        "key": 2,
+        "value": 7
+      },
+      "count": 2
+    }
+  ],
+  "group_group_field": "key",
+  "group_value_field": "value",
+  "distinct_base": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": 2
+    },
+    {
+      "row": {
+        "id": "b",
+        "key": 1,
+        "value": 9
+      },
+      "count": 1
+    },
+    {
+      "row": {
+        "id": "c",
+        "key": 2,
+        "value": 1
+      },
+      "count": 1
+    }
+  ],
+  "distinct_delta": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": -2
+    },
+    {
+      "row": {
+        "id": "d",
+        "key": 2,
+        "value": 7
+      },
+      "count": 2
+    }
+  ],
+  "distinct_fields": [
+    "key"
+  ],
+  "top_base": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": 2
+    },
+    {
+      "row": {
+        "id": "b",
+        "key": 1,
+        "value": 9
+      },
+      "count": 1
+    },
+    {
+      "row": {
+        "id": "c",
+        "key": 2,
+        "value": 1
+      },
+      "count": 1
+    }
+  ],
+  "top_delta": [
+    {
+      "row": {
+        "id": "a",
+        "key": 1,
+        "value": 3
+      },
+      "count": -2
+    },
+    {
+      "row": {
+        "id": "d",
+        "key": 2,
+        "value": 7
+      },
+      "count": 2
+    }
+  ],
+  "top_score_field": "value",
+  "top_k": 3,
+  "barrier_frontiers": [
+    {
+      "partition": "a",
+      "start": 0,
+      "end": 5
+    },
+    {
+      "partition": "b",
+      "start": 0,
+      "end": 4
+    }
+  ],
+  "barrier_transactions": [
+    {
+      "tx": "t1",
+      "partitions": [
+        "a",
+        "b"
+      ],
+      "committed": true
+    },
+    {
+      "tx": "t2",
+      "partitions": [
+        "a"
+      ],
+      "committed": true
+    },
+    {
+      "tx": "t3",
+      "partitions": [
+        "b"
+      ],
+      "committed": false
+    }
+  ],
+  "barrier_batches": [
+    {
+      "tx": "t1",
+      "partition": "a",
+      "start": 0,
+      "end": 3,
+      "committed": true
+    },
+    {
+      "tx": "t1",
+      "partition": "b",
+      "start": 0,
+      "end": 2,
+      "committed": true
+    },
+    {
+      "tx": "t2",
+      "partition": "a",
+      "start": 2,
+      "end": 4,
+      "committed": true
+    },
+    {
+      "tx": "t3",
+      "partition": "b",
+      "start": 2,
+      "end": 4,
+      "committed": false
+    }
+  ],
+  "cdc_base": [
+    {
+      "id": "a",
+      "version": 1,
+      "value": {
+        "n": 3
+      }
+    }
+  ],
+  "cdc_transactions": [
+    {
+      "tx": "t1",
+      "events": [
+        {
+          "id": "a",
+          "before": {
+            "version": 1,
+            "value": {
+              "n": 3
+            }
+          },
+          "after": {
+            "version": 2,
+            "value": {
+              "n": 4
+            }
+          }
+        },
+        {
+          "id": "b",
+          "before": null,
+          "after": {
+            "version": 1,
+            "value": {
+              "n": 8
+            }
+          }
+        }
+      ]
+    },
+    {
+      "tx": "t2",
+      "events": [
+        {
+          "id": "a",
+          "before": {
+            "version": 2,
+            "value": {
+              "n": 4
+            }
+          },
+          "after": null
+        }
+      ]
+    }
+  ],
+  "lineage_nodes": [
+    "s",
+    "t",
+    "a",
+    "b",
+    "z"
+  ],
+  "lineage_sources": [
+    {
+      "node": "s",
+      "amount": 12
+    },
+    {
+      "node": "t",
+      "amount": 2
+    }
+  ],
+  "lineage_edges": [
+    {
+      "to": "a",
+      "numerator": 1,
+      "denominator": 2,
+      "from": "s"
+    },
+    {
+      "to": "b",
+      "numerator": 1,
+      "denominator": 3,
+      "from": "s"
+    },
+    {
+      "to": "z",
+      "numerator": 1,
+      "denominator": 2,
+      "from": "a"
+    },
+    {
+      "to": "z",
+      "numerator": 1,
+      "denominator": 1,
+      "from": "b"
+    },
+    {
+      "to": "z",
+      "numerator": 1,
+      "denominator": 2,
+      "from": "t"
+    }
+  ]
+}

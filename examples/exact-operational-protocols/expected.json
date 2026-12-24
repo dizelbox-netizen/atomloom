@@ -1,0 +1,171 @@
+{
+  "walk": {
+    "feasible": true,
+    "cost_decimal": "1",
+    "nodes": [
+      0,
+      1,
+      1,
+      2
+    ],
+    "arc_ordinals": [
+      0,
+      1,
+      2
+    ]
+  },
+  "commit": {
+    "events": [
+      {
+        "ordinal": 0,
+        "status": "accepted"
+      },
+      {
+        "ordinal": 1,
+        "status": "accepted"
+      },
+      {
+        "ordinal": 2,
+        "status": "commit_without_all_yes"
+      },
+      {
+        "ordinal": 3,
+        "status": "accepted"
+      },
+      {
+        "ordinal": 4,
+        "status": "accepted"
+      },
+      {
+        "ordinal": 5,
+        "status": "accepted"
+      },
+      {
+        "ordinal": 6,
+        "status": "accepted"
+      },
+      {
+        "ordinal": 7,
+        "status": "accepted"
+      },
+      {
+        "ordinal": 8,
+        "status": "accepted"
+      }
+    ],
+    "summary": [
+      {
+        "transaction": 7,
+        "decision": "commit",
+        "votes": 2,
+        "applications": 1,
+        "invalid_events": 1
+      },
+      {
+        "transaction": 8,
+        "decision": "abort",
+        "votes": 0,
+        "applications": 1,
+        "invalid_events": 0
+      }
+    ]
+  },
+  "dfa": {
+    "start": 0,
+    "accepting": [
+      false,
+      false,
+      true
+    ],
+    "transitions": [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        2,
+        2
+      ]
+    ],
+    "original_to_minimized": [
+      0,
+      1,
+      1,
+      2,
+      null
+    ]
+  },
+  "tree": {
+    "feasible": true,
+    "cost_decimal": "5",
+    "labels": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "round_robin": {
+    "slices": [
+      {
+        "job": 0,
+        "start": -2,
+        "end": 0
+      },
+      {
+        "job": 1,
+        "start": 0,
+        "end": 1
+      },
+      {
+        "job": 2,
+        "start": 1,
+        "end": 3
+      },
+      {
+        "job": 0,
+        "start": 3,
+        "end": 5
+      },
+      {
+        "job": 1,
+        "start": 5,
+        "end": 6
+      },
+      {
+        "job": 0,
+        "start": 6,
+        "end": 7
+      }
+    ],
+    "jobs": [
+      {
+        "job": 0,
+        "finish": 7,
+        "wait_decimal": "4"
+      },
+      {
+        "job": 1,
+        "finish": 6,
+        "wait_decimal": "5"
+      },
+      {
+        "job": 2,
+        "finish": 3,
+        "wait_decimal": "1"
+      }
+    ]
+  },
+  "cnf": {
+    "count": 3,
+    "first_assignment": [
+      false,
+      false,
+      true
+    ]
+  }
+}

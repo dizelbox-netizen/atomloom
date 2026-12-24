@@ -1,0 +1,1 @@
+{"schema":1,"dataset":"calibration","revision":"v1","split":"holdout","cases":[{"id":"holdout-0","group":"holdout-group-0","as_of_unix":110,"input":{"pressure":9},"expected":{"prediction":29}},{"id":"holdout-1","group":"holdout-group-1","as_of_unix":111,"input":{"pressure":10},"expected":{"prediction":32}}]}

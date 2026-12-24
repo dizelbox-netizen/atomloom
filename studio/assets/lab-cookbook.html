@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Лаборатории · AtomLoom Studio</title>
+  <link rel="stylesheet" href="/lab-cookbook.css">
+  <script defer src="/lab-cookbook.js"></script>
+</head>
+<body>
+<header class="masthead"><div class="wrap head">
+  <div><p class="kicker">ATOMLOOM · STUDIO</p><h1>Лаборатории</h1><p class="muted">Готовые исследовательские формулы, входные контракты и сохранённые синтетические сценарии.</p></div>
+  <a class="button secondary" href="/#editor">Открыть редактор ↗</a>
+</div></header>
+<main class="wrap">
+  <aside class="notice"><strong>Только просмотр.</strong> Здесь ничего не запускается. Входы и ожидаемые результаты синтетические, а не живые запросы, актуальные данные или прогноз.</aside>
+  <p id="load-status" class="muted" role="status" aria-live="polite">Загрузка каталога…</p>
+  <noscript><p class="notice">Для локального каталога нужен JavaScript. Формулы автоматически не выполняются.</p></noscript>
+  <div id="cookbook" class="layout" hidden>
+    <nav class="sidebar" aria-label="Каталог лабораторий">
+      <div class="filters">
+        <label for="search">Найти лабораторию</label><input type="search" id="search" autocomplete="off" placeholder="Название, тема, атом, ID">
+        <label for="topic">Тематика</label><select id="topic"><option value="">Все темы</option></select>
+        <p id="results-count" class="muted" role="status" aria-live="polite"></p>
+      </div>
+      <div id="lab-list" class="lab-list"></div>
+    </nav>
+    <section id="lab-panel" class="panel" aria-labelledby="lab-title" hidden>
+      <div class="lab-heading"><div><p id="lab-topic" class="kicker"></p><h2 id="lab-title"></h2><p id="lab-id" class="mono muted"></p></div><span id="lab-counts" class="badge"></span></div>
+      <p id="lab-summary"></p>
+      <section class="section" aria-labelledby="scenario-title">
+        <h3 id="scenario-title">1. Сценарий и входные данные</h3>
+        <label for="scenario">Сценарий</label><select id="scenario"></select>
+        <p id="scenario-state" class="muted" role="status" aria-live="polite"></p>
+        <div class="two-col">
+          <div class="code-card"><h4>Входной JSON (исходный текст)</h4><pre id="scenario-input" tabindex="0"></pre></div>
+          <div class="code-card"><h4>Ожидаемый JSON (не текущий запуск)</h4><pre id="scenario-expected" tabindex="0"></pre></div>
+        </div>
+        <div class="actions"><button type="button" id="download" class="button primary" disabled>Скачать Workspace</button><a class="button secondary" href="/#editor">Перейти к редактору</a></div>
+        <p class="muted">После проверки SHA-256 скачивается исходный Workspace без изменений. В редакторе нажмите «Открыть файл формулы и входов» и выберите скачанный файл. Inspect и Preview — отдельные явные действия пользователя.</p>
+      </section>
+      <section class="section" aria-labelledby="structure-title">
+        <h3 id="structure-title">2. Как устроена формула</h3><p class="muted">Типизированные порты, ссылки, зависимости, управляющие операторы и локальные определения. Имена атомов сохраняют версии.</p>
+        <div id="atom-list" class="atom-list"></div><div id="formula-sections"></div>
+      </section>
+      <section class="section" aria-labelledby="source-title">
+        <h3 id="source-title">3. Исходники и идентичность</h3><p class="muted">Исходные строки сохранённых материалов. SHA-256 — записи каталога, не разрешение на запуск или доказательство происхождения.</p>
+        <dl id="hashes" class="hash-grid"></dl>
+        <details class="raw"><summary>Полный редактируемый Loom</summary><pre id="source" tabindex="0"></pre></details>
+        <details class="raw"><summary>Полная переносимая формула JSON</summary><pre id="portable" tabindex="0"></pre></details>
+        <details class="raw"><summary>Полный Workspace выбранного сценария</summary><pre id="workspace" tabindex="0"></pre></details>
+      </section>
+    </section>
+    <section id="empty" class="panel empty" hidden><h2>Ничего не найдено</h2><p>Измените поиск или тему.</p></section>
+  </div>
+</main>
+<footer class="wrap footer">AtomLoom Lab Cookbook · локальные сохранённые сценарии</footer>
+</body>
+</html>

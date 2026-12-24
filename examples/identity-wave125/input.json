@@ -1,0 +1,318 @@
+{
+  "matching_left_count": 3,
+  "matching_right_count": 2,
+  "matching_edges": [
+    {
+      "left": 0,
+      "right": 0,
+      "weight": 4
+    },
+    {
+      "left": 0,
+      "right": 1,
+      "weight": 4
+    },
+    {
+      "left": 1,
+      "right": 0,
+      "weight": 4
+    },
+    {
+      "left": 1,
+      "right": 1,
+      "weight": 4
+    },
+    {
+      "left": 2,
+      "right": 1,
+      "weight": 0
+    }
+  ],
+  "partition_sources": [
+    "a",
+    "b",
+    "c",
+    "a"
+  ],
+  "partition_pairs": [
+    {
+      "left": 0,
+      "right": 1,
+      "weight": 4
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "weight": 3
+    },
+    {
+      "left": 0,
+      "right": 2,
+      "weight": -2
+    },
+    {
+      "left": 1,
+      "right": 3,
+      "weight": 4
+    }
+  ],
+  "partition_cannot_link": [
+    {
+      "left": 2,
+      "right": 3
+    }
+  ],
+  "repair_node_count": 3,
+  "repair_evidence": [
+    {
+      "left": 0,
+      "right": 1,
+      "same": true,
+      "cost": 3
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "same": true,
+      "cost": 2
+    },
+    {
+      "left": 0,
+      "right": 2,
+      "same": false,
+      "cost": 4
+    }
+  ],
+  "track_nodes": [
+    {
+      "tick": 1,
+      "start_cost": 4,
+      "end_cost": 3
+    },
+    {
+      "tick": 2,
+      "start_cost": 4,
+      "end_cost": 3
+    },
+    {
+      "tick": 2,
+      "start_cost": 4,
+      "end_cost": 3
+    },
+    {
+      "tick": 3,
+      "start_cost": 4,
+      "end_cost": 3
+    }
+  ],
+  "track_links": [
+    {
+      "left": 0,
+      "right": 1,
+      "weight": 1
+    },
+    {
+      "left": 0,
+      "right": 2,
+      "weight": 1
+    },
+    {
+      "left": 1,
+      "right": 3,
+      "weight": 2
+    },
+    {
+      "left": 2,
+      "right": 3,
+      "weight": 1
+    }
+  ],
+  "blocking_truth": [
+    {
+      "left": 0,
+      "right": 0
+    },
+    {
+      "left": 1,
+      "right": 2
+    }
+  ],
+  "blocking_passes": [
+    [
+      {
+        "left": 0,
+        "right": 0
+      },
+      {
+        "left": 0,
+        "right": 1
+      }
+    ],
+    [
+      {
+        "left": 0,
+        "right": 0
+      },
+      {
+        "left": 1,
+        "right": 2
+      }
+    ]
+  ],
+  "blocking_left_count": 3,
+  "blocking_right_count": 3,
+  "transitions_states": [
+    0,
+    null,
+    null,
+    1,
+    null,
+    0
+  ],
+  "duration_ticks": [
+    0,
+    2,
+    5,
+    7
+  ],
+  "duration_states": [
+    0,
+    null,
+    1,
+    null
+  ],
+  "duration_end": 10,
+  "duration_budget": 2,
+  "price_before": [
+    {
+      "id": "a",
+      "tick": 1,
+      "currency": "RUB",
+      "unit": "m",
+      "price": 10,
+      "quantity": 2
+    },
+    {
+      "id": "b",
+      "tick": 1,
+      "currency": "RUB",
+      "unit": "unit",
+      "price": 5,
+      "quantity": 4
+    },
+    {
+      "id": "c",
+      "tick": 1,
+      "currency": "RUB",
+      "unit": "m",
+      "price": 7,
+      "quantity": 1
+    },
+    {
+      "id": "d",
+      "tick": 1,
+      "currency": "USD",
+      "unit": "m",
+      "price": 3,
+      "quantity": 1
+    }
+  ],
+  "price_after": [
+    {
+      "id": "a",
+      "tick": 2,
+      "currency": "RUB",
+      "unit": "m",
+      "price": 12,
+      "quantity": 3
+    },
+    {
+      "id": "b",
+      "tick": 2,
+      "currency": "RUB",
+      "unit": "unit",
+      "price": 7,
+      "quantity": 2
+    },
+    {
+      "id": "d",
+      "tick": 2,
+      "currency": "USD",
+      "unit": "kg",
+      "price": 4,
+      "quantity": 1
+    },
+    {
+      "id": "e",
+      "tick": 2,
+      "currency": "RUB",
+      "unit": "m",
+      "price": 9,
+      "quantity": 1
+    }
+  ],
+  "price_before_tick": 1,
+  "price_after_tick": 2,
+  "rand_predicted": [
+    "a",
+    "a",
+    "b",
+    "c"
+  ],
+  "rand_known": [
+    "x",
+    null,
+    "y",
+    null
+  ],
+  "coverage_candidates": [
+    {
+      "family": "a",
+      "fields": [
+        "x",
+        "y"
+      ],
+      "cost": 2
+    },
+    {
+      "family": "a",
+      "fields": [
+        "x"
+      ],
+      "cost": 1
+    },
+    {
+      "family": "b",
+      "fields": [
+        "x"
+      ],
+      "cost": 2
+    },
+    {
+      "family": "c",
+      "fields": [
+        "y"
+      ],
+      "cost": 3
+    }
+  ],
+  "coverage_requirements": [
+    {
+      "field": "x",
+      "weight": 5,
+      "min_families": 2
+    },
+    {
+      "field": "y",
+      "weight": 2,
+      "min_families": 1
+    }
+  ],
+  "coverage_budget": 4,
+  "capture_first": 5,
+  "capture_second": 6,
+  "capture_overlap": 3,
+  "capture_maximum_population": 30,
+  "capture_alpha_numerator": 1,
+  "capture_alpha_denominator": 10
+}

@@ -1,0 +1,7 @@
+loom 1;
+formula saved_rfc7468_textual_blocks;
+input blocks: records;
+let text = file.encode_rfc7468_textual_blocks@1.0.0(blocks=$inputs.blocks);
+let decoded = file.decode_rfc7468_textual_blocks@1.0.0(text=$steps.text);
+output text=$steps.text;
+output blocks=$steps.decoded;

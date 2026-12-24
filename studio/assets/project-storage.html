@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Хранилища · AtomLoom Studio</title><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/project-storage.css"><script defer src="/project-storage.js"></script></head>
+<body><main class="storage-shell"><nav aria-label="Разделы Studio"><a href="/#compose">← Конструктор Studio</a> <strong>Хранилища</strong></nav>
+<h1>Хранилища проектов</h1><p>Локальный доступ к явно подключённому хранилищу. Один атом за запуск; общей транзакции между запусками нет. Здесь нет произвольных путей или удалённого доступа.</p>
+<section><h2>Доступ</h2><label>Ключ локального запуска <input type="password" id="storage-token" autocomplete="off" spellcheck="false"></label><button id="storage-connect" type="button">Подключиться</button><p id="storage-status" role="status">Нет подключения.</p><p>Активный проект: <code id="storage-project">—</code></p><pre id="storage-grants"></pre></section>
+<section><h2>Реестр хранилищ</h2><p>Сведения без содержимого объектов. Офлайн-метаданные могут быть устаревшими.</p><label>Непрозрачный ID проекта <input id="storage-inspect-id" spellcheck="false"></label><button id="storage-list" type="button" disabled>Список</button> <button id="storage-meta" type="button" disabled>Сведения</button> <button id="storage-history" type="button" disabled>История квитанций</button><pre id="storage-meta-result"></pre></section>
+<section><h2>Формула хранения</h2><label>Разрешённый атом <select id="storage-atom"></select></label><button type="button" id="storage-template" disabled>Создать черновик</button>
+<label>Формула JSON<textarea id="storage-formula" rows="12" spellcheck="false"></textarea></label>
+<label>Входные данные JSON<textarea id="storage-inputs" rows="8" spellcheck="false"></textarea></label>
+<label>ID операции (сохраните для повтора той же записи)<input id="storage-operation" spellcheck="false"></label><button id="storage-new-op" type="button" disabled>Новый ID операции</button>
+<button id="storage-review" type="button" disabled>Проверить формулу (без запуска)</button>
+<button id="storage-execute" type="button" disabled>Выполнить проверенную формулу</button>
+<p>Повтор записи с тем же ID и точной формулой возвращает сохранённую квитанцию; несовместимый повтор отклоняется. Чтение выполняется заново.</p>
+<pre id="storage-review-result"></pre><pre id="storage-result"></pre></section></main></body></html>

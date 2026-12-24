@@ -1,0 +1,116 @@
+{
+  "pseudo": {
+    "rank": 1,
+    "pseudoinverse": [
+      [
+        {
+          "numerator": "1",
+          "denominator": "25"
+        },
+        {
+          "numerator": "2",
+          "denominator": "25"
+        }
+      ],
+      [
+        {
+          "numerator": "2",
+          "denominator": "25"
+        },
+        {
+          "numerator": "4",
+          "denominator": "25"
+        }
+      ]
+    ]
+  },
+  "orthogonal": [
+    {
+      "degree": 0,
+      "coefficients": [
+        {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      ],
+      "squared_norm": {
+        "numerator": "3",
+        "denominator": "1"
+      }
+    },
+    {
+      "degree": 1,
+      "coefficients": [
+        {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      ],
+      "squared_norm": {
+        "numerator": "2",
+        "denominator": "1"
+      }
+    },
+    {
+      "degree": 2,
+      "coefficients": [
+        {
+          "numerator": "-2",
+          "denominator": "3"
+        },
+        {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      ],
+      "squared_norm": {
+        "numerator": "2",
+        "denominator": "3"
+      }
+    }
+  ],
+  "ranked": {
+    "rank": "2",
+    "selection_count": "6"
+  },
+  "unranked": [
+    0,
+    2
+  ],
+  "inflation": [
+    {
+      "column": 0,
+      "status": "perfect_collinearity",
+      "r_squared": {
+        "numerator": "1",
+        "denominator": "1"
+      },
+      "vif": null
+    },
+    {
+      "column": 1,
+      "status": "perfect_collinearity",
+      "r_squared": {
+        "numerator": "1",
+        "denominator": "1"
+      },
+      "vif": null
+    }
+  ],
+  "cover": {
+    "possible": true,
+    "cost": "3",
+    "chosen": [
+      0,
+      1
+    ]
+  }
+}

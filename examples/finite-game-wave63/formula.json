@@ -1,0 +1,185 @@
+{
+  "schema": 1,
+  "name": "finite_game63",
+  "inputs": {
+    "minimax_payoffs": "array",
+    "pure_row_payoffs": "array",
+    "pure_column_payoffs": "array",
+    "dominance_row_payoffs": "array",
+    "dominance_column_payoffs": "array",
+    "correlated_row_payoffs": "array",
+    "correlated_column_payoffs": "array",
+    "regret_row_payoffs": "array",
+    "regret_column_payoffs": "array",
+    "regret_row_weights": "array",
+    "regret_column_weights": "array",
+    "shapley_coalition_values": "array",
+    "least_values": "array"
+  },
+  "steps": [
+    {
+      "id": "minimax",
+      "use": "math.solve_zero_sum_game_exact_int@1.0.0",
+      "with": {
+        "payoffs": {
+          "ref": "inputs.minimax_payoffs"
+        }
+      }
+    },
+    {
+      "id": "pure",
+      "use": "math.audit_pure_nash_profiles_int@1.0.0",
+      "with": {
+        "row_payoffs": {
+          "ref": "inputs.pure_row_payoffs"
+        },
+        "column_payoffs": {
+          "ref": "inputs.pure_column_payoffs"
+        }
+      }
+    },
+    {
+      "id": "dominance",
+      "use": "math.eliminate_strict_pure_dominance_int@1.0.0",
+      "with": {
+        "row_payoffs": {
+          "ref": "inputs.dominance_row_payoffs"
+        },
+        "column_payoffs": {
+          "ref": "inputs.dominance_column_payoffs"
+        }
+      }
+    },
+    {
+      "id": "correlated",
+      "use": "math.maximize_correlated_equilibrium_welfare_int@1.0.0",
+      "with": {
+        "row_payoffs": {
+          "ref": "inputs.correlated_row_payoffs"
+        },
+        "column_payoffs": {
+          "ref": "inputs.correlated_column_payoffs"
+        }
+      }
+    },
+    {
+      "id": "regret",
+      "use": "math.audit_mixed_strategy_regret_int@1.0.0",
+      "with": {
+        "row_payoffs": {
+          "ref": "inputs.regret_row_payoffs"
+        },
+        "column_payoffs": {
+          "ref": "inputs.regret_column_payoffs"
+        },
+        "row_weights": {
+          "ref": "inputs.regret_row_weights"
+        },
+        "column_weights": {
+          "ref": "inputs.regret_column_weights"
+        }
+      }
+    },
+    {
+      "id": "shapley",
+      "use": "math.cooperative_shapley_allocation_int@1.0.0",
+      "with": {
+        "coalition_values": {
+          "ref": "inputs.shapley_coalition_values"
+        }
+      }
+    },
+    {
+      "id": "shapley_allocation",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.shapley"
+        },
+        "field": {
+          "value": "allocation"
+        }
+      }
+    },
+    {
+      "id": "shapley_core",
+      "use": "math.audit_cooperative_core_allocation_int@1.0.0",
+      "with": {
+        "coalition_values": {
+          "ref": "inputs.shapley_coalition_values"
+        },
+        "allocation": {
+          "ref": "steps.shapley_allocation"
+        }
+      }
+    },
+    {
+      "id": "least_core",
+      "use": "math.minimum_nonnegative_least_core_slack_int@1.0.0",
+      "with": {
+        "coalition_values": {
+          "ref": "inputs.least_values"
+        }
+      }
+    },
+    {
+      "id": "least_allocation",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.least_core"
+        },
+        "field": {
+          "value": "allocation"
+        }
+      }
+    },
+    {
+      "id": "least_core_audit",
+      "use": "math.audit_cooperative_core_allocation_int@1.0.0",
+      "with": {
+        "coalition_values": {
+          "ref": "inputs.least_values"
+        },
+        "allocation": {
+          "ref": "steps.least_allocation"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "minimax": {
+      "ref": "steps.minimax"
+    },
+    "pure": {
+      "ref": "steps.pure"
+    },
+    "dominance": {
+      "ref": "steps.dominance"
+    },
+    "correlated": {
+      "ref": "steps.correlated"
+    },
+    "regret": {
+      "ref": "steps.regret"
+    },
+    "shapley": {
+      "ref": "steps.shapley"
+    },
+    "shapley_allocation": {
+      "ref": "steps.shapley_allocation"
+    },
+    "shapley_core": {
+      "ref": "steps.shapley_core"
+    },
+    "least_core": {
+      "ref": "steps.least_core"
+    },
+    "least_allocation": {
+      "ref": "steps.least_allocation"
+    },
+    "least_core_audit": {
+      "ref": "steps.least_core_audit"
+    }
+  }
+}

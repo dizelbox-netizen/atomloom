@@ -1,0 +1,227 @@
+{
+  "schema": 1,
+  "name": "finite_model65",
+  "inputs": {
+    "ctl_labels": "array",
+    "ctl_arcs": "records",
+    "ctl_initial": "array",
+    "ctl_formula": "object",
+    "ltl_labels": "array",
+    "ltl_formula": "object",
+    "buchi_node_count": "int64",
+    "buchi_arcs": "records",
+    "buchi_initial": "array",
+    "buchi_acceptance_sets": "array",
+    "fairness_loop": "records",
+    "fairness_rules": "records",
+    "owners": "array",
+    "bisim_labels": "array",
+    "bisim_transitions": "records",
+    "petri_initial": "array",
+    "petri_capacity": "array",
+    "petri_transitions": "records",
+    "liveness_blocks": "records",
+    "liveness_arcs": "records",
+    "liveness_entry": "int64",
+    "entry_defined": "array"
+  },
+  "steps": [
+    {
+      "id": "ctl",
+      "use": "logic.evaluate_finite_ctl_model@1.0.0",
+      "with": {
+        "labels": {
+          "ref": "inputs.ctl_labels"
+        },
+        "arcs": {
+          "ref": "inputs.ctl_arcs"
+        },
+        "initial": {
+          "ref": "inputs.ctl_initial"
+        },
+        "formula": {
+          "ref": "inputs.ctl_formula"
+        }
+      }
+    },
+    {
+      "id": "ltl",
+      "use": "logic.evaluate_finite_trace_ltl@1.0.0",
+      "with": {
+        "labels": {
+          "ref": "inputs.ltl_labels"
+        },
+        "formula": {
+          "ref": "inputs.ltl_formula"
+        }
+      }
+    },
+    {
+      "id": "buchi",
+      "use": "logic.find_generalized_buchi_accepting_lasso@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.buchi_node_count"
+        },
+        "arcs": {
+          "ref": "inputs.buchi_arcs"
+        },
+        "initial": {
+          "ref": "inputs.buchi_initial"
+        },
+        "acceptance_sets": {
+          "ref": "inputs.buchi_acceptance_sets"
+        }
+      }
+    },
+    {
+      "id": "fairness",
+      "use": "logic.audit_periodic_action_fairness@1.0.0",
+      "with": {
+        "loop": {
+          "ref": "inputs.fairness_loop"
+        },
+        "rules": {
+          "ref": "inputs.fairness_rules"
+        }
+      }
+    },
+    {
+      "id": "targets",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.ctl"
+        },
+        "field": {
+          "value": "satisfying"
+        }
+      }
+    },
+    {
+      "id": "game",
+      "use": "logic.synthesize_turn_based_reachability_strategy@1.0.0",
+      "with": {
+        "owners": {
+          "ref": "inputs.owners"
+        },
+        "arcs": {
+          "ref": "inputs.ctl_arcs"
+        },
+        "targets": {
+          "ref": "steps.targets"
+        }
+      }
+    },
+    {
+      "id": "bisim",
+      "use": "logic.refine_labelled_strong_bisimulation@1.0.0",
+      "with": {
+        "labels": {
+          "ref": "inputs.bisim_labels"
+        },
+        "transitions": {
+          "ref": "inputs.bisim_transitions"
+        }
+      }
+    },
+    {
+      "id": "petri",
+      "use": "logic.explore_bounded_petri_markings@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.petri_initial"
+        },
+        "capacity": {
+          "ref": "inputs.petri_capacity"
+        },
+        "transitions": {
+          "ref": "inputs.petri_transitions"
+        }
+      }
+    },
+    {
+      "id": "liveness",
+      "use": "logic.analyze_cfg_live_variables@1.0.0",
+      "with": {
+        "blocks": {
+          "ref": "inputs.liveness_blocks"
+        },
+        "arcs": {
+          "ref": "inputs.liveness_arcs"
+        },
+        "entry": {
+          "ref": "inputs.liveness_entry"
+        }
+      }
+    },
+    {
+      "id": "reaching",
+      "use": "logic.analyze_cfg_reaching_definitions@1.0.0",
+      "with": {
+        "blocks": {
+          "ref": "inputs.liveness_blocks"
+        },
+        "arcs": {
+          "ref": "inputs.liveness_arcs"
+        },
+        "entry": {
+          "ref": "inputs.liveness_entry"
+        }
+      }
+    },
+    {
+      "id": "definite",
+      "use": "logic.audit_cfg_definite_assignment@1.0.0",
+      "with": {
+        "blocks": {
+          "ref": "inputs.liveness_blocks"
+        },
+        "arcs": {
+          "ref": "inputs.liveness_arcs"
+        },
+        "entry": {
+          "ref": "inputs.liveness_entry"
+        },
+        "entry_defined": {
+          "ref": "inputs.entry_defined"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "ctl": {
+      "ref": "steps.ctl"
+    },
+    "ltl": {
+      "ref": "steps.ltl"
+    },
+    "buchi": {
+      "ref": "steps.buchi"
+    },
+    "fairness": {
+      "ref": "steps.fairness"
+    },
+    "targets": {
+      "ref": "steps.targets"
+    },
+    "game": {
+      "ref": "steps.game"
+    },
+    "bisim": {
+      "ref": "steps.bisim"
+    },
+    "petri": {
+      "ref": "steps.petri"
+    },
+    "liveness": {
+      "ref": "steps.liveness"
+    },
+    "reaching": {
+      "ref": "steps.reaching"
+    },
+    "definite": {
+      "ref": "steps.definite"
+    }
+  }
+}

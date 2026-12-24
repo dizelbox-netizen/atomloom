@@ -1,0 +1,187 @@
+{
+  "schema": 1,
+  "name": "constraint67",
+  "inputs": {
+    "i0_variable_count": "int64",
+    "i0_clauses": "array",
+    "i1_variable_count": "int64",
+    "i1_clauses": "array",
+    "i2_variable_count": "int64",
+    "i2_equations": "records",
+    "i3_variable_count": "int64",
+    "i3_clauses": "records",
+    "i4_variable_count": "int64",
+    "i4_clauses": "array",
+    "i5_variable_count": "int64",
+    "i5_clauses": "array",
+    "i6_variable_count": "int64",
+    "i6_clauses": "array",
+    "i7_domains": "array",
+    "i7_constraints": "records",
+    "i9_domains": "array",
+    "i9_tuples": "array"
+  },
+  "steps": [
+    {
+      "id": "r0",
+      "use": "logic.solve_two_sat@1.0.0",
+      "with": {
+        "variable_count": {
+          "ref": "inputs.i0_variable_count"
+        },
+        "clauses": {
+          "ref": "inputs.i0_clauses"
+        }
+      }
+    },
+    {
+      "id": "r1",
+      "use": "logic.infer_horn_least_model@1.0.0",
+      "with": {
+        "variable_count": {
+          "ref": "inputs.i1_variable_count"
+        },
+        "clauses": {
+          "ref": "inputs.i1_clauses"
+        }
+      }
+    },
+    {
+      "id": "r2",
+      "use": "logic.solve_boolean_xor_affine@1.0.0",
+      "with": {
+        "variable_count": {
+          "ref": "inputs.i2_variable_count"
+        },
+        "equations": {
+          "ref": "inputs.i2_equations"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "use": "optimization.maximum_weight_cnf_satisfaction_int@1.0.0",
+      "with": {
+        "variable_count": {
+          "ref": "inputs.i3_variable_count"
+        },
+        "clauses": {
+          "ref": "inputs.i3_clauses"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "use": "logic.audit_cnf_backbone@1.0.0",
+      "with": {
+        "variable_count": {
+          "ref": "inputs.i4_variable_count"
+        },
+        "clauses": {
+          "ref": "inputs.i4_clauses"
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "use": "logic.find_deletion_minimal_cnf_unsat_core@1.0.0",
+      "with": {
+        "variable_count": {
+          "ref": "inputs.i5_variable_count"
+        },
+        "clauses": {
+          "ref": "inputs.i5_clauses"
+        }
+      }
+    },
+    {
+      "id": "r6",
+      "use": "logic.compile_ordered_reduced_cnf_decision_diagram@1.0.0",
+      "with": {
+        "variable_count": {
+          "ref": "inputs.i6_variable_count"
+        },
+        "clauses": {
+          "ref": "inputs.i6_clauses"
+        }
+      }
+    },
+    {
+      "id": "r7",
+      "use": "optimization.propagate_binary_arc_consistency_int@1.0.0",
+      "with": {
+        "domains": {
+          "ref": "inputs.i7_domains"
+        },
+        "constraints": {
+          "ref": "inputs.i7_constraints"
+        }
+      }
+    },
+    {
+      "id": "filtered",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r7"
+        },
+        "field": {
+          "value": "domains"
+        }
+      }
+    },
+    {
+      "id": "r8",
+      "use": "optimization.filter_all_different_support_int@1.0.0",
+      "with": {
+        "domains": {
+          "ref": "steps.filtered"
+        }
+      }
+    },
+    {
+      "id": "r9",
+      "use": "optimization.filter_extensional_table_support_int@1.0.0",
+      "with": {
+        "domains": {
+          "ref": "inputs.i9_domains"
+        },
+        "tuples": {
+          "ref": "inputs.i9_tuples"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "r0": {
+      "ref": "steps.r0"
+    },
+    "r1": {
+      "ref": "steps.r1"
+    },
+    "r2": {
+      "ref": "steps.r2"
+    },
+    "r3": {
+      "ref": "steps.r3"
+    },
+    "r4": {
+      "ref": "steps.r4"
+    },
+    "r5": {
+      "ref": "steps.r5"
+    },
+    "r6": {
+      "ref": "steps.r6"
+    },
+    "r7": {
+      "ref": "steps.r7"
+    },
+    "r8": {
+      "ref": "steps.r8"
+    },
+    "r9": {
+      "ref": "steps.r9"
+    }
+  }
+}

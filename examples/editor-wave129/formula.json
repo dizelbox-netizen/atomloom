@@ -1,0 +1,269 @@
+{
+  "schema": 1,
+  "name": "editor_wave129",
+  "inputs": {
+    "decode_frames_wire": "string",
+    "encode_frames_bodies": "array",
+    "positions_text": "string",
+    "positions_encoding": "string",
+    "positions_positions": "records",
+    "offsets_text": "string",
+    "offsets_encoding": "string",
+    "offsets_offsets": "array",
+    "changes_text": "string",
+    "changes_base_sha256": "string",
+    "changes_encoding": "string",
+    "changes_version": "int64",
+    "changes_updates": "records",
+    "edits_text": "string",
+    "edits_base_sha256": "string",
+    "edits_encoding": "string",
+    "edits_edits": "records",
+    "decode_tokens_text": "string",
+    "decode_tokens_encoding": "string",
+    "decode_tokens_legend": "object",
+    "decode_tokens_data": "array",
+    "encode_tokens_text": "string",
+    "encode_tokens_encoding": "string",
+    "encode_tokens_legend": "object",
+    "encode_tokens_tokens": "records",
+    "delta_text": "string",
+    "delta_encoding": "string",
+    "delta_legend": "object",
+    "delta_data": "array",
+    "delta_base_sha256": "string",
+    "delta_edits": "records",
+    "symbols_text": "string",
+    "symbols_encoding": "string",
+    "symbols_symbols": "records",
+    "symbols_cursor": "object",
+    "diagnostics_text": "string",
+    "diagnostics_base_sha256": "string",
+    "diagnostics_encoding": "string",
+    "diagnostics_edits": "records",
+    "diagnostics_diagnostics": "records"
+  },
+  "steps": [
+    {
+      "id": "decode_frames",
+      "use": "lsp.decode_saved_content_length_frames@1.0.0",
+      "with": {
+        "wire": {
+          "ref": "inputs.decode_frames_wire"
+        }
+      }
+    },
+    {
+      "id": "encode_frames",
+      "use": "lsp.encode_saved_content_length_frames@1.0.0",
+      "with": {
+        "bodies": {
+          "ref": "inputs.encode_frames_bodies"
+        }
+      }
+    },
+    {
+      "id": "positions",
+      "use": "lsp.resolve_saved_line_positions@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.positions_text"
+        },
+        "encoding": {
+          "ref": "inputs.positions_encoding"
+        },
+        "positions": {
+          "ref": "inputs.positions_positions"
+        }
+      }
+    },
+    {
+      "id": "offsets",
+      "use": "lsp.resolve_saved_byte_offsets@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.offsets_text"
+        },
+        "encoding": {
+          "ref": "inputs.offsets_encoding"
+        },
+        "offsets": {
+          "ref": "inputs.offsets_offsets"
+        }
+      }
+    },
+    {
+      "id": "changes",
+      "use": "lsp.replay_saved_versioned_document_changes@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.changes_text"
+        },
+        "base_sha256": {
+          "ref": "inputs.changes_base_sha256"
+        },
+        "encoding": {
+          "ref": "inputs.changes_encoding"
+        },
+        "version": {
+          "ref": "inputs.changes_version"
+        },
+        "updates": {
+          "ref": "inputs.changes_updates"
+        }
+      }
+    },
+    {
+      "id": "edits",
+      "use": "lsp.apply_saved_simultaneous_text_edits@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.edits_text"
+        },
+        "base_sha256": {
+          "ref": "inputs.edits_base_sha256"
+        },
+        "encoding": {
+          "ref": "inputs.edits_encoding"
+        },
+        "edits": {
+          "ref": "inputs.edits_edits"
+        }
+      }
+    },
+    {
+      "id": "decode_tokens",
+      "use": "lsp.decode_saved_semantic_token_data@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.decode_tokens_text"
+        },
+        "encoding": {
+          "ref": "inputs.decode_tokens_encoding"
+        },
+        "legend": {
+          "ref": "inputs.decode_tokens_legend"
+        },
+        "data": {
+          "ref": "inputs.decode_tokens_data"
+        }
+      }
+    },
+    {
+      "id": "encode_tokens",
+      "use": "lsp.encode_saved_semantic_token_data@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.encode_tokens_text"
+        },
+        "encoding": {
+          "ref": "inputs.encode_tokens_encoding"
+        },
+        "legend": {
+          "ref": "inputs.encode_tokens_legend"
+        },
+        "tokens": {
+          "ref": "inputs.encode_tokens_tokens"
+        }
+      }
+    },
+    {
+      "id": "delta",
+      "use": "lsp.apply_saved_semantic_token_delta@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.delta_text"
+        },
+        "encoding": {
+          "ref": "inputs.delta_encoding"
+        },
+        "legend": {
+          "ref": "inputs.delta_legend"
+        },
+        "data": {
+          "ref": "inputs.delta_data"
+        },
+        "base_sha256": {
+          "ref": "inputs.delta_base_sha256"
+        },
+        "edits": {
+          "ref": "inputs.delta_edits"
+        }
+      }
+    },
+    {
+      "id": "symbols",
+      "use": "lsp.audit_saved_document_symbol_hierarchy@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.symbols_text"
+        },
+        "encoding": {
+          "ref": "inputs.symbols_encoding"
+        },
+        "symbols": {
+          "ref": "inputs.symbols_symbols"
+        },
+        "cursor": {
+          "ref": "inputs.symbols_cursor"
+        }
+      }
+    },
+    {
+      "id": "diagnostics",
+      "use": "lsp.reconcile_saved_diagnostic_ranges@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.diagnostics_text"
+        },
+        "base_sha256": {
+          "ref": "inputs.diagnostics_base_sha256"
+        },
+        "encoding": {
+          "ref": "inputs.diagnostics_encoding"
+        },
+        "edits": {
+          "ref": "inputs.diagnostics_edits"
+        },
+        "diagnostics": {
+          "ref": "inputs.diagnostics_diagnostics"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "decode_frames": {
+      "ref": "steps.decode_frames"
+    },
+    "encode_frames": {
+      "ref": "steps.encode_frames"
+    },
+    "positions": {
+      "ref": "steps.positions"
+    },
+    "offsets": {
+      "ref": "steps.offsets"
+    },
+    "changes": {
+      "ref": "steps.changes"
+    },
+    "edits": {
+      "ref": "steps.edits"
+    },
+    "decode_tokens": {
+      "ref": "steps.decode_tokens"
+    },
+    "encode_tokens": {
+      "ref": "steps.encode_tokens"
+    },
+    "delta": {
+      "ref": "steps.delta"
+    },
+    "symbols": {
+      "ref": "steps.symbols"
+    },
+    "diagnostics": {
+      "ref": "steps.diagnostics"
+    }
+  }
+}

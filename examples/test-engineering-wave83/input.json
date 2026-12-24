@@ -1,0 +1,291 @@
+{
+  "i0_level_counts": [
+    2,
+    2
+  ],
+  "i0_feasible_rows": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "i0_strength": 2,
+  "i0_selected": [
+    0,
+    3
+  ],
+  "i1_level_counts": [
+    2,
+    2
+  ],
+  "i1_feasible_rows": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "i1_strength": 1,
+  "i2_variable_count": 2,
+  "i2_outputs": [
+    false,
+    false,
+    false,
+    true
+  ],
+  "i2_selected": [
+    1,
+    2,
+    3
+  ],
+  "i3_variable_count": 2,
+  "i3_outputs": [
+    false,
+    false,
+    false,
+    true
+  ],
+  "i4_machine": {
+    "start": 0,
+    "transitions": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "outputs": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  "i4_word": [
+    1,
+    0
+  ],
+  "i4_observed": [
+    0,
+    0
+  ],
+  "i5_machine": {
+    "start": 0,
+    "transitions": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "outputs": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  "i5_left": 0,
+  "i5_right": 1,
+  "i6_machine": {
+    "start": 0,
+    "transitions": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "outputs": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  "i7_left": {
+    "start": 0,
+    "transitions": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "outputs": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  "i7_right": {
+    "start": 0,
+    "transitions": [
+      [
+        0,
+        0
+      ]
+    ],
+    "outputs": [
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  "i8_machine": {
+    "start": 0,
+    "transitions": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "outputs": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  "i9_machine": {
+    "start": 0,
+    "transitions": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "outputs": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  "i9_words": [
+    [
+      1,
+      0
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "i10_left": {
+    "start": 0,
+    "transitions": [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "outputs": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  },
+  "i10_right": {
+    "start": 0,
+    "transitions": [
+      [
+        0,
+        0
+      ]
+    ],
+    "outputs": [
+      [
+        0,
+        0
+      ]
+    ]
+  },
+  "i10_word": [
+    0,
+    1,
+    0
+  ]
+}

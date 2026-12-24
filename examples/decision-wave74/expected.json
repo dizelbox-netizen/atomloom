@@ -1,0 +1,257 @@
+{
+  "hypervolume": {
+    "hypervolume": "12",
+    "contributions": [
+      {
+        "ordinal": 0,
+        "exclusive_volume": "0"
+      },
+      {
+        "ordinal": 1,
+        "exclusive_volume": "0"
+      },
+      {
+        "ordinal": 2,
+        "exclusive_volume": "4"
+      }
+    ]
+  },
+  "epsilon": {
+    "additive_epsilon": "1",
+    "reference_ordinal": 0,
+    "approximation_ordinal": 0
+  },
+  "igd": {
+    "mean_nearest_squared_distance": "1",
+    "matches": [
+      {
+        "reference_ordinal": 0,
+        "approximation_ordinal": 0,
+        "distance_squared": "1"
+      },
+      {
+        "reference_ordinal": 1,
+        "approximation_ordinal": 1,
+        "distance_squared": "1"
+      }
+    ]
+  },
+  "attainment": [
+    {
+      "query_ordinal": 0,
+      "attaining_runs": [
+        0,
+        1
+      ],
+      "attainment_fraction": "2/3"
+    },
+    {
+      "query_ordinal": 1,
+      "attaining_runs": [
+        0
+      ],
+      "attainment_fraction": "1/3"
+    },
+    {
+      "query_ordinal": 2,
+      "attaining_runs": [],
+      "attainment_fraction": "0"
+    }
+  ],
+  "chebyshev": {
+    "best_score": "1",
+    "best_ordinals": [
+      1
+    ],
+    "scores": [
+      {
+        "ordinal": 0,
+        "score": "3/2"
+      },
+      {
+        "ordinal": 1,
+        "score": "1"
+      },
+      {
+        "ordinal": 2,
+        "score": "3/2"
+      }
+    ]
+  },
+  "topsis": [
+    {
+      "ordinal": 0,
+      "ideal_distance_squared": "3/28",
+      "nadir_distance_squared": "9/104",
+      "ranking_ratio": "21/47",
+      "dense_rank": 3
+    },
+    {
+      "ordinal": 1,
+      "ideal_distance_squared": "55/1092",
+      "nadir_distance_squared": "125/2184",
+      "ranking_ratio": "25/47",
+      "dense_rank": 2
+    },
+    {
+      "ordinal": 2,
+      "ideal_distance_squared": "9/104",
+      "nadir_distance_squared": "3/28",
+      "ranking_ratio": "26/47",
+      "dense_rank": 1
+    }
+  ],
+  "promethee": [
+    {
+      "ordinal": 0,
+      "positive_flow": "5/12",
+      "negative_flow": "5/12",
+      "net_flow": "0",
+      "dense_rank": 1
+    },
+    {
+      "ordinal": 1,
+      "positive_flow": "1/4",
+      "negative_flow": "1/4",
+      "net_flow": "0",
+      "dense_rank": 1
+    },
+    {
+      "ordinal": 2,
+      "positive_flow": "1/3",
+      "negative_flow": "1/3",
+      "net_flow": "0",
+      "dense_rank": 1
+    }
+  ],
+  "electre": [
+    {
+      "from": 0,
+      "to": 1,
+      "concordance": "1/2",
+      "veto_criteria": [],
+      "outranks": true
+    },
+    {
+      "from": 0,
+      "to": 2,
+      "concordance": "1/2",
+      "veto_criteria": [
+        1
+      ],
+      "outranks": false
+    },
+    {
+      "from": 1,
+      "to": 0,
+      "concordance": "1/2",
+      "veto_criteria": [],
+      "outranks": true
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "concordance": "1/2",
+      "veto_criteria": [],
+      "outranks": true
+    },
+    {
+      "from": 2,
+      "to": 0,
+      "concordance": "1/2",
+      "veto_criteria": [
+        0
+      ],
+      "outranks": false
+    },
+    {
+      "from": 2,
+      "to": 1,
+      "concordance": "1/2",
+      "veto_criteria": [],
+      "outranks": true
+    }
+  ],
+  "weight_grid": {
+    "weight_vectors": 5,
+    "alternatives": [
+      {
+        "ordinal": 0,
+        "strict_wins": 2,
+        "possible_wins": 3,
+        "tie_split_win_fraction": "7/15"
+      },
+      {
+        "ordinal": 1,
+        "strict_wins": 0,
+        "possible_wins": 1,
+        "tie_split_win_fraction": "1/15"
+      },
+      {
+        "ordinal": 2,
+        "strict_wins": 2,
+        "possible_wins": 3,
+        "tie_split_win_fraction": "7/15"
+      }
+    ]
+  },
+  "evsi": {
+    "baseline_action": 0,
+    "baseline_value": "2",
+    "value_with_sample_information": "4",
+    "evsi": "2",
+    "net_evsi": "1",
+    "signals": [
+      {
+        "signal_ordinal": 0,
+        "probability": "1/2",
+        "best_action": 0,
+        "conditional_value": "4"
+      },
+      {
+        "signal_ordinal": 1,
+        "probability": "1/2",
+        "best_action": 1,
+        "conditional_value": "4"
+      }
+    ]
+  },
+  "profiles": {
+    "problem_count": 4,
+    "all_failed_problems": 1,
+    "profiles": [
+      {
+        "threshold_ordinal": 0,
+        "threshold": "1",
+        "algorithms": [
+          {
+            "algorithm_ordinal": 0,
+            "problem_count": 1,
+            "fraction": "1/4"
+          },
+          {
+            "algorithm_ordinal": 1,
+            "problem_count": 2,
+            "fraction": "1/2"
+          }
+        ]
+      },
+      {
+        "threshold_ordinal": 1,
+        "threshold": "2",
+        "algorithms": [
+          {
+            "algorithm_ordinal": 0,
+            "problem_count": 2,
+            "fraction": "1/2"
+          },
+          {
+            "algorithm_ordinal": 1,
+            "problem_count": 3,
+            "fraction": "3/4"
+          }
+        ]
+      }
+    ]
+  }
+}

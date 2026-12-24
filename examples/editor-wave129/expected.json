@@ -1,0 +1,238 @@
+{
+  "decode_frames": {
+    "frames": [
+      {
+        "body": "{\"jsonrpc\":\"2.0\",\"id\":9223372036854775807,\"result\":\"привет\"}",
+        "body_offset": 22,
+        "length": 66,
+        "sha256": "6072670f0edaa9331191b451e5a5745f3038e024d1483dc5ed8d4e2bdbbb4426"
+      },
+      {
+        "body": "[{\"jsonrpc\":\"2.0\",\"method\":\"example\"}]",
+        "body_offset": 110,
+        "length": 38,
+        "sha256": "256b462840c0af65e53ab28459144f09971d348abfa6e8cfff09087de66e3e18"
+      }
+    ]
+  },
+  "encode_frames": {
+    "wire": "Content-Length: 66\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":9223372036854775807,\"result\":\"привет\"}Content-Length: 38\r\n\r\n[{\"jsonrpc\":\"2.0\",\"method\":\"example\"}]"
+  },
+  "positions": {
+    "offsets": [
+      0,
+      1,
+      5,
+      7,
+      14
+    ],
+    "text_sha256": "449454ba03ba1ecfb718853267159e3e9c0284ed415e1b2cb7f2fc555c9b20dc"
+  },
+  "offsets": {
+    "positions": [
+      {
+        "line": 0,
+        "character": 0
+      },
+      {
+        "line": 0,
+        "character": 1
+      },
+      {
+        "line": 0,
+        "character": 3
+      },
+      {
+        "line": 1,
+        "character": 0
+      },
+      {
+        "line": 2,
+        "character": 3
+      }
+    ],
+    "text_sha256": "449454ba03ba1ecfb718853267159e3e9c0284ed415e1b2cb7f2fc555c9b20dc"
+  },
+  "changes": {
+    "text": "AΩ!\r\nz\nend",
+    "sha256": "f8636b3620a8ac04442f5df652ccfee2b76cacfe83fb420bcdf452d2e1f3bae2",
+    "version": 10,
+    "updates": [
+      {
+        "version": 8,
+        "sha256": "5ad282aa780e0adbc47335d8ff3ffe537ad18c4dae09e8ce5308489f59136729"
+      },
+      {
+        "version": 10,
+        "sha256": "f8636b3620a8ac04442f5df652ccfee2b76cacfe83fb420bcdf452d2e1f3bae2"
+      }
+    ]
+  },
+  "edits": {
+    "text": "!A😀\r\nγγx\nend",
+    "sha256": "ef0bc457f55f65ffb57ee5a6d8d68bdebd3e2c741b4ed3b3a1e40020b48f4c6e",
+    "base_order": [
+      1,
+      0
+    ]
+  },
+  "decode_tokens": {
+    "tokens": [
+      {
+        "line": 0,
+        "character": 0,
+        "length": 2,
+        "type": 0,
+        "modifiers": 1
+      },
+      {
+        "line": 0,
+        "character": 2,
+        "length": 2,
+        "type": 1,
+        "modifiers": 0
+      },
+      {
+        "line": 1,
+        "character": 0,
+        "length": 1,
+        "type": 0,
+        "modifiers": 2
+      },
+      {
+        "line": 1,
+        "character": 2,
+        "length": 2,
+        "type": 0,
+        "modifiers": 3
+      }
+    ],
+    "data_sha256": "ef9bb557abe9b766778fbbd2ffe0771904da861a9844d09faee6dc822315405c"
+  },
+  "encode_tokens": {
+    "data": [
+      0,
+      0,
+      2,
+      0,
+      1,
+      0,
+      2,
+      2,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      2,
+      0,
+      2,
+      2,
+      0,
+      3
+    ],
+    "data_sha256": "ef9bb557abe9b766778fbbd2ffe0771904da861a9844d09faee6dc822315405c"
+  },
+  "delta": {
+    "data": [
+      0,
+      0,
+      2,
+      1,
+      1,
+      0,
+      2,
+      2,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      2,
+      0,
+      2,
+      2,
+      0,
+      1
+    ],
+    "tokens": [
+      {
+        "line": 0,
+        "character": 0,
+        "length": 2,
+        "type": 1,
+        "modifiers": 1
+      },
+      {
+        "line": 0,
+        "character": 2,
+        "length": 2,
+        "type": 1,
+        "modifiers": 0
+      },
+      {
+        "line": 1,
+        "character": 0,
+        "length": 1,
+        "type": 0,
+        "modifiers": 2
+      },
+      {
+        "line": 1,
+        "character": 2,
+        "length": 2,
+        "type": 0,
+        "modifiers": 1
+      }
+    ],
+    "data_sha256": "c7a90f9b8042c5ebb64154c58e37d1f606311402cb681280cdb88079ebd963ed"
+  },
+  "symbols": {
+    "consistent": true,
+    "issues": [],
+    "cursor_path": [
+      0,
+      2
+    ]
+  },
+  "diagnostics": {
+    "text_sha256": "ef0bc457f55f65ffb57ee5a6d8d68bdebd3e2c741b4ed3b3a1e40020b48f4c6e",
+    "diagnostics": [
+      {
+        "ordinal": 0,
+        "status": "unchanged_range_translated",
+        "range": {
+          "start": {
+            "line": 0,
+            "character": 2
+          },
+          "end": {
+            "line": 0,
+            "character": 4
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "status": "intersecting_edit",
+        "range": null
+      },
+      {
+        "ordinal": 2,
+        "status": "unchanged_range_translated",
+        "range": {
+          "start": {
+            "line": 2,
+            "character": 0
+          },
+          "end": {
+            "line": 2,
+            "character": 3
+          }
+        }
+      }
+    ]
+  }
+}

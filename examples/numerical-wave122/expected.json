@@ -1,0 +1,266 @@
+{
+  "pchip": {
+    "slopes": [
+      "5/2",
+      "6/7",
+      "0",
+      "0"
+    ],
+    "segments": [
+      {
+        "start": 0,
+        "end": 1,
+        "coefficients": [
+          "0",
+          "5/2",
+          "1/7",
+          "-9/14"
+        ]
+      },
+      {
+        "start": 1,
+        "end": 3,
+        "coefficients": [
+          "2",
+          "6/7",
+          "-3/28",
+          "-1/28"
+        ]
+      },
+      {
+        "start": 3,
+        "end": 4,
+        "coefficients": [
+          "3",
+          "0",
+          "0",
+          "0"
+        ]
+      }
+    ]
+  },
+  "quad": {
+    "weights": [
+      "1/3",
+      "4/3",
+      "1/3"
+    ],
+    "moment_residuals": [
+      "0",
+      "0",
+      "0",
+      "0",
+      "4/15"
+    ]
+  },
+  "rich": {
+    "table": [
+      [
+        "20"
+      ],
+      [
+        "8",
+        "-4"
+      ],
+      [
+        "5",
+        "2",
+        "4"
+      ],
+      [
+        "4",
+        "3",
+        "10/3",
+        "68/21"
+      ]
+    ],
+    "estimate": "68/21"
+  },
+  "newton": {
+    "derivative_lower": "2",
+    "derivative_upper": "4",
+    "midpoint_value": "1/4",
+    "lower": "11/8",
+    "upper": "23/16",
+    "status": "contracted"
+  },
+  "minimax": {
+    "coefficients": [
+      "7/8",
+      "0",
+      "1/4"
+    ],
+    "max_absolute_error": "9/8"
+  },
+  "envelope": {
+    "points": [
+      {
+        "at": "-1",
+        "value": "-2",
+        "winners": [
+          0
+        ]
+      },
+      {
+        "at": "1/2",
+        "value": "1",
+        "winners": [
+          0,
+          2
+        ]
+      },
+      {
+        "at": "2",
+        "value": "1",
+        "winners": [
+          1,
+          2
+        ]
+      },
+      {
+        "at": "4",
+        "value": "-1",
+        "winners": [
+          1
+        ]
+      }
+    ],
+    "open_segments": [
+      {
+        "lower": "-1",
+        "upper": "1/2",
+        "winners": [
+          0
+        ]
+      },
+      {
+        "lower": "1/2",
+        "upper": "2",
+        "winners": [
+          2
+        ]
+      },
+      {
+        "lower": "2",
+        "upper": "4",
+        "winners": [
+          1
+        ]
+      }
+    ]
+  },
+  "regret": {
+    "candidates": [
+      {
+        "lower_regret": "0",
+        "upper_regret": "9",
+        "worst_regret": "9"
+      },
+      {
+        "lower_regret": "6",
+        "upper_regret": "0",
+        "worst_regret": "6"
+      },
+      {
+        "lower_regret": "3",
+        "upper_regret": "2",
+        "worst_regret": "3"
+      }
+    ],
+    "winners": [
+      2
+    ],
+    "minimax_regret": "3"
+  },
+  "morris": {
+    "factors": [
+      {
+        "effects": [
+          "2",
+          "1"
+        ],
+        "mean": "3/2",
+        "mean_absolute": "3/2",
+        "population_variance": "1/4"
+      },
+      {
+        "effects": [
+          "4",
+          "3"
+        ],
+        "mean": "7/2",
+        "mean_absolute": "7/2",
+        "population_variance": "1/4"
+      }
+    ]
+  },
+  "sobol": {
+    "variance": "95/12",
+    "components": [
+      {
+        "mask": 1,
+        "variance": "25/4",
+        "fraction": "15/19"
+      },
+      {
+        "mask": 2,
+        "variance": "3/2",
+        "fraction": "18/95"
+      },
+      {
+        "mask": 3,
+        "variance": "1/6",
+        "fraction": "2/95"
+      }
+    ],
+    "first_order": [
+      "15/19",
+      "18/95"
+    ],
+    "total_order": [
+      "77/95",
+      "4/19"
+    ]
+  },
+  "shapley": {
+    "total_variance": "144/25",
+    "explained_variance": "134/25",
+    "residual_variance": "2/5",
+    "attributions": [
+      "92/25",
+      "42/25"
+    ]
+  },
+  "coord": {
+    "status": "coordinate_stationary",
+    "sweeps": 2,
+    "trace": [
+      {
+        "position": [
+          0,
+          0
+        ],
+        "objective": 5
+      },
+      {
+        "position": [
+          1,
+          0
+        ],
+        "objective": 2
+      },
+      {
+        "position": [
+          1,
+          2
+        ],
+        "objective": 1
+      }
+    ],
+    "final_position": [
+      1,
+      2
+    ],
+    "objective": 1
+  }
+}

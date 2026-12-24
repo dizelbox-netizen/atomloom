@@ -1,0 +1,6 @@
+{
+  "format": "atomloom.studio.workspace",
+  "version": 1,
+  "formula": "loom bundle 1;\n\n# Synthetic direct-call inspection: the same step name has two distinct callers.\ndef local.exact@1.0.0 {\n  loom 1;\n  formula exact;\n  input n: int64;\n  let exact_value = integer.add@1.0.0(left=$inputs.n,right=0);\n  output value = $steps.exact_value;\n}\n\nentry {\n  loom 1;\n  formula nested_step_demo;\n  input left: int64;\n  input right: int64;\n  let left_call = local.exact@1.0.0(n=$inputs.left);\n  let right_call = local.exact@1.0.0(n=$inputs.right);\n  output left = $steps.left_call;\n  output right = $steps.right_call;\n}\n",
+  "inputs": "{\n  \"left\": 17,\n  \"right\": -23\n}\n"
+}

@@ -1,0 +1,253 @@
+{
+  "schema": 1,
+  "name": "factor_probability_lab",
+  "inputs": {
+    "eliminate_domains": "array",
+    "eliminate_factors": "records",
+    "eliminate_evidence": "records",
+    "eliminate_eliminate": "array",
+    "schedule_domains": "array",
+    "schedule_scopes": "array",
+    "map_domains": "array",
+    "map_factors": "records",
+    "map_evidence": "records",
+    "map_count": "int64",
+    "tree_domains": "array",
+    "tree_factors": "records",
+    "tree_evidence": "records",
+    "loopy_domains": "array",
+    "loopy_factors": "records",
+    "loopy_evidence": "records",
+    "loopy_rounds": "int64",
+    "gradient_domains": "array",
+    "gradient_factors": "records",
+    "gradient_evidence": "records",
+    "cnf_true_weights": "array",
+    "cnf_scale": "int64",
+    "cnf_clauses": "array",
+    "em_counts": "array",
+    "em_component_weights": "array",
+    "em_category_weights": "array",
+    "ds_frame_size": "int64",
+    "ds_left": "records",
+    "ds_right": "records",
+    "ds_queries": "array",
+    "coupling_left": "array",
+    "coupling_right": "array",
+    "credal_intervals": "records",
+    "credal_scale": "int64",
+    "credal_likelihood": "array",
+    "credal_event": "array"
+  },
+  "steps": [
+    {
+      "id": "eliminate",
+      "use": "probability.factor_variable_elimination_int@1.0.0",
+      "with": {
+        "domains": {
+          "ref": "inputs.eliminate_domains"
+        },
+        "factors": {
+          "ref": "inputs.eliminate_factors"
+        },
+        "evidence": {
+          "ref": "inputs.eliminate_evidence"
+        },
+        "eliminate": {
+          "ref": "inputs.eliminate_eliminate"
+        }
+      }
+    },
+    {
+      "id": "schedule",
+      "use": "probability.factor_min_fill_schedule_int@1.0.0",
+      "with": {
+        "domains": {
+          "ref": "inputs.schedule_domains"
+        },
+        "scopes": {
+          "ref": "inputs.schedule_scopes"
+        }
+      }
+    },
+    {
+      "id": "map",
+      "use": "probability.factor_top_k_map_int@1.0.0",
+      "with": {
+        "domains": {
+          "ref": "inputs.map_domains"
+        },
+        "factors": {
+          "ref": "inputs.map_factors"
+        },
+        "evidence": {
+          "ref": "inputs.map_evidence"
+        },
+        "count": {
+          "ref": "inputs.map_count"
+        }
+      }
+    },
+    {
+      "id": "tree",
+      "use": "probability.factor_tree_sum_product_int@1.0.0",
+      "with": {
+        "domains": {
+          "ref": "inputs.tree_domains"
+        },
+        "factors": {
+          "ref": "inputs.tree_factors"
+        },
+        "evidence": {
+          "ref": "inputs.tree_evidence"
+        }
+      }
+    },
+    {
+      "id": "loopy",
+      "use": "probability.factor_loopy_belief_rounds_int@1.0.0",
+      "with": {
+        "domains": {
+          "ref": "inputs.loopy_domains"
+        },
+        "factors": {
+          "ref": "inputs.loopy_factors"
+        },
+        "evidence": {
+          "ref": "inputs.loopy_evidence"
+        },
+        "rounds": {
+          "ref": "inputs.loopy_rounds"
+        }
+      }
+    },
+    {
+      "id": "gradient",
+      "use": "probability.factor_partition_cell_gradient_int@1.0.0",
+      "with": {
+        "domains": {
+          "ref": "inputs.gradient_domains"
+        },
+        "factors": {
+          "ref": "inputs.gradient_factors"
+        },
+        "evidence": {
+          "ref": "inputs.gradient_evidence"
+        }
+      }
+    },
+    {
+      "id": "cnf",
+      "use": "probability.independent_bernoulli_weighted_cnf_int@1.0.0",
+      "with": {
+        "true_weights": {
+          "ref": "inputs.cnf_true_weights"
+        },
+        "scale": {
+          "ref": "inputs.cnf_scale"
+        },
+        "clauses": {
+          "ref": "inputs.cnf_clauses"
+        }
+      }
+    },
+    {
+      "id": "em",
+      "use": "probability.categorical_mixture_em_step_int@1.0.0",
+      "with": {
+        "counts": {
+          "ref": "inputs.em_counts"
+        },
+        "component_weights": {
+          "ref": "inputs.em_component_weights"
+        },
+        "category_weights": {
+          "ref": "inputs.em_category_weights"
+        }
+      }
+    },
+    {
+      "id": "ds",
+      "use": "probability.dempster_shafer_combine_int@1.0.0",
+      "with": {
+        "frame_size": {
+          "ref": "inputs.ds_frame_size"
+        },
+        "left": {
+          "ref": "inputs.ds_left"
+        },
+        "right": {
+          "ref": "inputs.ds_right"
+        },
+        "queries": {
+          "ref": "inputs.ds_queries"
+        }
+      }
+    },
+    {
+      "id": "coupling",
+      "use": "probability.maximal_categorical_coupling_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.coupling_left"
+        },
+        "right": {
+          "ref": "inputs.coupling_right"
+        }
+      }
+    },
+    {
+      "id": "credal",
+      "use": "probability.independent_interval_prior_posterior_bounds_int@1.0.0",
+      "with": {
+        "intervals": {
+          "ref": "inputs.credal_intervals"
+        },
+        "scale": {
+          "ref": "inputs.credal_scale"
+        },
+        "likelihood": {
+          "ref": "inputs.credal_likelihood"
+        },
+        "event": {
+          "ref": "inputs.credal_event"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "eliminate": {
+      "ref": "steps.eliminate"
+    },
+    "schedule": {
+      "ref": "steps.schedule"
+    },
+    "map": {
+      "ref": "steps.map"
+    },
+    "tree": {
+      "ref": "steps.tree"
+    },
+    "loopy": {
+      "ref": "steps.loopy"
+    },
+    "gradient": {
+      "ref": "steps.gradient"
+    },
+    "cnf": {
+      "ref": "steps.cnf"
+    },
+    "em": {
+      "ref": "steps.em"
+    },
+    "ds": {
+      "ref": "steps.ds"
+    },
+    "coupling": {
+      "ref": "steps.coupling"
+    },
+    "credal": {
+      "ref": "steps.credal"
+    }
+  }
+}

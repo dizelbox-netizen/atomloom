@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "name": "synthesis_wave130",
+  "inputs": {
+    "synthesize_model": "object",
+    "synthesize_examples": "records",
+    "synthesize_target_type": "int64",
+    "synthesize_max_nodes": "int64",
+    "sketch_model": "object",
+    "sketch_nodes": "records",
+    "sketch_holes": "records",
+    "sketch_examples": "records",
+    "repair_model": "object",
+    "repair_nodes": "records",
+    "repair_examples": "records",
+    "query_scenarios": "records",
+    "query_costs": "array",
+    "precondition_model": "object",
+    "precondition_nodes": "records",
+    "precondition_allowed": "array",
+    "nondet_model": "object",
+    "nondet_nodes": "records",
+    "nondet_assignments": "array",
+    "memory_nodes": "records",
+    "memory_outputs": "array",
+    "recompute_nodes": "records",
+    "recompute_outputs": "array",
+    "recompute_memory": "int64",
+    "macro_sequences": "array",
+    "macro_macros": "records",
+    "critical_rules": "records",
+    "rewrite_rules": "records",
+    "rewrite_start": "object",
+    "rewrite_state_limit": "int64",
+    "rewrite_node_limit": "int64"
+  },
+  "steps": [
+    {
+      "id": "synthesize",
+      "use": "logic.minimum_cost_finite_semantic_expression_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.synthesize_model"
+        },
+        "examples": {
+          "ref": "inputs.synthesize_examples"
+        },
+        "target_type": {
+          "ref": "inputs.synthesize_target_type"
+        },
+        "max_nodes": {
+          "ref": "inputs.synthesize_max_nodes"
+        }
+      }
+    },
+    {
+      "id": "sketch",
+      "use": "logic.complete_shared_literal_hole_sketch_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.sketch_model"
+        },
+        "nodes": {
+          "ref": "inputs.sketch_nodes"
+        },
+        "holes": {
+          "ref": "inputs.sketch_holes"
+        },
+        "examples": {
+          "ref": "inputs.sketch_examples"
+        }
+      }
+    },
+    {
+      "id": "repair",
+      "use": "logic.minimum_declared_dag_operator_repair_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.repair_model"
+        },
+        "nodes": {
+          "ref": "inputs.repair_nodes"
+        },
+        "examples": {
+          "ref": "inputs.repair_examples"
+        }
+      }
+    },
+    {
+      "id": "query",
+      "use": "optimization.minimum_expected_multiclass_query_tree_int@1.0.0",
+      "with": {
+        "scenarios": {
+          "ref": "inputs.query_scenarios"
+        },
+        "costs": {
+          "ref": "inputs.query_costs"
+        }
+      }
+    },
+    {
+      "id": "precondition",
+      "use": "logic.enumerate_finite_partial_dag_precondition_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.precondition_model"
+        },
+        "nodes": {
+          "ref": "inputs.precondition_nodes"
+        },
+        "allowed": {
+          "ref": "inputs.precondition_allowed"
+        }
+      }
+    },
+    {
+      "id": "nondet",
+      "use": "logic.exact_shared_nondeterministic_dag_outputs_int@1.0.0",
+      "with": {
+        "model": {
+          "ref": "inputs.nondet_model"
+        },
+        "nodes": {
+          "ref": "inputs.nondet_nodes"
+        },
+        "assignments": {
+          "ref": "inputs.nondet_assignments"
+        }
+      }
+    },
+    {
+      "id": "memory",
+      "use": "optimization.minimum_peak_live_dag_schedule_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.memory_nodes"
+        },
+        "outputs": {
+          "ref": "inputs.memory_outputs"
+        }
+      }
+    },
+    {
+      "id": "recompute",
+      "use": "optimization.minimum_cost_bounded_dag_recomputation_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.recompute_nodes"
+        },
+        "outputs": {
+          "ref": "inputs.recompute_outputs"
+        },
+        "memory": {
+          "ref": "inputs.recompute_memory"
+        }
+      }
+    },
+    {
+      "id": "macro",
+      "use": "optimization.minimum_shared_macro_dictionary_parse_cost_int@1.0.0",
+      "with": {
+        "sequences": {
+          "ref": "inputs.macro_sequences"
+        },
+        "macros": {
+          "ref": "inputs.macro_macros"
+        }
+      }
+    },
+    {
+      "id": "critical",
+      "use": "logic.enumerate_first_order_rewrite_critical_overlaps_int@1.0.0",
+      "with": {
+        "rules": {
+          "ref": "inputs.critical_rules"
+        }
+      }
+    },
+    {
+      "id": "rewrite",
+      "use": "logic.explore_bounded_ground_rewrite_graph_int@1.0.0",
+      "with": {
+        "rules": {
+          "ref": "inputs.rewrite_rules"
+        },
+        "start": {
+          "ref": "inputs.rewrite_start"
+        },
+        "state_limit": {
+          "ref": "inputs.rewrite_state_limit"
+        },
+        "node_limit": {
+          "ref": "inputs.rewrite_node_limit"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "synthesize": {
+      "ref": "steps.synthesize"
+    },
+    "sketch": {
+      "ref": "steps.sketch"
+    },
+    "repair": {
+      "ref": "steps.repair"
+    },
+    "query": {
+      "ref": "steps.query"
+    },
+    "precondition": {
+      "ref": "steps.precondition"
+    },
+    "nondet": {
+      "ref": "steps.nondet"
+    },
+    "memory": {
+      "ref": "steps.memory"
+    },
+    "recompute": {
+      "ref": "steps.recompute"
+    },
+    "macro": {
+      "ref": "steps.macro"
+    },
+    "critical": {
+      "ref": "steps.critical"
+    },
+    "rewrite": {
+      "ref": "steps.rewrite"
+    }
+  }
+}

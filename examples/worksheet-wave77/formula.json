@@ -1,0 +1,237 @@
+{
+  "schema": 1,
+  "name": "worksheet77",
+  "inputs": {
+    "i0_formula": "string",
+    "i0_source": "string",
+    "i0_target": "string",
+    "i1_formula": "string",
+    "i1_axis": "string",
+    "i1_kind": "string",
+    "i1_index": "int64",
+    "i1_count": "int64",
+    "i2_cells": "records",
+    "i3_cells": "records",
+    "i4_cells": "records",
+    "i4_changed": "array",
+    "i5_cells": "records",
+    "i6_cells": "records",
+    "i6_targets": "array",
+    "i7_merges": "array",
+    "i7_occupied": "array",
+    "i8_rows": "int64",
+    "i8_columns": "int64",
+    "i8_cells": "records",
+    "i8_merges": "array",
+    "i9_occupied": "array",
+    "i10_heights": "array",
+    "i10_header_rows": "int64",
+    "i10_page_height": "int64",
+    "i10_keep_together": "records"
+  },
+  "steps": [
+    {
+      "id": "r0",
+      "use": "worksheet.translate_a1_formula_copy@1.0.0",
+      "with": {
+        "formula": {
+          "ref": "inputs.i0_formula"
+        },
+        "source": {
+          "ref": "inputs.i0_source"
+        },
+        "target": {
+          "ref": "inputs.i0_target"
+        }
+      }
+    },
+    {
+      "id": "r1",
+      "use": "worksheet.rewrite_a1_formula_axis_edit@1.0.0",
+      "with": {
+        "formula": {
+          "ref": "inputs.i1_formula"
+        },
+        "axis": {
+          "ref": "inputs.i1_axis"
+        },
+        "kind": {
+          "ref": "inputs.i1_kind"
+        },
+        "index": {
+          "ref": "inputs.i1_index"
+        },
+        "count": {
+          "ref": "inputs.i1_count"
+        }
+      }
+    },
+    {
+      "id": "r2",
+      "use": "worksheet.audit_a1_formula_dependencies@1.0.0",
+      "with": {
+        "cells": {
+          "ref": "inputs.i2_cells"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "use": "worksheet.evaluate_exact_a1_workbook@1.0.0",
+      "with": {
+        "cells": {
+          "ref": "inputs.i3_cells"
+        }
+      }
+    },
+    {
+      "id": "values",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r3"
+        },
+        "field": {
+          "value": "values"
+        }
+      }
+    },
+    {
+      "id": "value_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.values"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "use": "worksheet.plan_incremental_a1_recalculation@1.0.0",
+      "with": {
+        "cells": {
+          "ref": "inputs.i4_cells"
+        },
+        "changed": {
+          "ref": "inputs.i4_changed"
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "use": "worksheet.discover_relative_a1_formula_families@1.0.0",
+      "with": {
+        "cells": {
+          "ref": "inputs.i5_cells"
+        }
+      }
+    },
+    {
+      "id": "r6",
+      "use": "worksheet.audit_transitive_a1_formula_input_leaves@1.0.0",
+      "with": {
+        "cells": {
+          "ref": "inputs.i6_cells"
+        },
+        "targets": {
+          "ref": "inputs.i6_targets"
+        }
+      }
+    },
+    {
+      "id": "r7",
+      "use": "worksheet.audit_merged_cell_regions@1.0.0",
+      "with": {
+        "merges": {
+          "ref": "inputs.i7_merges"
+        },
+        "occupied": {
+          "ref": "inputs.i7_occupied"
+        }
+      }
+    },
+    {
+      "id": "r8",
+      "use": "worksheet.materialize_multilevel_merged_header_paths@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.i8_rows"
+        },
+        "columns": {
+          "ref": "inputs.i8_columns"
+        },
+        "cells": {
+          "ref": "inputs.i8_cells"
+        },
+        "merges": {
+          "ref": "inputs.i8_merges"
+        }
+      }
+    },
+    {
+      "id": "r9",
+      "use": "worksheet.discover_sparse_occupied_cell_regions@1.0.0",
+      "with": {
+        "occupied": {
+          "ref": "inputs.i9_occupied"
+        }
+      }
+    },
+    {
+      "id": "r10",
+      "use": "worksheet.plan_vertical_row_block_pagination_int@1.0.0",
+      "with": {
+        "heights": {
+          "ref": "inputs.i10_heights"
+        },
+        "header_rows": {
+          "ref": "inputs.i10_header_rows"
+        },
+        "page_height": {
+          "ref": "inputs.i10_page_height"
+        },
+        "keep_together": {
+          "ref": "inputs.i10_keep_together"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "r0": {
+      "ref": "steps.r0"
+    },
+    "r1": {
+      "ref": "steps.r1"
+    },
+    "r2": {
+      "ref": "steps.r2"
+    },
+    "r3": {
+      "ref": "steps.r3"
+    },
+    "value_count": {
+      "ref": "steps.value_count"
+    },
+    "r4": {
+      "ref": "steps.r4"
+    },
+    "r5": {
+      "ref": "steps.r5"
+    },
+    "r6": {
+      "ref": "steps.r6"
+    },
+    "r7": {
+      "ref": "steps.r7"
+    },
+    "r8": {
+      "ref": "steps.r8"
+    },
+    "r9": {
+      "ref": "steps.r9"
+    },
+    "r10": {
+      "ref": "steps.r10"
+    }
+  }
+}

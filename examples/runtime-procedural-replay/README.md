@@ -40,3 +40,19 @@ For a persistent editable Workspace, use the documented native
 This is proof of the supplied local fixture, not a general agent-trace
 authenticator, independent live data source, approved production skill,
 or proof of correctness for arbitrary future inputs.
+
+## Reuse without rechecking the same fresh examples
+
+The separate [reference procedure capsule](../../docs/reference-procedure.md)
+keeps the reviewed formula and source-bound evidence together. Explicitly
+prepare, retain its exact digest, inspect or open it as an editable Workspace,
+then deliberately run a separately pinned typed input. Nothing auto-adopts.
+For the installed-wheel and native CLI acceptance, use
+
+```sh
+/path/to/venv/bin/python procedure-replay.py /absolute/path/to/native/atomloom <exact-binary-sha256>
+```
+
+This repeats the existing synthetic trace fixture and independently verifies
+the new capsule handoff and exact signed-extreme unseen input. No actual
+assistant data, provider or model is used.

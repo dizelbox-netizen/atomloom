@@ -1,0 +1,95 @@
+{
+  "schema": "atomloom.market-history-study-plan.v1",
+  "status": "unbound_not_run",
+  "dataset": {
+    "id": null,
+    "revision": null,
+    "manifest_sha256": null,
+    "selection": "Owner chooses imported private archive revision and hash; no default file/path or network access"
+  },
+  "candidate_ids": [
+    "market-history-body-trend",
+    "market-history-body-reversion",
+    "market-history-close-momentum-5",
+    "market-history-close-reversion-5",
+    "market-history-higher-high-low",
+    "market-history-downtrend-rebound",
+    "market-history-above-close-mean",
+    "market-history-below-mean-rebound",
+    "market-history-channel-breakout",
+    "market-history-channel-false-breakdown",
+    "market-history-upper-quartile-close",
+    "market-history-lower-wick-rejection",
+    "market-history-range-expansion",
+    "market-history-range-compression",
+    "market-history-volume-confirmation",
+    "market-history-volume-capitulation",
+    "market-history-bullish-engulfing",
+    "market-history-inside-bar-breakout",
+    "market-history-three-closes-rising",
+    "market-history-price-volume-divergence"
+  ],
+  "candidate_source_sha256": {
+    "market-history-body-trend": "ab581bae234f7c9bbaa32b0496475f07a31b2cbc9a94ccd4216a1a4dda58a3b4",
+    "market-history-body-reversion": "a6094a0440ae6ebe6e42df71cd97f29dd51b5ec68d8780944d56dbd46021cb29",
+    "market-history-close-momentum-5": "b6ab7343b5407ddf566b78f29af3cfd70e9ef36e7d899c8dd5c1994d7d82db8a",
+    "market-history-close-reversion-5": "bce7cbe6f869cbaf2740ba048d5550afd3ca3509e54404c2a5bb14da66470ea9",
+    "market-history-higher-high-low": "b66379f5b61481214a868dd9075b9bbc49af03d1de0598086578fd148d272a82",
+    "market-history-downtrend-rebound": "3e0ac343dd5b17a85cfb8d795422a37ed1bf0a324ff281a3cd35ddde91a4507b",
+    "market-history-above-close-mean": "402f132d3d2057ed6b95375026e7f211c42cbc01f95736b631da68f6b46a5731",
+    "market-history-below-mean-rebound": "a383c440c1a8af99487cf43f8de87e3393e0804d8601c23f0798d9194ab92ea5",
+    "market-history-channel-breakout": "87c21d0d5d129a39fb1c3608d15a039b1576ecfbe1cf7d26eb01f8e3c877e30f",
+    "market-history-channel-false-breakdown": "15784dd305547ecf657ce3fe78dac96e31401b51e0d2d724d67d6853ac8521b8",
+    "market-history-upper-quartile-close": "78b84148a090f7049178f768f4335b1affac942b0a547cc90bac0fa85890b133",
+    "market-history-lower-wick-rejection": "be8a7e160d19fd9b812c3165304116d4b11ce12e553f9ced7bad4de9a64d81a7",
+    "market-history-range-expansion": "23b842ce416b8dbe4dae9d8ff57fb1b2519c2a268921a175a515e3fb9089a012",
+    "market-history-range-compression": "d53e858e5943375c806a67e90be256ad6687d98c982fba93c84d154bc71cdfd2",
+    "market-history-volume-confirmation": "dad306b1a8159cf7b08c994f2686817d15e91d006dcd1e93152c2b63b134a8e6",
+    "market-history-volume-capitulation": "366cddf37fcafc30e4fc57e9c0b0f6da289eafbeac52820d89f658bf9a681c6b",
+    "market-history-bullish-engulfing": "30ca3451690b89325bc6220645814b7581dfdf137a6da69784d8cb8607170790",
+    "market-history-inside-bar-breakout": "0d74691bc446fb6c394d7e858571000bce64d3f6fc7faddca5c6a1b69cf0336e",
+    "market-history-three-closes-rising": "be8cf0f6e462e50f236de731d14c53a238ca1abbc45cc1e32ce6fd4222831f79",
+    "market-history-price-volume-divergence": "0b098f4dcba9a0dfedf4890dfba46212d9c89732e18c7d9292ed29f029e51c95"
+  },
+  "input_contract": {
+    "bars": "records of start,end,open,high,low,close,volume,session_ok; max64; exact signed int64 ticks; caller-declared bar/session semantics; no data fill",
+    "initial_wealth": "int64",
+    "entry_cost": "int64",
+    "exit_cost": "int64"
+  },
+  "output_contract": {
+    "initial_state": "object",
+    "ledger": "array of exact per-bar state incl prior signal, modeled units, gross/cost/net/wealth/drawdown"
+  },
+  "split": {
+    "training": null,
+    "validation": null,
+    "holdout": null,
+    "expected_holdout_sha256": null,
+    "rule": "chronological independent sealed dataset revisions; purge overlaps; no holdout inspection before explicit freeze"
+  },
+  "stress": {
+    "cost_bps_side": [
+      0,
+      5,
+      15
+    ],
+    "status": "caller-defined proxy not exchange or broker charge"
+  },
+  "selection": {
+    "min_trades": null,
+    "max_drawdown_ticks": null,
+    "min_coverage": null,
+    "require_positive_stressed_net": true,
+    "tie_or_no_feasible": "abstain",
+    "candidate_artifact_sha256": null,
+    "candidate_plan_sha256": null,
+    "scorer_sha256": null,
+    "freeze_sha256": null
+  },
+  "verify": {
+    "explicit_only": true,
+    "status": "not_run"
+  },
+  "compatibility": "This is a documented research plan template, NOT native /api/project-lab project import. Current Gallery formula works directly in Workspace. Day aggregation, dataset ingestion, rolling experiment coordinator and scalar score adapter are separate explicit steps, not wired automatically."
+}

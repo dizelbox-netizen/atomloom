@@ -1,0 +1,7 @@
+loom 1;
+formula carry_registry;
+input prior: records;
+input observed: records;
+let combined = records.concat@1.0.0(rows=$inputs.observed, more=$inputs.prior);
+let next_records = records.unique_by@1.0.0(rows=$steps.combined, key="id", policy="first");
+output next = $steps.next_records;

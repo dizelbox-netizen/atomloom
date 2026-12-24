@@ -29,6 +29,9 @@ is no file access, mailbox login, syncing, URL/image retrieval, link
 interpretation, external request or send action. The existing metadata-only
 mail operations continue to stop at the header separator.
 
-The [passive mail summary](../examples/passive-mail-summary/README.md) checks interoperable output from an independent
-standard-library mail writer in two supported transfer encodings, then returns
-only declared type, line count and a marker flag.
+The [passive-mail checker source](../examples/passive-mail-summary/check.py)
+describes interoperable output from an independent standard-library mail
+writer and a summary of declared type, line count and a marker flag. Its
+companion formulas and expected output are not in this snapshot, so the
+standalone example cannot be run from it. See the
+[plain-body atom tests](../std/mail_plain_body_test.go) for direct checks.

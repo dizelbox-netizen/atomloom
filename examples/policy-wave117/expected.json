@@ -1,0 +1,388 @@
+{
+  "shadow": {
+    "rules": [
+      {
+        "ordinal": 0,
+        "matched": 1,
+        "first_match": 1,
+        "status": "reachable",
+        "cover_certificate": null
+      },
+      {
+        "ordinal": 1,
+        "matched": 1,
+        "first_match": 1,
+        "status": "reachable",
+        "cover_certificate": null
+      },
+      {
+        "ordinal": 2,
+        "matched": 2,
+        "first_match": 0,
+        "status": "shadowed",
+        "cover_certificate": [
+          0,
+          1
+        ]
+      },
+      {
+        "ordinal": 3,
+        "matched": 0,
+        "first_match": 0,
+        "status": "unmatched",
+        "cover_certificate": null
+      }
+    ],
+    "differing_overlaps": [
+      {
+        "left": 0,
+        "right": 2,
+        "count": 1,
+        "witness": "a"
+      },
+      {
+        "left": 1,
+        "right": 2,
+        "count": 1,
+        "witness": "b"
+      }
+    ],
+    "cases": [
+      {
+        "id": "a",
+        "decision": "accept",
+        "rule": 0
+      },
+      {
+        "id": "b",
+        "decision": "review",
+        "rule": 1
+      },
+      {
+        "id": "c",
+        "decision": "reject",
+        "rule": null
+      },
+      {
+        "id": "d",
+        "decision": "reject",
+        "rule": null
+      }
+    ]
+  },
+  "diff": {
+    "changes": [
+      {
+        "id": "a",
+        "before": "accept",
+        "after": "review",
+        "before_rule": 0,
+        "after_rule": 0
+      }
+    ],
+    "transition_counts": {
+      "accept->review": 1,
+      "review->review": 1,
+      "reject->reject": 2
+    }
+  },
+  "priority": {
+    "ambiguous_cases": 1,
+    "cases": [
+      {
+        "id": "a",
+        "priority": 1,
+        "rules": [
+          0,
+          1
+        ],
+        "possible_decisions": [
+          "accept",
+          "reject"
+        ]
+      },
+      {
+        "id": "b",
+        "priority": 1,
+        "rules": [
+          0
+        ],
+        "possible_decisions": [
+          "accept"
+        ]
+      },
+      {
+        "id": "c",
+        "priority": 1,
+        "rules": [
+          1
+        ],
+        "possible_decisions": [
+          "reject"
+        ]
+      },
+      {
+        "id": "d",
+        "priority": 2,
+        "rules": [
+          2
+        ],
+        "possible_decisions": [
+          "review"
+        ]
+      }
+    ]
+  },
+  "equivalent": {
+    "selected": [
+      0,
+      1
+    ],
+    "count": 2,
+    "case_count": 4
+  },
+  "override": {
+    "feasible": true,
+    "selected": [
+      0
+    ],
+    "cost": 2
+  },
+  "roles": {
+    "subjects": [
+      {
+        "id": "a",
+        "capabilities": [
+          "approve",
+          "read",
+          "write"
+        ],
+        "conflicts": [
+          {
+            "left": "approve",
+            "right": "write",
+            "left_path": [
+              "review"
+            ],
+            "right_path": [
+              "edit"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "b",
+        "capabilities": [
+          "read"
+        ],
+        "conflicts": []
+      }
+    ]
+  },
+  "review": {
+    "matched": 2,
+    "complete": false,
+    "slots": [
+      {
+        "slot": "one",
+        "reviewer": "a"
+      },
+      {
+        "slot": "two",
+        "reviewer": "b"
+      },
+      {
+        "slot": "three",
+        "reviewer": null
+      }
+    ]
+  },
+  "approval": {
+    "requests": [
+      {
+        "ordinal": 0,
+        "matching_evidence": [
+          {
+            "id": "x",
+            "status": "future"
+          }
+        ],
+        "active": []
+      },
+      {
+        "ordinal": 1,
+        "matching_evidence": [
+          {
+            "id": "x",
+            "status": "active"
+          }
+        ],
+        "active": [
+          "x"
+        ]
+      },
+      {
+        "ordinal": 2,
+        "matching_evidence": [
+          {
+            "id": "x",
+            "status": "revoked"
+          }
+        ],
+        "active": []
+      },
+      {
+        "ordinal": 3,
+        "matching_evidence": [
+          {
+            "id": "x",
+            "status": "revoked"
+          }
+        ],
+        "active": []
+      }
+    ]
+  },
+  "budget": {
+    "events": [
+      {
+        "ordinal": 0,
+        "status": "accepted",
+        "expired": [],
+        "remaining": [
+          2,
+          2
+        ]
+      },
+      {
+        "ordinal": 1,
+        "status": "over_budget",
+        "expired": [],
+        "remaining": [
+          2,
+          2
+        ]
+      },
+      {
+        "ordinal": 2,
+        "status": "accepted",
+        "expired": [],
+        "remaining": [
+          2,
+          2
+        ]
+      },
+      {
+        "ordinal": 3,
+        "status": "accepted",
+        "expired": [],
+        "remaining": [
+          0,
+          0
+        ]
+      },
+      {
+        "ordinal": 4,
+        "status": "not_reserved",
+        "expired": [
+          "y"
+        ],
+        "remaining": [
+          2,
+          2
+        ]
+      }
+    ],
+    "horizon_expired": [],
+    "remaining": [
+      2,
+      2
+    ],
+    "spent": [
+      3,
+      2
+    ],
+    "held": [
+      0,
+      0
+    ]
+  },
+  "delegation": {
+    "grants": [
+      {
+        "id": "r",
+        "path": [
+          "r"
+        ],
+        "attenuated": true,
+        "violations": []
+      },
+      {
+        "id": "c",
+        "path": [
+          "c",
+          "r"
+        ],
+        "attenuated": false,
+        "violations": [
+          {
+            "child": "c",
+            "parent": "r",
+            "extra_actions": [],
+            "extra_resources": [
+              "y"
+            ],
+            "interval_expands": false
+          }
+        ]
+      },
+      {
+        "id": "d",
+        "path": [
+          "d",
+          "c",
+          "r"
+        ],
+        "attenuated": false,
+        "violations": [
+          {
+            "child": "c",
+            "parent": "r",
+            "extra_actions": [],
+            "extra_resources": [
+              "y"
+            ],
+            "interval_expands": false
+          }
+        ]
+      }
+    ]
+  },
+  "obligation": {
+    "cases": [
+      {
+        "id": "x",
+        "status": "incomplete",
+        "missing": [
+          "b"
+        ],
+        "contradicted": []
+      },
+      {
+        "id": "y",
+        "status": "contradicted",
+        "missing": [],
+        "contradicted": [
+          "a",
+          "b"
+        ]
+      },
+      {
+        "id": "z",
+        "status": "undeclared",
+        "missing": [],
+        "contradicted": []
+      }
+    ]
+  }
+}

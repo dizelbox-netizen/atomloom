@@ -1,0 +1,239 @@
+{
+  "schema": 1,
+  "name": "privacy_lab",
+  "inputs": {
+    "l_histograms": "array",
+    "l_minimum_distinct": "int64",
+    "t_histograms": "array",
+    "t_positions": "array",
+    "t_maximum_distance": "object",
+    "general_rows": "array",
+    "general_hierarchies": "array",
+    "general_level_costs": "array",
+    "general_minimum_size": "int64",
+    "partition_rows": "array",
+    "partition_minimum_size": "int64",
+    "sensitivity_outputs": "array",
+    "sensitivity_adjacency": "records",
+    "pure_weights": "array",
+    "pure_adjacency": "records",
+    "delta_weights": "array",
+    "delta_adjacency": "records",
+    "delta_multiplier": "object",
+    "product_channels": "array",
+    "product_adjacency": "records",
+    "product_multiplier": "object",
+    "distribution_left": "array",
+    "distribution_right": "array",
+    "bayes_weights": "array",
+    "bayes_prior_weights": "array"
+  },
+  "steps": [
+    {
+      "id": "l",
+      "use": "privacy.audit_distinct_class_diversity_int@1.0.0",
+      "with": {
+        "histograms": {
+          "ref": "inputs.l_histograms"
+        },
+        "minimum_distinct": {
+          "ref": "inputs.l_minimum_distinct"
+        }
+      }
+    },
+    {
+      "id": "t",
+      "use": "privacy.audit_ordered_class_closeness_int@1.0.0",
+      "with": {
+        "histograms": {
+          "ref": "inputs.t_histograms"
+        },
+        "positions": {
+          "ref": "inputs.t_positions"
+        },
+        "maximum_distance": {
+          "ref": "inputs.t_maximum_distance"
+        }
+      }
+    },
+    {
+      "id": "general",
+      "use": "privacy.minimum_cost_global_generalization_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.general_rows"
+        },
+        "hierarchies": {
+          "ref": "inputs.general_hierarchies"
+        },
+        "level_costs": {
+          "ref": "inputs.general_level_costs"
+        },
+        "minimum_size": {
+          "ref": "inputs.general_minimum_size"
+        }
+      }
+    },
+    {
+      "id": "partition",
+      "use": "privacy.partition_numeric_minimum_group_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.partition_rows"
+        },
+        "minimum_size": {
+          "ref": "inputs.partition_minimum_size"
+        }
+      }
+    },
+    {
+      "id": "sensitivity",
+      "use": "privacy.finite_vector_query_sensitivity_int@1.0.0",
+      "with": {
+        "outputs": {
+          "ref": "inputs.sensitivity_outputs"
+        },
+        "adjacency": {
+          "ref": "inputs.sensitivity_adjacency"
+        }
+      }
+    },
+    {
+      "id": "pure",
+      "use": "privacy.finite_channel_maximum_likelihood_ratio_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.pure_weights"
+        },
+        "adjacency": {
+          "ref": "inputs.pure_adjacency"
+        }
+      }
+    },
+    {
+      "id": "delta",
+      "use": "privacy.finite_channel_hockey_stick_delta_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.delta_weights"
+        },
+        "adjacency": {
+          "ref": "inputs.delta_adjacency"
+        },
+        "multiplier": {
+          "ref": "inputs.delta_multiplier"
+        }
+      }
+    },
+    {
+      "id": "product",
+      "use": "privacy.independent_product_channel_delta_int@1.0.0",
+      "with": {
+        "channels": {
+          "ref": "inputs.product_channels"
+        },
+        "adjacency": {
+          "ref": "inputs.product_adjacency"
+        },
+        "multiplier": {
+          "ref": "inputs.product_multiplier"
+        }
+      }
+    },
+    {
+      "id": "distribution",
+      "use": "privacy.finite_two_row_ratio_distribution_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.distribution_left"
+        },
+        "right": {
+          "ref": "inputs.distribution_right"
+        }
+      }
+    },
+    {
+      "id": "bayes",
+      "use": "privacy.finite_channel_bayes_vulnerability_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.bayes_weights"
+        },
+        "prior_weights": {
+          "ref": "inputs.bayes_prior_weights"
+        }
+      }
+    },
+    {
+      "id": "general_plan",
+      "use": "object.get_object@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.general"
+        },
+        "field": {
+          "value": "plan"
+        }
+      }
+    },
+    {
+      "id": "general_sizes",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.general_plan"
+        },
+        "field": {
+          "value": "class_sizes"
+        }
+      }
+    },
+    {
+      "id": "k",
+      "use": "privacy.audit_equivalence_class_sizes_int@1.0.0",
+      "with": {
+        "sizes": {
+          "ref": "steps.general_sizes"
+        },
+        "minimum_size": {
+          "ref": "inputs.general_minimum_size"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "l": {
+      "ref": "steps.l"
+    },
+    "t": {
+      "ref": "steps.t"
+    },
+    "general": {
+      "ref": "steps.general"
+    },
+    "partition": {
+      "ref": "steps.partition"
+    },
+    "sensitivity": {
+      "ref": "steps.sensitivity"
+    },
+    "pure": {
+      "ref": "steps.pure"
+    },
+    "delta": {
+      "ref": "steps.delta"
+    },
+    "product": {
+      "ref": "steps.product"
+    },
+    "distribution": {
+      "ref": "steps.distribution"
+    },
+    "bayes": {
+      "ref": "steps.bayes"
+    },
+    "k": {
+      "ref": "steps.k"
+    }
+  }
+}

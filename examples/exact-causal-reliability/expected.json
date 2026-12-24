@@ -1,0 +1,111 @@
+{
+  "aipw": {
+    "count": 2,
+    "treated_count": 1,
+    "effect": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "score_mean_variance": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "scores": [
+      {
+        "numerator": "3",
+        "denominator": "1"
+      },
+      {
+        "numerator": "1",
+        "denominator": "1"
+      }
+    ]
+  },
+  "sensitivity": {
+    "positive": 2,
+    "negative": 1,
+    "tied": 0,
+    "lower_tail_probability_bound": {
+      "numerator": "7",
+      "denominator": "27"
+    },
+    "upper_tail_probability_bound": {
+      "numerator": "20",
+      "denominator": "27"
+    }
+  },
+  "capture": {
+    "observed_union": "7",
+    "estimate": {
+      "numerator": "9",
+      "denominator": "1"
+    },
+    "variance_estimate": {
+      "numerator": "5",
+      "denominator": "1"
+    }
+  },
+  "meta": {
+    "studies": 2,
+    "degrees_freedom": 1,
+    "fixed_effect": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "fixed_variance": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "heterogeneity_q": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "tau_squared_dl": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "random_effect": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "random_variance": {
+      "numerator": "1",
+      "denominator": "1"
+    }
+  },
+  "beta_mass": {
+    "posterior_alpha": 2,
+    "posterior_beta": 1,
+    "posterior_mean": {
+      "numerator": "2",
+      "denominator": "3"
+    },
+    "interval_mass": {
+      "numerator": "1",
+      "denominator": "4"
+    }
+  },
+  "importance": {
+    "required": 1,
+    "reliability": {
+      "numerator": "2",
+      "denominator": "3"
+    },
+    "importance": [
+      {
+        "component": 0,
+        "pivotal_probability": {
+          "numerator": "2",
+          "denominator": "3"
+        }
+      },
+      {
+        "component": 1,
+        "pivotal_probability": {
+          "numerator": "1",
+          "denominator": "2"
+        }
+      }
+    ]
+  }
+}

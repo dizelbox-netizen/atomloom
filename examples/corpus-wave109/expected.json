@@ -1,0 +1,490 @@
+{
+  "slop": {
+    "spans": [
+      {
+        "document_id": "A",
+        "start": 0,
+        "end": 5,
+        "alignment_count": "2",
+        "positions": [
+          0,
+          2,
+          4
+        ]
+      },
+      {
+        "document_id": "B",
+        "start": 0,
+        "end": 3,
+        "alignment_count": "1",
+        "positions": [
+          0,
+          1,
+          2
+        ]
+      }
+    ]
+  },
+  "align": {
+    "documents": [
+      {
+        "document_id": "A",
+        "found": false,
+        "score": null,
+        "positions": null,
+        "start": null,
+        "end": null
+      },
+      {
+        "document_id": "B",
+        "found": true,
+        "score": 6,
+        "positions": [
+          0,
+          1,
+          2
+        ],
+        "start": 0,
+        "end": 3
+      },
+      {
+        "document_id": "C",
+        "found": false,
+        "score": null,
+        "positions": null,
+        "start": null,
+        "end": null
+      },
+      {
+        "document_id": "D",
+        "found": false,
+        "score": null,
+        "positions": null,
+        "start": null,
+        "end": null
+      }
+    ]
+  },
+  "boolean": {
+    "documents": [
+      {
+        "document_id": "A",
+        "truth": "true",
+        "terms": [
+          {
+            "term": "a",
+            "truth": "true"
+          },
+          {
+            "term": "b",
+            "truth": "false"
+          }
+        ]
+      },
+      {
+        "document_id": "B",
+        "truth": "false",
+        "terms": [
+          {
+            "term": "a",
+            "truth": "unknown"
+          },
+          {
+            "term": "b",
+            "truth": "true"
+          }
+        ]
+      },
+      {
+        "document_id": "C",
+        "truth": "false",
+        "terms": [
+          {
+            "term": "a",
+            "truth": "false"
+          },
+          {
+            "term": "b",
+            "truth": "unknown"
+          }
+        ]
+      }
+    ]
+  },
+  "bm25f": {
+    "ranking": [
+      {
+        "document_id": "A",
+        "score": "21728/6061",
+        "terms": [
+          {
+            "term": "alpha",
+            "normalized_tf": "144/65",
+            "contribution": "288/209"
+          },
+          {
+            "term": "beta",
+            "normalized_tf": "16/13",
+            "contribution": "64/29"
+          }
+        ]
+      },
+      {
+        "document_id": "B",
+        "score": "688/195",
+        "terms": [
+          {
+            "term": "alpha",
+            "normalized_tf": "8/7",
+            "contribution": "16/15"
+          },
+          {
+            "term": "beta",
+            "normalized_tf": "8/5",
+            "contribution": "32/13"
+          }
+        ]
+      },
+      {
+        "document_id": "C",
+        "score": "0",
+        "terms": [
+          {
+            "term": "alpha",
+            "normalized_tf": "0",
+            "contribution": "0"
+          },
+          {
+            "term": "beta",
+            "normalized_tf": "0",
+            "contribution": "0"
+          }
+        ]
+      }
+    ]
+  },
+  "dirichlet": {
+    "ranking": [
+      {
+        "document_id": "B",
+        "score": "8993/287496"
+      },
+      {
+        "document_id": "A",
+        "score": "4913/170368"
+      },
+      {
+        "document_id": "D",
+        "score": "32/1331"
+      },
+      {
+        "document_id": "C",
+        "score": "529/47916"
+      }
+    ]
+  },
+  "mmr": {
+    "ranking": [
+      {
+        "document_id": "A",
+        "score": "9/20",
+        "max_redundancy": "0"
+      },
+      {
+        "document_id": "C",
+        "score": "3/20",
+        "max_redundancy": "2/5"
+      },
+      {
+        "document_id": "D",
+        "score": "1/20",
+        "max_redundancy": "0"
+      }
+    ]
+  },
+  "cluster": {
+    "clusters": [
+      [
+        "A",
+        "B"
+      ],
+      [
+        "C"
+      ],
+      [
+        "D"
+      ]
+    ],
+    "merges": [
+      {
+        "left": [
+          "A"
+        ],
+        "right": [
+          "B"
+        ],
+        "similarity": "3/4"
+      }
+    ]
+  },
+  "lcs": {
+    "length": 2,
+    "alignment_count": "2",
+    "possible_pairs": [
+      {
+        "left": 0,
+        "right": 0,
+        "alignment_count": "1",
+        "mandatory": false
+      },
+      {
+        "left": 1,
+        "right": 0,
+        "alignment_count": "1",
+        "mandatory": false
+      },
+      {
+        "left": 2,
+        "right": 1,
+        "alignment_count": "2",
+        "mandatory": true
+      }
+    ]
+  },
+  "anchors": {
+    "anchors": [
+      {
+        "document_id": "A",
+        "start": 0,
+        "end": 2,
+        "tokens": [
+          "alpha",
+          "x"
+        ]
+      },
+      {
+        "document_id": "A",
+        "start": 1,
+        "end": 2,
+        "tokens": [
+          "x"
+        ]
+      },
+      {
+        "document_id": "A",
+        "start": 2,
+        "end": 4,
+        "tokens": [
+          "beta",
+          "beta"
+        ]
+      },
+      {
+        "document_id": "A",
+        "start": 3,
+        "end": null,
+        "tokens": null
+      },
+      {
+        "document_id": "A",
+        "start": 4,
+        "end": null,
+        "tokens": null
+      },
+      {
+        "document_id": "B",
+        "start": 0,
+        "end": 2,
+        "tokens": [
+          "alpha",
+          "beta"
+        ]
+      },
+      {
+        "document_id": "B",
+        "start": 1,
+        "end": null,
+        "tokens": null
+      },
+      {
+        "document_id": "B",
+        "start": 2,
+        "end": null,
+        "tokens": null
+      },
+      {
+        "document_id": "C",
+        "start": 0,
+        "end": 3,
+        "tokens": [
+          "beta",
+          "gamma",
+          "delta"
+        ]
+      },
+      {
+        "document_id": "C",
+        "start": 1,
+        "end": 3,
+        "tokens": [
+          "gamma",
+          "delta"
+        ]
+      },
+      {
+        "document_id": "C",
+        "start": 2,
+        "end": 3,
+        "tokens": [
+          "delta"
+        ]
+      }
+    ]
+  },
+  "citations": {
+    "citations": [
+      {
+        "id": "ok",
+        "document": "B",
+        "offset_status": "exact",
+        "state": "verified",
+        "match_starts": [
+          0
+        ]
+      },
+      {
+        "id": "stale",
+        "document": "B",
+        "offset_status": "mismatch",
+        "state": "relocated_unique",
+        "match_starts": [
+          2
+        ]
+      },
+      {
+        "id": "amb",
+        "document": "A",
+        "offset_status": "mismatch",
+        "state": "ambiguous",
+        "match_starts": [
+          2,
+          3
+        ]
+      },
+      {
+        "id": "missing",
+        "document": "Z",
+        "offset_status": "missing_document",
+        "state": "missing_document",
+        "match_starts": []
+      }
+    ]
+  },
+  "evidence": {
+    "claims": [
+      {
+        "claim": "claim",
+        "all_requirements_have_declared_support": false,
+        "has_declared_contradiction": true,
+        "requirements_without_support": [
+          "place"
+        ],
+        "requirements": [
+          {
+            "requirement": "amount",
+            "support_families": [
+              "F2"
+            ],
+            "contradict_families": [],
+            "unknown_families": [],
+            "conflicting_families": [],
+            "families": [
+              {
+                "family": "F2",
+                "documents": [
+                  "D"
+                ],
+                "states": [
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "D",
+                    "status": "support"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "requirement": "date",
+            "support_families": [
+              "F1"
+            ],
+            "contradict_families": [
+              "F1"
+            ],
+            "unknown_families": [],
+            "conflicting_families": [
+              "F1"
+            ],
+            "families": [
+              {
+                "family": "F1",
+                "documents": [
+                  "A",
+                  "B",
+                  "C"
+                ],
+                "states": [
+                  "contradict",
+                  "support"
+                ],
+                "observations": [
+                  {
+                    "document": "A",
+                    "status": "support"
+                  },
+                  {
+                    "document": "B",
+                    "status": "support"
+                  },
+                  {
+                    "document": "C",
+                    "status": "contradict"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "requirement": "place",
+            "support_families": [],
+            "contradict_families": [],
+            "unknown_families": [
+              "F3"
+            ],
+            "conflicting_families": [],
+            "families": [
+              {
+                "family": "F3",
+                "documents": [
+                  "E"
+                ],
+                "states": [
+                  "unknown"
+                ],
+                "observations": [
+                  {
+                    "document": "E",
+                    "status": "unknown"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

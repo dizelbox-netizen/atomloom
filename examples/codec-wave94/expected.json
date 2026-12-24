@@ -1,0 +1,97 @@
+{
+  "book": {
+    "codes": [
+      {
+        "symbol": 0,
+        "length": 1,
+        "bits": "0"
+      },
+      {
+        "symbol": 1,
+        "length": 2,
+        "bits": "10"
+      },
+      {
+        "symbol": 2,
+        "length": 3,
+        "bits": "110"
+      },
+      {
+        "symbol": 3,
+        "length": 3,
+        "bits": "111"
+      }
+    ]
+  },
+  "prefix_encode": {
+    "payload_base64": "6+A=",
+    "bit_count": 13,
+    "count": 6
+  },
+  "prefix_decode": {
+    "data_base64": "AwABAwIA"
+  },
+  "rice_encode": {
+    "payload_base64": "lzmA",
+    "bit_count": 18,
+    "count": 5
+  },
+  "rice_decode": {
+    "values": [
+      0,
+      -1,
+      1,
+      -4,
+      5
+    ]
+  },
+  "lz_encode": {
+    "tokens": [
+      {
+        "literal": 97
+      },
+      {
+        "literal": 98
+      },
+      {
+        "literal": 99
+      },
+      {
+        "distance": 3,
+        "length": 12
+      },
+      {
+        "literal": 100
+      },
+      {
+        "distance": 7,
+        "length": 6
+      }
+    ],
+    "size": 22
+  },
+  "lz_decode": {
+    "data_base64": "YWJjYWJjYWJjYWJjYWJjZGFiY2FiYw=="
+  },
+  "delta_encode": {
+    "payload_base64": "n//////////1//////////6//////////92AAAAAAAAAACf/////////5P/////////9",
+    "bit_count": 408,
+    "count": 6
+  },
+  "delta_decode": {
+    "values": [
+      -9223372036854775808,
+      9223372036854775807,
+      -9223372036854775808,
+      -9223372036854775807,
+      0,
+      0
+    ]
+  },
+  "mtf_encode": {
+    "indices_base64": "/wEBBAAC"
+  },
+  "mtf_decode": {
+    "data_base64": "/wD/AwMA"
+  }
+}

@@ -1,0 +1,228 @@
+{
+  "before_rule": {
+    "type": "object",
+    "fields": {
+      "id": {
+        "type": "string"
+      },
+      "reading": {
+        "type": "int64"
+      },
+      "quality": {
+        "type": "int64"
+      },
+      "legacy": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "reading"
+    ],
+    "allow_extra": false
+  },
+  "after_rule": {
+    "type": "object",
+    "fields": {
+      "id": {
+        "type": "string"
+      },
+      "reading": {
+        "type": "int64"
+      },
+      "quality": {
+        "type": "bool"
+      },
+      "unit": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "reading"
+    ],
+    "allow_extra": false
+  },
+  "inclusion": {
+    "before_in_after": false,
+    "after_in_before": false
+  },
+  "evidence": [
+    {
+      "case": "old-only",
+      "observed_revision": "before",
+      "classification": "before_only",
+      "own_revision_pass": true,
+      "status_200": true,
+      "length_matches": true,
+      "before_media_matches": true,
+      "after_media_matches": true,
+      "before_diagnostics": [],
+      "after_diagnostics": [
+        {
+          "path": [
+            "legacy"
+          ],
+          "code": "unexpected_field",
+          "expected": "absent",
+          "actual": "string"
+        },
+        {
+          "path": [
+            "quality"
+          ],
+          "code": "type_mismatch",
+          "expected": "bool",
+          "actual": "int64"
+        }
+      ]
+    },
+    {
+      "case": "new-only",
+      "observed_revision": "after",
+      "classification": "after_only",
+      "own_revision_pass": true,
+      "status_200": true,
+      "length_matches": true,
+      "before_media_matches": true,
+      "after_media_matches": true,
+      "before_diagnostics": [
+        {
+          "path": [
+            "quality"
+          ],
+          "code": "type_mismatch",
+          "expected": "int64",
+          "actual": "bool"
+        },
+        {
+          "path": [
+            "unit"
+          ],
+          "code": "unexpected_field",
+          "expected": "absent",
+          "actual": "string"
+        }
+      ],
+      "after_diagnostics": []
+    },
+    {
+      "case": "shared",
+      "observed_revision": "before",
+      "classification": "both",
+      "own_revision_pass": true,
+      "status_200": true,
+      "length_matches": true,
+      "before_media_matches": true,
+      "after_media_matches": true,
+      "before_diagnostics": [],
+      "after_diagnostics": []
+    },
+    {
+      "case": "wrong-type",
+      "observed_revision": "after",
+      "classification": "neither",
+      "own_revision_pass": false,
+      "status_200": true,
+      "length_matches": true,
+      "before_media_matches": true,
+      "after_media_matches": true,
+      "before_diagnostics": [
+        {
+          "path": [
+            "reading"
+          ],
+          "code": "type_mismatch",
+          "expected": "int64",
+          "actual": "string"
+        }
+      ],
+      "after_diagnostics": [
+        {
+          "path": [
+            "reading"
+          ],
+          "code": "type_mismatch",
+          "expected": "int64",
+          "actual": "string"
+        }
+      ]
+    },
+    {
+      "case": "missing-field",
+      "observed_revision": "before",
+      "classification": "neither",
+      "own_revision_pass": false,
+      "status_200": true,
+      "length_matches": true,
+      "before_media_matches": true,
+      "after_media_matches": true,
+      "before_diagnostics": [
+        {
+          "path": [
+            "reading"
+          ],
+          "code": "missing_field",
+          "expected": "int64",
+          "actual": "missing"
+        }
+      ],
+      "after_diagnostics": [
+        {
+          "path": [
+            "reading"
+          ],
+          "code": "missing_field",
+          "expected": "int64",
+          "actual": "missing"
+        }
+      ]
+    },
+    {
+      "case": "length-drift",
+      "observed_revision": "after",
+      "classification": "neither",
+      "own_revision_pass": false,
+      "status_200": true,
+      "length_matches": false,
+      "before_media_matches": true,
+      "after_media_matches": true,
+      "before_diagnostics": [],
+      "after_diagnostics": []
+    },
+    {
+      "case": "media-drift",
+      "observed_revision": "after",
+      "classification": "neither",
+      "own_revision_pass": false,
+      "status_200": true,
+      "length_matches": true,
+      "before_media_matches": false,
+      "after_media_matches": false,
+      "before_diagnostics": [],
+      "after_diagnostics": []
+    },
+    {
+      "case": "status-drift",
+      "observed_revision": "before",
+      "classification": "neither",
+      "own_revision_pass": false,
+      "status_200": false,
+      "length_matches": true,
+      "before_media_matches": false,
+      "after_media_matches": false,
+      "before_diagnostics": [],
+      "after_diagnostics": []
+    }
+  ],
+  "class_counts": {
+    "before_only": 1,
+    "after_only": 1,
+    "both": 1,
+    "neither": 5
+  },
+  "rejected_own_count": 5,
+  "before_observed_count": 4,
+  "after_observed_count": 4,
+  "decision": "manual_review"
+}

@@ -1,0 +1,58 @@
+{
+  "roster": {
+    "feasible": true,
+    "cost": "6",
+    "workers": [
+      0,
+      1,
+      0
+    ]
+  },
+  "shop": {
+    "makespan": "7",
+    "job_dispatch": [
+      0,
+      1,
+      0,
+      1
+    ]
+  },
+  "routes": {
+    "feasible": true,
+    "cost": "18",
+    "routes": [
+      [
+        0,
+        1
+      ],
+      [
+        2
+      ]
+    ]
+  },
+  "project": {
+    "feasible": true,
+    "makespan": 5,
+    "starts": [
+      0,
+      2,
+      4
+    ]
+  },
+  "facility": {
+    "feasible": true,
+    "cost": "10",
+    "facilities": [
+      0,
+      0,
+      1
+    ]
+  },
+  "selection": {
+    "reward": "12",
+    "indices": [
+      0,
+      1
+    ]
+  }
+}

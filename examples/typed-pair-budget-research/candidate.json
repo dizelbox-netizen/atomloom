@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "name": "manual_listing_pair_budget",
+  "inputs": {
+    "rows": "records",
+    "key": "string",
+    "policy": "string"
+  },
+  "steps": [
+    {
+      "id": "unique_rows",
+      "use": "records.unique_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "key": {
+          "ref": "inputs.key"
+        },
+        "policy": {
+          "ref": "inputs.policy"
+        }
+      }
+    },
+    {
+      "id": "unique_count",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.unique_rows"
+        }
+      }
+    },
+    {
+      "id": "pair_upper_bound",
+      "use": "integer.multiply@1.0.0",
+      "with": {
+        "left": {
+          "ref": "steps.unique_count"
+        },
+        "right": {
+          "ref": "steps.unique_count"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "unique_rows": {
+      "ref": "steps.unique_rows"
+    },
+    "unique_count": {
+      "ref": "steps.unique_count"
+    },
+    "pair_upper_bound": {
+      "ref": "steps.pair_upper_bound"
+    }
+  }
+}

@@ -1,0 +1,134 @@
+{
+  "observations": [
+    {
+      "entry": 0,
+      "exit": 2,
+      "event": true
+    },
+    {
+      "entry": 1,
+      "exit": 4,
+      "event": false
+    },
+    {
+      "entry": 2,
+      "exit": 5,
+      "event": true
+    }
+  ],
+  "subjects": [
+    {
+      "end": 2,
+      "events": [
+        1,
+        2
+      ]
+    },
+    {
+      "end": 4,
+      "events": [
+        2,
+        3
+      ]
+    }
+  ],
+  "histories": [
+    {
+      "start_state": 0,
+      "end": 2,
+      "transitions": [
+        {
+          "tick": 1,
+          "to": 1
+        }
+      ]
+    },
+    {
+      "start_state": 0,
+      "end": 3,
+      "transitions": [
+        {
+          "tick": 2,
+          "to": 1
+        }
+      ]
+    },
+    {
+      "start_state": 1,
+      "end": 3,
+      "transitions": [
+        {
+          "tick": 2,
+          "to": 2
+        }
+      ]
+    }
+  ],
+  "state_count": 3,
+  "initial": 10,
+  "intervals": [
+    {
+      "end": 1,
+      "events": 2,
+      "censored": 2
+    },
+    {
+      "end": 3,
+      "events": 1,
+      "censored": 1
+    }
+  ],
+  "ticks": [
+    1,
+    2,
+    3
+  ],
+  "horizon": 3,
+  "lifetimes": [
+    {
+      "duration": 1,
+      "weight": 1
+    },
+    {
+      "duration": 3,
+      "weight": 1
+    }
+  ],
+  "ages": [
+    3,
+    1,
+    2
+  ],
+  "preventive_cost": 1,
+  "failure_cost": 5,
+  "node_count": 3,
+  "source": 0,
+  "target": 2,
+  "edges": [
+    {
+      "from": 0,
+      "to": 1,
+      "up_weight": 1
+    },
+    {
+      "from": 1,
+      "to": 2,
+      "up_weight": 2
+    },
+    {
+      "from": 0,
+      "to": 2,
+      "up_weight": 1
+    }
+  ],
+  "common_causes": [
+    {
+      "failure_weight": 1,
+      "edges": [
+        0,
+        2
+      ]
+    }
+  ],
+  "scale": 2
+}

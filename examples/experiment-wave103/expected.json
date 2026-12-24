@@ -1,0 +1,174 @@
+{
+  "fractional": {
+    "rank": 1,
+    "resolution": 3,
+    "word_length_pattern": [
+      0,
+      0,
+      1
+    ],
+    "defining_words": [
+      {
+        "mask": 7,
+        "sign": 1
+      }
+    ],
+    "runs": [
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        -1,
+        -1,
+        1
+      ],
+      [
+        -1,
+        1,
+        -1
+      ],
+      [
+        1,
+        -1,
+        -1
+      ]
+    ]
+  },
+  "fold": {
+    "feasible": true,
+    "flip_mask": 1,
+    "flip_count": 1,
+    "original_cross_products": [
+      {
+        "ordinal": 0,
+        "cross_product": 4
+      }
+    ]
+  },
+  "alias": {
+    "alias_matrix": [
+      [
+        "1"
+      ],
+      [
+        "1"
+      ]
+    ]
+  },
+  "g": {
+    "feasible": true,
+    "plan": {
+      "ordinals": [
+        0,
+        3
+      ],
+      "maximum_variance_factor": "17/9",
+      "evaluation_factors": [
+        "17/9",
+        "17/9"
+      ]
+    }
+  },
+  "gls": {
+    "coefficients": [
+      "1",
+      "13/7"
+    ],
+    "model_coefficient_covariance": [
+      [
+        "2",
+        "-1"
+      ],
+      [
+        "-1",
+        "5/7"
+      ]
+    ],
+    "residual_weighted_square": "4/7"
+  },
+  "press": {
+    "groups": [
+      {
+        "group": 0,
+        "defined": true,
+        "predictions": [
+          {
+            "ordinal": 0,
+            "prediction": "-5"
+          },
+          {
+            "ordinal": 1,
+            "prediction": "-1"
+          }
+        ],
+        "squared_error": "45"
+      },
+      {
+        "group": 1,
+        "defined": true,
+        "predictions": [
+          {
+            "ordinal": 2,
+            "prediction": "3"
+          },
+          {
+            "ordinal": 3,
+            "prediction": "4"
+          }
+        ],
+        "squared_error": "9"
+      }
+    ],
+    "all_defined": true,
+    "press": "54"
+  },
+  "stationary": {
+    "point": [
+      "-1",
+      "2"
+    ],
+    "value": "10",
+    "classification": "saddle"
+  },
+  "fieller": {
+    "quadratic": [
+      "8",
+      "-12",
+      "3"
+    ],
+    "set": "closed_interval",
+    "lower": {
+      "center": "3/4",
+      "radicand": "3/16",
+      "sqrt_sign": -1
+    },
+    "upper": {
+      "center": "3/4",
+      "radicand": "3/16",
+      "sqrt_sign": 1
+    }
+  },
+  "satter": {
+    "total_variance": "5",
+    "effective_df": "10"
+  },
+  "blocks": {
+    "block_intercepts": [
+      "10",
+      "20",
+      "30"
+    ],
+    "treatment_contrasts_vs_zero": [
+      "0",
+      "3",
+      "5"
+    ],
+    "residual_square": "0"
+  },
+  "hysteresis": {
+    "signed_area_up_minus_down": "9/2",
+    "absolute_area": "59/10"
+  }
+}

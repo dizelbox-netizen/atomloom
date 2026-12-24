@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "name": "exact_research_wave44",
+  "inputs": {
+    "ht_sample": "records",
+    "cox_rows": "records",
+    "dirichlet_prior": "array",
+    "dirichlet_counts": "array",
+    "split_cells": "records",
+    "ipcw_observations": "records",
+    "ipcw_horizon": "int64",
+    "cluster_sizes": "array",
+    "cluster_rho_numerator": "int64",
+    "cluster_rho_denominator": "int64"
+  },
+  "steps": [
+    {
+      "id": "ht",
+      "use": "metrics.poisson_sampling_total_variance_int@1.0.0",
+      "with": {
+        "sample": {
+          "ref": "inputs.ht_sample"
+        }
+      }
+    },
+    {
+      "id": "cox",
+      "use": "metrics.cox_null_breslow_score_information_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.cox_rows"
+        }
+      }
+    },
+    {
+      "id": "dirichlet",
+      "use": "probability.dirichlet_posterior_moments_int@1.0.0",
+      "with": {
+        "prior": {
+          "ref": "inputs.dirichlet_prior"
+        },
+        "counts": {
+          "ref": "inputs.dirichlet_counts"
+        }
+      }
+    },
+    {
+      "id": "split",
+      "use": "metrics.gini_split_impurity_int@1.0.0",
+      "with": {
+        "cells": {
+          "ref": "inputs.split_cells"
+        }
+      }
+    },
+    {
+      "id": "ipcw",
+      "use": "metrics.survival_ipcw_brier_int@1.0.0",
+      "with": {
+        "observations": {
+          "ref": "inputs.ipcw_observations"
+        },
+        "horizon": {
+          "ref": "inputs.ipcw_horizon"
+        }
+      }
+    },
+    {
+      "id": "cluster",
+      "use": "metrics.cluster_design_effect_unequal_int@1.0.0",
+      "with": {
+        "sizes": {
+          "ref": "inputs.cluster_sizes"
+        },
+        "rho_numerator": {
+          "ref": "inputs.cluster_rho_numerator"
+        },
+        "rho_denominator": {
+          "ref": "inputs.cluster_rho_denominator"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "ht": {
+      "ref": "steps.ht"
+    },
+    "cox": {
+      "ref": "steps.cox"
+    },
+    "dirichlet": {
+      "ref": "steps.dirichlet"
+    },
+    "split": {
+      "ref": "steps.split"
+    },
+    "ipcw": {
+      "ref": "steps.ipcw"
+    },
+    "cluster": {
+      "ref": "steps.cluster"
+    }
+  }
+}

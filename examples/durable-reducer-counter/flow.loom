@@ -1,0 +1,10 @@
+loom 1;
+formula durable_counter;
+input state: object;
+input request: object;
+let before = object.get_int64@1.0.0(object = $inputs.state, field = "count");
+let delta = object.get_int64@1.0.0(object = $inputs.request, field = "delta");
+let after = integer.add@1.0.0(left = $steps.before, right = $steps.delta);
+let next = object.set_int64@1.0.0(object = $inputs.state, field = "count", value = $steps.after);
+output state = $steps.next;
+output result = $steps.after;

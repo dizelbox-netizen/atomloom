@@ -1,0 +1,235 @@
+{
+  "schema": 1,
+  "name": "transfer59",
+  "inputs": {
+    "data": "array",
+    "parity": "int64",
+    "loss_scenario": "array",
+    "data_count": "int64",
+    "word": "string",
+    "index": "int64",
+    "reviewed_leaf": "string",
+    "trusted_root": "string",
+    "matches_reference_base64": "string",
+    "matches_target_base64": "string",
+    "matches_block_size": "int64",
+    "chunks_data_base64": "string",
+    "chunks_min_size": "int64",
+    "chunks_max_size": "int64",
+    "chunks_mask_bits": "int64"
+  },
+  "steps": [
+    {
+      "id": "build",
+      "use": "encoding.build_systematic_erasure_shards@1.0.0",
+      "with": {
+        "data": {
+          "ref": "inputs.data"
+        },
+        "parity_count": {
+          "ref": "inputs.parity"
+        }
+      }
+    },
+    {
+      "id": "shards",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.build"
+        },
+        "field": {
+          "value": "shards"
+        }
+      }
+    },
+    {
+      "id": "loss_patch",
+      "use": "array.splice_diff@1.0.0",
+      "with": {
+        "before": {
+          "ref": "steps.shards"
+        },
+        "after": {
+          "ref": "inputs.loss_scenario"
+        }
+      }
+    },
+    {
+      "id": "damaged",
+      "use": "array.splice_apply@1.0.0",
+      "with": {
+        "base": {
+          "ref": "steps.shards"
+        },
+        "patch": {
+          "ref": "steps.loss_patch"
+        }
+      }
+    },
+    {
+      "id": "recover",
+      "use": "encoding.recover_systematic_erasure_shards@1.0.0",
+      "with": {
+        "shards": {
+          "ref": "steps.damaged"
+        },
+        "data_count": {
+          "ref": "inputs.data_count"
+        },
+        "parity_count": {
+          "ref": "inputs.parity"
+        }
+      }
+    },
+    {
+      "id": "encode",
+      "use": "encoding.encode_hamming_secded_words@1.0.0",
+      "with": {
+        "data_base64": {
+          "ref": "inputs.word"
+        }
+      }
+    },
+    {
+      "id": "code",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.encode"
+        },
+        "field": {
+          "value": "code_base64"
+        }
+      }
+    },
+    {
+      "id": "decode",
+      "use": "encoding.decode_hamming_secded_words@1.0.0",
+      "with": {
+        "code_base64": {
+          "ref": "steps.code"
+        }
+      }
+    },
+    {
+      "id": "proof",
+      "use": "digest.build_saved_merkle_leaf_proof@1.0.0",
+      "with": {
+        "leaves": {
+          "ref": "inputs.data"
+        },
+        "index": {
+          "ref": "inputs.index"
+        }
+      }
+    },
+    {
+      "id": "siblings",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.proof"
+        },
+        "field": {
+          "value": "siblings"
+        }
+      }
+    },
+    {
+      "id": "verify",
+      "use": "digest.verify_saved_merkle_leaf_proof@1.0.0",
+      "with": {
+        "leaf_base64": {
+          "ref": "inputs.reviewed_leaf"
+        },
+        "index": {
+          "ref": "inputs.index"
+        },
+        "count": {
+          "ref": "inputs.data_count"
+        },
+        "siblings": {
+          "ref": "steps.siblings"
+        },
+        "expected_root": {
+          "ref": "inputs.trusted_root"
+        }
+      }
+    },
+    {
+      "id": "matches",
+      "use": "binary.locate_rolling_block_matches@1.0.0",
+      "with": {
+        "reference_base64": {
+          "ref": "inputs.matches_reference_base64"
+        },
+        "target_base64": {
+          "ref": "inputs.matches_target_base64"
+        },
+        "block_size": {
+          "ref": "inputs.matches_block_size"
+        }
+      }
+    },
+    {
+      "id": "chunks",
+      "use": "binary.plan_content_defined_chunks@1.0.0",
+      "with": {
+        "data_base64": {
+          "ref": "inputs.chunks_data_base64"
+        },
+        "min_size": {
+          "ref": "inputs.chunks_min_size"
+        },
+        "max_size": {
+          "ref": "inputs.chunks_max_size"
+        },
+        "mask_bits": {
+          "ref": "inputs.chunks_mask_bits"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "build": {
+      "ref": "steps.build"
+    },
+    "shards": {
+      "ref": "steps.shards"
+    },
+    "loss_patch": {
+      "ref": "steps.loss_patch"
+    },
+    "damaged": {
+      "ref": "steps.damaged"
+    },
+    "recover": {
+      "ref": "steps.recover"
+    },
+    "encode": {
+      "ref": "steps.encode"
+    },
+    "code": {
+      "ref": "steps.code"
+    },
+    "decode": {
+      "ref": "steps.decode"
+    },
+    "proof": {
+      "ref": "steps.proof"
+    },
+    "siblings": {
+      "ref": "steps.siblings"
+    },
+    "verify": {
+      "ref": "steps.verify"
+    },
+    "matches": {
+      "ref": "steps.matches"
+    },
+    "chunks": {
+      "ref": "steps.chunks"
+    }
+  }
+}

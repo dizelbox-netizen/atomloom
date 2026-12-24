@@ -1,0 +1,245 @@
+{
+  "i0_transaction_count": 2,
+  "i0_observations": [
+    {
+      "transaction": 0,
+      "key": "x",
+      "kind": "write"
+    },
+    {
+      "transaction": 1,
+      "key": "x",
+      "kind": "write"
+    },
+    {
+      "transaction": 0,
+      "key": "y",
+      "kind": "write"
+    }
+  ],
+  "i1_transaction_count": 2,
+  "i1_events": [
+    {
+      "transaction": 0,
+      "key": "x",
+      "kind": "write"
+    },
+    {
+      "transaction": 1,
+      "key": "x",
+      "kind": "read",
+      "source": 0
+    },
+    {
+      "transaction": 1,
+      "kind": "commit"
+    },
+    {
+      "transaction": 0,
+      "kind": "abort"
+    }
+  ],
+  "i2_transactions": [
+    {
+      "start": 0,
+      "commit": 2,
+      "writes": [
+        "x"
+      ],
+      "reads": []
+    },
+    {
+      "start": 1,
+      "commit": 3,
+      "writes": [
+        "x"
+      ],
+      "reads": [
+        {
+          "key": "x",
+          "writer": -1
+        }
+      ]
+    }
+  ],
+  "i3_model": "register",
+  "i3_initial": [
+    0
+  ],
+  "i3_operations": [
+    {
+      "start": 0,
+      "end": 2,
+      "kind": "read",
+      "result": 1
+    },
+    {
+      "start": 1,
+      "end": 3,
+      "kind": "put",
+      "value": 1
+    }
+  ],
+  "i4_states": [
+    {
+      "adds": [
+        {
+          "replica": "a",
+          "counter": 1,
+          "value": "x"
+        },
+        {
+          "replica": "a",
+          "counter": 2,
+          "value": "y"
+        }
+      ],
+      "tombstones": []
+    },
+    {
+      "adds": [
+        {
+          "replica": "b",
+          "counter": 1,
+          "value": "x"
+        }
+      ],
+      "tombstones": [
+        {
+          "replica": "a",
+          "counter": 1
+        }
+      ]
+    }
+  ],
+  "i5_states": [
+    {
+      "components": [
+        {
+          "replica": "a",
+          "positive": 5,
+          "negative": 1
+        },
+        {
+          "replica": "b",
+          "positive": 0,
+          "negative": 3
+        }
+      ]
+    },
+    {
+      "components": [
+        {
+          "replica": "a",
+          "positive": 4,
+          "negative": 2
+        }
+      ]
+    }
+  ],
+  "i6_modulus": 10,
+  "i6_old": [
+    {
+      "token": 2,
+      "node": "a"
+    },
+    {
+      "token": 7,
+      "node": "b"
+    }
+  ],
+  "i6_new": [
+    {
+      "token": 3,
+      "node": "a"
+    },
+    {
+      "token": 7,
+      "node": "b"
+    }
+  ],
+  "i6_replicas": 1,
+  "i7_node_count": 3,
+  "i7_old": {
+    "members": [
+      0,
+      1
+    ],
+    "read": 1,
+    "write": 2
+  },
+  "i7_new": {
+    "members": [
+      1,
+      2
+    ],
+    "read": 1,
+    "write": 2
+  },
+  "i8_process_lengths": [
+    2,
+    2
+  ],
+  "i8_cut": [
+    0,
+    1
+  ],
+  "i8_links": [
+    {
+      "send_process": 0,
+      "send_index": 0,
+      "receive_process": 1,
+      "receive_index": 0
+    }
+  ],
+  "i9_servers": [
+    {
+      "id": "a",
+      "committed": 1,
+      "entries": [
+        {
+          "term": 1,
+          "command": "x"
+        },
+        {
+          "term": 2,
+          "command": "z"
+        }
+      ]
+    },
+    {
+      "id": "b",
+      "committed": 1,
+      "entries": [
+        {
+          "term": 1,
+          "command": "y"
+        },
+        {
+          "term": 2,
+          "command": "z"
+        }
+      ]
+    }
+  ],
+  "i10_events": [
+    {
+      "session": "s",
+      "key": "k",
+      "kind": "write",
+      "version": 5
+    },
+    {
+      "session": "s",
+      "key": "k",
+      "kind": "read",
+      "version": 4
+    },
+    {
+      "session": "s",
+      "key": "k",
+      "kind": "read",
+      "version": 3
+    }
+  ]
+}

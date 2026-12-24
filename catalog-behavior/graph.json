@@ -918,6 +918,1344 @@
           "error_code": "invalid_input"
         }
       ]
+    },
+    {
+      "operation": "graph.undirected_cut_failures_int@1.0.0",
+      "behavior": "Enumerates single-vertex and single-edge connectivity loss on a finite simple undirected topology. Vertex loss counts separated surviving pairs only.",
+      "limits": "128 unique nonempty UTF-8 vertex IDs, 128 bytes each; 1024 closed edges; input/output encoded size ≤1 MiB; unknown endpoints, duplicate links, self-loops or malformed values refuse atomically.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "nodes": [
+              "E",
+              "C",
+              "A",
+              "D",
+              "B"
+            ],
+            "edges": [
+              {
+                "from": "D",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "C"
+              },
+              {
+                "from": "A",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "A"
+              }
+            ]
+          },
+          "expect": {
+            "connected_pairs": 6,
+            "articulations": [
+              {
+                "id": "C",
+                "separated_surviving_pairs": 2
+              }
+            ],
+            "bridges": [
+              {
+                "from": "C",
+                "to": "D",
+                "separated_pairs": 3
+              }
+            ]
+          }
+        },
+        {
+          "name": "reverse-duplicate",
+          "inputs": {
+            "nodes": [
+              "a",
+              "b"
+            ],
+            "edges": [
+              {
+                "from": "a",
+                "to": "b"
+              },
+              {
+                "from": "b",
+                "to": "a"
+              }
+            ]
+          },
+          "error_code": "conflict"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_core_numbers_int@1.0.0",
+      "behavior": "Returns each vertex's exact maximum k-core membership, with core zero for isolates.",
+      "limits": "128 unique nonempty UTF-8 vertex IDs, 128 bytes each; 1024 closed edges; input/output encoded size ≤1 MiB; unknown endpoints, duplicate links, self-loops or malformed values refuse atomically.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "nodes": [
+              "E",
+              "C",
+              "A",
+              "D",
+              "B"
+            ],
+            "edges": [
+              {
+                "from": "D",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "C"
+              },
+              {
+                "from": "A",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "A"
+              }
+            ]
+          },
+          "expect": [
+            {
+              "id": "A",
+              "core": 2
+            },
+            {
+              "id": "B",
+              "core": 2
+            },
+            {
+              "id": "C",
+              "core": 2
+            },
+            {
+              "id": "D",
+              "core": 1
+            },
+            {
+              "id": "E",
+              "core": 0
+            }
+          ]
+        },
+        {
+          "name": "unknown-endpoint",
+          "inputs": {
+            "nodes": [
+              "a",
+              "b"
+            ],
+            "edges": [
+              {
+                "from": "a",
+                "to": "x"
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_bipartite_witness@1.0.0",
+      "behavior": "Returns a complete valid two-coloring or an actual closed simple odd-cycle witness; no partial coloring on failure.",
+      "limits": "128 unique nonempty UTF-8 vertex IDs, 128 bytes each; 1024 closed edges; input/output encoded size ≤1 MiB; unknown endpoints, duplicate links, self-loops or malformed values refuse atomically.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "nodes": [
+              "E",
+              "C",
+              "A",
+              "D",
+              "B"
+            ],
+            "edges": [
+              {
+                "from": "D",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "C"
+              },
+              {
+                "from": "A",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "A"
+              }
+            ]
+          },
+          "expect": {
+            "bipartite": false,
+            "colors": [],
+            "odd_cycle": [
+              "B",
+              "A",
+              "C",
+              "B"
+            ]
+          }
+        },
+        {
+          "name": "self-loop",
+          "inputs": {
+            "nodes": [
+              "a"
+            ],
+            "edges": [
+              {
+                "from": "a",
+                "to": "a"
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_euler_trail@1.0.0",
+      "behavior": "Returns deterministic single-use edge traversal (trail/circuit), or explicit empty/disconnected/odd-degree status with no traversal. Isolates do not affect coverage.",
+      "limits": "128 unique nonempty UTF-8 vertex IDs, 128 bytes each; 1024 closed edges; input/output encoded size ≤1 MiB; unknown endpoints, duplicate links, self-loops or malformed values refuse atomically.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "nodes": [
+              "E",
+              "C",
+              "A",
+              "D",
+              "B"
+            ],
+            "edges": [
+              {
+                "from": "D",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "C"
+              },
+              {
+                "from": "A",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "A"
+              }
+            ]
+          },
+          "expect": {
+            "status": "trail",
+            "trail": [
+              "C",
+              "A",
+              "B",
+              "C",
+              "D"
+            ],
+            "odd_vertices": [
+              "C",
+              "D"
+            ]
+          }
+        },
+        {
+          "name": "duplicate-edge",
+          "inputs": {
+            "nodes": [
+              "a",
+              "b"
+            ],
+            "edges": [
+              {
+                "from": "a",
+                "to": "b"
+              },
+              {
+                "from": "a",
+                "to": "b"
+              }
+            ]
+          },
+          "error_code": "conflict"
+        }
+      ]
+    },
+    {
+      "operation": "graph.dag_minimum_chain_cover@1.0.0",
+      "behavior": "Partitions the strict reachability order of a DAG into the minimum number of comparable chains. Intervening nodes may belong to another chain; not the direct-edge path cover.",
+      "limits": "128 unique nonempty UTF-8 vertex IDs, 128 bytes each; 1024 closed edges; input/output encoded size ≤1 MiB; unknown endpoints, duplicate links, self-loops or malformed values refuse atomically. Directed cycles refused.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "nodes": [
+              "E",
+              "C",
+              "A",
+              "D",
+              "B"
+            ],
+            "edges": [
+              {
+                "from": "A",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "C"
+              },
+              {
+                "from": "C",
+                "to": "D"
+              },
+              {
+                "from": "C",
+                "to": "E"
+              }
+            ]
+          },
+          "expect": {
+            "chain_count": 2,
+            "chains": [
+              [
+                "A",
+                "C",
+                "E"
+              ],
+              [
+                "B",
+                "D"
+              ]
+            ]
+          }
+        },
+        {
+          "name": "cycle",
+          "inputs": {
+            "nodes": [
+              "a",
+              "b"
+            ],
+            "edges": [
+              {
+                "from": "a",
+                "to": "b"
+              },
+              {
+                "from": "b",
+                "to": "a"
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.dag_topological_order_count_int@1.0.0",
+      "behavior": "Counts every distinct topological vertex permutation exactly as int64; the empty DAG has one order.",
+      "limits": "128 unique nonempty UTF-8 vertex IDs, 128 bytes each; 1024 closed edges; input/output encoded size ≤1 MiB; unknown endpoints, duplicate links, self-loops or malformed values refuse atomically. At most 18 nodes; directed cycles refused.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "nodes": [
+              "E",
+              "C",
+              "A",
+              "D",
+              "B"
+            ],
+            "edges": [
+              {
+                "from": "C",
+                "to": "D"
+              },
+              {
+                "from": "A",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "D"
+              },
+              {
+                "from": "A",
+                "to": "B"
+              }
+            ]
+          },
+          "expect": 10
+        },
+        {
+          "name": "cycle",
+          "inputs": {
+            "nodes": [
+              "a",
+              "b"
+            ],
+            "edges": [
+              {
+                "from": "a",
+                "to": "b"
+              },
+              {
+                "from": "b",
+                "to": "a"
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.bipartite_minimum_vertex_cover@1.0.0",
+      "behavior": "Returns a minimum-cardinality bipartite vertex cover and an equally large matching as a certificate. Distinct identifier namespaces per side.",
+      "limits": "128 identifiers per side, 128 UTF-8 bytes each, 1024 closed left/right edges, 1 MiB encoded input/output. Unknown/duplicate edges or malformed values refused.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "left": [
+              "L3",
+              "L2",
+              "L1"
+            ],
+            "right": [
+              "R2",
+              "R1"
+            ],
+            "edges": [
+              {
+                "left": "L2",
+                "right": "R2"
+              },
+              {
+                "left": "L3",
+                "right": "R1"
+              },
+              {
+                "left": "L2",
+                "right": "R1"
+              },
+              {
+                "left": "L1",
+                "right": "R1"
+              }
+            ]
+          },
+          "expect": {
+            "left_cover": [
+              "L2"
+            ],
+            "right_cover": [
+              "R1"
+            ],
+            "cover_size": 2,
+            "matching": [
+              {
+                "left": "L1",
+                "right": "R1"
+              },
+              {
+                "left": "L2",
+                "right": "R2"
+              }
+            ]
+          }
+        },
+        {
+          "name": "unknown-right",
+          "inputs": {
+            "left": [
+              "a"
+            ],
+            "right": [
+              "b"
+            ],
+            "edges": [
+              {
+                "left": "a",
+                "right": "x"
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.directed_immediate_dominators@1.0.0",
+      "behavior": "Returns closest strict dominator for every root-reachable non-root vertex; root and unreachable vertices have null. Cycles allowed; disconnected incoming predecessors ignored.",
+      "limits": "128 unique nonempty UTF-8 vertex IDs, 128 bytes each; 1024 closed edges; input/output encoded size ≤1 MiB; unknown endpoints, duplicate links, self-loops or malformed values refuse atomically. Known start required.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "nodes": [
+              "E",
+              "C",
+              "A",
+              "D",
+              "B"
+            ],
+            "edges": [
+              {
+                "from": "A",
+                "to": "C"
+              },
+              {
+                "from": "C",
+                "to": "B"
+              },
+              {
+                "from": "B",
+                "to": "D"
+              },
+              {
+                "from": "A",
+                "to": "B"
+              },
+              {
+                "from": "B",
+                "to": "C"
+              },
+              {
+                "from": "C",
+                "to": "D"
+              },
+              {
+                "from": "E",
+                "to": "D"
+              }
+            ],
+            "start": "A"
+          },
+          "expect": [
+            {
+              "id": "A",
+              "reachable": true,
+              "immediate_dominator": null
+            },
+            {
+              "id": "B",
+              "reachable": true,
+              "immediate_dominator": "A"
+            },
+            {
+              "id": "C",
+              "reachable": true,
+              "immediate_dominator": "A"
+            },
+            {
+              "id": "D",
+              "reachable": true,
+              "immediate_dominator": "A"
+            },
+            {
+              "id": "E",
+              "reachable": false,
+              "immediate_dominator": null
+            }
+          ]
+        },
+        {
+          "name": "unknown-root",
+          "inputs": {
+            "nodes": [
+              "a",
+              "b"
+            ],
+            "edges": [],
+            "start": "x"
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.dag_maximum_antichain@1.0.0",
+      "behavior": "Returns maximum-cardinality antichain of the strict transitive DAG order; no path between any two members.",
+      "limits": "128 unique nonempty UTF-8 vertex IDs, 128 bytes each; 1024 closed edges; input/output encoded size ≤1 MiB; unknown endpoints, duplicate links, self-loops or malformed values refuse atomically. Directed cycles refused.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "nodes": [
+              "E",
+              "C",
+              "A",
+              "D",
+              "B"
+            ],
+            "edges": [
+              {
+                "from": "C",
+                "to": "D"
+              },
+              {
+                "from": "A",
+                "to": "C"
+              },
+              {
+                "from": "B",
+                "to": "D"
+              },
+              {
+                "from": "A",
+                "to": "B"
+              }
+            ]
+          },
+          "expect": {
+            "width": 3,
+            "antichain": [
+              "B",
+              "C",
+              "E"
+            ]
+          }
+        },
+        {
+          "name": "cycle",
+          "inputs": {
+            "nodes": [
+              "a",
+              "b"
+            ],
+            "edges": [
+              {
+                "from": "a",
+                "to": "b"
+              },
+              {
+                "from": "b",
+                "to": "a"
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_shortest_path_betweenness_int@1.0.0",
+      "behavior": "Raw exact vertex and edge betweenness: fractions of shortest paths over unordered reachable endpoint pairs, no vertex endpoints or normalization.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 3,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 1,
+                "to": 2
+              }
+            ]
+          },
+          "expect": {
+            "vertex_betweenness": [
+              "0",
+              "1",
+              "0"
+            ],
+            "edge_betweenness": [
+              {
+                "from": 0,
+                "to": 1,
+                "betweenness": "2"
+              },
+              {
+                "from": 1,
+                "to": 2,
+                "betweenness": "2"
+              }
+            ]
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 2,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 1,
+                "to": 0
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_harmonic_distance_profile_int@1.0.0",
+      "behavior": "Unnormalized sum of reciprocal distances to reachable other nodes, reach count and eccentricity within component; isolate gives zeros.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 3,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 1,
+                "to": 2
+              }
+            ]
+          },
+          "expect": {
+            "nodes": [
+              {
+                "node": 0,
+                "harmonic_centrality": "3/2",
+                "reachable_other_count": 2,
+                "component_eccentricity": 2
+              },
+              {
+                "node": 1,
+                "harmonic_centrality": "2",
+                "reachable_other_count": 2,
+                "component_eccentricity": 1
+              },
+              {
+                "node": 2,
+                "harmonic_centrality": "3/2",
+                "reachable_other_count": 2,
+                "component_eccentricity": 2
+              }
+            ]
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 2,
+            "edges": [
+              {
+                "from": 0,
+                "to": 0
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_katz_centrality_exact_int@1.0.0",
+      "behavior": "Exact solution (I-alpha A)c=1 for nonnegative alpha satisfying alpha times maximum degree <1; no unit-sum normalization.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse. At most 16 vertices; denominator positive.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 3,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 1,
+                "to": 2
+              }
+            ],
+            "alpha_numerator": 1,
+            "alpha_denominator": 4
+          },
+          "expect": {
+            "centrality": [
+              "10/7",
+              "12/7",
+              "10/7"
+            ]
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 2,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              }
+            ],
+            "alpha_numerator": 1,
+            "alpha_denominator": 1
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.directed_pagerank_exact_int@1.0.0",
+      "behavior": "Exact directed PageRank with uniform teleport, equal out-neighbor transitions and uniform redistribution from dangling states.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse. At most 16 vertices; damping nonnegative and strictly less than one.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 3,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 1,
+                "to": 2
+              }
+            ],
+            "damping_numerator": 1,
+            "damping_denominator": 2
+          },
+          "expect": {
+            "probabilities": [
+              "4/17",
+              "6/17",
+              "7/17"
+            ]
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 2,
+            "edges": [],
+            "damping_numerator": 1,
+            "damping_denominator": 1
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_partition_modularity_int@1.0.0",
+      "behavior": "Exact unweighted modularity of supplied partition, with sorted labels, member ordinals, inner-edge counts, degree volumes and contributions.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse. At least one edge and label count equal to vertex count.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 4,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 2,
+                "to": 3
+              }
+            ],
+            "labels": [
+              0,
+              0,
+              1,
+              1
+            ]
+          },
+          "expect": {
+            "modularity": "1/2",
+            "groups": [
+              {
+                "label": 0,
+                "nodes": [
+                  0,
+                  1
+                ],
+                "internal_edges": 1,
+                "volume": 2,
+                "contribution": "1/4"
+              },
+              {
+                "label": 1,
+                "nodes": [
+                  2,
+                  3
+                ],
+                "internal_edges": 1,
+                "volume": 2,
+                "contribution": "1/4"
+              }
+            ]
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 2,
+            "edges": [],
+            "labels": [
+              0,
+              1
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_greedy_modularity_merge_int@1.0.0",
+      "behavior": "Greedy singleton-start modularity merging with greatest strictly positive exact gain, lexicographic surviving label tie, and ordered trace; no global optimum claim.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse. At least one edge.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 4,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 2,
+                "to": 3
+              }
+            ]
+          },
+          "expect": {
+            "initial_modularity": "-1/4",
+            "merges": [
+              {
+                "left_label": 0,
+                "right_label": 1,
+                "gain": "3/8",
+                "modularity": "1/8"
+              },
+              {
+                "left_label": 2,
+                "right_label": 3,
+                "gain": "3/8",
+                "modularity": "1/2"
+              }
+            ],
+            "modularity": "1/2",
+            "groups": [
+              {
+                "label": 0,
+                "nodes": [
+                  0,
+                  1
+                ],
+                "internal_edges": 1,
+                "volume": 2,
+                "contribution": "1/4"
+              },
+              {
+                "label": 2,
+                "nodes": [
+                  2,
+                  3
+                ],
+                "internal_edges": 1,
+                "volume": 2,
+                "contribution": "1/4"
+              }
+            ]
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 2,
+            "edges": []
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_minimum_normalized_cut_int@1.0.0",
+      "behavior": "Exact nonempty bipartition with positive volumes minimizing crossing/left volume plus crossing/right volume; left contains vertex zero, lowest left bitmask on ties.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse. At most 16 vertices and at least one edge.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 4,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 2,
+                "to": 3
+              }
+            ]
+          },
+          "expect": {
+            "left": [
+              0,
+              1
+            ],
+            "right": [
+              2,
+              3
+            ],
+            "cut_edges": 0,
+            "left_volume": 2,
+            "right_volume": 2,
+            "normalized_cut": "0"
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 2,
+            "edges": []
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_edge_truss_numbers_int@1.0.0",
+      "behavior": "Exact largest edge k-truss support threshold; recursively peel edges with fewer than k−2 triangles, returning each edge truss number.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 3,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 1,
+                "to": 2
+              },
+              {
+                "from": 2,
+                "to": 0
+              }
+            ]
+          },
+          "expect": {
+            "edges": [
+              {
+                "from": 0,
+                "to": 1,
+                "truss_number": 3
+              },
+              {
+                "from": 0,
+                "to": 2,
+                "truss_number": 3
+              },
+              {
+                "from": 1,
+                "to": 2,
+                "truss_number": 3
+              }
+            ]
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 2,
+            "edges": [
+              {
+                "from": 0,
+                "to": 2
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.directed_induced_triad_census_int@1.0.0",
+      "behavior": "Induced directed three-vertex triad census, all 16 classes by minimum six-bit arc mask under vertex permutations, including zero counts.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse. At most 40 vertices; reverse arcs are distinct.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 3,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 1,
+                "to": 2
+              },
+              {
+                "from": 2,
+                "to": 0
+              }
+            ]
+          },
+          "expect": {
+            "triads": [
+              {
+                "canonical_mask": 0,
+                "count": 0
+              },
+              {
+                "canonical_mask": 1,
+                "count": 0
+              },
+              {
+                "canonical_mask": 3,
+                "count": 0
+              },
+              {
+                "canonical_mask": 5,
+                "count": 0
+              },
+              {
+                "canonical_mask": 6,
+                "count": 0
+              },
+              {
+                "canonical_mask": 7,
+                "count": 0
+              },
+              {
+                "canonical_mask": 10,
+                "count": 0
+              },
+              {
+                "canonical_mask": 11,
+                "count": 0
+              },
+              {
+                "canonical_mask": 15,
+                "count": 0
+              },
+              {
+                "canonical_mask": 21,
+                "count": 0
+              },
+              {
+                "canonical_mask": 23,
+                "count": 0
+              },
+              {
+                "canonical_mask": 25,
+                "count": 1
+              },
+              {
+                "canonical_mask": 27,
+                "count": 0
+              },
+              {
+                "canonical_mask": 30,
+                "count": 0
+              },
+              {
+                "canonical_mask": 31,
+                "count": 0
+              },
+              {
+                "canonical_mask": 63,
+                "count": 0
+              }
+            ]
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 41,
+            "edges": []
+          },
+          "error_code": "limit"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_burt_constraint_int@1.0.0",
+      "behavior": "Exact unweighted Burt ego constraint over direct neighbors, summing squared direct plus indirect neighbor-weight contributions; isolate null.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 3,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 1,
+                "to": 2
+              },
+              {
+                "from": 2,
+                "to": 0
+              }
+            ]
+          },
+          "expect": {
+            "constraints": [
+              "9/8",
+              "9/8",
+              "9/8"
+            ]
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 2,
+            "edges": [
+              {
+                "from": 0,
+                "to": 0
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.undirected_degree_assortativity_int@1.0.0",
+      "behavior": "Exact Pearson degree assortativity on both orientations of every undirected edge; null for no edges or equal endpoint degrees.",
+      "limits": "Simple graph on 1–64 numbered vertices, at most 512 closed edges; no self-loop, out-of-range endpoint or duplicate; undirected reverse duplicates refuse.",
+      "cases": [
+        {
+          "name": "exact-synthetic-witness",
+          "inputs": {
+            "node_count": 3,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 1,
+                "to": 2
+              }
+            ]
+          },
+          "expect": {
+            "degree_assortativity": "-1"
+          }
+        },
+        {
+          "name": "invalid-graph-or-model",
+          "inputs": {
+            "node_count": 2,
+            "edges": [
+              {
+                "from": 0,
+                "to": 1
+              },
+              {
+                "from": 1,
+                "to": 0
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
+    },
+    {
+      "operation": "graph.maximum_hoffman_circulation_cut_deficit_int@1.0.0",
+      "behavior": "Exhaustive finite bounded directed circulation cut deficit: maximize balance sum minus outgoing upper plus incoming lower; include empty subset and choose smallest numeric subset mask among equal maxima. A positive deficit certifies violated cut conditions, not actual transport or availability.",
+      "limits": "1–12 numbered nodes with signed integer balances ±1,000,000 summing to zero; 0–24 closed arc records containing valid from/to and integer lower/upper 0–1,000,000, lower≤upper. Parallel/self arcs allowed; no cost field. Malformed or out-of-range inputs refuse.",
+      "cases": [
+        {
+          "name": "two-vertex-positive-cut-deficit",
+          "inputs": {
+            "balances": [
+              3,
+              -3
+            ],
+            "arcs": [
+              {
+                "from": 0,
+                "to": 1,
+                "lower": 0,
+                "upper": 2
+              },
+              {
+                "from": 1,
+                "to": 0,
+                "lower": 1,
+                "upper": 1
+              }
+            ]
+          },
+          "expect": {
+            "feasible_cut_conditions": false,
+            "maximum_deficit": 2,
+            "subset": [
+              0
+            ],
+            "balance_sum": 3,
+            "outgoing_upper": 2,
+            "incoming_lower": 1
+          }
+        },
+        {
+          "name": "invalid-inverted-arc-bounds",
+          "inputs": {
+            "balances": [
+              0,
+              0
+            ],
+            "arcs": [
+              {
+                "from": 0,
+                "to": 1,
+                "lower": 2,
+                "upper": 1
+              }
+            ]
+          },
+          "error_code": "invalid_input"
+        }
+      ]
     }
   ]
 }

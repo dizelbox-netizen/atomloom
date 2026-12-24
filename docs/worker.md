@@ -295,7 +295,7 @@ updated. Terminal records are checked using retained pins, not purged
 task data. The read is not a claim, a receipt of execution, or an
 authorization. It does not make submission idempotent, provide a
 transaction across an event store and queue, or guarantee any external
-side effect. See the [separate-process local example](../examples/event-to-worker-audit/README.md).
+side effect. See the [separate-process local acceptance checker](../examples/event-to-worker-audit/check.py).
 
 ### Read one pinned, committed Worker result
 
@@ -326,7 +326,7 @@ The older identity and result commands work independently as before.
 
 ## Recover a completed local maintenance plan
 
-The [recurring maintenance Worker example](../examples/recurring-maintenance-worker/README.md)
+The [recurring maintenance Worker checker](../examples/recurring-maintenance-worker/check.py)
 uses the editable planning formula as a pinned local queue submission. It
 discards one completed Worker's response on purpose, then recovers the exact
 stored result from a fresh process. Removing a holiday changes the task
@@ -335,9 +335,12 @@ of recovery after a missing reply, not a guarantee about external effects.
 
 ## Verify the Windows capability boundary
 
-The [native boundary checker](../examples/windows-worker-boundary/README.md)
-verifies two exact, portable job preflights without executing either job.
-On an actual Windows host it also checks the explicitly unsupported
-persistent commands against a disposable absent store. The macOS control
-does not run the Windows branch. Neither a portable pass nor a Windows
-cross-build establishes support for a persistent Windows Worker.
+The standalone Windows boundary checker is not present in this checkout. The
+[compiled feature-report test](../cmd/atomloom/local_features_test.go) checks
+which local capabilities are included for its build OS, and the
+[queue backend for unsupported build OSes](../cmd/atomloom/queue_run_other.go) returns unavailable
+for persistent submit/run stores. The portable [maximum](../examples/queued-pure-flow/max-boundary.json) and
+[minimum](../examples/queued-pure-flow/min-boundary.json) integer job fixtures can
+be inspected independently. Neither these fixtures, the build report nor a
+Windows cross-build establishes support for a persistent Windows Worker;
+a native platform acceptance run remains separate.

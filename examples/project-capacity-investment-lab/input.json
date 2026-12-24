@@ -1,0 +1,64 @@
+{
+  "tasks": [
+    {
+      "duration": 3,
+      "demand": 2,
+      "predecessors": []
+    },
+    {
+      "duration": 3,
+      "demand": 2,
+      "predecessors": []
+    },
+    {
+      "duration": 2,
+      "demand": 1,
+      "predecessors": []
+    },
+    {
+      "duration": 1,
+      "demand": 1,
+      "predecessors": [
+        0,
+        1,
+        2
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "six-extra",
+      "capacity": 6,
+      "mobilization": 10
+    },
+    {
+      "id": "two-lean",
+      "capacity": 2,
+      "mobilization": 10
+    },
+    {
+      "id": "one-infeasible",
+      "capacity": 1,
+      "mobilization": 10
+    },
+    {
+      "id": "four-fast",
+      "capacity": 4,
+      "mobilization": 10
+    },
+    {
+      "id": "three-balanced",
+      "capacity": 3,
+      "mobilization": 10
+    },
+    {
+      "id": "five-fastest",
+      "capacity": 5,
+      "mobilization": 10
+    }
+  ],
+  "horizon": 10,
+  "capacity_rate": 100,
+  "deadline": 6,
+  "budget": 450
+}

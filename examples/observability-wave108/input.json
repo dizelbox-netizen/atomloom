@@ -1,0 +1,290 @@
+{
+  "clocks_clocks": [
+    {
+      "id": "A",
+      "lower": 0,
+      "upper": 0
+    },
+    {
+      "id": "B",
+      "lower": -3,
+      "upper": 3
+    },
+    {
+      "id": "C",
+      "lower": -3,
+      "upper": 3
+    }
+  ],
+  "clocks_messages": [
+    {
+      "from": "A",
+      "to": "B",
+      "send": 0,
+      "receive": 2,
+      "min_delay": 1,
+      "max_delay": 3
+    },
+    {
+      "from": "B",
+      "to": "C",
+      "send": 3,
+      "receive": 4,
+      "min_delay": 2,
+      "max_delay": 3
+    }
+  ],
+  "events_events": [
+    {
+      "id": "a",
+      "lower": 0,
+      "upper": 2
+    },
+    {
+      "id": "b",
+      "lower": 1,
+      "upper": 4
+    },
+    {
+      "id": "c",
+      "lower": 2,
+      "upper": 5
+    }
+  ],
+  "events_constraints": [
+    {
+      "from": "a",
+      "to": "b",
+      "min_lag": 1,
+      "max_lag": 2
+    },
+    {
+      "from": "b",
+      "to": "c",
+      "min_lag": 1,
+      "max_lag": 1
+    }
+  ],
+  "events_queries": [
+    {
+      "from": "a",
+      "to": "c"
+    },
+    {
+      "from": "c",
+      "to": "a"
+    }
+  ],
+  "critical_durations": [
+    2,
+    4,
+    3,
+    1
+  ],
+  "critical_arcs": [
+    {
+      "from": 0,
+      "to": 1
+    },
+    {
+      "from": 0,
+      "to": 2
+    },
+    {
+      "from": 1,
+      "to": 3
+    },
+    {
+      "from": 2,
+      "to": 3
+    }
+  ],
+  "critical_reductions": [
+    1,
+    3,
+    2,
+    1
+  ],
+  "children_spans": [
+    {
+      "id": "r",
+      "parent": null,
+      "operation": "root"
+    },
+    {
+      "id": "a",
+      "parent": "r",
+      "operation": "db"
+    },
+    {
+      "id": "b",
+      "parent": "r",
+      "operation": "db"
+    },
+    {
+      "id": "c",
+      "parent": "r",
+      "operation": "cache"
+    },
+    {
+      "id": "z",
+      "parent": "lost",
+      "operation": "db"
+    }
+  ],
+  "children_rules": [
+    {
+      "parent_operation": "root",
+      "child_operation": "db",
+      "min": 1,
+      "max": 1
+    },
+    {
+      "parent_operation": "root",
+      "child_operation": "http",
+      "min": 1,
+      "max": 2
+    }
+  ],
+  "exclusive_start": 0,
+  "exclusive_end": 8,
+  "exclusive_children": [
+    {
+      "start_lower": 1,
+      "start_upper": 3,
+      "end_lower": 4,
+      "end_upper": 5
+    },
+    {
+      "start_lower": 4,
+      "start_upper": 5,
+      "end_lower": 6,
+      "end_upper": 7
+    }
+  ],
+  "wrap_modulus": 10,
+  "wrap_pairs": [
+    {
+      "start": 0,
+      "end": 1,
+      "before": 9,
+      "after": 2,
+      "max_increment": 25
+    },
+    {
+      "start": 1,
+      "end": 2,
+      "before": 2,
+      "after": 5,
+      "max_increment": 2
+    },
+    {
+      "start": 2,
+      "end": 3,
+      "before": 5,
+      "after": 5,
+      "max_increment": 10
+    }
+  ],
+  "reset_samples": [
+    {
+      "tick": 0,
+      "value": 3
+    },
+    {
+      "tick": 5,
+      "value": 4
+    },
+    {
+      "tick": 9,
+      "value": 6
+    }
+  ],
+  "reset_resets": [
+    {
+      "tick": 2,
+      "before": 5,
+      "after": null
+    },
+    {
+      "tick": 7,
+      "before": null,
+      "after": 2
+    }
+  ],
+  "reset_max_rate": 2,
+  "latency_pairs": [
+    {
+      "id": "r1",
+      "before_lower": 2,
+      "before_upper": 3,
+      "after_lower": 4,
+      "after_upper": 6
+    },
+    {
+      "id": "r2",
+      "before_lower": 3,
+      "before_upper": 5,
+      "after_lower": 2,
+      "after_upper": 4
+    },
+    {
+      "id": "r3",
+      "before_lower": 1,
+      "before_upper": 1,
+      "after_lower": 1,
+      "after_upper": 2
+    }
+  ],
+  "latency_threshold": 0,
+  "jaccard_windows": [
+    {
+      "left": 1,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": -1
+    },
+    {
+      "left": -1,
+      "right": 0
+    },
+    {
+      "left": -1,
+      "right": -1
+    }
+  ],
+  "onset_incidents": [
+    {
+      "id": "i1",
+      "left_lower": 1,
+      "left_upper": 2,
+      "right_lower": 3,
+      "right_upper": 4
+    },
+    {
+      "id": "i2",
+      "left_lower": 3,
+      "left_upper": 5,
+      "right_lower": 2,
+      "right_upper": 4
+    },
+    {
+      "id": "i3",
+      "left_lower": 2,
+      "left_upper": 2,
+      "right_lower": 2,
+      "right_upper": 2
+    }
+  ],
+  "outage_status": [
+    0,
+    -1,
+    1,
+    -1,
+    -1,
+    0
+  ],
+  "outage_max_transitions": 2
+}

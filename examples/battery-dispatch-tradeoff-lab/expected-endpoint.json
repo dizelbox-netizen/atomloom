@@ -1,0 +1,242 @@
+{
+  "options": [
+    {
+      "id": "fast-one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4,
+      "feasible": true,
+      "cost": "29",
+      "states": [
+        0,
+        1,
+        0,
+        1
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "3"
+      ]
+    },
+    {
+      "id": "fast-two",
+      "capacity": 2,
+      "max_change": 2,
+      "fixed_cost": 12,
+      "feasible": true,
+      "cost": "21",
+      "states": [
+        0,
+        2,
+        0,
+        1
+      ],
+      "purchased": [
+        "3",
+        "0",
+        "3"
+      ]
+    },
+    {
+      "id": "rate-zero",
+      "capacity": 1,
+      "max_change": 0,
+      "fixed_cost": 0,
+      "feasible": false,
+      "cost": null,
+      "states": [],
+      "purchased": []
+    }
+  ],
+  "feasible": [
+    {
+      "id": "fast-one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4,
+      "feasible": true,
+      "cost": "29",
+      "states": [
+        0,
+        1,
+        0,
+        1
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "3"
+      ],
+      "operating_cost": 29,
+      "total_cost": 33
+    },
+    {
+      "id": "fast-two",
+      "capacity": 2,
+      "max_change": 2,
+      "fixed_cost": 12,
+      "feasible": true,
+      "cost": "21",
+      "states": [
+        0,
+        2,
+        0,
+        1
+      ],
+      "purchased": [
+        "3",
+        "0",
+        "3"
+      ],
+      "operating_cost": 21,
+      "total_cost": 33
+    }
+  ],
+  "infeasible": [
+    {
+      "id": "rate-zero",
+      "capacity": 1,
+      "max_change": 0,
+      "fixed_cost": 0,
+      "feasible": false,
+      "cost": null,
+      "states": [],
+      "purchased": []
+    }
+  ],
+  "frontier": [
+    {
+      "id": "fast-one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4,
+      "feasible": true,
+      "cost": "29",
+      "states": [
+        0,
+        1,
+        0,
+        1
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "3"
+      ],
+      "operating_cost": 29,
+      "total_cost": 33
+    },
+    {
+      "id": "fast-two",
+      "capacity": 2,
+      "max_change": 2,
+      "fixed_cost": 12,
+      "feasible": true,
+      "cost": "21",
+      "states": [
+        0,
+        2,
+        0,
+        1
+      ],
+      "purchased": [
+        "3",
+        "0",
+        "3"
+      ],
+      "operating_cost": 21,
+      "total_cost": 33
+    }
+  ],
+  "eligible": [
+    {
+      "id": "fast-one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4,
+      "feasible": true,
+      "cost": "29",
+      "states": [
+        0,
+        1,
+        0,
+        1
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "3"
+      ],
+      "operating_cost": 29,
+      "total_cost": 33
+    },
+    {
+      "id": "fast-two",
+      "capacity": 2,
+      "max_change": 2,
+      "fixed_cost": 12,
+      "feasible": true,
+      "cost": "21",
+      "states": [
+        0,
+        2,
+        0,
+        1
+      ],
+      "purchased": [
+        "3",
+        "0",
+        "3"
+      ],
+      "operating_cost": 21,
+      "total_cost": 33
+    }
+  ],
+  "shortlist": [
+    {
+      "id": "fast-one",
+      "capacity": 1,
+      "max_change": 1,
+      "fixed_cost": 4,
+      "feasible": true,
+      "cost": "29",
+      "states": [
+        0,
+        1,
+        0,
+        1
+      ],
+      "purchased": [
+        "2",
+        "1",
+        "3"
+      ],
+      "operating_cost": 29,
+      "total_cost": 33
+    },
+    {
+      "id": "fast-two",
+      "capacity": 2,
+      "max_change": 2,
+      "fixed_cost": 12,
+      "feasible": true,
+      "cost": "21",
+      "states": [
+        0,
+        2,
+        0,
+        1
+      ],
+      "purchased": [
+        "3",
+        "0",
+        "3"
+      ],
+      "operating_cost": 21,
+      "total_cost": 33
+    }
+  ],
+  "shortlist_count": 2,
+  "decision": "review_shortlist"
+}

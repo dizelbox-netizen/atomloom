@@ -1,0 +1,410 @@
+{
+  "crossover_treatments": 2,
+  "crossover_sequences": [
+    {
+      "sequence": [
+        0,
+        1
+      ],
+      "count": 2
+    },
+    {
+      "sequence": [
+        1,
+        0
+      ],
+      "count": 2
+    }
+  ],
+  "allocation_treatments": 2,
+  "allocation_candidates": [
+    {
+      "sequence": [
+        0,
+        1
+      ],
+      "maximum": 4,
+      "cost": 2
+    },
+    {
+      "sequence": [
+        1,
+        0
+      ],
+      "maximum": 4,
+      "cost": 1
+    },
+    {
+      "sequence": [
+        0,
+        1
+      ],
+      "maximum": 4,
+      "cost": 2
+    }
+  ],
+  "allocation_subjects": 4,
+  "allocation_period_target": [
+    [
+      2,
+      2
+    ],
+    [
+      2,
+      2
+    ]
+  ],
+  "allocation_carryover_target": [
+    [
+      0,
+      2
+    ],
+    [
+      2,
+      0
+    ]
+  ],
+  "split_observations": [
+    [
+      [
+        1,
+        4
+      ],
+      [
+        3,
+        3
+      ]
+    ],
+    [
+      [
+        2,
+        7
+      ],
+      [
+        4,
+        8
+      ]
+    ]
+  ],
+  "blocks_treatments": 4,
+  "blocks_blocks": [
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      0,
+      2
+    ]
+  ],
+  "blocks_contrasts": [
+    [
+      1,
+      -1,
+      0,
+      0
+    ],
+    [
+      1,
+      0,
+      0,
+      -1
+    ],
+    [
+      0,
+      0,
+      0,
+      0
+    ]
+  ],
+  "rerandom_covariates": [
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      4
+    ],
+    [
+      5
+    ]
+  ],
+  "rerandom_assignments": [
+    [
+      0,
+      0,
+      1,
+      1
+    ],
+    [
+      0,
+      1,
+      0,
+      1
+    ],
+    [
+      0,
+      1,
+      1,
+      0
+    ],
+    [
+      1,
+      0,
+      0,
+      1
+    ],
+    [
+      1,
+      0,
+      1,
+      0
+    ],
+    [
+      1,
+      1,
+      0,
+      0
+    ]
+  ],
+  "rerandom_threshold": {
+    "numerator": 1,
+    "denominator": 1
+  },
+  "maxt_statistics": [
+    [
+      1,
+      -2
+    ],
+    [
+      0,
+      3
+    ],
+    [
+      -2,
+      1
+    ],
+    [
+      1,
+      1
+    ]
+  ],
+  "maxt_observed": 0,
+  "closed_hypotheses": 3,
+  "closed_intersections": [
+    {
+      "mask": 1,
+      "mass": {
+        "numerator": 3,
+        "denominator": 7
+      }
+    },
+    {
+      "mask": 2,
+      "mass": {
+        "numerator": 6,
+        "denominator": 7
+      }
+    },
+    {
+      "mask": 3,
+      "mass": {
+        "numerator": 2,
+        "denominator": 7
+      }
+    },
+    {
+      "mask": 4,
+      "mass": {
+        "numerator": 5,
+        "denominator": 7
+      }
+    },
+    {
+      "mask": 5,
+      "mass": {
+        "numerator": 1,
+        "denominator": 7
+      }
+    },
+    {
+      "mask": 6,
+      "mass": {
+        "numerator": 4,
+        "denominator": 7
+      }
+    },
+    {
+      "mask": 7,
+      "mass": {
+        "numerator": 0,
+        "denominator": 7
+      }
+    }
+  ],
+  "recycle_masses": [
+    {
+      "numerator": 1,
+      "denominator": 20
+    },
+    {
+      "numerator": 1,
+      "denominator": 10
+    },
+    {
+      "numerator": 1,
+      "denominator": 5
+    }
+  ],
+  "recycle_alpha": [
+    {
+      "numerator": 1,
+      "denominator": 10
+    },
+    {
+      "numerator": 1,
+      "denominator": 20
+    },
+    {
+      "numerator": 0,
+      "denominator": 1
+    }
+  ],
+  "recycle_transitions": [
+    [
+      {
+        "numerator": 0,
+        "denominator": 1
+      },
+      {
+        "numerator": 1,
+        "denominator": 2
+      },
+      {
+        "numerator": 1,
+        "denominator": 2
+      }
+    ],
+    [
+      {
+        "numerator": 1,
+        "denominator": 2
+      },
+      {
+        "numerator": 0,
+        "denominator": 1
+      },
+      {
+        "numerator": 1,
+        "denominator": 2
+      }
+    ],
+    [
+      {
+        "numerator": 1,
+        "denominator": 1
+      },
+      {
+        "numerator": 0,
+        "denominator": 1
+      },
+      {
+        "numerator": 0,
+        "denominator": 1
+      }
+    ]
+  ],
+  "urn_initial": [
+    1,
+    2
+  ],
+  "urn_success_probabilities": [
+    {
+      "numerator": 1,
+      "denominator": 3
+    },
+    {
+      "numerator": 2,
+      "denominator": 3
+    }
+  ],
+  "urn_steps": 3,
+  "multi_probabilities": [
+    {
+      "numerator": 1,
+      "denominator": 3
+    },
+    {
+      "numerator": 2,
+      "denominator": 3
+    }
+  ],
+  "multi_stages": [
+    {
+      "draws": [
+        1,
+        1
+      ],
+      "thresholds": [
+        1,
+        0
+      ]
+    },
+    {
+      "draws": [
+        2,
+        1
+      ],
+      "thresholds": [
+        2,
+        1
+      ]
+    }
+  ],
+  "augment_existing": [
+    [
+      1,
+      0,
+      0
+    ]
+  ],
+  "augment_candidates": [
+    {
+      "row": [
+        0,
+        1,
+        0
+      ],
+      "cost": 2
+    },
+    {
+      "row": [
+        0,
+        0,
+        1
+      ],
+      "cost": 2
+    },
+    {
+      "row": [
+        0,
+        1,
+        -1
+      ],
+      "cost": 3
+    }
+  ],
+  "augment_contrasts": [
+    [
+      0,
+      1,
+      -1
+    ]
+  ]
+}

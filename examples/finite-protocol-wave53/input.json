@@ -1,0 +1,70 @@
+{
+  "state_count": 3,
+  "alphabet_size": 2,
+  "start": 0,
+  "accepting": [
+    2
+  ],
+  "edges": [
+    {
+      "to": 1,
+      "symbol": -1,
+      "from": 0
+    },
+    {
+      "to": 1,
+      "symbol": 0,
+      "from": 1
+    },
+    {
+      "to": 2,
+      "symbol": 1,
+      "from": 1
+    }
+  ],
+  "compare_right": {
+    "transitions": [
+      [
+        1,
+        2
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        2,
+        2
+      ],
+      [
+        2,
+        2
+      ]
+    ],
+    "accepting": [
+      false,
+      false,
+      false,
+      true
+    ],
+    "start": 0
+  },
+  "completion_prefix": [
+    0,
+    0
+  ],
+  "counts_max_length": 6,
+  "rank_word": [
+    0,
+    0,
+    1
+  ],
+  "unrank_length": 3,
+  "unrank_rank": "0",
+  "sync_states": [
+    0,
+    1,
+    2,
+    3
+  ]
+}

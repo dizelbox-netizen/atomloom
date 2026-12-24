@@ -1,0 +1,56 @@
+{
+  "feedback": {
+    "cost": "1",
+    "order": [
+      0,
+      1,
+      2
+    ]
+  },
+  "intervals": {
+    "weight": "17",
+    "indices": [
+      1,
+      2,
+      3
+    ]
+  },
+  "super": {
+    "length": 6,
+    "tokens": [
+      1,
+      2,
+      1,
+      2,
+      3,
+      1
+    ]
+  },
+  "setup": {
+    "weighted_completion": "31",
+    "order": [
+      1,
+      0,
+      2
+    ]
+  },
+  "labels": {
+    "feasible": true,
+    "cost": "3",
+    "labels": [
+      1,
+      1,
+      1
+    ]
+  },
+  "path": {
+    "feasible": true,
+    "cost": "6",
+    "order": [
+      0,
+      1,
+      2,
+      3
+    ]
+  }
+}

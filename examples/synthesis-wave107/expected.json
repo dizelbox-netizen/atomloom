@@ -1,0 +1,323 @@
+{
+  "unify": {
+    "unifiable": true,
+    "reason": null,
+    "substitution": {
+      "X": {
+        "type": "Int",
+        "args": []
+      },
+      "Y": {
+        "type": "Int",
+        "args": []
+      }
+    },
+    "unified": {
+      "type": "Pair",
+      "args": [
+        {
+          "type": "Int",
+          "args": []
+        },
+        {
+          "type": "List",
+          "args": [
+            {
+              "type": "Int",
+              "args": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "anti": {
+    "general": {
+      "type": "Pair",
+      "args": [
+        {
+          "var": "G0"
+        },
+        {
+          "var": "G0"
+        }
+      ]
+    },
+    "left_substitution": {
+      "G0": {
+        "type": "Int",
+        "args": []
+      }
+    },
+    "right_substitution": {
+      "G0": {
+        "type": "Text",
+        "args": []
+      }
+    }
+  },
+  "closure": {
+    "reachable": [
+      {
+        "type": "A",
+        "round": 1,
+        "operation": "a"
+      },
+      {
+        "type": "B",
+        "round": 1,
+        "operation": "b"
+      },
+      {
+        "type": "C",
+        "round": 2,
+        "operation": "alt"
+      },
+      {
+        "type": "D",
+        "round": 3,
+        "operation": "fromC"
+      },
+      {
+        "type": "Raw",
+        "round": 0,
+        "operation": null
+      },
+      {
+        "type": "Z",
+        "round": 1,
+        "operation": "const"
+      }
+    ],
+    "unreachable": [
+      "E"
+    ]
+  },
+  "tree": {
+    "found": true,
+    "cost": 7,
+    "node_count": 5,
+    "tree": {
+      "operation": "combine",
+      "arguments": [
+        {
+          "operation": "a",
+          "arguments": [
+            {
+              "source": "Raw"
+            }
+          ]
+        },
+        {
+          "operation": "a",
+          "arguments": [
+            {
+              "source": "Raw"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "shared": {
+    "found": true,
+    "cost": 6,
+    "operations": [
+      "a",
+      "combine",
+      "fromC"
+    ],
+    "available": [
+      "A",
+      "C",
+      "D",
+      "Raw"
+    ]
+  },
+  "sources": {
+    "found": true,
+    "cost": 3,
+    "additions": [
+      "E",
+      "Raw"
+    ],
+    "available": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "Raw",
+      "Z"
+    ]
+  },
+  "count": {
+    "counts": [
+      "0",
+      "0",
+      "0",
+      "0",
+      "2",
+      "0",
+      "0"
+    ]
+  },
+  "mutation": {
+    "step": 3,
+    "candidates": [
+      {
+        "operation": "alt",
+        "args": [
+          2,
+          4
+        ],
+        "cost_delta": -1
+      },
+      {
+        "operation": "alt",
+        "args": [
+          3,
+          4
+        ],
+        "cost_delta": -1
+      },
+      {
+        "operation": "combine",
+        "args": [
+          2,
+          2
+        ],
+        "cost_delta": 0
+      },
+      {
+        "operation": "combine",
+        "args": [
+          3,
+          2
+        ],
+        "cost_delta": 0
+      },
+      {
+        "operation": "combine",
+        "args": [
+          3,
+          3
+        ],
+        "cost_delta": 0
+      }
+    ]
+  },
+  "cut": {
+    "inputs": [
+      {
+        "node": 0,
+        "type": "Raw",
+        "consumers": [
+          {
+            "step": 0,
+            "port": 0
+          }
+        ]
+      },
+      {
+        "node": 5,
+        "type": "C",
+        "consumers": [
+          {
+            "step": 4,
+            "port": 0
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "node": 2,
+        "type": "A",
+        "consumers": [
+          {
+            "step": 3,
+            "port": 0
+          }
+        ],
+        "output_positions": [
+          0
+        ]
+      },
+      {
+        "node": 6,
+        "type": "D",
+        "consumers": [],
+        "output_positions": [
+          2
+        ]
+      }
+    ],
+    "nonconvex_reentry": true,
+    "selected_cost": 5
+  },
+  "share": {
+    "inputs": [
+      "Raw",
+      "Raw"
+    ],
+    "steps": [
+      {
+        "operation": "a",
+        "args": [
+          0
+        ]
+      },
+      {
+        "operation": "b",
+        "args": [
+          1
+        ]
+      },
+      {
+        "operation": "combine",
+        "args": [
+          2,
+          2
+        ]
+      },
+      {
+        "operation": "fromC",
+        "args": [
+          4
+        ]
+      }
+    ],
+    "outputs": [
+      2,
+      2,
+      5
+    ],
+    "old_to_new": [
+      0,
+      1,
+      2,
+      2,
+      3,
+      4,
+      5
+    ],
+    "before_cost": 13,
+    "after_cost": 10
+  },
+  "portfolio": {
+    "found": true,
+    "selected": [
+      "b",
+      "d"
+    ],
+    "scenario_best": [
+      8,
+      8,
+      8
+    ],
+    "worst_score": 8,
+    "sum_score": 24,
+    "minimum_pair_distance": 2
+  }
+}

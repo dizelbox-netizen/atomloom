@@ -1,0 +1,134 @@
+{
+  "observation_count": 11,
+  "pair_count": 2,
+  "disagreement_pair_count": 1,
+  "left_only_pair_count": 1,
+  "right_only_pair_count": 1,
+  "reversal_count": 2,
+  "unpaired_entity_count": 1,
+  "pair_agreement": [
+    {
+      "entity": "home-17",
+      "left_source": "feed-a",
+      "right_source": "feed-b",
+      "left_only": 1,
+      "right_only": 1,
+      "agreed": 2,
+      "disagreed": 1
+    },
+    {
+      "entity": "home-45",
+      "left_source": "feed-a",
+      "right_source": "feed-b",
+      "left_only": 0,
+      "right_only": 0,
+      "agreed": 1,
+      "disagreed": 0
+    }
+  ],
+  "observed_conflict_runs": [
+    {
+      "entity": "home-17",
+      "left_source": "feed-a",
+      "right_source": "feed-b",
+      "first_tick": 20,
+      "last_tick": 20,
+      "joint_disagreement_count": 1
+    }
+  ],
+  "observed_reversals": [
+    {
+      "entity": "home-17",
+      "source": "feed-a",
+      "first_tick": 10,
+      "middle_tick": 20,
+      "last_tick": 30,
+      "returned_value": "listed",
+      "middle_value": "price-changed"
+    },
+    {
+      "entity": "home-17",
+      "source": "feed-b",
+      "first_tick": 20,
+      "middle_tick": 25,
+      "last_tick": 30,
+      "returned_value": "listed",
+      "middle_value": "price-changed"
+    }
+  ],
+  "compatible_transition_brackets": [
+    {
+      "entity": "home-17",
+      "left_source": "feed-a",
+      "right_source": "feed-b",
+      "before_value": "price-changed",
+      "after_value": "listed",
+      "left_before_tick": 20,
+      "left_after_tick": 30,
+      "right_before_tick": 25,
+      "right_after_tick": 30,
+      "overlap_start_exclusive": 25,
+      "overlap_end_inclusive": 30
+    }
+  ],
+  "agreed_capture_pairs": [
+    {
+      "entity": "home-17",
+      "left_source": "feed-a",
+      "right_source": "feed-b",
+      "left_only": 1,
+      "right_only": 1,
+      "agreed": 2,
+      "disagreed": 1
+    },
+    {
+      "entity": "home-45",
+      "left_source": "feed-a",
+      "right_source": "feed-b",
+      "left_only": 0,
+      "right_only": 0,
+      "agreed": 1,
+      "disagreed": 0
+    }
+  ],
+  "disagreement_pair_review": [
+    {
+      "entity": "home-17",
+      "left_source": "feed-a",
+      "right_source": "feed-b",
+      "left_only": 1,
+      "right_only": 1,
+      "agreed": 2,
+      "disagreed": 1
+    }
+  ],
+  "left_only_pair_review": [
+    {
+      "entity": "home-17",
+      "left_source": "feed-a",
+      "right_source": "feed-b",
+      "left_only": 1,
+      "right_only": 1,
+      "agreed": 2,
+      "disagreed": 1
+    }
+  ],
+  "right_only_pair_review": [
+    {
+      "entity": "home-17",
+      "left_source": "feed-a",
+      "right_source": "feed-b",
+      "left_only": 1,
+      "right_only": 1,
+      "agreed": 2,
+      "disagreed": 1
+    }
+  ],
+  "unpaired_entity_review": [
+    {
+      "entity": "home-29"
+    }
+  ],
+  "review_required": true,
+  "review_status": "review_saved_source_evidence"
+}

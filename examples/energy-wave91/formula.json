@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "name": "energy_lab",
+  "inputs": {
+    "register_readings": "records",
+    "register_modulus": "int64",
+    "bill_usage": "records",
+    "bill_rates": "records",
+    "tier_fixed": "int64",
+    "tier_tiers": "records",
+    "compare_left": "object",
+    "compare_right": "object",
+    "compare_maximum_usage": "int64",
+    "peak_rates": "records",
+    "peak_window": "int64",
+    "coincident_intervals": "records",
+    "duration_intervals": "records",
+    "storage_initial": "int64",
+    "storage_capacity": "int64",
+    "storage_steps": "records",
+    "storage_charge_efficiency": "object",
+    "storage_discharge_efficiency": "object",
+    "storage_retention": "object",
+    "degree_knots": "records",
+    "degree_threshold": "int64",
+    "curtail_intervals": "records",
+    "curtail_remaining_energy": "int64",
+    "net_imports": "records",
+    "net_exports": "records"
+  },
+  "steps": [
+    {
+      "id": "register",
+      "use": "meter.audit_register_deltas_int@1.0.0",
+      "with": {
+        "readings": {
+          "ref": "inputs.register_readings"
+        },
+        "modulus": {
+          "ref": "inputs.register_modulus"
+        }
+      }
+    },
+    {
+      "id": "bill",
+      "use": "energy.bill_piecewise_usage_int@1.0.0",
+      "with": {
+        "usage": {
+          "ref": "inputs.bill_usage"
+        },
+        "rates": {
+          "ref": "inputs.bill_rates"
+        }
+      }
+    },
+    {
+      "id": "meter_total_text",
+      "use": "object.get_string@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.register"
+        },
+        "field": {
+          "value": "known_total"
+        }
+      }
+    },
+    {
+      "id": "meter_total",
+      "use": "integer.parse_decimal@1.0.0",
+      "with": {
+        "text": {
+          "ref": "steps.meter_total_text"
+        }
+      }
+    },
+    {
+      "id": "tier",
+      "use": "energy.progressive_tier_charge_int@1.0.0",
+      "with": {
+        "usage": {
+          "ref": "steps.meter_total"
+        },
+        "fixed": {
+          "ref": "inputs.tier_fixed"
+        },
+        "tiers": {
+          "ref": "inputs.tier_tiers"
+        }
+      }
+    },
+    {
+      "id": "compare",
+      "use": "energy.compare_progressive_tariff_regions_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.compare_left"
+        },
+        "right": {
+          "ref": "inputs.compare_right"
+        },
+        "maximum_usage": {
+          "ref": "inputs.compare_maximum_usage"
+        }
+      }
+    },
+    {
+      "id": "peak",
+      "use": "energy.continuous_rolling_peak_int@1.0.0",
+      "with": {
+        "rates": {
+          "ref": "inputs.peak_rates"
+        },
+        "window": {
+          "ref": "inputs.peak_window"
+        }
+      }
+    },
+    {
+      "id": "coincident",
+      "use": "energy.coincident_channel_peak_int@1.0.0",
+      "with": {
+        "intervals": {
+          "ref": "inputs.coincident_intervals"
+        }
+      }
+    },
+    {
+      "id": "duration",
+      "use": "energy.duration_weighted_load_curve_int@1.0.0",
+      "with": {
+        "intervals": {
+          "ref": "inputs.duration_intervals"
+        }
+      }
+    },
+    {
+      "id": "storage",
+      "use": "energy.replay_lossy_storage_int@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.storage_initial"
+        },
+        "capacity": {
+          "ref": "inputs.storage_capacity"
+        },
+        "steps": {
+          "ref": "inputs.storage_steps"
+        },
+        "charge_efficiency": {
+          "ref": "inputs.storage_charge_efficiency"
+        },
+        "discharge_efficiency": {
+          "ref": "inputs.storage_discharge_efficiency"
+        },
+        "retention": {
+          "ref": "inputs.storage_retention"
+        }
+      }
+    },
+    {
+      "id": "degree",
+      "use": "energy.degree_time_linear_knots_int@1.0.0",
+      "with": {
+        "knots": {
+          "ref": "inputs.degree_knots"
+        },
+        "threshold": {
+          "ref": "inputs.degree_threshold"
+        }
+      }
+    },
+    {
+      "id": "curtail",
+      "use": "energy.minimum_continuous_curtailment_peak_int@1.0.0",
+      "with": {
+        "intervals": {
+          "ref": "inputs.curtail_intervals"
+        },
+        "remaining_energy": {
+          "ref": "inputs.curtail_remaining_energy"
+        }
+      }
+    },
+    {
+      "id": "net",
+      "use": "energy.net_contiguous_import_export_int@1.0.0",
+      "with": {
+        "imports": {
+          "ref": "inputs.net_imports"
+        },
+        "exports": {
+          "ref": "inputs.net_exports"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "register": {
+      "ref": "steps.register"
+    },
+    "bill": {
+      "ref": "steps.bill"
+    },
+    "tier": {
+      "ref": "steps.tier"
+    },
+    "compare": {
+      "ref": "steps.compare"
+    },
+    "peak": {
+      "ref": "steps.peak"
+    },
+    "coincident": {
+      "ref": "steps.coincident"
+    },
+    "duration": {
+      "ref": "steps.duration"
+    },
+    "storage": {
+      "ref": "steps.storage"
+    },
+    "degree": {
+      "ref": "steps.degree"
+    },
+    "curtail": {
+      "ref": "steps.curtail"
+    },
+    "net": {
+      "ref": "steps.net"
+    }
+  }
+}

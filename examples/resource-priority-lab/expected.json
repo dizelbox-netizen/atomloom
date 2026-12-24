@@ -1,0 +1,345 @@
+{
+  "decision": "priority_b",
+  "feasible_probe_windows": [
+    {
+      "count": 2,
+      "end": 1,
+      "start": 0
+    },
+    {
+      "count": 1,
+      "end": 3,
+      "start": 3
+    }
+  ],
+  "priority_a": {
+    "all_or_none_check": [
+      {
+        "accepted": true,
+        "id": "long",
+        "insufficient_uses": []
+      },
+      {
+        "accepted": true,
+        "id": "followup",
+        "insufficient_uses": []
+      }
+    ],
+    "bundles": [
+      {
+        "id": "long",
+        "uses": [
+          {
+            "amount": 1,
+            "resource": "lab",
+            "tick": 0
+          },
+          {
+            "amount": 1,
+            "resource": "analyst",
+            "tick": 0
+          },
+          {
+            "amount": 1,
+            "resource": "lab",
+            "tick": 1
+          },
+          {
+            "amount": 1,
+            "resource": "analyst",
+            "tick": 1
+          }
+        ]
+      },
+      {
+        "id": "followup",
+        "uses": [
+          {
+            "amount": 1,
+            "resource": "lab",
+            "tick": 3
+          },
+          {
+            "amount": 1,
+            "resource": "analyst",
+            "tick": 3
+          }
+        ]
+      }
+    ],
+    "capacity_cells": [
+      {
+        "capacity": 1,
+        "resource": "lab",
+        "slack": "0",
+        "status": "within",
+        "tick": 0,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "analyst",
+        "slack": "0",
+        "status": "within",
+        "tick": 0,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "lab",
+        "slack": "0",
+        "status": "within",
+        "tick": 1,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "analyst",
+        "slack": "0",
+        "status": "within",
+        "tick": 1,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "lab",
+        "slack": "0",
+        "status": "within",
+        "tick": 3,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "analyst",
+        "slack": "0",
+        "status": "within",
+        "tick": 3,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "analyst",
+        "slack": "1",
+        "status": "within",
+        "tick": 2,
+        "used": "0"
+      }
+    ],
+    "placed_count": 2,
+    "schedule": [
+      {
+        "end": 1,
+        "id": "long",
+        "start": 0,
+        "status": "placed"
+      },
+      {
+        "end": null,
+        "id": "short-a",
+        "start": null,
+        "status": "unplaced"
+      },
+      {
+        "end": null,
+        "id": "short-b",
+        "start": null,
+        "status": "unplaced"
+      },
+      {
+        "end": 3,
+        "id": "followup",
+        "start": 3,
+        "status": "placed"
+      },
+      {
+        "end": null,
+        "id": "gap",
+        "start": null,
+        "status": "unplaced"
+      }
+    ],
+    "unplaced_count": 3,
+    "utilization": [
+      {
+        "capacity_ticks": 3,
+        "resource": "lab",
+        "used_ticks": 3
+      },
+      {
+        "capacity_ticks": 4,
+        "resource": "analyst",
+        "used_ticks": 3
+      }
+    ]
+  },
+  "priority_b": {
+    "all_or_none_check": [
+      {
+        "accepted": true,
+        "id": "short-a",
+        "insufficient_uses": []
+      },
+      {
+        "accepted": true,
+        "id": "short-b",
+        "insufficient_uses": []
+      },
+      {
+        "accepted": true,
+        "id": "followup",
+        "insufficient_uses": []
+      }
+    ],
+    "bundles": [
+      {
+        "id": "short-a",
+        "uses": [
+          {
+            "amount": 1,
+            "resource": "lab",
+            "tick": 0
+          },
+          {
+            "amount": 1,
+            "resource": "analyst",
+            "tick": 0
+          }
+        ]
+      },
+      {
+        "id": "short-b",
+        "uses": [
+          {
+            "amount": 1,
+            "resource": "lab",
+            "tick": 1
+          },
+          {
+            "amount": 1,
+            "resource": "analyst",
+            "tick": 1
+          }
+        ]
+      },
+      {
+        "id": "followup",
+        "uses": [
+          {
+            "amount": 1,
+            "resource": "lab",
+            "tick": 3
+          },
+          {
+            "amount": 1,
+            "resource": "analyst",
+            "tick": 3
+          }
+        ]
+      }
+    ],
+    "capacity_cells": [
+      {
+        "capacity": 1,
+        "resource": "lab",
+        "slack": "0",
+        "status": "within",
+        "tick": 0,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "analyst",
+        "slack": "0",
+        "status": "within",
+        "tick": 0,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "lab",
+        "slack": "0",
+        "status": "within",
+        "tick": 1,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "analyst",
+        "slack": "0",
+        "status": "within",
+        "tick": 1,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "lab",
+        "slack": "0",
+        "status": "within",
+        "tick": 3,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "analyst",
+        "slack": "0",
+        "status": "within",
+        "tick": 3,
+        "used": "1"
+      },
+      {
+        "capacity": 1,
+        "resource": "analyst",
+        "slack": "1",
+        "status": "within",
+        "tick": 2,
+        "used": "0"
+      }
+    ],
+    "placed_count": 3,
+    "schedule": [
+      {
+        "end": 0,
+        "id": "short-a",
+        "start": 0,
+        "status": "placed"
+      },
+      {
+        "end": 1,
+        "id": "short-b",
+        "start": 1,
+        "status": "placed"
+      },
+      {
+        "end": null,
+        "id": "long",
+        "start": null,
+        "status": "unplaced"
+      },
+      {
+        "end": 3,
+        "id": "followup",
+        "start": 3,
+        "status": "placed"
+      },
+      {
+        "end": null,
+        "id": "gap",
+        "start": null,
+        "status": "unplaced"
+      }
+    ],
+    "unplaced_count": 2,
+    "utilization": [
+      {
+        "capacity_ticks": 3,
+        "resource": "lab",
+        "used_ticks": 3
+      },
+      {
+        "capacity_ticks": 4,
+        "resource": "analyst",
+        "used_ticks": 3
+      }
+    ]
+  }
+}

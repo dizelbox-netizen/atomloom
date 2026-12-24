@@ -119,7 +119,7 @@ establish why the assets differ.
 
 ## Open a local Arazzo import for review
 
-Use the [synthetic Arazzo example](../examples/arazzo-pure-import/README.md)
+Use the [synthetic Arazzo importer checker](../examples/arazzo-pure-import/check.py)
 and a local AtomLoom binary. The importer compiles local declarations; it
 does not call any API.
 
@@ -364,6 +364,21 @@ Integers are rendered exactly as text; HTML-like cell values are displayed
 literally. Larger, nested or ragged outputs remain available as raw JSON.
 The table is a convenience and does not change the canonical export.
 
+For larger selected typed `records` outputs, open **Таблица выбранного
+выхода**, choose a declared records output and click **Показать таблицу**.
+The editor validates the entire selected array before showing any rows:
+up to 512 records, 12 columns across all records, 64 KiB of selected JSON,
+256 UTF-8 bytes per field name or decoded string cell. It then renders
+at most 20 rows per page; Previous and Next move in original row order
+and show the exact current range and total. Column order and union are
+consistent on every page, missing fields stay distinct from `null` and
+text, and int64 values are displayed without converting them to JavaScript
+numbers. Nested arrays and objects are marked as such, not expanded. A
+malformed row anywhere in the array or a limit violation prevents any
+table from being shown. The full original JSON remains available and
+unchanged. Paging is local, never starts another run or sends data, and
+a formula/input change, new run, or navigation discards the old table.
+
 When Preview rejects a formula or a sample input, Studio offers an
 explicit jump to the relevant editor. If the server can identify a
 unique structured source token, the button selects that token even
@@ -413,7 +428,7 @@ example, choose **Подставить DOCX из файла**, select a local fi
 192 KiB and apply it to the input. Apply and Undo stay in the browser;
 the file is not sent to local Studio before ordinary **Preview**.
 Inspect checks the formula without sending the sample. This narrow
-[WordprocessingML profile](../examples/direct-docx-paragraphs/README.md)
+[WordprocessingML paragraph checker](../examples/direct-docx-paragraphs/check.py)
 does not render Word content or resolve relationships, and refuses
 unsupported tables, fields or revisions rather than returning a fragment.
 
@@ -539,8 +554,8 @@ execution is never automatic. Editing the formula or changing the selected
 profile, files, or pins clears the earlier evidence. The receipt matches a local
 verification record; it is not a publisher signature or approval to run.
 
-See the [guarded-pair](../examples/guarded-pair-synthesis/README.md) [fanout](../examples/typed-fanout-synthesis/README.md) and
-[backward-expression](../examples/backward-expression/README.md) examples for creating
+See the [guarded-pair checker](../examples/guarded-pair-synthesis/smoke.py) [fanout checker](../examples/typed-fanout-synthesis/smoke.py) and
+[backward-expression checker](../examples/backward-expression/smoke.py) examples for creating
 the two files with the CLI. The profiles are not interchangeable.
 
 ### Measure one local pure execution
@@ -558,7 +573,7 @@ the formula or sample clears the previous report. Editable pure bundles
 and their portable JSON documents use the same compilation and counters;
 plans that contain effectful steps cannot be measured.
 
-With the [step cache fixture](../examples/text-step-cache/README.md), the
+With the [step cache counter checker](../examples/text-step-cache/measure.py), the
 two explicit cache steps use one native call rather than two. This is
 evidence of reuse on that fixture, not a general runtime speedup claim.
 
@@ -675,6 +690,34 @@ A compiled Go operation is an execution unit, not evidence that its
 algorithm is itself authored in .loom. The Kirov listing adapters sit
 outside the pure formula. Inspection never invokes them or any atom.
 
+In **Редактор блоков → Схема вызовов и атомов**, expand a compiled section
+and choose **Открыть шаг в редакторе: <id>** next to a step. This opens and
+focuses the exact editable row in the selected definition. Identically
+named steps in another definition are not confused. If the section is
+already open, the link focuses the row locally; otherwise Studio uses a
+compile-only Describe and checks the original source, entry plan, target
+section plan and exact returned step before navigation. The map covers
+the bounded compiled reachable subformulas from the currently selected
+section; return to the main formula with the section selector to see the
+whole reachable call tree. No formula or input bytes are changed, no atom
+is run, and a stale source, closed panel or section switch refuses navigation.
+
+
+For a portable JSON bundle, use **Inspect**, open the exact declared local
+call or control branch, and expand a step in the child section. The
+breadcrumb identifies the call path; this is a static compiled view, not
+a trace of executed child calls. Port types and source references are shown
+by default, but literal payloads are not included in the ordinary graph.
+Choose **Показать исходные выражения портов** to reveal only the selected
+step's canonical expressions. The local endpoint rechecks the exact source,
+entry plan, call-site path and child plan. It does not receive sample
+inputs or execute any operation. Literals are raw text (including exact
+signed int64 values), references are prefixed with `$`, and the selected
+step's type is shown next to each port. Individual expressions over 4 KiB,
+stale pins or unsupported metadata are refused rather than showing partial
+values. This does not show resolved runtime arguments, actual branch choices
+or execution trace. Use the separate execution controls for those available
+runtime observations.
 
 For the Kirov profile the inspector opens the complete program, all
 input and output names, actual argument expressions, intermediate
@@ -750,7 +793,7 @@ expected value or actual value. A wrong result or intentional formula
 rejection is not a successful case. Editing the source, pins or selected
 files hides outdated evidence. The browser limit is 256 KiB for the
 suite, 64 KiB for the contract, and 1 MiB for the complete request.
-Use the [pinned CLI example](../examples/pinned-formula-replay/README.md)
+Use the [pinned CLI replay checker](../examples/pinned-formula-replay/check.py)
 to obtain review materials; the hashes establish identity, not authorship
 or approval. This action neither installs nor publishes the formula.
 
@@ -766,7 +809,7 @@ excerpt. A subsequent edit invalidates the download. Studio neither
 plays nor records audio.
 
 This is the bounded local profile in the
-[PCM16 example](../examples/local-pcm16-excerpt/README.md), not a general
+[PCM16 checker](../examples/local-pcm16-excerpt/check.py), not a general
 audio converter or multimedia editor.
 
 **Найти и вырезать первый громкий участок WAV** uses the same local
@@ -775,7 +818,7 @@ Inspect shows the window analysis, the search predicate and the clip.
 A match must be strictly above the threshold. If no window matches, no
 WAV is produced; a threshold edit also clears any earlier download.
 The operation measures sample peaks, not perceived loudness. See the
-[offline window-and-clip example](../examples/pcm16-level-clip/README.md).
+[offline window-and-clip checker](../examples/pcm16-level-clip/check.py).
 
 ## Download XLSX from your own formula
 
@@ -800,8 +843,8 @@ identifiers as strings. An empty string emits a cell; null omits it.
 Formula-looking text stays literal. Studio does not open the workbook
 automatically, and edits invalidate the previous download.
 
-The [text workbook profile](../examples/text-xlsx-report/README.md) is
-intentionally bounded: a single sheet with no formulas, links, styles
+The [text workbook checker](../examples/text-xlsx-report/check.py) tests this
+intentionally bounded profile: a single sheet with no formulas, links, styles
 or macros.
 
 The warehouse CSV example instead starts from a local UTF-8 file (up to
@@ -811,8 +854,8 @@ input, then **Preview → Скачать XLSX**. File selection and Apply stay i
 the tab; only the explicit preview passes bytes into the local runtime.
 The formula validates the header, parses each quantity as an exact
 signed integer, and explicitly formats it as text before export. The
-[warehouse example](../examples/warehouse-csv-xlsx/README.md) documents
-CSV newline normalization and the absence of a CSV null type.
+[warehouse CSV/XLSX checker](../examples/warehouse-csv-xlsx/check.py) exercises
+CSV parsing and independent worksheet comparison. CSV has no null type.
 
 ## Download a local text report as EML
 
@@ -820,8 +863,8 @@ Open **Собрать локальный текстовый отчёт EML**, ed
 and choose **Preview → Скачать EML**. The formula writes a plain MIME
 artifact and reads its text back to verify it. This does not add delivery
 headers, recipients or attachments. Studio does not open a mail application
-or send the artifact. The [local EML profile](../examples/local-eml-report/README.md)
-defines supported text and exact newline rules.
+or send the artifact. The [local EML checker](../examples/local-eml-report/check.py)
+checks exact subject/body text and canonical CRLF physical lines.
 
 ## Download a plain DOCX with reviewed paragraphs
 
@@ -832,7 +875,7 @@ appears only when that text matches the submitted paragraphs exactly.
 The profile preserves spaces, empty paragraphs, tabs and LF breaks,
 but does not copy styling or add active fields, links or images.
 Studio does not open a word processor. See the
-[plain DOCX example](../examples/plain-docx-report/README.md).
+[plain DOCX checker](../examples/plain-docx-report/check.py).
 
 ## Remove an unused step without running the formula
 

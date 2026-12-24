@@ -1,0 +1,205 @@
+{
+  "schema": 1,
+  "name": "lattice_wave141",
+  "inputs": {
+    "dual_basis": "array",
+    "lll_basis": "array",
+    "lll_delta": "string",
+    "hnf_generators": "array",
+    "cvp_basis": "array",
+    "cvp_target": "array",
+    "intersection_left": "array",
+    "intersection_right": "array",
+    "congruence_modulus": "int64",
+    "congruence_variables": "int64",
+    "congruence_matrix": "array",
+    "congruence_rhs": "array",
+    "affine_dimension": "int64",
+    "affine_modulus": "int64",
+    "affine_point": "array",
+    "affine_generators": "array",
+    "shells_basis": "array",
+    "shells_radius": "int64",
+    "difference_moduli": "array",
+    "difference_points": "array",
+    "polyhedron_lower": "array",
+    "polyhedron_upper": "array",
+    "polyhedron_inequalities": "array",
+    "voronoi_basis": "array"
+  },
+  "steps": [
+    {
+      "id": "dual",
+      "use": "math.compute_integer_lattice_dual_basis_gram_int@1.0.0",
+      "with": {
+        "basis": {
+          "ref": "inputs.dual_basis"
+        }
+      }
+    },
+    {
+      "id": "lll",
+      "use": "math.reduce_integer_lattice_basis_lll_exact_int@1.0.0",
+      "with": {
+        "basis": {
+          "ref": "inputs.lll_basis"
+        },
+        "delta": {
+          "ref": "inputs.lll_delta"
+        }
+      }
+    },
+    {
+      "id": "hnf",
+      "use": "math.canonical_rank_two_lattice_column_hnf_int@1.0.0",
+      "with": {
+        "generators": {
+          "ref": "inputs.hnf_generators"
+        }
+      }
+    },
+    {
+      "id": "cvp",
+      "use": "math.closest_lattice_vector_proven_finite_box_int@1.0.0",
+      "with": {
+        "basis": {
+          "ref": "inputs.cvp_basis"
+        },
+        "target": {
+          "ref": "inputs.cvp_target"
+        }
+      }
+    },
+    {
+      "id": "intersection",
+      "use": "math.intersect_full_rank_planar_integer_lattices_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.intersection_left"
+        },
+        "right": {
+          "ref": "inputs.intersection_right"
+        }
+      }
+    },
+    {
+      "id": "congruence",
+      "use": "math.enumerate_finite_composite_modular_linear_system_int@1.0.0",
+      "with": {
+        "modulus": {
+          "ref": "inputs.congruence_modulus"
+        },
+        "variables": {
+          "ref": "inputs.congruence_variables"
+        },
+        "matrix": {
+          "ref": "inputs.congruence_matrix"
+        },
+        "rhs": {
+          "ref": "inputs.congruence_rhs"
+        }
+      }
+    },
+    {
+      "id": "affine",
+      "use": "math.close_declared_affine_periodic_grid_symmetry_group_int@1.0.0",
+      "with": {
+        "dimension": {
+          "ref": "inputs.affine_dimension"
+        },
+        "modulus": {
+          "ref": "inputs.affine_modulus"
+        },
+        "point": {
+          "ref": "inputs.affine_point"
+        },
+        "generators": {
+          "ref": "inputs.affine_generators"
+        }
+      }
+    },
+    {
+      "id": "shells",
+      "use": "science.enumerate_finite_reciprocal_lattice_metric_shells_int@1.0.0",
+      "with": {
+        "basis": {
+          "ref": "inputs.shells_basis"
+        },
+        "radius": {
+          "ref": "inputs.shells_radius"
+        }
+      }
+    },
+    {
+      "id": "difference",
+      "use": "math.periodic_weighted_point_difference_measure_int@1.0.0",
+      "with": {
+        "moduli": {
+          "ref": "inputs.difference_moduli"
+        },
+        "points": {
+          "ref": "inputs.difference_points"
+        }
+      }
+    },
+    {
+      "id": "polyhedron",
+      "use": "math.count_integer_points_in_bounded_rational_polyhedron_int@1.0.0",
+      "with": {
+        "lower": {
+          "ref": "inputs.polyhedron_lower"
+        },
+        "upper": {
+          "ref": "inputs.polyhedron_upper"
+        },
+        "inequalities": {
+          "ref": "inputs.polyhedron_inequalities"
+        }
+      }
+    },
+    {
+      "id": "voronoi",
+      "use": "math.construct_complete_planar_lattice_voronoi_cell_int@1.0.0",
+      "with": {
+        "basis": {
+          "ref": "inputs.voronoi_basis"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "dual": {
+      "ref": "steps.dual"
+    },
+    "lll": {
+      "ref": "steps.lll"
+    },
+    "hnf": {
+      "ref": "steps.hnf"
+    },
+    "cvp": {
+      "ref": "steps.cvp"
+    },
+    "intersection": {
+      "ref": "steps.intersection"
+    },
+    "congruence": {
+      "ref": "steps.congruence"
+    },
+    "affine": {
+      "ref": "steps.affine"
+    },
+    "shells": {
+      "ref": "steps.shells"
+    },
+    "difference": {
+      "ref": "steps.difference"
+    },
+    "polyhedron": {
+      "ref": "steps.polyhedron"
+    },
+    "voronoi": {
+      "ref": "steps.voronoi"
+    }
+  }
+}

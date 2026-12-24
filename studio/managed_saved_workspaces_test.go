@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -95,10 +96,12 @@ func TestStudioTwoManagedSavedWorkspaces(t *testing.T) {
 			} else {
 				attachment := out["attachment"].(al.Inputs)
 				thumbnail := attachment["thumbnail"].(al.Inputs)
-				if attachment["id"] != "m2bomber:00000000000000000061" || thumbnail["png_sha256"] != "c088731f83e398838e04cb7609020423775f670a0583b528b8a93e84268bdb96" ||
-					thumbnail["width"] != int64(10) || thumbnail["height"] != int64(18) {
+				if len(out) != 2 || len(attachment) != 2 || attachment["id"] != "m2bomber:00000000000000000061" ||
+					thumbnail["width"] != int64(10) || thumbnail["height"] != int64(18) ||
+					!reflect.DeepEqual(out["verified_listing"], []any{al.Inputs{"id": "m2bomber:00000000000000000061", "source": "m2bomber"}}) {
 					t.Fatal("unexpected selected listing and thumbnail")
 				}
+				assertFixedJPEGOrientation6Thumbnail(t, workspace["inputs"], thumbnail)
 			}
 		})
 	}

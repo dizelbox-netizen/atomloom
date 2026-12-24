@@ -1,0 +1,201 @@
+{
+  "schema": 1,
+  "name": "terrain_wave133",
+  "inputs": {
+    "d8_grid": "array",
+    "accumulate_nodes": "records",
+    "accumulate_source_mass": "array",
+    "orders_receivers": "array",
+    "segments_receivers": "array",
+    "contour_vertices": "array",
+    "contour_faces": "array",
+    "contour_level": "int64",
+    "stage_vertices": "array",
+    "stage_faces": "array",
+    "stage_levels": "array",
+    "arrival_nodes": "records",
+    "arrival_events": "records",
+    "arrival_horizon": "int64",
+    "runoff_rainfall": "array",
+    "runoff_retention": "int64",
+    "runoff_initial_abstraction": "int64",
+    "horizon_profile": "records",
+    "horizon_observer_height": "int64",
+    "routes_grid": "array",
+    "routes_source": "int64",
+    "routes_target": "int64",
+    "interval_grid": "array"
+  },
+  "steps": [
+    {
+      "id": "d8",
+      "use": "geo.strict_d8_downhill_receivers_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.d8_grid"
+        }
+      }
+    },
+    {
+      "id": "accumulate",
+      "use": "geo.fractional_drainage_source_accumulation_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.accumulate_nodes"
+        },
+        "source_mass": {
+          "ref": "inputs.accumulate_source_mass"
+        }
+      }
+    },
+    {
+      "id": "orders",
+      "use": "geo.single_receiver_stream_orders_int@1.0.0",
+      "with": {
+        "receivers": {
+          "ref": "inputs.orders_receivers"
+        }
+      }
+    },
+    {
+      "id": "segments",
+      "use": "geo.contract_single_receiver_stream_segments_int@1.0.0",
+      "with": {
+        "receivers": {
+          "ref": "inputs.segments_receivers"
+        }
+      }
+    },
+    {
+      "id": "contour",
+      "use": "geo.exact_triangular_surface_contour_int@1.0.0",
+      "with": {
+        "vertices": {
+          "ref": "inputs.contour_vertices"
+        },
+        "faces": {
+          "ref": "inputs.contour_faces"
+        },
+        "level": {
+          "ref": "inputs.contour_level"
+        }
+      }
+    },
+    {
+      "id": "stage",
+      "use": "geo.piecewise_affine_terrain_stage_storage_int@1.0.0",
+      "with": {
+        "vertices": {
+          "ref": "inputs.stage_vertices"
+        },
+        "faces": {
+          "ref": "inputs.stage_faces"
+        },
+        "levels": {
+          "ref": "inputs.stage_levels"
+        }
+      }
+    },
+    {
+      "id": "arrival",
+      "use": "geo.finite_fractional_drainage_arrival_distribution_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.arrival_nodes"
+        },
+        "events": {
+          "ref": "inputs.arrival_events"
+        },
+        "horizon": {
+          "ref": "inputs.arrival_horizon"
+        }
+      }
+    },
+    {
+      "id": "runoff",
+      "use": "geo.declared_cumulative_curve_runoff_trace_int@1.0.0",
+      "with": {
+        "rainfall": {
+          "ref": "inputs.runoff_rainfall"
+        },
+        "retention": {
+          "ref": "inputs.runoff_retention"
+        },
+        "initial_abstraction": {
+          "ref": "inputs.runoff_initial_abstraction"
+        }
+      }
+    },
+    {
+      "id": "horizon",
+      "use": "geo.sampled_profile_line_of_sight_envelope_int@1.0.0",
+      "with": {
+        "profile": {
+          "ref": "inputs.horizon_profile"
+        },
+        "observer_height": {
+          "ref": "inputs.horizon_observer_height"
+        }
+      }
+    },
+    {
+      "id": "routes",
+      "use": "geo.pareto_simple_grid_distance_ascent_routes_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.routes_grid"
+        },
+        "source": {
+          "ref": "inputs.routes_source"
+        },
+        "target": {
+          "ref": "inputs.routes_target"
+        }
+      }
+    },
+    {
+      "id": "interval",
+      "use": "geo.interval_d8_receiver_possibility_witnesses_int@1.0.0",
+      "with": {
+        "grid": {
+          "ref": "inputs.interval_grid"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "d8": {
+      "ref": "steps.d8"
+    },
+    "accumulate": {
+      "ref": "steps.accumulate"
+    },
+    "orders": {
+      "ref": "steps.orders"
+    },
+    "segments": {
+      "ref": "steps.segments"
+    },
+    "contour": {
+      "ref": "steps.contour"
+    },
+    "stage": {
+      "ref": "steps.stage"
+    },
+    "arrival": {
+      "ref": "steps.arrival"
+    },
+    "runoff": {
+      "ref": "steps.runoff"
+    },
+    "horizon": {
+      "ref": "steps.horizon"
+    },
+    "routes": {
+      "ref": "steps.routes"
+    },
+    "interval": {
+      "ref": "steps.interval"
+    }
+  }
+}

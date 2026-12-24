@@ -1,0 +1,21 @@
+{
+  "decision": "review",
+  "display_name": "Отчёт 2027.pdf",
+  "language": "ru",
+  "media_type": "application/octet-stream",
+  "digest": {
+    "bytes": 19,
+    "sha256": "38b3e8caef0e598c2390e77892a4ba1da97b30be0656db1423735586a8b58ccc",
+    "sha256_base64": "OLPoyu8OWYwjkOd4kqS6Hal7ML4GVtsUI3NVhqi1jMw="
+  },
+  "name_matches_expected": true,
+  "media_matches_expected": true,
+  "manifest_name_count": 1,
+  "manifest_digest_count": 1,
+  "manifest_binary_count": 0,
+  "name_roundtrip": true,
+  "payload_roundtrip": true,
+  "manifest_roundtrip": true,
+  "canonical_wires": true,
+  "consistent": false
+}

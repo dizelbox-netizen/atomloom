@@ -1,0 +1,457 @@
+{
+  "crossover": {
+    "subjects": 4,
+    "period_counts": [
+      [
+        2,
+        2
+      ],
+      [
+        2,
+        2
+      ]
+    ],
+    "carryover_counts": [
+      [
+        0,
+        2
+      ],
+      [
+        2,
+        0
+      ]
+    ],
+    "period_uniform": true,
+    "ordered_carryover_uniform": false
+  },
+  "allocation": {
+    "found": true,
+    "cost": 6,
+    "counts": [
+      0,
+      2,
+      2
+    ]
+  },
+  "split": {
+    "sum_squares": [
+      "25/2",
+      "5/2",
+      "18",
+      "9/2",
+      "5/2"
+    ],
+    "degrees_of_freedom": [
+      1,
+      2,
+      1,
+      1,
+      2
+    ],
+    "mean_squares": [
+      "25/2",
+      "5/4",
+      "18",
+      "9/2",
+      "5/4"
+    ],
+    "f_ratios": [
+      "10",
+      "72/5",
+      "18/5"
+    ]
+  },
+  "blocks": {
+    "information": [
+      [
+        "1",
+        "-1/2",
+        "-1/2",
+        "0"
+      ],
+      [
+        "-1/2",
+        "1",
+        "-1/2",
+        "0"
+      ],
+      [
+        "-1/2",
+        "-1/2",
+        "1",
+        "0"
+      ],
+      [
+        "0",
+        "0",
+        "0",
+        "0"
+      ]
+    ],
+    "components": [
+      [
+        0,
+        1,
+        2
+      ],
+      [
+        3
+      ]
+    ],
+    "contrasts": [
+      {
+        "estimable": true,
+        "variance_multiplier": "4/3"
+      },
+      {
+        "estimable": false,
+        "variance_multiplier": null
+      },
+      {
+        "estimable": true,
+        "variance_multiplier": "0"
+      }
+    ]
+  },
+  "rerandom": {
+    "mean_difference": [
+      "0"
+    ],
+    "covariance": [
+      [
+        "17/3"
+      ]
+    ],
+    "distances_squared": [
+      "48/17",
+      "3/17",
+      "0",
+      "0",
+      "3/17",
+      "48/17"
+    ],
+    "accepted": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "accepted_mass": "2/3",
+    "minimum": "0",
+    "maximum": "48/17"
+  },
+  "maxt": {
+    "assignments": 4,
+    "rows": [
+      {
+        "observed_absolute": 1,
+        "raw_mass": "3/4",
+        "max_t_mass": "1"
+      },
+      {
+        "observed_absolute": 2,
+        "raw_mass": "1/2",
+        "max_t_mass": "3/4"
+      }
+    ]
+  },
+  "closed": {
+    "rows": [
+      {
+        "hypothesis": 0,
+        "adjusted_mass": "3/7",
+        "maximizing_masks": [
+          1
+        ]
+      },
+      {
+        "hypothesis": 1,
+        "adjusted_mass": "6/7",
+        "maximizing_masks": [
+          2
+        ]
+      },
+      {
+        "hypothesis": 2,
+        "adjusted_mass": "5/7",
+        "maximizing_masks": [
+          4
+        ]
+      }
+    ]
+  },
+  "recycle": {
+    "rejected": [
+      0,
+      1
+    ],
+    "trace": [
+      {
+        "rejected": 0,
+        "alpha_before": "1/10",
+        "transferred": [
+          "0",
+          "1/20",
+          "1/20"
+        ],
+        "discarded": "0",
+        "alpha_after": [
+          "0",
+          "1/10",
+          "1/20"
+        ],
+        "transition_after": [
+          [
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "0",
+            "0",
+            "1"
+          ],
+          [
+            "0",
+            "1",
+            "0"
+          ]
+        ]
+      },
+      {
+        "rejected": 1,
+        "alpha_before": "1/10",
+        "transferred": [
+          "0",
+          "0",
+          "1/10"
+        ],
+        "discarded": "0",
+        "alpha_after": [
+          "0",
+          "0",
+          "3/20"
+        ],
+        "transition_after": [
+          [
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "0",
+            "0",
+            "0"
+          ]
+        ]
+      }
+    ],
+    "final_alpha": [
+      "0",
+      "0",
+      "3/20"
+    ],
+    "initial_total": "3/20",
+    "remaining_total": "3/20",
+    "discarded_total": "0"
+  },
+  "urn": {
+    "rows": [
+      {
+        "assigned_a": 0,
+        "success_a": 0,
+        "success_b": 0,
+        "mass": "2/405"
+      },
+      {
+        "assigned_a": 0,
+        "success_a": 0,
+        "success_b": 1,
+        "mass": "19/405"
+      },
+      {
+        "assigned_a": 0,
+        "success_a": 0,
+        "success_b": 2,
+        "mass": "2/15"
+      },
+      {
+        "assigned_a": 0,
+        "success_a": 0,
+        "success_b": 3,
+        "mass": "16/135"
+      },
+      {
+        "assigned_a": 1,
+        "success_a": 0,
+        "success_b": 0,
+        "mass": "11/270"
+      },
+      {
+        "assigned_a": 1,
+        "success_a": 0,
+        "success_b": 1,
+        "mass": "61/405"
+      },
+      {
+        "assigned_a": 1,
+        "success_a": 0,
+        "success_b": 2,
+        "mass": "52/405"
+      },
+      {
+        "assigned_a": 1,
+        "success_a": 1,
+        "success_b": 0,
+        "mass": "2/135"
+      },
+      {
+        "assigned_a": 1,
+        "success_a": 1,
+        "success_b": 1,
+        "mass": "22/405"
+      },
+      {
+        "assigned_a": 1,
+        "success_a": 1,
+        "success_b": 2,
+        "mass": "2/45"
+      },
+      {
+        "assigned_a": 2,
+        "success_a": 0,
+        "success_b": 0,
+        "mass": "2/45"
+      },
+      {
+        "assigned_a": 2,
+        "success_a": 0,
+        "success_b": 1,
+        "mass": "2/45"
+      },
+      {
+        "assigned_a": 2,
+        "success_a": 1,
+        "success_b": 0,
+        "mass": "41/810"
+      },
+      {
+        "assigned_a": 2,
+        "success_a": 1,
+        "success_b": 1,
+        "mass": "22/405"
+      },
+      {
+        "assigned_a": 2,
+        "success_a": 2,
+        "success_b": 0,
+        "mass": "11/810"
+      },
+      {
+        "assigned_a": 2,
+        "success_a": 2,
+        "success_b": 1,
+        "mass": "2/135"
+      },
+      {
+        "assigned_a": 3,
+        "success_a": 0,
+        "success_b": 0,
+        "mass": "2/405"
+      },
+      {
+        "assigned_a": 3,
+        "success_a": 1,
+        "success_b": 0,
+        "mass": "7/405"
+      },
+      {
+        "assigned_a": 3,
+        "success_a": 2,
+        "success_b": 0,
+        "mass": "2/135"
+      },
+      {
+        "assigned_a": 3,
+        "success_a": 3,
+        "success_b": 0,
+        "mass": "1/270"
+      }
+    ],
+    "total_mass": "1"
+  },
+  "multi": {
+    "outcomes": [
+      {
+        "survivors": [],
+        "winners": [],
+        "mass": "22/243"
+      },
+      {
+        "survivors": [
+          0
+        ],
+        "winners": [
+          0
+        ],
+        "mass": "5/243"
+      },
+      {
+        "survivors": [
+          1
+        ],
+        "winners": [
+          1
+        ],
+        "mass": "176/243"
+      },
+      {
+        "survivors": [
+          0,
+          1
+        ],
+        "winners": [
+          0
+        ],
+        "mass": "20/243"
+      },
+      {
+        "survivors": [
+          0,
+          1
+        ],
+        "winners": [
+          1
+        ],
+        "mass": "16/243"
+      },
+      {
+        "survivors": [
+          0,
+          1
+        ],
+        "winners": [
+          0,
+          1
+        ],
+        "mass": "4/243"
+      }
+    ],
+    "total_mass": "1",
+    "expected_draws": "11/3"
+  },
+  "augment": {
+    "found": true,
+    "cost": 3,
+    "selected": [
+      2
+    ],
+    "rank_before": 1,
+    "rank_after": 2
+  }
+}

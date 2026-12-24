@@ -1,0 +1,115 @@
+{
+  "keys": [
+    "empty",
+    "mixed",
+    "joint",
+    "б"
+  ],
+  "rows": [
+    {
+      "key": "mixed",
+      "source": "A",
+      "values": {
+        "price": 0,
+        "active": false,
+        "status": "different"
+      }
+    },
+    {
+      "key": "mixed",
+      "source": "B",
+      "values": {
+        "price": 9,
+        "status": ""
+      }
+    },
+    {
+      "key": "mixed",
+      "source": "C",
+      "values": {
+        "active": true
+      }
+    },
+    {
+      "key": "joint",
+      "source": "A",
+      "values": {
+        "price": 1,
+        "active": false,
+        "status": "x"
+      }
+    },
+    {
+      "key": "joint",
+      "source": "B",
+      "values": {
+        "price": 1,
+        "status": "x"
+      }
+    },
+    {
+      "key": "б",
+      "source": "A",
+      "values": {
+        "price": null,
+        "status": "x"
+      }
+    },
+    {
+      "key": "б",
+      "source": "B",
+      "values": {
+        "status": null
+      }
+    }
+  ],
+  "rules": [
+    {
+      "field": "status",
+      "kind": "string",
+      "null_policy": "prefer",
+      "sources": [
+        "B",
+        "A"
+      ]
+    },
+    {
+      "field": "price",
+      "kind": "int64",
+      "null_policy": "skip",
+      "sources": [
+        "A",
+        "B"
+      ]
+    },
+    {
+      "field": "active",
+      "kind": "bool",
+      "null_policy": "skip",
+      "sources": [
+        "A",
+        "C"
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "none",
+      "excluded_sources": []
+    },
+    {
+      "id": "A-out",
+      "excluded_sources": [
+        "A"
+      ]
+    },
+    {
+      "id": "all",
+      "excluded_sources": [
+        "A",
+        "B",
+        "C"
+      ]
+    }
+  ]
+}

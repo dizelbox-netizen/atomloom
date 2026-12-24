@@ -1,0 +1,17 @@
+loom 1;
+formula research_wave48;
+input huber_samples: array;
+input huber_delta: int64;
+input brier_bounds_rows: records;
+input brier_bounds_scale: int64;
+input estimability_matrix: array;
+input estimability_contrasts: array;
+input rand_rows: records;
+let huber = metrics.huber_location_interval_int@1.0.0(samples = $inputs.huber_samples, delta = $inputs.huber_delta);
+let brier_bounds = metrics.paired_brier_missing_outcome_bounds_int@1.0.0(rows = $inputs.brier_bounds_rows, scale = $inputs.brier_bounds_scale);
+let estimability = design.audit_linear_contrast_estimability_int@1.0.0(matrix = $inputs.estimability_matrix, contrasts = $inputs.estimability_contrasts);
+let rand = metrics.adjusted_rand_index_exact@1.0.0(rows = $inputs.rand_rows);
+output huber = $steps.huber;
+output brier_bounds = $steps.brier_bounds;
+output estimability = $steps.estimability;
+output rand = $steps.rand;

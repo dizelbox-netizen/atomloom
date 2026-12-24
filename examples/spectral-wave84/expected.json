@@ -1,0 +1,230 @@
+{
+  "plu": {
+    "permutation": [
+      1,
+      0
+    ],
+    "lower": [
+      [
+        "1",
+        "0"
+      ],
+      [
+        "0",
+        "1"
+      ]
+    ],
+    "upper": [
+      [
+        "1",
+        "3"
+      ],
+      [
+        "0",
+        "2"
+      ]
+    ]
+  },
+  "minimal": {
+    "degree": 2,
+    "coefficients_ascending": [
+      "1",
+      "-2",
+      "1"
+    ]
+  },
+  "jordan": {
+    "eigenvalues": [
+      {
+        "eigenvalue": 1,
+        "algebraic_multiplicity": 2,
+        "blocks": [
+          {
+            "size": 2,
+            "count": 1
+          }
+        ]
+      },
+      {
+        "eigenvalue": 2,
+        "algebraic_multiplicity": 1,
+        "blocks": [
+          {
+            "size": 1,
+            "count": 1
+          }
+        ]
+      }
+    ]
+  },
+  "drazin": {
+    "index": 1,
+    "stable_rank": 1,
+    "inverse": [
+      [
+        "0",
+        "1/4"
+      ],
+      [
+        "0",
+        "1/2"
+      ]
+    ]
+  },
+  "projectors": {
+    "projectors": [
+      {
+        "eigenvalue": 1,
+        "projector": [
+          [
+            "1",
+            "-1"
+          ],
+          [
+            "0",
+            "0"
+          ]
+        ]
+      },
+      {
+        "eigenvalue": 3,
+        "projector": [
+          [
+            "0",
+            "1"
+          ],
+          [
+            "0",
+            "1"
+          ]
+        ]
+      }
+    ]
+  },
+  "cg": {
+    "trace": [
+      {
+        "solution": [
+          "0",
+          "0"
+        ],
+        "residual_squared_norm": "5"
+      },
+      {
+        "solution": [
+          "1/4",
+          "1/2"
+        ],
+        "residual_squared_norm": "5/16"
+      },
+      {
+        "solution": [
+          "1/11",
+          "7/11"
+        ],
+        "residual_squared_norm": "0"
+      }
+    ],
+    "solved": true
+  },
+  "sor": {
+    "trace": [
+      {
+        "solution": [
+          "0",
+          "0"
+        ],
+        "residual_squared_norm": "5"
+      },
+      {
+        "solution": [
+          "1/4",
+          "7/12"
+        ],
+        "residual_squared_norm": "49/144"
+      },
+      {
+        "solution": [
+          "5/48",
+          "91/144"
+        ],
+        "residual_squared_norm": "49/20736"
+      }
+    ],
+    "solved": false
+  },
+  "lanczos": {
+    "basis": [
+      {
+        "vector": [
+          "1",
+          "0"
+        ],
+        "squared_norm": "1",
+        "alpha": "4",
+        "beta": "0"
+      },
+      {
+        "vector": [
+          "0",
+          "1"
+        ],
+        "squared_norm": "1",
+        "alpha": "3",
+        "beta": "1"
+      }
+    ],
+    "exact_breakdown": true
+  },
+  "gersh": {
+    "components": [
+      {
+        "lower": "0",
+        "upper": "4",
+        "row_ordinals": [
+          0,
+          1
+        ],
+        "eigenvalue_count": 2
+      },
+      {
+        "lower": "10",
+        "upper": "10",
+        "row_ordinals": [
+          2
+        ],
+        "eigenvalue_count": 1
+      }
+    ]
+  },
+  "exponential": {
+    "nilpotency_index": 3,
+    "exponential": [
+      [
+        "1",
+        "1",
+        "1/2"
+      ],
+      [
+        "0",
+        "1",
+        "1"
+      ],
+      [
+        "0",
+        "0",
+        "1"
+      ]
+    ]
+  },
+  "schur": {
+    "complement": [
+      [
+        "5/2"
+      ]
+    ],
+    "leading_determinant": "2",
+    "complement_determinant": "5/2",
+    "matrix_determinant": "5"
+  }
+}

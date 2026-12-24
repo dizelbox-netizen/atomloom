@@ -1,0 +1,196 @@
+{
+  "ilp": {
+    "found": true,
+    "minimum": -6,
+    "point": [
+      3,
+      0
+    ],
+    "feasible_count": 5
+  },
+  "frontier": {
+    "found": true,
+    "frontier": [
+      {
+        "objectives": [
+          -3,
+          0
+        ],
+        "point": [
+          3,
+          0
+        ]
+      },
+      {
+        "objectives": [
+          -2,
+          -1
+        ],
+        "point": [
+          2,
+          1
+        ]
+      },
+      {
+        "objectives": [
+          -1,
+          -2
+        ],
+        "point": [
+          1,
+          2
+        ]
+      },
+      {
+        "objectives": [
+          0,
+          -3
+        ],
+        "point": [
+          0,
+          3
+        ]
+      }
+    ]
+  },
+  "iis": {
+    "full_feasible": false,
+    "minimal_infeasible_subsets": [
+      [
+        0,
+        1
+      ],
+      [
+        2,
+        3
+      ]
+    ]
+  },
+  "farkas": {
+    "valid": true,
+    "lambda_a": [
+      "0"
+    ],
+    "lambda_b": "-1"
+  },
+  "dual": {
+    "valid": true,
+    "primal_feasible": true,
+    "dual_feasible": true,
+    "complementary": true,
+    "row_slack": [
+      "0"
+    ],
+    "lower_slack": [
+      "2",
+      "0"
+    ],
+    "upper_slack": [
+      "2",
+      "4"
+    ],
+    "stationarity": [
+      "0",
+      "0"
+    ],
+    "primal_objective": "2",
+    "dual_bound": "2",
+    "algebraic_candidate_bound": "2",
+    "algebraic_gap": "0"
+  },
+  "tu": {
+    "totally_unimodular": false,
+    "tested_minors": 5,
+    "witness": {
+      "rows": [
+        0,
+        1
+      ],
+      "columns": [
+        0,
+        1
+      ],
+      "determinant": "-2"
+    }
+  },
+  "circulation": {
+    "found": true,
+    "cost": -6,
+    "flows": [
+      3,
+      3,
+      2,
+      2
+    ]
+  },
+  "hoffman": {
+    "feasible_cut_conditions": true,
+    "maximum_deficit": 0,
+    "subset": [],
+    "balance_sum": 0,
+    "outgoing_upper": 0,
+    "incoming_lower": 0
+  },
+  "assignment": {
+    "found": true,
+    "cost": 3,
+    "assignment": [
+      1,
+      0,
+      1
+    ],
+    "resource_used": [
+      2,
+      4
+    ]
+  },
+  "recourse": {
+    "found": true,
+    "plan": 2,
+    "minimum_expected_cost": "14/3",
+    "recourse": [
+      1,
+      1
+    ],
+    "plans": [
+      {
+        "plan": 0,
+        "feasible": false,
+        "expected_total_cost": null,
+        "recourse": [
+          0,
+          null
+        ]
+      },
+      {
+        "plan": 1,
+        "feasible": false,
+        "expected_total_cost": null,
+        "recourse": [
+          1,
+          null
+        ]
+      },
+      {
+        "plan": 2,
+        "feasible": true,
+        "expected_total_cost": "14/3",
+        "recourse": [
+          1,
+          1
+        ]
+      }
+    ]
+  },
+  "cover": {
+    "found": true,
+    "violation": "1/2",
+    "cover": [
+      0,
+      1
+    ],
+    "rhs": 1,
+    "cover_weight": 4,
+    "fractional_load": "3"
+  }
+}

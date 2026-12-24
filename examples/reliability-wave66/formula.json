@@ -1,0 +1,160 @@
+{
+  "schema": 1,
+  "name": "reliability_wave66",
+  "inputs": {
+    "observations": "records",
+    "subjects": "records",
+    "histories": "records",
+    "state_count": "int64",
+    "initial": "int64",
+    "intervals": "records",
+    "ticks": "array",
+    "horizon": "int64",
+    "lifetimes": "records",
+    "ages": "array",
+    "preventive_cost": "int64",
+    "failure_cost": "int64",
+    "node_count": "int64",
+    "source": "int64",
+    "target": "int64",
+    "edges": "records",
+    "common_causes": "records",
+    "scale": "int64"
+  },
+  "steps": [
+    {
+      "id": "truncated",
+      "use": "metrics.left_truncated_product_limit_int@1.0.0",
+      "with": {
+        "observations": {
+          "ref": "inputs.observations"
+        }
+      }
+    },
+    {
+      "id": "mcf",
+      "use": "metrics.recurrent_event_mean_cumulative_int@1.0.0",
+      "with": {
+        "subjects": {
+          "ref": "inputs.subjects"
+        }
+      }
+    },
+    {
+      "id": "multistate",
+      "use": "metrics.multistate_aalen_johansen_int@1.0.0",
+      "with": {
+        "histories": {
+          "ref": "inputs.histories"
+        },
+        "state_count": {
+          "ref": "inputs.state_count"
+        }
+      }
+    },
+    {
+      "id": "actuarial",
+      "use": "metrics.grouped_actuarial_life_table_int@1.0.0",
+      "with": {
+        "initial": {
+          "ref": "inputs.initial"
+        },
+        "intervals": {
+          "ref": "inputs.intervals"
+        }
+      }
+    },
+    {
+      "id": "trend",
+      "use": "metrics.laplace_repair_event_trend_int@1.0.0",
+      "with": {
+        "ticks": {
+          "ref": "inputs.ticks"
+        },
+        "horizon": {
+          "ref": "inputs.horizon"
+        }
+      }
+    },
+    {
+      "id": "renewal",
+      "use": "probability.discrete_renewal_count_pmf_int@1.0.0",
+      "with": {
+        "lifetimes": {
+          "ref": "inputs.lifetimes"
+        },
+        "horizon": {
+          "ref": "inputs.horizon"
+        }
+      }
+    },
+    {
+      "id": "replacement",
+      "use": "optimization.minimum_age_replacement_cost_rate_int@1.0.0",
+      "with": {
+        "lifetimes": {
+          "ref": "inputs.lifetimes"
+        },
+        "ages": {
+          "ref": "inputs.ages"
+        },
+        "preventive_cost": {
+          "ref": "inputs.preventive_cost"
+        },
+        "failure_cost": {
+          "ref": "inputs.failure_cost"
+        }
+      }
+    },
+    {
+      "id": "network",
+      "use": "probability.common_cause_network_reliability_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.node_count"
+        },
+        "source": {
+          "ref": "inputs.source"
+        },
+        "target": {
+          "ref": "inputs.target"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        },
+        "common_causes": {
+          "ref": "inputs.common_causes"
+        },
+        "scale": {
+          "ref": "inputs.scale"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "truncated": {
+      "ref": "steps.truncated"
+    },
+    "mcf": {
+      "ref": "steps.mcf"
+    },
+    "multistate": {
+      "ref": "steps.multistate"
+    },
+    "actuarial": {
+      "ref": "steps.actuarial"
+    },
+    "trend": {
+      "ref": "steps.trend"
+    },
+    "renewal": {
+      "ref": "steps.renewal"
+    },
+    "replacement": {
+      "ref": "steps.replacement"
+    },
+    "network": {
+      "ref": "steps.network"
+    }
+  }
+}

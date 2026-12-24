@@ -1,0 +1,152 @@
+{
+  "first": [
+    -3,
+    1,
+    2,
+    8,
+    3,
+    5,
+    -1
+  ],
+  "second": [
+    -8,
+    1,
+    2,
+    3,
+    5,
+    -9
+  ],
+  "match_score": 4,
+  "mismatch_penalty": 3,
+  "gap_open": 2,
+  "gap_extend": 1,
+  "nodes": 5,
+  "weighted_edges": [
+    {
+      "left": 0,
+      "right": 1,
+      "weight": 7
+    },
+    {
+      "left": 0,
+      "right": 2,
+      "weight": 9
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "weight": 6
+    },
+    {
+      "left": 2,
+      "right": 3,
+      "weight": 8
+    },
+    {
+      "left": 1,
+      "right": 4,
+      "weight": 3
+    },
+    {
+      "left": 3,
+      "right": 4,
+      "weight": -2
+    }
+  ],
+  "cut_edges": [
+    {
+      "left": 0,
+      "right": 1,
+      "weight": 2
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "weight": 3
+    },
+    {
+      "left": 2,
+      "right": 3,
+      "weight": 2
+    },
+    {
+      "left": 3,
+      "right": 4,
+      "weight": 5
+    },
+    {
+      "left": 4,
+      "right": 0,
+      "weight": 1
+    }
+  ],
+  "fill_edges": [
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 2
+    },
+    {
+      "left": 2,
+      "right": 3
+    },
+    {
+      "left": 3,
+      "right": 0
+    },
+    {
+      "left": 2,
+      "right": 4
+    }
+  ],
+  "grid": [
+    [
+      true,
+      true,
+      true,
+      true
+    ],
+    [
+      true,
+      false,
+      true,
+      true
+    ],
+    [
+      true,
+      true,
+      true,
+      true
+    ]
+  ],
+  "start": [
+    0,
+    0
+  ],
+  "goal": [
+    2,
+    3
+  ],
+  "period": 9,
+  "arcs": [
+    {
+      "start": 8,
+      "end": 1
+    },
+    {
+      "start": 0,
+      "end": 2
+    },
+    {
+      "start": 4,
+      "end": 7
+    },
+    {
+      "start": 5,
+      "end": 5
+    }
+  ]
+}

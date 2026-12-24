@@ -1,0 +1,192 @@
+{
+  "r0": {
+    "bar_count": 2,
+    "bars": [
+      {
+        "pieces": [
+          0,
+          1
+        ],
+        "used_length": 10,
+        "unused_length": 0
+      },
+      {
+        "pieces": [
+          2
+        ],
+        "used_length": 6,
+        "unused_length": 4
+      }
+    ]
+  },
+  "bar_count": 2,
+  "r1": {
+    "feasible": true,
+    "height": 2,
+    "placements": [
+      {
+        "rectangle": 0,
+        "x": 0,
+        "y": 0,
+        "width": 2,
+        "height": 2,
+        "rotated": false
+      },
+      {
+        "rectangle": 1,
+        "x": 2,
+        "y": 0,
+        "width": 1,
+        "height": 2,
+        "rotated": false
+      }
+    ]
+  },
+  "r2": {
+    "feasible": true,
+    "cost": "6",
+    "quantities": [
+      4
+    ]
+  },
+  "r3": {
+    "feasible": true,
+    "cost": "5",
+    "shipments": [
+      [
+        0,
+        2
+      ],
+      [
+        1,
+        0
+      ]
+    ]
+  },
+  "r4": {
+    "feasible": true,
+    "travel_cost": "3",
+    "finish": 4,
+    "route": [
+      0,
+      1,
+      2,
+      0
+    ],
+    "visits": [
+      {
+        "node": 1,
+        "service_start": 2,
+        "load_after": 1
+      },
+      {
+        "node": 2,
+        "service_start": 3,
+        "load_after": 0
+      }
+    ]
+  },
+  "r5": {
+    "radius": 4,
+    "sites": [
+      1
+    ],
+    "assignment": [
+      1,
+      1
+    ]
+  },
+  "r6": {
+    "covered_weight": "9",
+    "sites": [
+      0
+    ],
+    "assignment": [
+      0,
+      null
+    ],
+    "covered_demands": [
+      0
+    ]
+  },
+  "r7": {
+    "quantity": 1,
+    "expected_cost": "1"
+  },
+  "r8": {
+    "demands": [
+      {
+        "demand": 0,
+        "filled": 2,
+        "unfilled": 0,
+        "allocations": [
+          {
+            "lot": "a",
+            "quantity": 2
+          }
+        ]
+      },
+      {
+        "demand": 1,
+        "filled": 2,
+        "unfilled": 1,
+        "allocations": [
+          {
+            "lot": "b",
+            "quantity": 2
+          }
+        ]
+      }
+    ],
+    "lots": [
+      {
+        "lot": "a",
+        "consumed": 2,
+        "expired": 2,
+        "remaining": 0
+      },
+      {
+        "lot": "b",
+        "consumed": 2,
+        "expired": 0,
+        "remaining": 0
+      }
+    ]
+  },
+  "r9": {
+    "reorder_point": 1,
+    "service_probability": "3/4",
+    "total_weight": "4",
+    "distribution": [
+      {
+        "demand": 0,
+        "weight": "1"
+      },
+      {
+        "demand": 1,
+        "weight": "2"
+      },
+      {
+        "demand": 2,
+        "weight": "1"
+      }
+    ]
+  },
+  "r10": {
+    "feasible": true,
+    "cost": "9",
+    "periods": [
+      {
+        "period": 0,
+        "order": [
+          1,
+          1
+        ],
+        "end_stock": [
+          0,
+          0
+        ]
+      }
+    ]
+  }
+}

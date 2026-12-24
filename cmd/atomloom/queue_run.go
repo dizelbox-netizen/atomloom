@@ -4,7 +4,6 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"time"
 
 	al "github.com/dizelbox-netizen/atomloom"
 	"github.com/dizelbox-netizen/atomloom/internal/workspacejob"
@@ -16,11 +15,7 @@ const queueCLIMaxBatch = 8
 const queueCLIJobBytes = workspacejob.MaxJobBytes
 
 func queueCLIConfig() workerqueue.Config {
-	return workerqueue.Config{
-		Nodes:      []string{"local-a", "local-b"},
-		Lease:      20 * time.Second,
-		RetryDelay: time.Second,
-	}
+	return process.LocalWorkerQueueConfig()
 }
 
 type queueCLISubmission workspacejob.Submission

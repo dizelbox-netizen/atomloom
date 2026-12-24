@@ -1,0 +1,253 @@
+{
+  "schema": 1,
+  "name": "media_wave135",
+  "inputs": {
+    "decode_profile": "string",
+    "decode_timecode": "string",
+    "encode_profile": "string",
+    "encode_frame": "int64",
+    "rescale_durations": "array",
+    "rescale_numerator": "int64",
+    "rescale_denominator": "int64",
+    "project_edits": "records",
+    "project_cues": "records",
+    "compose_first": "records",
+    "compose_second": "records",
+    "compose_intermediate_id": "string",
+    "transitions_durations": "array",
+    "transitions_protected": "array",
+    "transitions_targets": "array",
+    "transitions_weights": "array",
+    "caption_tokens": "records",
+    "caption_line_width": "int64",
+    "caption_max_lines": "int64",
+    "caption_min_duration": "int64",
+    "caption_max_duration": "int64",
+    "caption_ticks_per_second": "int64",
+    "caption_max_chars_per_second": "int64",
+    "caption_cue_cost": "int64",
+    "retime_cues": "records",
+    "retime_min_gap": "int64",
+    "packet_packets": "records",
+    "seek_frame_count": "int64",
+    "seek_keyframes": "array",
+    "seek_requests": "array",
+    "seek_cache_capacity": "int64",
+    "cadence_boundaries": "array",
+    "cadence_origin": "int64",
+    "cadence_step_numerator": "int64",
+    "cadence_step_denominator": "int64",
+    "cadence_count": "int64"
+  },
+  "steps": [
+    {
+      "id": "decode",
+      "use": "media.decode_supported_smpte_timecode@1.0.0",
+      "with": {
+        "profile": {
+          "ref": "inputs.decode_profile"
+        },
+        "timecode": {
+          "ref": "inputs.decode_timecode"
+        }
+      }
+    },
+    {
+      "id": "encode",
+      "use": "media.encode_supported_smpte_timecode@1.0.0",
+      "with": {
+        "profile": {
+          "ref": "inputs.encode_profile"
+        },
+        "frame": {
+          "ref": "inputs.encode_frame"
+        }
+      }
+    },
+    {
+      "id": "rescale",
+      "use": "media.rescale_cumulative_frame_durations_int@1.0.0",
+      "with": {
+        "durations": {
+          "ref": "inputs.rescale_durations"
+        },
+        "numerator": {
+          "ref": "inputs.rescale_numerator"
+        },
+        "denominator": {
+          "ref": "inputs.rescale_denominator"
+        }
+      }
+    },
+    {
+      "id": "project",
+      "use": "media.project_source_cue_intervals_through_edits_int@1.0.0",
+      "with": {
+        "edits": {
+          "ref": "inputs.project_edits"
+        },
+        "cues": {
+          "ref": "inputs.project_cues"
+        }
+      }
+    },
+    {
+      "id": "compose",
+      "use": "media.compose_affine_edit_lists_int@1.0.0",
+      "with": {
+        "first": {
+          "ref": "inputs.compose_first"
+        },
+        "second": {
+          "ref": "inputs.compose_second"
+        },
+        "intermediate_id": {
+          "ref": "inputs.compose_intermediate_id"
+        }
+      }
+    },
+    {
+      "id": "transitions",
+      "use": "media.minimum_loss_adjacent_transition_overlaps_int@1.0.0",
+      "with": {
+        "durations": {
+          "ref": "inputs.transitions_durations"
+        },
+        "protected": {
+          "ref": "inputs.transitions_protected"
+        },
+        "targets": {
+          "ref": "inputs.transitions_targets"
+        },
+        "weights": {
+          "ref": "inputs.transitions_weights"
+        }
+      }
+    },
+    {
+      "id": "caption",
+      "use": "media.minimum_cost_timed_caption_line_segmentation_int@1.0.0",
+      "with": {
+        "tokens": {
+          "ref": "inputs.caption_tokens"
+        },
+        "line_width": {
+          "ref": "inputs.caption_line_width"
+        },
+        "max_lines": {
+          "ref": "inputs.caption_max_lines"
+        },
+        "min_duration": {
+          "ref": "inputs.caption_min_duration"
+        },
+        "max_duration": {
+          "ref": "inputs.caption_max_duration"
+        },
+        "ticks_per_second": {
+          "ref": "inputs.caption_ticks_per_second"
+        },
+        "max_chars_per_second": {
+          "ref": "inputs.caption_max_chars_per_second"
+        },
+        "cue_cost": {
+          "ref": "inputs.caption_cue_cost"
+        }
+      }
+    },
+    {
+      "id": "retime",
+      "use": "media.minimum_weighted_cue_retiming_int@1.0.0",
+      "with": {
+        "cues": {
+          "ref": "inputs.retime_cues"
+        },
+        "min_gap": {
+          "ref": "inputs.retime_min_gap"
+        }
+      }
+    },
+    {
+      "id": "packet",
+      "use": "media.audit_saved_packet_reorder_evidence_int@1.0.0",
+      "with": {
+        "packets": {
+          "ref": "inputs.packet_packets"
+        }
+      }
+    },
+    {
+      "id": "seek",
+      "use": "media.minimum_gop_seek_decode_cache_plan_int@1.0.0",
+      "with": {
+        "frame_count": {
+          "ref": "inputs.seek_frame_count"
+        },
+        "keyframes": {
+          "ref": "inputs.seek_keyframes"
+        },
+        "requests": {
+          "ref": "inputs.seek_requests"
+        },
+        "cache_capacity": {
+          "ref": "inputs.seek_cache_capacity"
+        }
+      }
+    },
+    {
+      "id": "cadence",
+      "use": "media.sample_declared_rational_frame_cadence_int@1.0.0",
+      "with": {
+        "boundaries": {
+          "ref": "inputs.cadence_boundaries"
+        },
+        "origin": {
+          "ref": "inputs.cadence_origin"
+        },
+        "step_numerator": {
+          "ref": "inputs.cadence_step_numerator"
+        },
+        "step_denominator": {
+          "ref": "inputs.cadence_step_denominator"
+        },
+        "count": {
+          "ref": "inputs.cadence_count"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "decode": {
+      "ref": "steps.decode"
+    },
+    "encode": {
+      "ref": "steps.encode"
+    },
+    "rescale": {
+      "ref": "steps.rescale"
+    },
+    "project": {
+      "ref": "steps.project"
+    },
+    "compose": {
+      "ref": "steps.compose"
+    },
+    "transitions": {
+      "ref": "steps.transitions"
+    },
+    "caption": {
+      "ref": "steps.caption"
+    },
+    "retime": {
+      "ref": "steps.retime"
+    },
+    "packet": {
+      "ref": "steps.packet"
+    },
+    "seek": {
+      "ref": "steps.seek"
+    },
+    "cadence": {
+      "ref": "steps.cadence"
+    }
+  }
+}

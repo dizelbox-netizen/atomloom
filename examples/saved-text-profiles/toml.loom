@@ -1,0 +1,7 @@
+loom 1;
+formula saved_toml;
+input text:string;
+let decoded=file.decode_toml_scalar_sections@1.0.0(text=$inputs.text);
+let encoded=file.encode_toml_scalar_sections@1.0.0(sections=$steps.decoded);
+output sections=$steps.decoded;
+output text=$steps.encoded;

@@ -1,0 +1,164 @@
+{
+  "schema": 1,
+  "name": "spatial_wave64",
+  "inputs": {
+    "values": "array",
+    "edges": "records",
+    "labels": "array",
+    "points": "records",
+    "rectangle": "object",
+    "columns": "int64",
+    "rows": "int64",
+    "upper_squared": "array",
+    "stations": "records",
+    "queries": "records",
+    "left": "array",
+    "right": "array",
+    "valued_points": "records",
+    "direction": "object",
+    "tan_numerator": "int64",
+    "tan_denominator": "int64"
+  },
+  "steps": [
+    {
+      "id": "local",
+      "use": "metrics.local_moran_contributions_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.values"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        }
+      }
+    },
+    {
+      "id": "geary",
+      "use": "metrics.geary_spatial_autocorrelation_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.values"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        }
+      }
+    },
+    {
+      "id": "join_counts",
+      "use": "metrics.spatial_binary_join_counts_int@1.0.0",
+      "with": {
+        "labels": {
+          "ref": "inputs.labels"
+        },
+        "edges": {
+          "ref": "inputs.edges"
+        }
+      }
+    },
+    {
+      "id": "quadrat",
+      "use": "metrics.rectangular_quadrat_dispersion_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        },
+        "rectangle": {
+          "ref": "inputs.rectangle"
+        },
+        "columns": {
+          "ref": "inputs.columns"
+        },
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "ripley",
+      "use": "metrics.ripley_translation_k_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.points"
+        },
+        "rectangle": {
+          "ref": "inputs.rectangle"
+        },
+        "upper_squared": {
+          "ref": "inputs.upper_squared"
+        }
+      }
+    },
+    {
+      "id": "idw",
+      "use": "metrics.planar_inverse_square_interpolation_int@1.0.0",
+      "with": {
+        "stations": {
+          "ref": "inputs.stations"
+        },
+        "queries": {
+          "ref": "inputs.queries"
+        }
+      }
+    },
+    {
+      "id": "mantel",
+      "use": "metrics.mantel_label_permutation_exact_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        }
+      }
+    },
+    {
+      "id": "directional",
+      "use": "metrics.directional_spatial_semivariogram_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.valued_points"
+        },
+        "upper_squared": {
+          "ref": "inputs.upper_squared"
+        },
+        "direction": {
+          "ref": "inputs.direction"
+        },
+        "tan_numerator": {
+          "ref": "inputs.tan_numerator"
+        },
+        "tan_denominator": {
+          "ref": "inputs.tan_denominator"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "local": {
+      "ref": "steps.local"
+    },
+    "geary": {
+      "ref": "steps.geary"
+    },
+    "join_counts": {
+      "ref": "steps.join_counts"
+    },
+    "quadrat": {
+      "ref": "steps.quadrat"
+    },
+    "ripley": {
+      "ref": "steps.ripley"
+    },
+    "idw": {
+      "ref": "steps.idw"
+    },
+    "mantel": {
+      "ref": "steps.mantel"
+    },
+    "directional": {
+      "ref": "steps.directional"
+    }
+  }
+}

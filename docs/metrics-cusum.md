@@ -29,6 +29,9 @@ Arithmetic is exact across signed int64 boundaries, including deltas
 and accumulated scores beyond the int64 range; only the event index
 and original tick are reported as integers.
 
-See the [separate held-out threshold comparison](../examples/cumulative-drift-lab/README.md)
-for a synthetic example in which the calibration winner does not pass
-the later requirement.
+See the [first-signal formula](../examples/equipment-drift-signal/flow.loom)
+and its [fixture](../examples/equipment-drift-signal/input.json) for a
+synthetic detector example. The separate held-out threshold comparison
+[checker source](../examples/cumulative-drift-lab/check.py) describes a
+calibration winner failing a later requirement, but its candidate formulas
+and validation fixtures are not in this source snapshot.

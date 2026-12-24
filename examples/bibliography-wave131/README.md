@@ -1,0 +1,5 @@
+# Offline scholarly metadata laboratory
+
+This editable synthetic formula exposes eleven independent research operations. Inspect formula.loom or formula.json and input.json: identifier checksum evidence, finite h/g cited-core metrics, explicitly unknown citation dates/endpoints, fractional author credit, field/year reference cohorts, co-citation/coupling, author-label overlap, category diversity, finite disruption contrast and known-review coverage overlap. No real scholarly lookup, identity, authorship or scientific conclusions.
+
+All inputs, reference cohorts, dates, labels and memberships are supplied explicitly. Empty and unknown evidence is distinguished; undefined ratios are null. Exact wide sums and rational results are strings. Run check.py --oracle-only for the independent reference cases; optionally supply native CLI path and its exact SHA after integration to exercise both DSLs. The prepared native tests were not run at source-only draft stage. No network or real bibliographic file access.

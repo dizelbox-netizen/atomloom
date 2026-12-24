@@ -1,0 +1,98 @@
+{
+  "segmentation": {
+    "feasible": true,
+    "cost_decimal": "8",
+    "segments": [
+      {
+        "dictionary_ordinal": 0,
+        "start": 0,
+        "end": 2
+      },
+      {
+        "dictionary_ordinal": 1,
+        "start": 2,
+        "end": 3
+      },
+      {
+        "dictionary_ordinal": 2,
+        "start": 3,
+        "end": 5
+      }
+    ]
+  },
+  "partition": {
+    "cost_decimal": "1",
+    "assignment": [
+      {
+        "ordinal": 0,
+        "group": 0
+      },
+      {
+        "ordinal": 1,
+        "group": 0
+      },
+      {
+        "ordinal": 2,
+        "group": 1
+      },
+      {
+        "ordinal": 3,
+        "group": 1
+      }
+    ]
+  },
+  "chain": {
+    "weight_decimal": "26",
+    "ordinals": [
+      4,
+      3
+    ]
+  },
+  "cut": {
+    "weight_decimal": "4",
+    "left": [
+      0,
+      1
+    ],
+    "right": [
+      2,
+      3
+    ]
+  },
+  "integral": {
+    "integral_decimal": "7",
+    "overlap_ticks_decimal": "4",
+    "first_only_ticks_decimal": "3",
+    "second_only_ticks_decimal": "2",
+    "intersections": [
+      {
+        "first_ordinal": 0,
+        "second_ordinal": 0,
+        "start": -1,
+        "end": 0,
+        "product_integral_decimal": "6"
+      },
+      {
+        "first_ordinal": 1,
+        "second_ordinal": 0,
+        "start": 1,
+        "end": 2,
+        "product_integral_decimal": "-3"
+      },
+      {
+        "first_ordinal": 1,
+        "second_ordinal": 1,
+        "start": 3,
+        "end": 5,
+        "product_integral_decimal": "4"
+      }
+    ]
+  },
+  "common": {
+    "distinct_count": 4,
+    "lex_first": [
+      1,
+      1
+    ]
+  }
+}

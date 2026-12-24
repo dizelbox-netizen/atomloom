@@ -1,0 +1,1 @@
+{"polynomial":[1,1,1],"coefficients":[0,1],"modulus":[1,1,1],"prime":2,"initial_weights":[1,1],"transition_weights":[[1,0],[0,1]],"emission_weights":[[1,1],[1,1]],"observations":[0,1],"groups":[7,7],"left_count":1,"right_count":3,"left_exposure":2,"right_exposure":2,"rows":[{"score":0,"successes":1,"total":2},{"score":1,"successes":2,"total":2}]}

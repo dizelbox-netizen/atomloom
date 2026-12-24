@@ -1,0 +1,191 @@
+{
+  "schema": 1,
+  "name": "planning57",
+  "inputs": {
+    "machine_durations": "array",
+    "release_start_tick": "int64",
+    "release_jobs": "records",
+    "flow_jobs": "records",
+    "batch_capacity": "int64",
+    "batch_jobs": "records",
+    "project_deadline": "int64",
+    "project_tasks": "records",
+    "project_arcs": "records",
+    "calendar_jobs": "records",
+    "calendar_availability": "records",
+    "periodic_ticks": "array",
+    "periodic_period": "int64",
+    "periodic_k": "int64",
+    "continuity_availability": "array",
+    "continuity_demand": "array"
+  },
+  "steps": [
+    {
+      "id": "machine",
+      "use": "optimization.minimum_unrelated_machine_makespan_int@1.0.0",
+      "with": {
+        "durations": {
+          "ref": "inputs.machine_durations"
+        }
+      }
+    },
+    {
+      "id": "release",
+      "use": "optimization.minimum_release_weighted_completion_int@1.0.0",
+      "with": {
+        "start_tick": {
+          "ref": "inputs.release_start_tick"
+        },
+        "jobs": {
+          "ref": "inputs.release_jobs"
+        }
+      }
+    },
+    {
+      "id": "flow",
+      "use": "optimization.minimum_no_wait_flow_shop_makespan_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.flow_jobs"
+        }
+      }
+    },
+    {
+      "id": "batch",
+      "use": "optimization.minimum_parallel_batch_completion_int@1.0.0",
+      "with": {
+        "capacity": {
+          "ref": "inputs.batch_capacity"
+        },
+        "jobs": {
+          "ref": "inputs.batch_jobs"
+        }
+      }
+    },
+    {
+      "id": "project",
+      "use": "optimization.minimum_project_mode_cost_int@1.0.0",
+      "with": {
+        "deadline": {
+          "ref": "inputs.project_deadline"
+        },
+        "tasks": {
+          "ref": "inputs.project_tasks"
+        },
+        "arcs": {
+          "ref": "inputs.project_arcs"
+        }
+      }
+    },
+    {
+      "id": "calendar",
+      "use": "optimization.schedule_calendar_preemptive_deadlines_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.calendar_jobs"
+        },
+        "availability": {
+          "ref": "inputs.calendar_availability"
+        }
+      }
+    },
+    {
+      "id": "periodic",
+      "use": "optimization.minimum_periodic_service_gap_int@1.0.0",
+      "with": {
+        "ticks": {
+          "ref": "inputs.periodic_ticks"
+        },
+        "period": {
+          "ref": "inputs.periodic_period"
+        },
+        "k": {
+          "ref": "inputs.periodic_k"
+        }
+      }
+    },
+    {
+      "id": "continuity",
+      "use": "optimization.minimum_worker_continuity_switches_int@1.0.0",
+      "with": {
+        "availability": {
+          "ref": "inputs.continuity_availability"
+        },
+        "demand": {
+          "ref": "inputs.continuity_demand"
+        }
+      }
+    },
+    {
+      "id": "selected_ticks",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.periodic"
+        },
+        "field": {
+          "value": "selected"
+        }
+      }
+    },
+    {
+      "id": "gap_bound",
+      "use": "object.get_int64@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.periodic"
+        },
+        "field": {
+          "value": "max_gap"
+        }
+      }
+    },
+    {
+      "id": "internal_gap_violations",
+      "use": "time.event_gaps@1.0.0",
+      "with": {
+        "ticks": {
+          "ref": "steps.selected_ticks"
+        },
+        "max_gap": {
+          "ref": "steps.gap_bound"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "machine": {
+      "ref": "steps.machine"
+    },
+    "release": {
+      "ref": "steps.release"
+    },
+    "flow": {
+      "ref": "steps.flow"
+    },
+    "batch": {
+      "ref": "steps.batch"
+    },
+    "project": {
+      "ref": "steps.project"
+    },
+    "calendar": {
+      "ref": "steps.calendar"
+    },
+    "periodic": {
+      "ref": "steps.periodic"
+    },
+    "continuity": {
+      "ref": "steps.continuity"
+    },
+    "selected_ticks": {
+      "ref": "steps.selected_ticks"
+    },
+    "gap_bound": {
+      "ref": "steps.gap_bound"
+    },
+    "internal_gap_violations": {
+      "ref": "steps.internal_gap_violations"
+    }
+  }
+}

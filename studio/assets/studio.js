@@ -35,6 +35,12 @@ const BUILTIN_EXAMPLES = new Map([
     help: "Add one to a synthetic count just below the int64 maximum. No rounding is applied.",
     status: "Exact int64 example loaded. Preview to see the incremented count.",
   }],
+  ["durable-counter", {
+    formula: "loom 1;\nformula durable_counter;\ninput state: object;\ninput request: object;\nlet before = object.get_int64@1.0.0(object = $inputs.state, field = \"count\");\nlet delta = object.get_int64@1.0.0(object = $inputs.request, field = \"delta\");\nlet after = integer.add@1.0.0(left = $steps.before, right = $steps.delta);\nlet next = object.set_int64@1.0.0(object = $inputs.state, field = \"count\", value = $steps.after);\noutput state = $steps.next;\noutput result = $steps.after;\n",
+    inputs: '{"state":{"count":0},"request":{"delta":2}}',
+    help: "Четыре чистых атома. Preview показывает следующий state и result, но ничего не сохраняет.",
+    status: "Учебный редуктор открыт. Запуска не было.",
+  }],
   ["money", {
     formula: `{
   "schema": 1,
@@ -1566,7 +1572,7 @@ function showPreviewModeNotice(data, ticket, stamp) {
 }
 
 window.addEventListener("hashchange",invalidatePreviewModeNotice);
-importer.addEventListener("change",invalidatePreviewModeNotice);
+importer.addEventListener("formula-import-accepted",invalidatePreviewModeNotice);
 el("studio-import-workspace").addEventListener("change",invalidatePreviewModeNotice);
 el("builtin-example").addEventListener("change",invalidatePreviewModeNotice);
 
@@ -1574,7 +1580,13 @@ el("builtin-example").addEventListener("change",invalidatePreviewModeNotice);
 const selectedTable = el("studio-selected-table"), selectedTableOutput = el("studio-selected-table-output");
 const selectedTableShow = el("studio-selected-table-show"), selectedTableStatus = el("studio-selected-table-status");
 const selectedTableRegion = el("studio-selected-table-region");
-let selectedTableTicket = null, selectedTableEpoch = 0;
+const selectedTablePager = el("studio-selected-table-pager"), selectedTablePrev = el("studio-selected-table-prev"), selectedTableNext = el("studio-selected-table-next");
+const selectedTableFilter = el("studio-selected-table-filter"), selectedTableFilterColumn = el("studio-selected-table-filter-column");
+const selectedTableFilterMode = el("studio-selected-table-filter-mode"), selectedTableFilterValue = el("studio-selected-table-filter-value");
+const selectedTableFilterApply = el("studio-selected-table-filter-apply"), selectedTableFilterReset = el("studio-selected-table-filter-reset");
+const selectedTableFilterStatus = el("studio-selected-table-filter-status");
+const SELECTED_TABLE_PAGE_SIZE = 20, SELECTED_TABLE_MAX_ROWS = 512;
+let selectedTableTicket = null, selectedTableEpoch = 0, selectedTablePage = null;
 
 function clearSelectedTable() {
   selectedTableTicket = null;
@@ -1584,8 +1596,12 @@ function clearSelectedTable() {
   clearSelectedTableRows();
 }
 function clearSelectedTableRows() {
+  selectedTablePage = null;
+  resetSelectedTableFilterControls();
   selectedTableRegion.hidden = true;
   selectedTableRegion.replaceChildren();
+  selectedTablePager.hidden = true;
+  selectedTablePrev.disabled = selectedTableNext.disabled = true;
   selectedTableStatus.textContent = "";
   selectedTableShow.disabled = !selectedTableTicket?.ports.has(selectedTableOutput.value);
 }
@@ -1596,7 +1612,7 @@ function invalidateSelectedTable() {
 }
 window.addEventListener("hashchange",invalidateSelectedTable);
 for (const picker of [importer,el("studio-import-workspace"),el("builtin-example")]) {
-  picker.addEventListener("change",invalidateSelectedTable);
+  picker.addEventListener(picker === importer ? "formula-import-accepted" : "change",invalidateSelectedTable);
 }
 selectedTableOutput.addEventListener("change",clearSelectedTableRows);
 
@@ -1777,7 +1793,7 @@ function selectedRecordGrid(raw,port) {
   parser.must("[");
   if(!parser.accept("]")){
     do{
-      if(rows.length===20)throw new Error();
+      if(rows.length===SELECTED_TABLE_MAX_ROWS)throw new Error();
       const row=new Map();
       parser.members(12,(key,span)=>{
         if(!within(key,256))throw new Error();
@@ -1808,29 +1824,145 @@ function selectedRecordGrid(raw,port) {
   return {columns:[...columns].sort(), rows};
 }
 
+// Derive a local subset from the immutable validated cell spellings. Decode
+// only a selected quoted string; compare canonical signed integers as strings.
+function selectedTableFilterPredicate(grid,column,mode,query) {
+  if(!/^(?:0|[1-9][0-9]*)$(?![\s\S])/.test(column))throw new Error();
+  const index=Number(column);
+  if(!Number.isSafeInteger(index)||index>=grid.columns.length)throw new Error();
+  const key=grid.columns[index];
+  if(typeof query!=="string"||!query.isWellFormed()||new TextEncoder().encode(query).length>256)throw new Error();
+  if(mode==="int64"){
+    if(!/^(?:0|-?[1-9][0-9]{0,18})$(?![\s\S])/.test(query))throw new Error();
+    const n=BigInt(query);
+    if(n < -9223372036854775808n || n > 9223372036854775807n)throw new Error();
+  }else if(mode==="bool"){
+    if(query!=="true"&&query!=="false")throw new Error();
+  }else if(mode!=="contains"&&mode!=="string"&&mode!=="null"&&mode!=="missing")throw new Error();
+  return row=>{
+    if(mode==="missing")return !row.has(key);
+    if(!row.has(key))return false;
+    const cell=row.get(key);
+    if(mode==="null")return cell==="null";
+    if(mode==="int64"||mode==="bool")return cell===query;
+    if(!cell.startsWith('"'))return false;
+    const decoded=JSON.parse(cell);
+    return mode==="contains"?decoded.includes(query):decoded===query;
+  };
+}
+function resetSelectedTableFilterControls() {
+  selectedTableFilter.hidden=true;
+  selectedTableFilterColumn.replaceChildren();
+  selectedTableFilterMode.value="contains";
+  selectedTableFilterValue.value="";
+  selectedTableFilterValue.disabled=false;
+  selectedTableFilterApply.disabled=true;
+  selectedTableFilterReset.disabled=true;
+  selectedTableFilterStatus.textContent="";
+}
+function armSelectedTableFilter(grid) {
+  const opt=(value,label)=>{const e=document.createElement("option");e.value=value;e.textContent=label;return e;};
+  selectedTableFilterColumn.replaceChildren(opt("","Выберите столбец"),...grid.columns.map((k,i)=>opt(String(i),k||'"" (пустое имя)')));
+  selectedTableFilter.hidden=false;
+  selectedTableFilterApply.disabled=true;
+  selectedTableFilterReset.disabled=false;
+}
+function selectedTableFilterEdit() {
+  const p=selectedTablePage;
+  if(!p||!selectedTableCurrent(p.ticket,p.output)){clearSelectedTableRows();return;}
+  const noValue=selectedTableFilterMode.value==="null"||selectedTableFilterMode.value==="missing";
+  selectedTableFilterValue.disabled=noValue;
+  if(noValue)selectedTableFilterValue.value="";
+  selectedTableFilterApply.disabled=selectedTableFilterColumn.value==="";
+  selectedTableFilterStatus.textContent=p.filtered?"Настройки изменены. До применения показан прежний фильтр.":"Настройки изменены. Нажмите «Применить фильтр».";
+}
+for(const field of [selectedTableFilterColumn,selectedTableFilterMode]){
+  field.addEventListener("change",selectedTableFilterEdit);
+}
+selectedTableFilterValue.addEventListener("input",selectedTableFilterEdit);
+selectedTableFilterApply.addEventListener("click",()=>{
+  const p=selectedTablePage;
+  if(!p||!selectedTableCurrent(p.ticket,p.output)){clearSelectedTableRows();return;}
+  try{
+    const predicate=selectedTableFilterPredicate(p.grid,selectedTableFilterColumn.value,selectedTableFilterMode.value,selectedTableFilterValue.disabled?"":selectedTableFilterValue.value);
+    p.filtered=p.grid.rows.filter(predicate);
+    p.start=0;
+    selectedTableFilterStatus.textContent="Фильтр применён только к таблице.";
+    renderSelectedTablePage();
+  }catch{
+    selectedTableFilterStatus.textContent="Фильтр не применён: проверьте столбец, тип и значение. Прежний вид сохранён.";
+  }
+});
+selectedTableFilterReset.addEventListener("click",()=>{
+  const p=selectedTablePage;
+  if(!p||!selectedTableCurrent(p.ticket,p.output)){clearSelectedTableRows();return;}
+  p.filtered=null;p.start=0;
+  resetSelectedTableFilterControls();armSelectedTableFilter(p.grid);
+  renderSelectedTablePage();
+});
+selectedTable.addEventListener("toggle",()=>{if(!selectedTable.open)clearSelectedTableRows();});
+
+// Pages are views of a fully validated exact-output snapshot, not separate queries.
+function selectedTableCurrent(t,output) {
+  return !!t&&selectedTableTicket===t&&t.ports.has(output)&&selectedTableOutput.value===output&&
+    !selectedTable.hidden&&selectedTable.open&&controller===null&&revision===t.revision&&
+    selectedTableEpoch===t.epoch&&formula.value===t.source&&inputs.value===t.sample&&
+    location.hash===t.route&&!genericCarrySpecialScope();
+}
+function renderSelectedTablePage() {
+  const p=selectedTablePage;
+  if(!p||!selectedTableCurrent(p.ticket,p.output)){clearSelectedTableRows();return;}
+  const columns=p.grid.columns,rows=p.filtered??p.grid.rows,total=rows.length;
+  const summary=p.filtered===null?"":"Совпадений "+total+" из "+p.grid.rows.length+". ";
+  if(total===0&&p.filtered!==null){
+    selectedTableRegion.replaceChildren();selectedTableRegion.hidden=true;
+    selectedTablePager.hidden=true;selectedTablePrev.disabled=selectedTableNext.disabled=true;
+    selectedTableStatus.textContent=summary+"Нет строк.";
+    return;
+  }
+  if(!Number.isSafeInteger(p.start)||p.start<0||p.start>=total||p.start%SELECTED_TABLE_PAGE_SIZE!==0){clearSelectedTableRows();return;}
+  const end=Math.min(p.start+SELECTED_TABLE_PAGE_SIZE,total);
+  const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
+  const table=node("table"),head=node("thead"),headers=node("tr"),body=node("tbody");
+  for(const key of columns){const th=node("th",key);th.scope="col";headers.append(th);}
+  head.append(headers);
+  for(let index=p.start;index<end;index++){
+    const row=rows[index],tr=node("tr");
+    for(const key of columns)tr.append(node("td",row.has(key)?row.get(key):"Нет поля"));
+    body.append(tr);
+  }
+  table.append(node("caption",p.output),head,body);
+  selectedTableRegion.replaceChildren(table);
+  selectedTableRegion.hidden=false;
+  selectedTableStatus.textContent=summary+"Строки "+(p.start+1)+"–"+end+" из "+total+".";
+  selectedTablePager.hidden=total<=SELECTED_TABLE_PAGE_SIZE;
+  selectedTablePrev.disabled=p.start===0;
+  selectedTableNext.disabled=end===total;
+}
+function moveSelectedTablePage(delta) {
+  const p=selectedTablePage;
+  if(!p||!selectedTableCurrent(p.ticket,p.output)){clearSelectedTableRows();return;}
+  const next=p.start+delta*SELECTED_TABLE_PAGE_SIZE;
+  if(next<0||next>=(p.filtered??p.grid.rows).length)return;
+  p.start=next;
+  renderSelectedTablePage();
+}
+selectedTablePrev.addEventListener("click",()=>moveSelectedTablePage(-1));
+selectedTableNext.addEventListener("click",()=>moveSelectedTablePage(1));
 selectedTableShow.addEventListener("click",()=>{
-  const t=selectedTableTicket, output=selectedTableOutput.value;
-  if(!t||!t.ports.has(output)||selectedTable.hidden||!selectedTable.open||controller!==null||
-      revision!==t.revision||selectedTableEpoch!==t.epoch||formula.value!==t.source||
-      inputs.value!==t.sample||location.hash!==t.route||genericCarrySpecialScope())return;
+  const t=selectedTableTicket,output=selectedTableOutput.value;
   clearSelectedTableRows();
+  if(!selectedTableCurrent(t,output))return;
   try {
+    // Validate every row and the global column union before retaining a grid.
     const grid=selectedRecordGrid(t.raw,output);
     if(!grid.rows.length){selectedTableStatus.textContent="Нет строк.";return;}
     if(!grid.columns.length){selectedTableStatus.textContent="В строках нет полей. Доступен исходный JSON.";return;}
-    const node=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;};
-    const table=node("table"), head=node("thead"), headers=node("tr"), body=node("tbody");
-    for(const key of grid.columns){const th=node("th",key);th.scope="col";headers.append(th);}
-    head.append(headers);
-    for(const row of grid.rows){
-      const tr=node("tr");
-      for(const key of grid.columns)tr.append(node("td",row.has(key)?row.get(key):"Нет поля"));
-      body.append(tr);
-    }
-    table.append(node("caption",output),head,body);
-    selectedTableRegion.replaceChildren(table);
-    selectedTableRegion.hidden=false;
+    selectedTablePage={ticket:t,output,grid,start:0,filtered:null};
+    armSelectedTableFilter(grid);
+    renderSelectedTablePage();
   } catch {
+    clearSelectedTableRows();
     selectedTableStatus.textContent="Таблица не показана: неподдерживаемый формат или превышен лимит. Доступен исходный JSON.";
   }
 });
@@ -1909,7 +2041,7 @@ const carryVisibility = new MutationObserver(changes => {
 carryVisibility.observe(carryPanel,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
 window.addEventListener("hashchange",() => { carryRouteEpoch++; clearGenericCarry(); });
 for (const picker of [importer,el("studio-import-workspace"),el("builtin-example")]) {
-  picker.addEventListener("change",() => { carryRouteEpoch++; clearGenericCarry(); });
+  picker.addEventListener(picker === importer ? "formula-import-accepted" : "change",() => { carryRouteEpoch++; clearGenericCarry(); });
 }
 carryButton.addEventListener("click", async () => {
   const t = carryTicket, output = carryOutput.value, input = carryInput.value;
@@ -2061,7 +2193,7 @@ nextStateButton.addEventListener("click", () => {
   nextStateStatus.textContent = "Вход state обновлён только в этой вкладке. Для нового расчёта нажмите Preview.";
 });
 window.addEventListener("hashchange",clearNextStateTransfer);
-importer.addEventListener("change",clearNextStateTransfer);
+importer.addEventListener("formula-import-accepted",clearNextStateTransfer);
 el("studio-import-workspace").addEventListener("change",clearNextStateTransfer);
 el("builtin-example").addEventListener("change",clearNextStateTransfer);
 
@@ -2292,7 +2424,7 @@ async function renderHistoryChanges(data,ticket,signal) {
 }
 
 window.addEventListener("hashchange",clearHistoryChanges);
-importer.addEventListener("change",clearHistoryChanges);
+importer.addEventListener("formula-import-accepted",clearHistoryChanges);
 el("studio-import-workspace").addEventListener("change",clearHistoryChanges);
 el("builtin-example").addEventListener("change",clearHistoryChanges);
 
@@ -2413,7 +2545,7 @@ historyCaptureApply.addEventListener("click",() => {
   historyCaptureStatus.textContent = "Карточки и время подставлены. История не изменена. Для сверки нажмите Preview.";
 });
 window.addEventListener("hashchange",resetHistoryCapture);
-importer.addEventListener("change",resetHistoryCapture);
+importer.addEventListener("formula-import-accepted",resetHistoryCapture);
 el("studio-import-workspace").addEventListener("change",resetHistoryCapture);
 el("builtin-example").addEventListener("change",resetHistoryCapture);
 
@@ -2431,7 +2563,7 @@ function clearListingThumbnail() {
   listingThumbnailCaption.textContent = "";
 }
 window.addEventListener("hashchange",clearListingThumbnail);
-importer.addEventListener("change",clearListingThumbnail);
+importer.addEventListener("formula-import-accepted",clearListingThumbnail);
 el("studio-import-workspace").addEventListener("change",clearListingThumbnail);
 el("builtin-example").addEventListener("change",clearListingThumbnail);
 
@@ -2521,7 +2653,7 @@ function armListingJPEG(data) {
   syncListingJPEG();
 }
 for (const target of [formula,importer,el("studio-import-workspace"),el("builtin-example")])
-  target.addEventListener(target === formula ? "input" : "change",resetListingJPEG);
+  target.addEventListener(target === importer ? "formula-import-accepted" : target === formula ? "input" : "change",resetListingJPEG);
 window.addEventListener("hashchange",resetListingJPEG);
 listingJPEGPick.addEventListener("click",() => {
   if (!currentListingJPEG() || !listingJPEGPanel.open || controller !== null) return;
@@ -2624,7 +2756,7 @@ function armSamePhoto(data) {
   syncSamePhoto();
 }
 for (const field of [formula,importer,el("studio-import-workspace"),el("builtin-example")])
-  field.addEventListener(field === formula ? "input" : "change",resetSamePhoto);
+  field.addEventListener(field === importer ? "formula-import-accepted" : field === formula ? "input" : "change",resetSamePhoto);
 inputs.addEventListener("input",() => clearSamePhoto());
 window.addEventListener("hashchange",resetSamePhoto);
 samePhotoFiles.forEach(f => f.addEventListener("change",() => clearSamePhoto("Файлы ещё не прочитаны.",false)));
@@ -2820,7 +2952,7 @@ function renderDualCaptureSummary(data, ticket) {
 }
 
 window.addEventListener("hashchange",clearDualCaptureSummary);
-importer.addEventListener("change",clearDualCaptureSummary);
+importer.addEventListener("formula-import-accepted",clearDualCaptureSummary);
 el("studio-import-workspace").addEventListener("change",clearDualCaptureSummary);
 el("builtin-example").addEventListener("change",clearDualCaptureSummary);
 
@@ -2919,6 +3051,8 @@ function settlePreviewRequest() {
 function cancelCurrent(note = "Previous request discarded because the workspace changed.") {
   retirePortableInspector();
   retireHistoricalLab();
+  if (typeof clearDurableReducer === "function") clearDurableReducer("",true);
+  if (typeof clearStructuralCrossover === "function") clearStructuralCrossover("",true);
   resetHistoryCapture();
   clearSamePhoto();
   clearListingJPEG();
@@ -5284,7 +5418,7 @@ new MutationObserver(changes => {
   else syncOutputDraft();
 }).observe(outputDraftPanel,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
 window.addEventListener("hashchange",clearOutputDraft);
-importer.addEventListener("change",clearOutputDraft);
+importer.addEventListener("formula-import-accepted",clearOutputDraft);
 el("builtin-example").addEventListener("change",clearOutputDraft);
 
 outputDraftBuild.addEventListener("click", async () => {
@@ -6486,7 +6620,7 @@ function appendPortableInspectorLinks(holder, step, frame) {
             !Object.hasOwn(reply.graph.outputs,projection.output) ||
             reply.graph.outputs[projection.output] !== projection.kind)) throw new Error();
         const next = {...frame,children:reply.children,projections:[],path,parent:frame,graph:reply.graph,
-          depthLimit:reply.depth_limit_reached,focusOutput:projection?.output ?? null};
+          sectionPin:reply.section_plan_sha256,depthLimit:reply.depth_limit_reached,focusOutput:projection?.output ?? null};
         showFormulaInspector(next.graph,null,null,{portableFrame:next});
       } catch {
         if (valid()) note.textContent = "Схема недоступна. Поддерживаются только чистые подформулы в пределах лимита.";
@@ -6496,6 +6630,74 @@ function appendPortableInspectorLinks(holder, step, frame) {
     });
     holder.append(button);
   }
+}
+
+// Explicitly reveal one pinned step's canonical source expressions. This
+// is compile-only metadata: never use these strings as runtime values.
+function appendPortableStepExpressions(holder, step, frame) {
+  const bindings = frame.graph.port_bindings?.[step.id];
+  if (!frame.path.length || !isReceiptPin(frame.sectionPin) || !Array.isArray(bindings) ||
+      !bindings.length || bindings.length > 128) return;
+  const status = document.createElement("p");
+  status.setAttribute("role","status");
+  const output = document.createElement("dl");
+  output.hidden = true;
+  output.dataset.portableStepExpressions = step.id;
+  const reveal = visualButton("Показать исходные выражения портов", async () => {
+    if (!reveal.isConnected || !currentPortableInspector(frame)) return;
+    portableInspectorFetch?.abort();
+    const request = new AbortController();
+    portableInspectorFetch = request;
+    const ticket = ++portableInspectorTicket;
+    const valid = () => reveal.isConnected && currentPortableInspector(frame) &&
+      ticket === portableInspectorTicket && !request.signal.aborted;
+    output.replaceChildren(); output.hidden = true;
+    status.textContent = "Проверяем исходные выражения без запуска…";
+    try {
+      const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(frame.captured.source));
+      if (!valid()) return;
+      const pin = Array.from(new Uint8Array(digest),b => b.toString(16).padStart(2,"0")).join("");
+      const response = await fetch("/api/authoring",{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({action:"inspect_portable_bundle_step_expression",formula:frame.captured.source,
+          expected_source:pin,expected_entry:frame.entry,path:frame.path,
+          expected_section:frame.sectionPin,step:step.id}),
+        credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:request.signal
+      });
+      if (!valid()) return;
+      if (response.redirected || response.url !== new URL("/api/authoring",location.href).href) throw new Error();
+      const reply = await readGalleryReply(response,128*1024);
+      if (!valid()) return;
+      if (!galleryFields(reply,"arguments,entry_plan_sha256,section,section_plan_sha256,source_sha256,step") ||
+          reply.source_sha256 !== pin || reply.entry_plan_sha256 !== frame.entry ||
+          reply.section !== frame.path.at(-1).operation || reply.section_plan_sha256 !== frame.sectionPin ||
+          reply.step !== step.id || !reply.arguments || typeof reply.arguments !== "object" ||
+          Array.isArray(reply.arguments) || Object.keys(reply.arguments).length !== bindings.length ||
+          !bindings.every(binding => {
+            if (!Object.hasOwn(reply.arguments,binding.port)) return false;
+            const value = reply.arguments[binding.port];
+            if (!galleryFields(value,"expression,kind") || value.kind !== binding.kind ||
+                typeof value.expression !== "string" || !value.expression ||
+                new Blob([value.expression]).size > 4096) return false;
+            if (binding.ref) return value.expression === "$" + binding.ref;
+            // Validate grammar only. Do not display a rounded JS number.
+            try { JSON.parse(value.expression); return true; } catch { return false; }
+          })) throw new Error();
+      for (const binding of bindings) {
+        const value = reply.arguments[binding.port];
+        const content = document.createDocumentFragment();
+        content.append(value.kind + " = ", code(value.expression));
+        inspectorRow(output,binding.port,content);
+      }
+      output.hidden = false;
+      status.textContent = "Исходные выражения · не значения запуска. Формула не запускалась.";
+    } catch {
+      if (valid()) status.textContent = "Не удалось подтвердить исходные выражения. Формула не запускалась.";
+    } finally {
+      if (portableInspectorFetch === request) portableInspectorFetch = null;
+    }
+  });
+  holder.append(reveal,status,output);
 }
 
 function showPortableInspectorLocation(holder, frame) {
@@ -6508,9 +6710,10 @@ function showPortableInspectorLocation(holder, frame) {
   }
   const last = frame.path.at(-1);
   const where = document.createElement("p");
-  where.append("Путь: ",code(frame.path.map(e => e.step + " / " + e.role).join(" → ")),
+  where.dataset.portableInspectorBreadcrumb = "";
+  where.append("Путь: ",code(frame.path.map(e => e.step + " / " + e.role + " → " + e.operation).join(" / ")),
     " · В исходном редакторе: ",code("/definitions/" + last.operation.replaceAll("~","~0").replaceAll("/","~1")),
-    ". Значения констант смотрите в исходном JSON, в шаге и порте по имени.");
+    ". Статическая схема подформулы; шаги не исполнялись. Исходные выражения можно открыть отдельно.");
   holder.append(where);
   if (frame.depthLimit) {
     const note = document.createElement("p");
@@ -6633,8 +6836,10 @@ function showFormulaInspector(graph, specification = null, focusStep = null, ins
       fillPortBindings(details,graph.port_bindings?.[step.id],inspectorJump);
     }
     fillControlTargets(details,step.control,graph.control_targets?.[step.id],graph.port_bindings?.[step.id]);
-    if (portableFrame) appendPortableInspectorLinks(details,step,portableFrame);
-    else appendInspectedDirectCall(details,step,inspection);
+    if (portableFrame) {
+      appendPortableInspectorLinks(details,step,portableFrame);
+      appendPortableStepExpressions(details,step,portableFrame);
+    } else appendInspectedDirectCall(details,step,inspection);
     appendAssertExplanation(details, graph, step, inspectorJump);
     appendInspectorRunContext(details,graph,step,inspection);
     const kindOut = document.createElement("p");
@@ -6964,7 +7169,7 @@ stockSVGButton.addEventListener("click",() => {
   downloadBinaryPreview(s.bytes,"application/octet-stream","atomloom-observed-price.svg");
 });
 window.addEventListener("hashchange",clearStockSVG);
-importer.addEventListener("change",clearStockSVG);
+importer.addEventListener("formula-import-accepted",clearStockSVG);
 el("studio-import-workspace").addEventListener("change",clearStockSVG);
 el("builtin-example").addEventListener("change",clearStockSVG);
 
@@ -7011,7 +7216,7 @@ function render(data, mode, wantsCompletion = false, allowPlainText = false, slo
     }
   }
   fillPorts(el("graph-inputs"), data.graph.inputs);
-  loadSamplePorts(data.graph.inputs);
+  loadSamplePorts(data.graph.inputs, data.hash);
   if (mode === "inspect" && !kirovMode) {
     loadSampleTextPorts(data.graph,data.hash,data.canonical);
     armListingJPEG(data);
@@ -7215,6 +7420,14 @@ form.addEventListener("submit", async (event) => {
     if (requested === "kirov-execute" || requested === "kirov-saved" || requested === "inspect" || requested === "check-formula" || !requested) {
       await submitKirov(requested,event.submitter);
     }
+    return;
+  }
+  if (requested === "sample-fields" && sampleStructuredMode) {
+    if (localDocumentStaged) {
+      sampleError("A staged local file can only be sent with its explicit Preview.");
+      return;
+    }
+    await structuredSampleLoad();
     return;
   }
   const streaming = requested === "preview-stream";
@@ -7573,32 +7786,42 @@ el("builtin-example").addEventListener("change", () => {
 });
 el("load-example").addEventListener("click", () => chooseExample(el("builtin-example").value));
 
+// A declined/obsolete file choice is not a workspace mutation. Only a
+// confirmed replacement emits the existing import-dependent invalidations.
+let rawFormulaImportTicket = 0;
 importer.addEventListener("change", async () => {
+  const ticket = ++rawFormulaImportTicket;
   const file = importer.files[0];
   importer.value = "";
   if (!file) return;
-  clearReceiptInspection();
-  resetSampleBuilder();
-  cancelAuthoring();
-  cancelCurrent();
+  const before = {revision,source:formula.value,sample:inputs.value,route:location.hash,routeEpoch:inspectedPinRouteEpoch};
+  const current = () => ticket === rawFormulaImportTicket && revision === before.revision &&
+    formula.value === before.source && inputs.value === before.sample && location.hash === before.route && inspectedPinRouteEpoch === before.routeEpoch;
   if (file.size > FORMULA_LIMIT) {
     showError("The chosen formula exceeds 256 KiB.");
     return;
   }
-  const importRevision = revision;
   try {
-    const source = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
-    if (importRevision !== revision) return;
-    // Preserve source bytes represented as text; parsing here could round int64 values.
-    cancelAuthoring();
-    resetSampleBuilder();
-    discardVisualUndo();
+    const bytes = await file.arrayBuffer();
+    if (!current()) return;
+    if (bytes.byteLength > FORMULA_LIMIT) { showError("The chosen formula exceeds 256 KiB."); return; }
+    const source = new TextDecoder("utf-8", {fatal:true}).decode(bytes);
+    if (source !== before.source && before.source.trim() &&
+        !window.confirm("Заменить текущую формулу содержимым выбранного файла? Входные данные останутся без изменений.")) return;
+    if (!current()) return;
+    importer.dispatchEvent(new Event("formula-import-accepted"));
     clearReceiptInspection();
+    resetSampleBuilder();
+    cancelAuthoring();
+    cancelCurrent();
+    // Keep decoded UTF-8 source as text (not a byte-preserving file import):
+    // TextDecoder/textarea may normalize BOM/CRLF. No JSON numeric roundtrip.
+    discardVisualUndo();
     setKirovMode(false);
     formula.value = source;
     status.textContent = "Formula imported. Inspect it before previewing.";
   } catch {
-    if (importRevision === revision) showError("Could not read the chosen file as UTF-8.");
+    if (current()) showError("Could not read the chosen file as UTF-8.");
   }
 });
 
@@ -7829,7 +8052,7 @@ function compatibleRunEvidencePlan(archive,reply) {
 runEvidenceImportFile.addEventListener("change",()=>clearRunEvidenceImport());
 runEvidenceCancel.addEventListener("click",()=>clearRunEvidenceImport());
 for (const editor of [formula,inputs]) editor.addEventListener("input",()=>clearRunEvidenceImport(true));
-for (const picker of [workspaceFile,importer,el("builtin-example")]) picker.addEventListener("change",()=>clearRunEvidenceImport(true));
+for (const picker of [workspaceFile,importer,el("builtin-example")]) picker.addEventListener(picker === importer ? "formula-import-accepted" : "change",()=>clearRunEvidenceImport(true));
 window.addEventListener("hashchange",()=>clearRunEvidenceImport(true));
 runEvidenceImportDisclosure.addEventListener("toggle",()=>{
   if (!runEvidenceImportDisclosure.open) clearRunEvidenceImport(true);
@@ -8331,6 +8554,7 @@ async function visualRequest(action, fields = {}, newTypedInput = "", navigation
             !/^[0-9a-f]{64}$/.test(data.hash) ||
             (navigation.back && data.hash !== navigation.back.hash) ||
             (navigation.expectedHash && data.hash !== navigation.expectedHash) ||
+            (navigation.stepProof && !visualDAGStepMatches(data,navigation.stepProof)) ||
             (navigation.expectedDefinitionProof &&
               (!galleryFields(data.definition_draft,"entry_plan_sha256,source_sha256") ||
                 data.definition_draft.entry_plan_sha256 !== navigation.expectedDefinitionProof.entry_plan_sha256 ||
@@ -8341,7 +8565,8 @@ async function visualRequest(action, fields = {}, newTypedInput = "", navigation
         visualCallTrail = navigation.trail;
       }
       renderVisualBlocks(data);
-      if (navigation) focusVisualCall(navigation.back);
+      if (navigation?.stepProof) focusVisualDAGStep(data,navigation.stepProof);
+      else if (navigation) focusVisualCall(navigation.back);
       note.textContent = "Открыта исполняемая формула. Запуска не было.";
       return;
     }
@@ -8494,6 +8719,38 @@ async function visualRequest(action, fields = {}, newTypedInput = "", navigation
     if (ticket === visualTicket && source === formula.value && !transformStale() && !navigationStale()) note.textContent = "Локальный редактор не ответил. Исходник не изменён.";
   }
 }
+// Match a single editable row in the pinned compiled section, never an
+// identically named step in another section or a static branch label.
+function visualDAGStepMatches(data,expected) {
+  if (!expected || !STARTER_ID.test(expected.id) || !Array.isArray(data?.graph?.steps) ||
+      data.graph.steps.length > 128 || !Array.isArray(data.statements) || data.statements.length > 384) return false;
+  const rows = data.statements.filter(row=>row?.role==="step" && row.name===expected.id);
+  const graphRows = data.graph.steps.filter(step=>step?.id===expected.id);
+  if (rows.length!==1 || graphRows.length!==1) return false;
+  const step=graphRows[0];
+  if (step.effect!=="pure" || step.operation!==expected.operation || step.output!==expected.output ||
+      (step.control??"")!==expected.control || !Array.isArray(step.dependencies) ||
+      step.dependencies.length!==expected.dependencies.length ||
+      !expected.dependencies.every((dep,i)=>dep===step.dependencies[i])) return false;
+  if (!expected.control) {
+    if (expected.targets.length!==1) return false;
+    return expected.targets[0].plan_sha256 ? step.implementation==="formula" :
+      ["native","domain"].includes(step.implementation);
+  }
+  const targets=data.graph.control_targets?.[expected.id];
+  return step.implementation==="control" && Array.isArray(targets) && targets.length===expected.targets.length &&
+    expected.targets.every((target,i)=>targets[i]?.role===target.role && targets[i]?.operation===target.operation);
+}
+function focusVisualDAGStep(data,expected) {
+  if (visualData!==data || el("visual-loom-section").value!==data.section || !visualDAGStepMatches(data,expected)) return false;
+  const matches=[...el("visual-loom-rows").children].filter(row=>row.dataset?.role==="step"&&row.dataset.name===expected.id);
+  if (matches.length!==1 || !matches[0].isConnected) return false;
+  const summary=matches[0].querySelector("summary");
+  if (!focusInspectorAnchor(summary,true)) return false;
+  summary.scrollIntoView({block:"nearest"});
+  return true;
+}
+
 // Locate only the operation token in an already compiled let. Keeping
 // the original statement bytes preserves literals, comments and dependencies.
 function substituteLetKey(row, replacement) {
@@ -10221,26 +10478,35 @@ function visualCompiledCallDAG(data,source,current) {
     }
     for (const item of dag.sections) {
       const {card} = cards.get(item.key);
-      if (item.key && item.key !== dag.root) {
-        const openEditor = visualButton("Открыть эту подформулу в редакторе", async () => {
-          if (!active() || !card.open || !openEditor.isConnected) return;
-          const picker = el("visual-loom-section"), tools = el("compose-tools");
-          if (picker.value !== dag.root || ![...picker.options].some(option => option.value === item.key)) return;
-          const stamp = revision, epoch = visualTransformEpoch, watch = new AbortController();
-          tools.addEventListener("toggle",event => {
-            if (event.newState === "closed" || !tools.open) watch.abort();
-          },{signal:watch.signal});
-          // visualRequest deliberately retires the tree on entry. Keep this
-          // receipt bound to the original editor, not the now-detached button.
-          const stillCurrent = () => !watch.signal.aborted && revision === stamp && visualTransformEpoch === epoch &&
-            visualData === data && formula.value === source && tools.open && picker.value === dag.root && !kirovMode;
-          try {
-            await visualRequest("visual_describe",{section:item.key},"",{
-              from:data,profile:false,trail:[],expectedHash:item.hash,current:stillCurrent,
-              expectedDefinitionProof:{source_sha256:dag.source_sha256,entry_plan_sha256:dag.entry_plan_sha256}
-            });
-          } finally { watch.abort(); }
-        });
+      const openSection = async (button,stepProof=null) => {
+        if (!active() || !card.open || !button.isConnected) return;
+        const picker = el("visual-loom-section"), tools = el("compose-tools");
+        if (picker.value !== dag.root || ![...picker.options].some(option=>option.value===item.key)) return;
+        if (item.key===dag.root) {
+          // The exact current compiled section is already loaded.
+          if (stepProof) focusVisualDAGStep(data,stepProof);
+          return;
+        }
+        // A DAG rooted in a named section contains descendants only; never
+        // guess an unlisted ancestor or synthesize an independent definition.
+        if (!item.key) return;
+        const stamp=revision,epoch=visualTransformEpoch,watch=new AbortController();
+        tools.addEventListener("toggle",event=>{
+          if(event.newState==="closed"||!tools.open)watch.abort();
+        },{signal:watch.signal});
+        // visualRequest retires the DAG before its compile-only Describe.
+        const stillCurrent=()=>!watch.signal.aborted&&revision===stamp&&visualTransformEpoch===epoch&&
+          visualData===data&&formula.value===source&&tools.open&&picker.value===dag.root&&!kirovMode;
+        try {
+          await visualRequest("visual_describe",{section:item.key},"",{
+            from:data,profile:false,trail:[],expectedHash:item.hash,current:stillCurrent,
+            expectedDefinitionProof:{source_sha256:dag.source_sha256,entry_plan_sha256:dag.entry_plan_sha256},
+            ...(stepProof && {stepProof})
+          });
+        } finally { watch.abort(); }
+      };
+      if (item.key && item.key!==dag.root) {
+        const openEditor=visualButton("Открыть эту подформулу в редакторе",()=>openSection(openEditor));
         card.append(openEditor);
       }
       for (const [label, ports] of [["Входы",item.inputs],["Выходы",item.outputs]]) {
@@ -10253,6 +10519,8 @@ function visualCompiledCallDAG(data,source,current) {
         const li = document.createElement("li");
         li.append(code(step.id+": "+step.output), " · ",code(step.control ? step.control.toUpperCase() : step.operation));
         if (step.dependencies.length) li.append(" · зависит от: "+step.dependencies.join(", "));
+        const openStep=visualButton("Открыть шаг в редакторе: "+step.id,()=>openSection(openStep,step));
+        li.append(" · ",openStep);
         for (const edge of step.targets) {
           if (!step.control && !edge.plan_sha256) continue;
           const label = edge.role+": "+edge.operation;
@@ -13095,6 +13363,136 @@ labBehaviorForm.addEventListener("submit", async (event) => {
   }
 });
 
+// Durable reducer: compile-only preparation of current editor bytes. No
+// bearer, path, persistent Store, request dispatch, or native server start.
+const durableReducerEl = id => el("durable-reducer-"+id);
+var durableReducerForm = durableReducerEl("form");
+const durableReducerPanel = durableReducerEl("panel");
+const durableReducerTools = el("compose-tools");
+const durableReducerSample = '{"count":0}\n';
+var durableReducerPending = null, durableReducerReady = null;
+function clearDurableReducer(message = "", forgetDigests = false) {
+  // The ordinary startup/editor invalidations may run before this panel is initialized.
+  if (!durableReducerForm) return;
+  durableReducerPending?.abort();
+  durableReducerPending = null;
+  durableReducerReady = null;
+  durableReducerEl("prepare").disabled = false;
+  durableReducerEl("hash").disabled = false;
+  durableReducerEl("cancel").disabled = true;
+  durableReducerForm.removeAttribute("aria-busy");
+  durableReducerEl("result").hidden = true;
+  durableReducerEl("contract").textContent = "";
+  durableReducerEl("command").textContent = "";
+  if (forgetDigests) durableReducerEl("observed").textContent = "";
+  durableReducerEl("status").textContent = message;
+}
+function durableReducerCapture() {
+  if (!durableReducerPanel.open || !durableReducerTools.open || location.hash !== "#compose" || kirovMode) return null;
+  const source = formula.value, mode = durableReducerEl("initial-mode").value;
+  if (!source || !source.isWellFormed() || new Blob([source]).size > FORMULA_LIMIT || !["sample","file"].includes(mode)) return null;
+  const file = mode === "file" ? durableReducerEl("initial-file").files[0] : null;
+  if (mode === "file" && (!file?.size || file.size > 256*1024)) return null;
+  const fields = ["source-pin","initial-pin","plan-pin","cap"];
+  const values = fields.map(k=>durableReducerEl(k).value);
+  const stamp = revision;
+  const same = () => location.hash === "#compose" && durableReducerPanel.open && durableReducerTools.open && !kirovMode &&
+    revision === stamp && formula.value === source && durableReducerEl("initial-mode").value === mode &&
+    (mode === "sample" || durableReducerEl("initial-file").files[0] === file) &&
+    fields.every((k,i)=>durableReducerEl(k).value === values[i]);
+  return {source,mode,file,values,same};
+}
+function durableReducerB64(bytes) {
+  let raw="";
+  for(let i=0;i<bytes.length;i+=32768) raw+=String.fromCharCode(...bytes.subarray(i,i+32768));
+  return btoa(raw);
+}
+async function durableReducerSHA(bytes) {
+  const digest=await crypto.subtle.digest("SHA-256",bytes);
+  return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+}
+function durableReducerContract(data,capture) {
+  const [sourcePin,initialPin,planPin,cap]=capture.values;
+  if (!galleryFields(data,"auth,bind,formula_sha256,initial_sha256,inputs,max_receipts,method,outputs,plan_sha256,profile,route,schema,status") ||
+      data.schema!==1 || data.profile!=="durable-reducer-local-v1" || data.status!=="prepared" || data.formula_sha256!==sourcePin ||
+      data.initial_sha256!==initialPin || data.plan_sha256!==planPin || data.max_receipts!==Number(cap) ||
+      data.bind!=="127.0.0.1:0" || data.auth!=="bearer-native-client-only" || data.route!=="/api/apply" || data.method!=="POST" ||
+      !galleryFields(data.inputs,"request,state") || data.inputs.request!=="object" || data.inputs.state!=="object" ||
+      !galleryFields(data.outputs,"result,state") || data.outputs.state!=="object" || !STARTER_KINDS.includes(data.outputs.result)) throw new Error();
+  return data;
+}
+function durableReducerCommand(capture) {
+  const [,initialPin,planPin,cap]=capture.values;
+  // Only verified lowercase hex and bounded decimal values are interpolated.
+  // Paths are fixed filenames or explicitly quoted user-owned placeholders.
+  return `atomloom app-serve-reducer ./reducer-formula.txt \\\n  --store "$PRIVATE_STORE" --initial ./reducer-initial.json \\\n  --expect-plan ${planPin} --expect-initial ${initialPin} \\\n  --max-receipts ${cap} --token-file "$PRIVATE_TOKEN_FILE" --addr 127.0.0.1:0`;
+}
+async function durableReducerWork(prepare) {
+  if (durableReducerPending) return;
+  clearDurableReducer();
+  const capture=durableReducerCapture();
+  if (!capture) {durableReducerEl("status").textContent="Нужны формула в редакторе и начальный JSON до 256 КиБ.";return;}
+  const [sourcePin,initialPin,planPin,cap]=capture.values;
+  if(prepare && (![sourcePin,initialPin,planPin].every(isReceiptPin) || !/^(?:[1-9]|[12][0-9]|3[012])$/.test(cap))) {
+    durableReducerEl("status").textContent="Нужны три проверенных SHA-256 и предел 1–32.";return;
+  }
+  const request=new AbortController();durableReducerPending=request;
+  durableReducerEl("prepare").disabled=true;durableReducerEl("hash").disabled=true;durableReducerEl("cancel").disabled=false;
+  durableReducerForm.setAttribute("aria-busy","true");
+  const active=()=>durableReducerPending===request&&!request.signal.aborted&&capture.same();
+  const timer=window.setTimeout(()=>{if(durableReducerPending===request)clearDurableReducer("Подготовка остановлена по времени.");},PREVIEW_WAIT_MS);
+  try {
+    const sourceBytes=new TextEncoder().encode(capture.source);
+    const initialBytes=capture.mode==="sample"?new TextEncoder().encode(durableReducerSample):new Uint8Array(await capture.file.arrayBuffer());
+    if(!active()) return;
+    if(!initialBytes.length || initialBytes.length>256*1024 || sourceBytes.length>FORMULA_LIMIT)throw new Error();
+    const [actualSource,actualInitial]=await Promise.all([durableReducerSHA(sourceBytes),durableReducerSHA(initialBytes)]);
+    if(!active())return;
+    durableReducerEl("observed").textContent=`Формула: ${actualSource}\nНачальный JSON: ${actualInitial}`;
+    if(!prepare){durableReducerEl("status").textContent="SHA-256 вычислены локально. Проверьте байты и запишите значения; план возьмите из Inspect.";return;}
+    if(actualSource!==sourcePin || actualInitial!==initialPin){durableReducerEl("status").textContent="SHA-256 байтов не совпал. Ничего не отправлено.";return;}
+    const body=JSON.stringify({action:"prepare_durable_reducer",formula_base64:durableReducerB64(sourceBytes),initial_base64:durableReducerB64(initialBytes),
+      expected_formula:sourcePin,expected_initial:initialPin,expected_plan:planPin,max_receipts:Number(cap)});
+    if(new Blob([body]).size>REQUEST_LIMIT){durableReducerEl("status").textContent="Запрос превышает 1 МиБ. Ничего не отправлено.";return;}
+    durableReducerEl("status").textContent="Компилируем проверенный контракт без запуска…";
+    const response=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body,credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:request.signal});
+    if(!active())return;
+    if(!response.ok || response.redirected || response.url!==new URL("/api/authoring",location.href).href)throw new Error();
+    const data=durableReducerContract(await readGalleryReply(response,4096),capture);
+    if(!active())return;
+    const command=durableReducerCommand(capture);
+    durableReducerReady={capture,sourceBytes,initialBytes,data,command};
+    durableReducerEl("command").textContent=command;
+    durableReducerEl("contract").textContent=JSON.stringify({inputs:data.inputs,outputs:data.outputs,formula_sha256:data.formula_sha256,initial_sha256:data.initial_sha256,plan_sha256:data.plan_sha256,max_receipts:data.max_receipts},null,2);
+    durableReducerEl("result").hidden=false;
+    durableReducerEl("status").textContent="Контракт подготовлен. Скачайте файлы и запустите команду самостоятельно. Сервер не запущен.";
+  }catch{
+    if(active())durableReducerEl("status").textContent="Не удалось проверить точные байты, план или контракт. Ничего не запущено.";
+  }finally{
+    window.clearTimeout(timer);
+    if(durableReducerPending===request){durableReducerPending=null;durableReducerEl("prepare").disabled=false;durableReducerEl("hash").disabled=false;durableReducerEl("cancel").disabled=true;durableReducerForm.removeAttribute("aria-busy");}
+  }
+}
+durableReducerEl("example").addEventListener("click",async()=>{if(location.hash==="#compose"&&durableReducerPanel.open)await chooseExample("durable-counter",true);});
+durableReducerEl("initial-mode").addEventListener("change",()=>{const field=durableReducerEl("initial-file");field.disabled=durableReducerEl("initial-mode").value!=="file";if(field.disabled)field.value="";clearDurableReducer("",true);});
+durableReducerEl("initial-file").addEventListener("change",()=>clearDurableReducer("",true));
+for(const k of ["source-pin","initial-pin","plan-pin","cap"])durableReducerEl(k).addEventListener("input",()=>clearDurableReducer());
+durableReducerEl("hash").addEventListener("click",()=>durableReducerWork(false));
+durableReducerForm.addEventListener("submit",event=>{event.preventDefault();void durableReducerWork(true);});
+durableReducerEl("cancel").addEventListener("click",()=>clearDurableReducer("Подготовка отменена."));
+for(const panel of [durableReducerPanel,durableReducerTools])panel.addEventListener("toggle",()=>{if(!panel.open)clearDurableReducer("",true);});
+window.addEventListener("hashchange",()=>clearDurableReducer("",true));
+for(const [key,name] of [["formula","reducer-formula.txt"],["initial","reducer-initial.json"],["receipt","reducer-review.json"]])durableReducerEl("download-"+key).addEventListener("click",()=>{
+  const ready=durableReducerReady;if(!ready?.capture.same())return;
+  const bytes=key==="formula"?ready.sourceBytes:key==="initial"?ready.initialBytes:new TextEncoder().encode(JSON.stringify(ready.data)+"\n");
+  downloadBinaryPreview(bytes,"application/octet-stream",name);
+});
+durableReducerEl("copy").addEventListener("click",async()=>{
+  const ready=durableReducerReady;if(!ready?.capture.same())return;
+  try{await navigator.clipboard.writeText(ready.command);if(durableReducerReady===ready&&ready.capture.same())durableReducerEl("status").textContent="Команда скопирована. Запустите её вручную в терминале.";}
+  catch{if(durableReducerReady===ready&&ready.capture.same()){durableReducerEl("command").focus();durableReducerEl("status").textContent="Выделите команду и скопируйте вручную.";}}
+});
+
 const exportPair = (id) => el("studio-api-pair" + (id ? "-" + id : ""));
 const exportPairPanel = exportPair(), exportPairForm = exportPair("form"), exportPairName = exportPair("name");
 const exportPairBuild = exportPair("build"), exportPairCancel = exportPair("cancel"), exportPairButton = exportPair("download");
@@ -14195,7 +14593,7 @@ for (const panel of [literalChainPanel,literalChainTools])
   literalChainDisclosure.observe(panel,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
 window.addEventListener("hashchange",()=>clearLabLiteralChain());
 for (const field of [formula,inputs,importer,el("builtin-example")])
-  for (const event of ["input","change"]) field.addEventListener(event,()=>clearLabLiteralChain());
+  for (const event of field === importer ? ["formula-import-accepted"] : ["input","change"]) field.addEventListener(event,()=>clearLabLiteralChain());
 
 const literalChainOperation = name => typeof name === "string" && name.length <= 256 &&
     /^[a-zA-Z][a-zA-Z0-9_-]{0,63}(?:\.[a-zA-Z][a-zA-Z0-9_-]{0,63})*@(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/.test(name);
@@ -14353,7 +14751,7 @@ function syncGridProfile(){
 }
 for(const k of gridFields)gridEl(k).addEventListener("input",()=>{clearGridInventory();clearLabLiteralChain();literalChainPin.value="";});
 for(const k of ["slot-a","slot-b","values-a","values-b"])for(const ev of ["change","input"])gridEl(k).addEventListener(ev,()=>{clearLabLiteralChain();literalChainPin.value="";});
-for(const field of [formula,inputs,importer,el("builtin-example")])for(const ev of ["input","change"])field.addEventListener(ev,()=>clearGridInventory());
+for(const field of [formula,inputs,importer,el("builtin-example")])for(const ev of field===importer ? ["formula-import-accepted"] : ["input","change"])field.addEventListener(ev,()=>clearGridInventory());
 window.addEventListener("hashchange",()=>clearGridInventory());
 const gridDisclosure=new MutationObserver(changes=>{if(changes.some(x=>x.oldValue!==null))clearGridInventory();});
 for(const x of [literalChainPanel,literalChainTools])gridDisclosure.observe(x,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
@@ -14741,6 +15139,688 @@ literalExpEl("verify-form").addEventListener("submit",async event=>{
   finally{literalExpFinish(task);}
 });
 
+// Structural crossover: explicit two-file inspection, typed bindings and one
+// unscored compile-only child. This panel never imports into the editor or runs.
+const crossEl=id=>el("crossover-"+id);
+var crossForm=crossEl("inspect-form");
+const crossPanel=crossEl("panel"),crossTools=el("compose-tools");
+var crossPending=null,crossInspection=null,crossRequest=null,crossReady=null,crossGeneration=0;
+function crossBusy(on){crossEl("inspect").disabled=on;crossEl("hash").disabled=on;crossEl("cancel").disabled=!on;crossEl("request").disabled=on;crossEl("prepare").disabled=on;}
+function crossClearRequest(){
+  crossGeneration++;crossPending?.abort();crossPending=null;crossRequest=null;crossReady=null;
+  crossEl("request-view").hidden=true;crossEl("result").hidden=true;crossEl("request-pin").value="";
+  crossEl("request-json").textContent="";crossEl("request-sha").textContent="";crossEl("lineage").textContent="";crossEl("child").textContent="";crossBusy(false);
+}
+function clearStructuralCrossover(message="",forgetHashes=false){
+  if(!crossForm)return;crossClearRequest();crossInspection=null;crossEl("choices").hidden=true;crossEl("ack").checked=false;
+  crossEl("graphs").textContent="";crossEl("allow").textContent="";crossEl("target").replaceChildren();crossEl("output").replaceChildren();crossEl("bindings").replaceChildren();
+  if(forgetHashes)crossEl("observed").textContent="";crossEl("status").textContent=message;
+}
+function crossCapture(){
+  if(location.hash!=="#compose"||!crossPanel.open||!crossTools.open||kirovMode)return null;
+  const sides=["receiver","donor"].map(role=>({role,file:crossEl(role+"-file").files[0],sha:crossEl(role+"-sha").value,plan:crossEl(role+"-plan").value}));
+  if(sides.some(x=>!x.file?.size||x.file.size>FORMULA_LIMIT))return null;
+  const stamp=revision,source=formula.value,sample=inputs.value;
+  const same=()=>location.hash==="#compose"&&crossPanel.open&&crossTools.open&&!kirovMode&&revision===stamp&&formula.value===source&&inputs.value===sample&&
+    sides.every(x=>crossEl(x.role+"-file").files[0]===x.file&&crossEl(x.role+"-sha").value===x.sha&&crossEl(x.role+"-plan").value===x.plan);
+  return {sides,same};
+}
+const crossID=x=>typeof x==="string"&&STARTER_ID.test(x);
+const crossOp=x=>typeof x==="string"&&x.length<=160&&/^[A-Za-z][A-Za-z0-9_.-]*@[0-9]+\.[0-9]+\.[0-9]+$/.test(x);
+const crossPorts=x=>x!==null&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).length<=128&&Object.entries(x).every(([k,v])=>crossID(k)&&STARTER_KINDS.includes(v));
+const crossUnique=x=>Array.isArray(x)&&x.every(crossID)&&new Set(x).size===x.length;
+function crossParentView(p,side){
+  if(!galleryFields(p,"contract,plan_sha256,sha256,step_outputs,steps")||p.sha256!==side.sha||p.plan_sha256!==side.plan)throw Error();
+  const c=p.contract;
+  if(!galleryFields(c,"allow,description,inputs,outputs")||c.description!=="reviewed "+side.role||!crossPorts(c.inputs)||!crossPorts(c.outputs)||!Object.keys(c.outputs).length||!Array.isArray(c.allow)||c.allow.length>128||!c.allow.every(crossOp)||new Set(c.allow).size!==c.allow.length)throw Error();
+  if(!Array.isArray(p.steps)||p.steps.length<1||p.steps.length>32||!Array.isArray(p.step_outputs)||p.step_outputs.length>128)throw Error();
+  const byID=new Map();for(const step of p.steps){if(!galleryFields(step,"dependencies,id,kind,operation")||!crossID(step.id)||byID.has(step.id)||!c.allow.includes(step.operation)||!STARTER_KINDS.includes(step.kind)||!crossUnique(step.dependencies)||step.dependencies.length>32)throw Error();byID.set(step.id,step);}
+  for(const step of p.steps)if(step.dependencies.some(id=>!byID.has(id)))throw Error();
+  const outputs=new Set();for(const o of p.step_outputs){if(!galleryFields(o,"kind,name,required,step")||!crossID(o.name)||outputs.has(o.name)||!byID.has(o.step)||byID.get(o.step).kind!==o.kind||!Object.hasOwn(c.outputs,o.name)||c.outputs[o.name]!==o.kind||!crossPorts(o.required)||Object.entries(o.required).some(([k,v])=>!Object.hasOwn(c.inputs,k)||c.inputs[k]!==v))throw Error();outputs.add(o.name);}
+  // A white/gray/black DFS avoids exponential traversals of shared branches.
+  const done=new Set(),visiting=new Set();const visit=id=>{if(done.has(id))return;if(visiting.has(id))throw Error();visiting.add(id);for(const d of byID.get(id).dependencies)visit(d);visiting.delete(id);done.add(id);};
+  for(const id of byID.keys())visit(id);
+  return p;
+}
+function crossInspectView(data,capture){
+  if(!galleryFields(data,"donor,receiver,schema,status")||data.schema!==1||data.status!=="inspected_crossover")throw Error();
+  const r=crossParentView(data.receiver,capture.sides[0]),d=crossParentView(data.donor,capture.sides[1]);
+  const union=[...new Set([...r.steps,...d.steps].map(s=>s.operation))].sort();
+  if(JSON.stringify(r.contract.allow)!==JSON.stringify(union)||JSON.stringify(d.contract.allow)!==JSON.stringify(union))throw Error();return data;
+}
+function crossClosure(steps,roots){const by=new Map(steps.map(s=>[s.id,s])),seen=new Set();const visit=id=>{if(seen.has(id))return;seen.add(id);for(const d of by.get(id).dependencies)visit(d);};roots.forEach(visit);return seen;}
+function crossOptions(data,target,output){
+  const t=data.receiver.steps.find(s=>s.id===target),o=data.donor.step_outputs.find(s=>s.name===output);
+  if(!t||!o||t.kind!==o.kind)return null;
+  const options={};for(const [name,kind] of Object.entries(o.required).sort(([a],[b])=>a<b?-1:a>b?1:0)){
+    options[name]=[...Object.entries(data.receiver.contract.inputs).filter(([,v])=>v===kind).map(([k])=>"inputs."+k),...data.receiver.steps.filter(s=>s.kind===kind&&!crossClosure(data.receiver.steps,[s.id]).has(target)).map(s=>"steps."+s.id)];
+  }return options;
+}
+function crossOption(select,value,label){const n=document.createElement("option");n.value=value;n.textContent=label;select.append(n);}
+function crossUpdateOutput(){
+  crossClearRequest();const data=crossInspection?.data;if(!data)return;
+  const target=data.receiver.steps.find(s=>s.id===crossEl("target").value),select=crossEl("output");select.replaceChildren();crossOption(select,"","Выберите выход");
+  if(target)for(const o of data.donor.step_outputs)if(o.kind===target.kind)crossOption(select,o.name,o.name+" → "+o.step+" · "+o.kind);select.value="";crossUpdateBindings();
+}
+function crossUpdateBindings(){
+  crossClearRequest();const box=crossEl("bindings");box.replaceChildren();const data=crossInspection?.data;
+  const options=data&&crossOptions(data,crossEl("target").value,crossEl("output").value);if(!options)return;
+  for(const [name,refs] of Object.entries(options)){const label=document.createElement("label"),select=document.createElement("select");label.textContent=name+": ";select.dataset.crossInput=name;crossOption(select,"","Выберите связь");refs.forEach(ref=>crossOption(select,ref,ref));select.value="";select.addEventListener("change",crossClearRequest);label.append(select);box.append(label);}
+}
+function crossRenderInspection(data){
+  const graph=p=>({inputs:p.contract.inputs,steps:p.steps,outputs:p.contract.outputs,step_outputs:p.step_outputs});
+  crossEl("graphs").textContent=JSON.stringify({receiver:graph(data.receiver),donor:graph(data.donor)},null,2);crossEl("allow").textContent=data.receiver.contract.allow.join("\n");
+  const target=crossEl("target");target.replaceChildren();crossOption(target,"","Выберите атом");for(const s of data.receiver.steps)crossOption(target,s.id,s.id+" · "+s.operation+" → "+s.kind);target.value="";crossEl("ack").checked=false;crossEl("choices").hidden=false;crossUpdateOutput();
+}
+async function crossInspectWork(send){
+  if(crossPending)return;clearStructuralCrossover();const capture=crossCapture();if(!capture){crossEl("status").textContent="Выберите два файла до 256 КиБ.";return;}
+  if(send&&capture.sides.some(x=>!isReceiptPin(x.sha)||!isReceiptPin(x.plan))){crossEl("status").textContent="Нужны проверенные SHA-256 обоих файлов и планов.";return;}
+  const owner=new AbortController();crossPending=owner;crossBusy(true);const active=()=>crossPending===owner&&!owner.signal.aborted&&capture.same();const timer=window.setTimeout(()=>{if(crossPending===owner)clearStructuralCrossover("Время проверки истекло.");},PREVIEW_WAIT_MS);
+  try{
+    const raws=await Promise.all(capture.sides.map(async x=>new Uint8Array(await x.file.arrayBuffer())));if(!active())return;
+    if(raws.some(b=>!b.length||b.length>FORMULA_LIMIT))throw Error();const actual=await Promise.all(raws.map(durableReducerSHA));if(!active())return;
+    crossEl("observed").textContent=`Получатель: ${actual[0]}\nДонор: ${actual[1]}`;
+    if(!send){crossEl("status").textContent="Хеши рассчитаны локально. Проверьте и запишите их отдельно от планов.";return;}
+    if(capture.sides.some((x,i)=>x.sha!==actual[i])){crossEl("status").textContent="SHA-256 файлов не совпал. Ничего не отправлено.";return;}
+    const parentFields={};for(const [i,x] of capture.sides.entries()){parentFields[x.role+"_base64"]=durableReducerB64(raws[i]);parentFields[x.role+"_sha256"]=x.sha;parentFields[x.role+"_plan"]=x.plan;}
+    const body=JSON.stringify({action:"lab_structural_crossover_inspect",...parentFields});if(new Blob([body]).size>REQUEST_LIMIT)throw Error();
+    const reply=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body,credentials:"same-origin",referrerPolicy:"same-origin",redirect:"error",signal:owner.signal});if(!active())return;
+    if(!reply.ok||reply.redirected||reply.url!==new URL("/api/authoring",location.href).href)throw Error();const data=crossInspectView(await readGalleryReply(reply,256*1024),capture);if(!active())return;
+    crossInspection={data,capture,parentFields};crossRenderInspection(data);crossEl("status").textContent="Графы проверены без запуска. Выберите атом, выход донора и все связи.";
+  }catch{if(active())crossEl("status").textContent="Не удалось проверить планы и типы. Ничего не запущено.";}
+  finally{window.clearTimeout(timer);if(crossPending===owner){crossPending=null;crossBusy(false);}}
+}
+function crossSelection(){
+  const ins=crossInspection;if(!ins?.capture.same()||!crossEl("ack").checked)return null;
+  const target=crossEl("target").value,output=crossEl("output").value,options=crossOptions(ins.data,target,output);if(!options)return null;
+  const bindings={};const controls=[...crossEl("bindings").querySelectorAll("select[data-cross-input]")];
+  if(controls.length!==Object.keys(options).length)return null;
+  for(const c of controls){const k=c.dataset.crossInput;if(!Object.hasOwn(options,k)||Object.hasOwn(bindings,k)||!options[k].includes(c.value))return null;bindings[k]=c.value;}
+  const q={schema:1,receiver_plan:ins.data.receiver.plan_sha256,donor_plan:ins.data.donor.plan_sha256,receiver_contract:ins.data.receiver.contract,donor_contract:ins.data.donor.contract,target,donor_output:output,bindings};
+  return {ins,q,raw:JSON.stringify(q)};
+}
+async function crossBuildRequest(){
+  crossClearRequest();const selected=crossSelection();if(!selected){crossEl("status").textContent="Подтвердите список атомов и укажите все связи.";return;}
+  const bytes=new TextEncoder().encode(selected.raw);if(bytes.length>32*1024)return;
+  const generation=crossGeneration;let pin;try{pin=await durableReducerSHA(bytes);}catch{return;}if(crossGeneration!==generation||crossInspection!==selected.ins||crossSelection()?.raw!==selected.raw)return;
+  crossRequest={...selected,bytes,pin};crossEl("request-json").textContent=selected.raw;crossEl("request-sha").textContent=pin;crossEl("request-view").hidden=false;crossEl("status").textContent="Запрос составлен локально. Проверьте и запишите его SHA-256.";
+}
+function crossExpectedLineage(data,q){
+  const donor=data.donor,receiver=data.receiver,root=donor.step_outputs.find(o=>o.name===q.donor_output).step;
+  const closure=crossClosure(donor.steps,[root]),used=new Set(receiver.steps.map(s=>s.id)),imported={[root]:q.target};let next=1;
+  for(const id of [...closure].sort()){if(id===root)continue;let name;do{name="cross_"+next++;}while(used.has(name));used.add(name);imported[id]=name;}
+  const bindingSteps=Object.values(q.bindings).filter(ref=>ref.startsWith("steps.")).map(ref=>ref.slice(6));
+  const updated=receiver.steps.map(s=>s.id===q.target?{...s,dependencies:bindingSteps}:s);
+  const alive=crossClosure(updated,receiver.step_outputs.map(o=>o.step));
+  const retained=receiver.steps.filter(s=>s.id!==q.target&&alive.has(s.id)).map(s=>s.id).sort(),removed=receiver.steps.filter(s=>s.id===q.target||!alive.has(s.id)).map(s=>s.id).sort(),excluded_donor=donor.steps.filter(s=>!closure.has(s.id)).map(s=>s.id).sort();
+  const order=[];for(const s of receiver.steps){if(s.id===q.target){for(const d of donor.steps)if(closure.has(d.id))order.push(imported[d.id]);}else if(alive.has(s.id))order.push(s.id);}
+  return {imported,retained,removed,excluded_donor,order};
+}
+function crossEqualMap(a,b){return galleryFields(a,Object.keys(b).sort().join(","))&&Object.entries(b).every(([k,v])=>a[k]===v);}
+async function crossChildView(data,request){
+  const q=request.q,parents=request.ins.data;
+  if(!galleryFields(data,"bindings,donor_output,donor_plan_sha256,donor_sha256,excluded_donor,formula_json,formula_sha256,imported,plan_sha256,receiver_plan_sha256,receiver_sha256,removed,request_sha256,retained,schema,status,target")||data.schema!==1||data.status!=="unscored_crossover"||data.receiver_sha256!==parents.receiver.sha256||data.donor_sha256!==parents.donor.sha256||data.receiver_plan_sha256!==q.receiver_plan||data.donor_plan_sha256!==q.donor_plan||data.request_sha256!==request.pin||data.target!==q.target||data.donor_output!==q.donor_output||!crossEqualMap(data.bindings,q.bindings)||!isReceiptPin(data.formula_sha256)||!isReceiptPin(data.plan_sha256)||data.plan_sha256===q.receiver_plan||typeof data.formula_json!=="string"||!data.formula_json.isWellFormed())throw Error();
+  const expected=crossExpectedLineage(parents,q);if(!crossEqualMap(data.imported,expected.imported)||["retained","removed","excluded_donor"].some(k=>JSON.stringify(data[k])!==JSON.stringify(expected[k])))throw Error();
+  const bytes=new TextEncoder().encode(data.formula_json);if(!bytes.length||bytes.length>FORMULA_LIMIT||await durableReducerSHA(bytes)!==data.formula_sha256)throw Error();
+  // Do not reserialize or evaluate parsed values; the exact raw string is
+  // retained and downloaded, including signed int64 literals.
+  const child=JSON.parse(data.formula_json);
+  if(!child||child.schema!==1||!crossEqualMap(child.inputs,parents.receiver.contract.inputs)||!galleryFields(child.outputs,Object.keys(parents.receiver.contract.outputs).sort().join(","))||!Array.isArray(child.steps)||JSON.stringify(child.steps.map(s=>s.id))!==JSON.stringify(expected.order))throw Error();return bytes;
+}
+async function crossPrepare(){
+  const request=crossRequest;if(crossPending||!request||crossSelection()?.raw!==request.raw||crossEl("request-pin").value!==request.pin){crossEl("status").textContent="Нужен точный проверенный SHA-256 запроса.";return;}
+  crossReady=null;crossEl("result").hidden=true;const owner=new AbortController();crossPending=owner;crossBusy(true);
+  const active=()=>crossPending===owner&&!owner.signal.aborted&&crossRequest===request&&crossSelection()?.raw===request.raw&&crossEl("request-pin").value===request.pin;
+  const timer=window.setTimeout(()=>{if(crossPending===owner){crossClearRequest();crossEl("status").textContent="Время подготовки истекло.";}},PREVIEW_WAIT_MS);
+  try{
+    const body=JSON.stringify({action:"lab_structural_crossover_prepare",...request.ins.parentFields,allow_ack:true,request_base64:durableReducerB64(request.bytes),request_sha256:request.pin});if(new Blob([body]).size>REQUEST_LIMIT)throw Error();
+    const reply=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body,credentials:"same-origin",referrerPolicy:"same-origin",redirect:"error",signal:owner.signal});if(!active())return;
+    if(!reply.ok||reply.redirected||reply.url!==new URL("/api/authoring",location.href).href)throw Error();const data=await readGalleryReply(reply,REQUEST_LIMIT);if(!active())return;const bytes=await crossChildView(data,request);if(!active())return;
+    crossReady={request,data,bytes};crossEl("lineage").textContent=JSON.stringify({inputs:request.q.receiver_contract.inputs,outputs:request.q.receiver_contract.outputs,imported:data.imported,retained:data.retained,removed:data.removed,excluded_donor:data.excluded_donor,formula_sha256:data.formula_sha256,plan_sha256:data.plan_sha256},null,2);crossEl("child").textContent=data.formula_json;crossEl("result").hidden=false;crossEl("status").textContent="Кандидат готов без запуска или оценки. Скачайте его отдельно.";
+  }catch{if(active())crossEl("status").textContent="Не удалось подготовить точный кандидат. Ничего не запущено.";}
+  finally{window.clearTimeout(timer);if(crossPending===owner){crossPending=null;crossBusy(false);}}
+}
+for(const role of ["receiver","donor"])for(const field of ["file","sha","plan"])crossEl(role+"-"+field).addEventListener(field==="file"?"change":"input",()=>clearStructuralCrossover("",field==="file"));
+crossEl("hash").addEventListener("click",()=>crossInspectWork(false));crossForm.addEventListener("submit",event=>{event.preventDefault();void crossInspectWork(true);});crossEl("cancel").addEventListener("click",()=>clearStructuralCrossover("Проверка отменена."));
+crossEl("target").addEventListener("change",crossUpdateOutput);crossEl("output").addEventListener("change",crossUpdateBindings);crossEl("ack").addEventListener("change",crossClearRequest);crossEl("request").addEventListener("click",crossBuildRequest);crossEl("prepare").addEventListener("click",crossPrepare);
+crossEl("request-pin").addEventListener("input",()=>{crossPending?.abort();crossPending=null;crossReady=null;crossEl("result").hidden=true;crossBusy(false);});
+for(const p of [crossPanel,crossTools])p.addEventListener("toggle",()=>{if(!p.open)clearStructuralCrossover("",true);});window.addEventListener("hashchange",()=>clearStructuralCrossover("",true));
+for(const [key,name] of [["child","crossover-child.json"],["request","crossover-request.json"],["report","crossover-report.json"]])crossEl("download-"+key).addEventListener("click",()=>{const ready=crossReady;if(!ready||crossRequest!==ready.request||crossSelection()?.raw!==ready.request.raw||crossEl("request-pin").value!==ready.request.pin)return;const bytes=key==="child"?ready.bytes:key==="request"?ready.request.bytes:new TextEncoder().encode(JSON.stringify(ready.data)+"\n");downloadBinaryPreview(bytes,"application/octet-stream",name);});
+
+crossEl("example-receiver").addEventListener("click",()=>downloadBinaryPreview(new TextEncoder().encode("loom 1;\nformula receiver;\ninput x: int64;\nlet cross_1 = integer.add@1.0.0(left=$inputs.x,right=1);\nlet obsolete = integer.add@1.0.0(left=$inputs.x,right=2);\nlet target = integer.add@1.0.0(left=$steps.cross_1,right=$steps.obsolete);\nlet main = integer.multiply@1.0.0(left=$steps.target,right=3);\nlet keep = integer.add@1.0.0(left=$steps.cross_1,right=7);\noutput result=$steps.main;\noutput independent=$steps.keep;\n"),"application/octet-stream","crossover-receiver.loom"));
+
+crossEl("example-donor").addEventListener("click",()=>downloadBinaryPreview(new TextEncoder().encode("loom 1;\nformula donor;\ninput u: int64;\ninput v: int64;\nlet a = integer.add@1.0.0(left=$inputs.u,right=-2);\nlet b = integer.add@1.0.0(left=$inputs.v,right=4);\nlet root = integer.multiply@1.0.0(left=$steps.a,right=$steps.b);\nlet unrelated = integer.add@1.0.0(left=$inputs.v,right=10);\noutput result=$steps.root;\noutput ignored=$steps.unrelated;\n"),"application/octet-stream","crossover-donor.loom"));
+
+// Budgeted research Lab: independent authoring state, no editor or Preview dispatch.
+const BUDGETED_KEYS = ["native_calls","output_byte_budget_used","step_budget_used"];
+const BUDGETED_COUNTER_CAP = 2**40;
+function budgetedStrictJSON(text, cap) {
+  if(typeof text!=="string"||new Blob([text]).size>cap)throw new Error();
+  // Grammar and duplicate escaped keys are checked by the shared scanner.
+  // Every number token is also checked before using Number: all numeric
+  // fields used by these reports and specs fit the safe exact integer range.
+  const parsed=uniqueCaptureJSON(text,undefined,16);
+  for(const match of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g)){
+    const word=match[0];
+    if(word[0]!=='"'&&(!/^-?(?:0|[1-9][0-9]*)$/.test(word)||!Number.isSafeInteger(Number(word))))throw new Error();
+  }
+  return parsed;
+}
+function budgetedInt(x,lo,hi){return Number.isSafeInteger(x)&&x>=lo&&x<=hi;}
+function budgetedCounterShape(row){
+  return galleryFields(row,BUDGETED_KEYS.join(","))&&BUDGETED_KEYS.every(k=>budgetedInt(row[k],0,BUDGETED_COUNTER_CAP));
+}
+function budgetedCheckSpec(text){
+  const spec=budgetedStrictJSON(text,32*1024),e=spec?.experiment;
+  if(!galleryFields(spec,"experiment,holdout_budget,validation_budget")||
+    !budgetedCounterShape(spec.validation_budget)||!budgetedCounterShape(spec.holdout_budget)||
+    !galleryFields(e,"contract,cutoff_unix,dataset,holdout_min_mean,holdout_sha256,revision,schema,scorer,validation_min_mean,validation_sha256")||
+    e.schema!==1||!isReceiptPin(e.validation_sha256)||!isReceiptPin(e.holdout_sha256)||e.validation_sha256===e.holdout_sha256||
+    !budgetedInt(e.validation_min_mean,0,1000000)||!budgetedInt(e.holdout_min_mean,0,1000000)||
+    !galleryFields(e.scorer,"allow,plan_sha256,sha256")||!isReceiptPin(e.scorer.sha256)||!isReceiptPin(e.scorer.plan_sha256))throw new Error();
+  return spec;
+}
+function budgetedCounts(row,n){
+  return budgetedInt(row.scored,0,n)&&budgetedInt(row.failed,0,n)&&row.scored+row.failed===n&&
+    budgetedInt(row.total_score,0,1000000*row.scored)&&
+    (row.failed===0?budgetedCounterShape(row.counters):!Object.hasOwn(row,"counters"));
+}
+function budgetedEligible(row,n,floor,budget){
+  return row.scored===n&&row.failed===0&&row.total_score>=floor*n&&
+    BUDGETED_KEYS.every(k=>row.counters[k]<=budget[k]);
+}
+function budgetedDominates(a,b){
+  return a.total_score>=b.total_score&&BUDGETED_KEYS.every(k=>a.counters[k]<=b.counters[k])&&
+    (a.total_score>b.total_score||BUDGETED_KEYS.some(k=>a.counters[k]<b.counters[k]));
+}
+function budgetedSelectionReply(data,specPin,spec,candidates){
+  const s=data?.selection,status=s?.status,selected=status==="selected";
+  if(!["selected","ambiguous","no_selection"].includes(status)||
+    !galleryFields(data,selected?"artifact_base64,artifact_sha256,schema,selection,spec_sha256":"schema,selection,spec_sha256")||
+    data.schema!==1||data.spec_sha256!==specPin||
+    !galleryFields(s,selected?"cases,frontier,scores,status,winner":"cases,frontier,scores,status")||
+    !budgetedInt(s.cases,2,64)||!Array.isArray(s.scores)||s.scores.length!==candidates.length||!Array.isArray(s.frontier))throw new Error();
+  const expected=[...candidates].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),plans=new Set();
+  for(const [i,row] of s.scores.entries()){
+    if(!galleryFields(row,row?.failed===0?"counters,failed,id,plan_sha256,scored,sha256,total_score":"failed,id,plan_sha256,scored,sha256,total_score")||
+      row.id!==expected[i].id||row.sha256!==expected[i].formula_sha256||!isReceiptPin(row.plan_sha256)||plans.has(row.plan_sha256)||!budgetedCounts(row,s.cases))throw new Error();
+    plans.add(row.plan_sha256);
+  }
+  const eligible=s.scores.filter(row=>budgetedEligible(row,s.cases,spec.experiment.validation_min_mean,spec.validation_budget));
+  const frontier=eligible.filter(row=>!eligible.some(other=>budgetedDominates(other,row))).map(row=>row.id);
+  const expectedStatus=frontier.length===1?"selected":frontier.length>1?"ambiguous":"no_selection";
+  if(status!==expectedStatus||s.frontier.length!==frontier.length||s.frontier.some((id,i)=>id!==frontier[i])||
+    (selected&&(s.winner!==frontier[0]||!isReceiptPin(data.artifact_sha256)||typeof data.artifact_base64!=="string")))throw new Error();
+  return s;
+}
+function budgetedFreezeReply(id,selected,pin){
+  const {data,spec}=selected;
+  const winner=data.selection.scores.find(row=>row.id===data.selection.winner);
+  if(!galleryFields(id,"artifact_sha256,holdout_sha256,plan_sha256,schema,scorer_plan_sha256,status,winner")||
+    id.schema!==1||id.status!=="frozen_budgeted_experiment"||id.artifact_sha256!==pin||
+    id.winner!==winner.id||id.plan_sha256!==winner.plan_sha256||
+    id.scorer_plan_sha256!==spec.experiment.scorer.plan_sha256||id.holdout_sha256!==spec.experiment.holdout_sha256)throw new Error();
+  return id;
+}
+function budgetedEvaluationReply(data,frozen){
+  const {id,selected}=frozen;
+  return budgetedEvaluationForPolicy(data,id,selected.spec.experiment.holdout_min_mean,selected.spec.holdout_budget);
+}
+function budgetedEvaluationForPolicy(data,id,floor,budget){
+  const ev=data?.evaluation;
+  if(!galleryFields(data,"evaluation,schema")||data.schema!==1||
+    !galleryFields(ev,ev?.failed===0?"artifact_sha256,cases,counters,failed,holdout_sha256,plan_sha256,scored,scorer_plan_sha256,status,total_score,winner":"artifact_sha256,cases,failed,holdout_sha256,plan_sha256,scored,scorer_plan_sha256,status,total_score,winner")||
+    !budgetedInt(ev.cases,2,64)||!budgetedCounts(ev,ev.cases)||
+    !["artifact_sha256","holdout_sha256","plan_sha256","scorer_plan_sha256","winner"].every(k=>ev[k]===id[k]))throw new Error();
+  const pass=budgetedEligible(ev,ev.cases,floor,budget);
+  if(ev.status!==(pass?"passed":"not_passed"))throw new Error();
+  return ev;
+}
+
+(function initBudgetedExperiment(){
+  const field=name=>el("lab-budgeted-"+name),panel=field("panel"),tools=el("compose-tools");
+  if(!panel)return;
+  const list=field("candidates");
+  let selected=null,frozen=null,pending=null,nextID=0;
+  const rows=()=>Array.from(list.children);
+  const visible=()=>panel.open&&tools.open&&location.hash==="#compose";
+  const current=task=>pending===task&&visible();
+  function controls(){
+    const busy=Boolean(pending);
+    field("select").disabled=busy;
+    field("spec-hash").disabled=busy;
+    field("add").disabled=busy||rows().length>=8;
+    for(const row of rows()){
+      row.querySelector("[data-budgeted-hash]").disabled=busy;
+      row.querySelector("[data-budgeted-remove]").disabled=busy||rows().length<=2;
+    }
+    field("freeze").disabled=busy||!selected?.artifact;
+    field("download").disabled=busy||!selected?.artifact;
+    field("verify").disabled=busy||!frozen;
+    field("holdout").disabled=!frozen||busy;
+  }
+  function abort(){
+    if(pending){pending.controller.abort();window.clearTimeout(pending.timer);}
+    pending=null;
+  }
+  function hideEvaluation(){
+    field("evaluation").hidden=true;field("evaluation").textContent="";
+  }
+  function unfreeze(){
+    frozen=null;
+    field("verify-form").hidden=true;
+    field("holdout").value="";
+    for(const name of ["winner-plan","scorer-plan","holdout-pin"])field(name).textContent="";
+    hideEvaluation();
+  }
+  function clear(message=""){
+    abort();selected=null;unfreeze();
+    field("result").hidden=true;
+    field("freeze-form").hidden=true;
+    field("trusted-pin").value="";
+    field("summary").textContent="";
+    field("scores").replaceChildren();
+    field("artifact").textContent="";
+    field("status").textContent=message;
+    controls();
+  }
+  function begin(){
+    if(!visible()||pending)return null;
+    const task={controller:new AbortController()};
+    pending=task;
+    task.timer=window.setTimeout(()=>{
+      if(current(task))clear("Время ожидания истекло. Результат не получен.");
+    },12000);
+    controls();return task;
+  }
+  function finish(task){
+    window.clearTimeout(task.timer);
+    if(pending===task){pending=null;controls();}
+  }
+  async function pinned(file,pin,cap,task){
+    if(!isReceiptPin(pin))throw new Error();
+    const text=await exactReplayUTF8(file,cap);
+    if(!current(task)||await servicePackSHA(text)!==pin||!current(task))throw new Error();
+    return text;
+  }
+  async function localHash(fileField,pinField,cap){
+    if(pending||!visible())return;
+    clear();const task=begin();if(!task)return;
+    try{
+      const f=fileField.files[0],text=await exactReplayUTF8(f,cap),pin=await servicePackSHA(text);
+      if(!current(task)||fileField.files[0]!==f)return;
+      pinField.value=pin;
+      field("status").textContent="SHA-256 текущих байтов вычислен локально. Происхождение не проверено.";
+    }catch{if(current(task))field("status").textContent="Не удалось прочитать выбранный UTF-8 файл.";}
+    finally{finish(task);}
+  }
+  function addRow(id){
+    if(rows().length>=8)return;
+    const row=field("row").content.firstElementChild.cloneNode(true);
+    const idField=row.querySelector("[data-budgeted-id]"),fileField=row.querySelector("[data-budgeted-file]"),pinField=row.querySelector("[data-budgeted-pin]");
+    idField.value=id;
+    row.querySelector("[data-budgeted-hash]").addEventListener("click",()=>void localHash(fileField,pinField,256*1024));
+    row.querySelector("[data-budgeted-remove]").addEventListener("click",()=>{
+      if(!pending&&rows().length>2){row.remove();clear();}
+    });
+    list.append(row);controls();
+  }
+  addRow("conservative");addRow("restrictive");
+  field("add").addEventListener("click",()=>{if(!pending){clear();addRow("candidate"+(++nextID));}});
+  field("spec-hash").addEventListener("click",()=>void localHash(field("spec"),field("spec-pin"),32*1024));
+  // Any changed selection input cancels all evidence and hides the holdout.
+  // Programmatic pin updates occur only via the explicit local-hash action.
+  for(const event of ["input","change"])field("select-form").addEventListener(event,()=>clear());
+  field("trusted-pin").addEventListener("input",()=>{abort();unfreeze();field("status").textContent="";controls();});
+  field("holdout").addEventListener("change",()=>{abort();hideEvaluation();field("status").textContent="";controls();});
+  field("cancel").addEventListener("click",()=>clear("Результат очищен."));
+  for(const detail of [panel,tools])detail.addEventListener("toggle",()=>{if(!detail.open)clear();});
+  window.addEventListener("hashchange",()=>clear());
+  async function post(task,body){
+    const raw=JSON.stringify(body);
+    if(!current(task)||new Blob([raw]).size>REQUEST_LIMIT)throw new Error();
+    const response=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body:raw,
+      credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:task.controller.signal});
+    if(!current(task)||!response.ok||response.redirected||response.url!==new URL("/api/authoring",location.href).href||!response.body)throw new Error();
+    const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});
+    let count=0,text="";
+    try{
+      while(true){
+        const {value,done}=await reader.read();
+        if(!current(task))throw new Error();
+        if(done)return budgetedStrictJSON(text+decoder.decode(),REQUEST_LIMIT);
+        count+=value.byteLength;
+        if(count>REQUEST_LIMIT)throw new Error();
+        text+=decoder.decode(value,{stream:true});
+      }
+    }finally{void reader.cancel().catch(()=>{});}
+  }
+  function renderSelection(data,spec){
+    const s=data.selection;
+    field("result").hidden=false;
+    const winner=s.winner;
+    field("summary").textContent=s.status==="selected"?"Выбран на проверочных данных: "+winner:
+      s.status==="ambiguous"?"Несколько несопоставимых или равных вариантов. Выбора нет.":"Ни один вариант не прошёл заданные критерии.";
+    for(const row of s.scores){
+      const tr=document.createElement("tr"),first=document.createElement("td");
+      const pin=document.createElement("code");
+      first.textContent=row.id;
+      const source=document.createElement("div"),sourcePin=document.createElement("code");
+      source.textContent="SHA файла: ";sourcePin.textContent=row.sha256;source.append(sourcePin);
+      const plan=document.createElement("div");plan.textContent="SHA плана: ";pin.textContent=row.plan_sha256;plan.append(pin);
+      first.append(source,plan);tr.append(first);
+      const status=s.frontier.includes(row.id)?"На границе выбора":budgetedEligible(row,s.cases,spec.experiment.validation_min_mean,spec.validation_budget)?"Уступает":"Не допущен";
+      const c=row.counters;
+      for(const value of [row.total_score,row.scored,row.failed,c?.native_calls??"—",c?.step_budget_used??"—",c?.output_byte_budget_used??"—",status]){
+        const td=document.createElement("td");td.textContent=String(value);tr.append(td);
+      }
+      field("scores").append(tr);
+    }
+    if(s.status==="selected"){
+      field("artifact").textContent=data.artifact_sha256;field("freeze-form").hidden=false;
+    }
+  }
+  field("select-form").addEventListener("submit",async event=>{
+    event.preventDefault();
+    if(!visible()||pending)return;
+    clear();const task=begin();if(!task)return;
+    try{
+      const pin=field("spec-pin").value;
+      const specRaw=await pinned(field("spec").files[0],pin,32*1024,task),spec=budgetedCheckSpec(specRaw);
+      const refs=rows().map(row=>({id:row.querySelector("[data-budgeted-id]").value,
+        pin:row.querySelector("[data-budgeted-pin]").value,file:row.querySelector("[data-budgeted-file]").files[0]}));
+      if(refs.length<2||refs.length>8||new Set(refs.map(r=>r.id)).size!==refs.length||refs.some(r=>!STARTER_ID.test(r.id)))throw new Error();
+      const scorer=await pinned(field("scorer").files[0],spec.experiment.scorer.sha256,256*1024,task);
+      const validation=await pinned(field("validation").files[0],spec.experiment.validation_sha256,256*1024,task);
+      const candidates=[];
+      for(const x of refs){
+        const text=await pinned(x.file,x.pin,256*1024,task);
+        candidates.push({id:x.id,formula_sha256:x.pin,formula_base64:servicePackBase64(text)});
+      }
+      if(!current(task))return;
+      field("status").textContent="Сравниваем чистые формулы на проверочных данных. Отложенный файл не читался.";
+      const data=await post(task,{action:"lab_budgeted_experiment_select",spec_base64:servicePackBase64(specRaw),expected_spec:pin,
+        scorer_base64:servicePackBase64(scorer),validation_base64:servicePackBase64(validation),candidates});
+      const selection=budgetedSelectionReply(data,pin,spec,candidates);
+      let artifact=null;
+      if(selection.status==="selected"){
+        const text=literalExpDecodeB64(data.artifact_base64);
+        if(await servicePackSHA(text)!==data.artifact_sha256)throw new Error();
+        artifact={text,base64:data.artifact_base64};
+      }
+      if(!current(task))return;
+      selected={data,spec,artifact};renderSelection(data,spec);
+      field("status").textContent="Проверочное сравнение завершено. Отложенный набор не читался.";
+    }catch{if(current(task))clear("Сравнение отклонено или не завершено. Проверьте пины, формулы, лимиты и размер запроса. Результата нет.");}
+    finally{finish(task);}
+  });
+  field("download").addEventListener("click",()=>{
+    if(!pending&&visible()&&selected?.artifact)downloadBinaryPreview(new TextEncoder().encode(selected.artifact.text),"application/json","atomloom-budgeted-experiment.json");
+  });
+  field("freeze-form").addEventListener("submit",async event=>{
+    event.preventDefault();if(!visible()||!selected?.artifact||pending)return;
+    unfreeze();controls();
+    const pin=field("trusted-pin").value;
+    if(pin!==selected.data.artifact_sha256){field("status").textContent="Независимо записанный SHA-256 не совпадает.";return;}
+    const task=begin();if(!task)return;
+    const x=selected;
+    try{
+      const id=budgetedFreezeReply(await post(task,{action:"lab_budgeted_experiment_freeze",artifact_base64:x.artifact.base64,expected_artifact:pin}),x,pin);
+      if(!current(task))return;
+      frozen={id,selected:x};
+      field("winner-plan").textContent=id.plan_sha256;
+      field("scorer-plan").textContent=id.scorer_plan_sha256;
+      field("holdout-pin").textContent=id.holdout_sha256;
+      field("verify-form").hidden=false;
+      field("status").textContent="Закреплённый план сверён без выполнения. Теперь выберите отдельный отложенный файл.";
+    }catch{if(current(task)){unfreeze();field("status").textContent="Фиксация отклонена. Отложенный файл недоступен.";}}
+    finally{finish(task);}
+  });
+  field("verify-form").addEventListener("submit",async event=>{
+    event.preventDefault();if(!visible()||!frozen||pending)return;
+    hideEvaluation();
+    const task=begin();if(!task)return;
+    const x=frozen,{id}=x;
+    try{
+      const text=await pinned(field("holdout").files[0],id.holdout_sha256,256*1024,task);
+      const data=await post(task,{action:"lab_budgeted_experiment_verify",artifact_base64:x.selected.artifact.base64,expected_artifact:id.artifact_sha256,
+        expected_plan:id.plan_sha256,expected_scorer:id.scorer_plan_sha256,expected_holdout:id.holdout_sha256,holdout_base64:servicePackBase64(text)});
+      const ev=budgetedEvaluationReply(data,x);
+      if(!current(task))return;
+      const c=ev.counters;
+      field("evaluation").textContent="Отложенные случаи: "+ev.cases+". Баллы: "+ev.total_score+". Ошибки: "+ev.failed+
+        (c?". Вызовы: "+c.native_calls+", шаги: "+c.step_budget_used+", байты: "+c.output_byte_budget_used:". Расходы несопоставимы")+
+        ". "+(ev.status==="passed"?"Критерии пройдены.":"Критерии не пройдены. Повторного выбора нет.");
+      field("evaluation").hidden=false;
+      field("status").textContent="Проверен только закреплённый вариант. Редактор не изменён.";
+    }catch{if(current(task))field("status").textContent="Отложенная проверка отклонена или не завершена. Результата нет.";}
+    finally{finish(task);}
+  });
+  controls();
+})();
+
+function budgetedReopenReply(data,pin){
+  const id=data?.identity,policy=data?.holdout_policy;
+  if(!galleryFields(data,"holdout_policy,identity,schema")||data.schema!==1||
+    !galleryFields(id,"artifact_sha256,holdout_sha256,plan_sha256,schema,scorer_plan_sha256,status,winner")||
+    id.schema!==1||id.status!=="frozen_budgeted_experiment"||id.artifact_sha256!==pin||
+    !STARTER_ID.test(id.winner)||typeof id.winner!=="string"||
+    !["artifact_sha256","holdout_sha256","plan_sha256","scorer_plan_sha256"].every(k=>isReceiptPin(id[k]))||
+    !galleryFields(policy,"budget,minimum_mean")||!budgetedInt(policy.minimum_mean,0,1000000)||!budgetedCounterShape(policy.budget))throw new Error();
+  return {id,policy};
+}
+(function initBudgetedResume(){
+  const field=name=>el("lab-budgeted-resume-"+name),panel=field("panel"),tools=el("compose-tools");
+  if(!panel)return;
+  let frozen=null,pending=null;
+  const visible=()=>panel.open&&tools.open&&location.hash==="#compose";
+  const current=t=>pending===t&&visible();
+  function controls(){
+    field("open").disabled=!!pending;
+    field("holdout").disabled=!frozen||!!pending;
+    field("verify").disabled=!frozen||!!pending;
+  }
+  function abort(){
+    if(pending){pending.controller.abort();window.clearTimeout(pending.timer);}
+    pending=null;
+  }
+  function evaluationClear(){field("evaluation").hidden=true;field("evaluation").textContent="";}
+  function clear(message=""){
+    abort();frozen=null;field("ready").hidden=true;field("holdout").value="";
+    for(const n of ["winner","artifact-pin","plan","scorer","holdout-pin","policy"])field(n).textContent="";
+    evaluationClear();field("status").textContent=message;controls();
+  }
+  function begin(){
+    if(!visible()||pending)return null;
+    const t={controller:new AbortController()};pending=t;
+    t.timer=window.setTimeout(()=>{if(current(t))clear("Время ожидания истекло. Результата нет.");},12000);
+    controls();return t;
+  }
+  function finish(t){window.clearTimeout(t.timer);if(pending===t){pending=null;controls();}}
+  async function pinned(t,file,pin,cap){
+    if(!isReceiptPin(pin))throw new Error();
+    const text=await exactReplayUTF8(file,cap);
+    if(!current(t)||await servicePackSHA(text)!==pin||!current(t))throw new Error();
+    return servicePackBase64(text);
+  }
+  async function post(t,body,cap){
+    const raw=JSON.stringify(body);
+    if(!current(t)||new Blob([raw]).size>REQUEST_LIMIT)throw new Error();
+    const r=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body:raw,
+      credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:t.controller.signal});
+    if(!current(t)||!r.ok||r.redirected||r.url!==new URL("/api/authoring",location.href).href||!r.body)throw new Error();
+    const reader=r.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});
+    let count=0,text="";
+    try{
+      while(true){
+        const {value,done}=await reader.read();
+        if(!current(t))throw new Error();
+        if(done)return budgetedStrictJSON(text+decoder.decode(),cap);
+        count+=value.byteLength;if(count>cap)throw new Error();
+        text+=decoder.decode(value,{stream:true});
+      }
+    }finally{void reader.cancel().catch(()=>{});}
+  }
+  for(const event of ["input","change"]){
+    field("artifact").addEventListener(event,()=>clear());
+    field("pin").addEventListener(event,()=>clear());
+    field("holdout").addEventListener(event,()=>{abort();evaluationClear();field("status").textContent="";controls();});
+  }
+  field("cancel").addEventListener("click",()=>clear("Результат очищен."));
+  for(const detail of [panel,tools]){
+    detail.addEventListener("toggle",()=>{if(!detail.open)clear();});
+    // Observe closure even when close/open happens before toggle coalesces.
+    new MutationObserver(records=>{if(records.some(record=>record.oldValue!==null))clear();})
+      .observe(detail,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
+  }
+  window.addEventListener("hashchange",()=>clear());
+  field("open-form").addEventListener("submit",async event=>{
+    event.preventDefault();if(!visible()||pending)return;
+    clear();const t=begin();if(!t)return;
+    try{
+      const file=field("artifact").files[0],pin=field("pin").value;
+      const artifact=await pinned(t,file,pin,384*1024);
+      if(!current(t))return;
+      const data=await post(t,{action:"lab_budgeted_experiment_reopen",artifact_base64:artifact,expected_artifact:pin},16*1024);
+      const x=budgetedReopenReply(data,pin);
+      if(!current(t))return;
+      frozen={...x,artifact};
+      const {id,policy}=x;
+      for(const [name,value] of Object.entries({winner:id.winner,"artifact-pin":id.artifact_sha256,plan:id.plan_sha256,
+        scorer:id.scorer_plan_sha256,"holdout-pin":id.holdout_sha256,policy:"Средняя оценка: "+policy.minimum_mean+
+        "; вызовы: "+policy.budget.native_calls+"; шаги: "+policy.budget.step_budget_used+"; байты: "+policy.budget.output_byte_budget_used}))field(name).textContent=value;
+      field("ready").hidden=false;field("status").textContent="План проверен без выполнения. Отложенный файл не читался.";
+    }catch{if(current(t))clear("Не удалось открыть закреплённый план. Проверьте отдельно записанный SHA-256, файл и лимиты.");}
+    finally{finish(t);}
+  });
+  field("verify-form").addEventListener("submit",async event=>{
+    event.preventDefault();if(!visible()||pending||!frozen)return;
+    evaluationClear();const t=begin();if(!t)return;
+    const x=frozen,{id,policy}=x;
+    try{
+      const holdout=await pinned(t,field("holdout").files[0],id.holdout_sha256,256*1024);
+      if(!current(t))return;
+      const data=await post(t,{action:"lab_budgeted_experiment_verify",artifact_base64:x.artifact,expected_artifact:id.artifact_sha256,
+        expected_plan:id.plan_sha256,expected_scorer:id.scorer_plan_sha256,expected_holdout:id.holdout_sha256,holdout_base64:holdout},16*1024);
+      const ev=budgetedEvaluationForPolicy(data,id,policy.minimum_mean,policy.budget);
+      if(!current(t))return;
+      const c=ev.counters;
+      field("evaluation").textContent="Отложенные случаи: "+ev.cases+". Баллы: "+ev.total_score+". Ошибки: "+ev.failed+
+        (c?". Вызовы: "+c.native_calls+", шаги: "+c.step_budget_used+", байты: "+c.output_byte_budget_used:". Расходы несопоставимы")+
+        ". "+(ev.status==="passed"?"Критерии пройдены.":"Критерии не пройдены. Повторного выбора нет.");
+      field("evaluation").hidden=false;field("status").textContent="Проверен только закреплённый вариант. Редактор не изменён.";
+    }catch{if(current(t))field("status").textContent="Отложенная проверка отклонена или не завершена. Результата нет.";}
+    finally{finish(t);}
+  });
+  clear();
+})();
+
+// Inspect and explicitly open a pinned reference capsule without running it.
+function referenceProcedureReply(data,pin,plan) {
+  if(!galleryFields(data,"catalog_sha256,document_base64,document_sha256,fresh_cases,fresh_sha256,id,inputs,outputs,plan_sha256,procedure_sha256,reference_sha256,schema,status,version")||
+     data.schema!==1||data.status!=="pinned_reference_procedure"||data.procedure_sha256!==pin||data.plan_sha256!==plan||
+     typeof data.id!=="string"||data.id.length>64||data.id.includes(".")||
+     typeof data.version!=="string"||!hubReviewKey(data.id+"@"+data.version)||
+     !["procedure_sha256","plan_sha256","catalog_sha256","reference_sha256","fresh_sha256","document_sha256"].every(k=>isReceiptPin(data[k]))||
+     !budgetedInt(data.fresh_cases,2,64))throw new Error();
+  for(const ports of [data.inputs,data.outputs]){
+    if(!ports||typeof ports!=="object"||Array.isArray(ports)||Object.keys(ports).length>128||
+       Object.entries(ports).some(([k,t])=>!STARTER_ID.test(k)||!STARTER_KINDS.includes(t)))throw new Error();
+  }
+  if(!Object.keys(data.outputs).length)throw new Error();
+  const b64=data.document_base64;
+  if(typeof b64!=="string"||!b64||b64.length>4*Math.ceil(FORMULA_LIMIT/3)||b64.length%4!==0||
+     !/^[A-Za-z0-9+/]+={0,2}$/.test(b64))throw new Error();
+  const bytes=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
+  if(!bytes.length||bytes.length>FORMULA_LIMIT)throw new Error();
+  const source=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
+  if(!source.isWellFormed()||servicePackBase64(source)!==b64||!scanEditorJSONObject(source,{signed:true,byteLimit:FORMULA_LIMIT}))throw new Error();
+  // Do not parse document numbers through Number. Check only JSON string
+  // tokens for escaped lone surrogates after the lossless structural scan.
+  for(const token of source.matchAll(/"(?:[^"\\]|\\[\s\S])*"/g)){
+    if(!JSON.parse(token[0]).isWellFormed())throw new Error();
+  }
+  return {data,source};
+}
+(function initReferenceProcedure(){
+  const field=n=>el("reference-procedure-"+n),panel=field("panel"),tools=el("compose-tools");
+  if(!panel)return;
+  let generation=0,pending=null,ready=null;
+  const visible=()=>panel.open&&tools.open&&location.hash==="#compose";
+  const view=()=>({generation,revision,source:formula.value,inputs:inputs.value,file:field("capsule").files[0],pin:field("pin").value,plan:field("plan-pin").value});
+  const same=x=>visible()&&x.generation===generation&&x.revision===revision&&x.source===formula.value&&x.inputs===inputs.value&&x.file===field("capsule").files[0]&&x.pin===field("pin").value&&x.plan===field("plan-pin").value;
+  const current=t=>pending===t&&!t.controller.signal.aborted&&same(t.view);
+  function controls(){field("inspect").disabled=!!pending;field("open").disabled=!ready||!!pending;}
+  function clear(message=""){
+    generation++;
+    if(pending){pending.controller.abort();window.clearTimeout(pending.timer);}
+    pending=null;ready=null;field("ready").hidden=true;
+    for(const n of ["identity","procedure","plan","catalog","reference","fresh","inputs","outputs","document-pin"])field(n).textContent="";
+    field("source").value="";field("status").textContent=message;controls();
+  }
+  function begin(){
+    if(!visible()||pending)return null;
+    const t={view:view(),controller:new AbortController()};pending=t;
+    t.timer=window.setTimeout(()=>{if(pending===t)clear("Время ожидания истекло. Результата нет.");},12000);
+    controls();return t;
+  }
+  function finish(t){window.clearTimeout(t.timer);if(pending===t){pending=null;controls();}}
+  async function post(t,body){
+    const raw=JSON.stringify(body),cap=384*1024;
+    if(!current(t)||new Blob([raw]).size>REQUEST_LIMIT)throw new Error();
+    const r=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body:raw,
+      credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:t.controller.signal});
+    if(!current(t)||!r.ok||r.redirected||r.url!==new URL("/api/authoring",location.href).href||!r.body)throw new Error();
+    const reader=r.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});let count=0,text="";
+    try{while(true){
+      const {value,done}=await reader.read();if(!current(t))throw new Error();
+      if(done)return budgetedStrictJSON(text+decoder.decode(),cap);
+      count+=value.byteLength;if(count>cap)throw new Error();
+      text+=decoder.decode(value,{stream:true});
+    }}finally{void reader.cancel().catch(()=>{});}
+  }
+  for(const target of [field("capsule"),field("pin"),field("plan-pin"),formula,inputs]){
+    for(const event of ["input","change"])target.addEventListener(event,()=>clear());
+  }
+  field("cancel").addEventListener("click",()=>clear("Проверка очищена."));
+  for(const detail of [panel,tools]){
+    detail.addEventListener("toggle",()=>{if(!detail.open)clear();});
+    new MutationObserver(records=>{if(records.some(r=>r.oldValue!==null))clear();})
+      .observe(detail,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
+  }
+  window.addEventListener("hashchange",()=>clear());
+  field("inspect-form").addEventListener("submit",async event=>{
+    event.preventDefault();if(!visible()||pending)return;
+    clear();const t=begin();if(!t)return;
+    try{
+      const {file,pin,plan}=t.view;
+      if(!isReceiptPin(pin)||!isReceiptPin(plan))throw new Error();
+      const raw=await exactReplayUTF8(file,80*1024);
+      if(!current(t)||await servicePackSHA(raw)!==pin||!current(t))throw new Error();
+      const data=await post(t,{action:"reference_procedure_inspect",capsule_base64:servicePackBase64(raw),expected_procedure:pin,expected_plan:plan});
+      const result=referenceProcedureReply(data,pin,plan);
+      if(!current(t)||await servicePackSHA(result.source)!==data.document_sha256||!current(t))throw new Error();
+      ready={...result,view:t.view};
+      const summary=ports=>Object.entries(ports).map(([n,k])=>n+": "+k).join("\n")||"Нет";
+      for(const [n,v] of Object.entries({identity:data.id+"@"+data.version,procedure:data.procedure_sha256,plan:data.plan_sha256,
+        catalog:data.catalog_sha256,reference:data.reference_sha256,fresh:data.fresh_cases+" · SHA-256 "+data.fresh_sha256,
+        inputs:summary(data.inputs),outputs:summary(data.outputs),"document-pin":data.document_sha256}))field(n).textContent=v;
+      field("source").value=result.source;field("ready").hidden=false;
+      field("status").textContent="Капсула и план проверены без выполнения. Редактор не изменён.";
+    }catch{if(current(t))clear("Не удалось проверить капсулу. Проверьте отдельно записанные хеши, файл и лимиты.");}
+    finally{finish(t);}
+  });
+  field("open").addEventListener("click",()=>{
+    const result=ready;
+    if(!result||pending||!same(result.view)){clear();return;}
+    if(replaceWorkspaceEditors({formula:result.source,inputs:"{}"},"Заменить текущую формулу закреплённой процедурой и очистить пример входов?")){
+      clear("Формула открыта. Заполните входы и инспектируйте её отдельно; запуска не было.");
+      workspaceMessage.textContent="Закреплённая процедура открыта с пустыми входами. Запуска не было.";
+    }
+  });
+  clear();
+})();
+
 // Resume an independently pinned exact-match experiment without regenerating candidates.
 const labResumeEl = name => el("lab-resume-"+name);
 const labResumePanel=labResumeEl("panel"),labResumeTools=el("compose-tools");
@@ -14916,7 +15996,7 @@ for (const details of [materializationPanel,materializationTools]) {
 window.addEventListener("hashchange",event => {
   if (new URL(event.newURL).hash !== "#compose") clearLabMaterialization("",true);
 });
-importer.addEventListener("change",() => clearLabMaterialization());
+importer.addEventListener("formula-import-accepted",() => clearLabMaterialization());
 el("builtin-example").addEventListener("change",() => clearLabMaterialization());
 
 function materializationFileAllowed(file) {
@@ -15331,8 +16411,7 @@ for (const panel of [historicalLabPanel,historicalLabTools]) {
 }
 window.addEventListener("hashchange",() => retireHistoricalLab("",true));
 for (const field of [formula,inputs,importer,el("builtin-example")]) {
-  field.addEventListener("input",() => retireHistoricalLab());
-  field.addEventListener("change",() => retireHistoricalLab());
+  for (const event of field === importer ? ["formula-import-accepted"] : ["input","change"]) field.addEventListener(event,() => retireHistoricalLab());
 }
 // IDs are present in this editor; resolve DOM nodes directly without depending
 // on sibling controllers' initialization order.
@@ -15631,11 +16710,190 @@ const formSampleKinds = new Set(["string", "bool", "int64", "money"]);
 let sampleFormula = null;
 let sampleControls = [];
 let sampleFieldRevision = 0;
+let sampleStructuredMode = false;
+let sampleStructuredPlan = null;
+let sampleStructuredPin = null;
+let sampleStructuredPending = null;
+let sampleStructuredGeneration = 0;
+const STRUCTURED_SAMPLE_LIMIT = 384 * 1024;
+const STRUCTURED_FRAGMENT_LIMIT = 256 * 1024;
+const STRUCTURED_PORT_LIMIT = 64;
+const structuredSampleKinds = new Set(["object","array","records","null",...formSampleKinds]);
+const structuredSampleLoadButton = el("sample-load");
+const structuredSampleApplyButton = el("sample-apply");
 sampleForm.addEventListener("input", (event) => {
   sampleFieldRevision++;
   const changed = sampleControls.find(({field}) => field === event.target);
   if (changed) changed.seedText = undefined;
+  if (sampleStructuredMode && sampleStructuredPending) {
+    abortStructuredSample();
+    sampleBuilderStatus.textContent = "Fields changed. The pending validation was discarded; your edits were kept.";
+  }
 });
+inputs.addEventListener("input", () => {
+  if (!sampleStructuredMode) return;
+  abortStructuredSample();
+  sampleStructuredPin = null;
+  syncStructuredSampleButtons();
+  sampleBuilderStatus.textContent = "Raw sample changed. Reload values from JSON before applying structured edits.";
+});
+function structuredSampleIsPin(s) { return typeof s === "string" && /^[0-9a-f]{64}$/.test(s); }
+function structuredSampleBytes(text) {
+  if (typeof text !== "string") throw new Error();
+  const bytes = new TextEncoder().encode(text);
+  if (new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes) !== text) throw new Error();
+  return bytes;
+}
+async function structuredSampleSHA(text) {
+  const buffer = await crypto.subtle.digest("SHA-256",structuredSampleBytes(text));
+  return Array.from(new Uint8Array(buffer),b=>b.toString(16).padStart(2,"0")).join("");
+}
+function syncStructuredSampleButtons() {
+  if (!sampleStructuredMode) {
+    structuredSampleLoadButton.disabled = false;
+    structuredSampleApplyButton.disabled = false;
+    return;
+  }
+  structuredSampleLoadButton.disabled = sampleStructuredPending !== null || !structuredSampleIsPin(sampleStructuredPlan);
+  structuredSampleApplyButton.disabled = sampleStructuredPending !== null || !sampleStructuredPin;
+}
+function abortStructuredSample() {
+  sampleStructuredGeneration++;
+  if (sampleStructuredPending) sampleStructuredPending.abort();
+  sampleStructuredPending = null;
+  syncStructuredSampleButtons();
+}
+function structuredSampleCapture() {
+  return {source:formula.value,sample:inputs.value,plan:sampleStructuredPlan,revision,
+    route:location.hash,routeEpoch:inspectedPinRouteEpoch,fieldRevision:sampleFieldRevision,
+    generation:sampleStructuredGeneration};
+}
+function structuredSampleCurrent(t,request) {
+  return sampleStructuredMode && !sampleForm.hidden && !localDocumentStaged &&
+    sampleFormula===t.source && formula.value===t.source && inputs.value===t.sample &&
+    sampleStructuredPlan===t.plan && revision===t.revision && location.hash===t.route &&
+    inspectedPinRouteEpoch===t.routeEpoch && sampleFieldRevision===t.fieldRevision &&
+    sampleStructuredGeneration===t.generation && sampleStructuredPending===request &&
+    !request.signal.aborted;
+}
+function structuredSampleBounded(text,cap) {
+  return typeof text === "string" && text.length <= cap && structuredSampleBytes(text).length <= cap;
+}
+function structuredSampleMatches(pin,t) {
+  return pin && pin.source===t.source && pin.sample===t.sample && pin.plan===t.plan &&
+    pin.revision===t.revision && pin.route===t.route && pin.routeEpoch===t.routeEpoch;
+}
+async function structuredSamplePost(t,request,operation) {
+  const body=JSON.stringify({formula:t.source,inputs:t.sample,execute:false,sample_fragments:operation});
+  if (!structuredSampleBounded(body,REQUEST_LIMIT)) throw new Error("Combined request exceeds 1 MiB.");
+  const response=await fetch("/api/preview",{method:"POST",headers:{"Content-Type":"application/json"},
+    body,signal:request.signal,credentials:"same-origin",redirect:"error"});
+  if (!response.ok || response.redirected || response.url!==new URL("/api/preview",location.href).href)
+    throw new Error("Validation refused. Check JSON syntax, input types and limits; reload if the sample or formula changed.");
+  // The bounded outer JSON envelope carries only metadata and opaque JSON
+  // fragment strings. Never parse any nested fragment in JavaScript.
+  return await readGalleryReply(response,REQUEST_LIMIT);
+}
+async function structuredSampleLoad() {
+  if (sampleStructuredPending || !sampleStructuredMode || sampleForm.hidden || sampleFormula!==formula.value) return;
+  sampleError();
+  if (!structuredSampleIsPin(sampleStructuredPlan)) {
+    sampleError("Inspect the formula to load its exact plan before editing sample fields.");
+    return;
+  }
+  const previous=structuredSampleCapture();
+  if (sampleControls.some(c=>c.field.value!==c.fragmentSeed) &&
+      !window.confirm("Reload the fields from the current raw sample? Unapplied field edits will be discarded.")) return;
+  if (sampleFieldRevision!==previous.fieldRevision || revision!==previous.revision ||
+      formula.value!==previous.source || inputs.value!==previous.sample || location.hash!==previous.route ||
+      inspectedPinRouteEpoch!==previous.routeEpoch) return;
+  abortStructuredSample();
+  const t=structuredSampleCapture(), request=new AbortController();
+  sampleStructuredPending=request;syncStructuredSampleButtons();
+  const timeout=window.setTimeout(()=>request.abort(),7000);
+  try {
+    if (!structuredSampleBounded(t.source,FORMULA_LIMIT) || !structuredSampleBounded(t.sample,STRUCTURED_SAMPLE_LIMIT) || !t.sample)
+      throw new Error("Enter a valid raw sample JSON up to 384 KiB first.");
+    const [sourceSHA,sampleSHA]=await Promise.all([structuredSampleSHA(t.source),structuredSampleSHA(t.sample)]);
+    if (!structuredSampleCurrent(t,request)) return;
+    const reply=await structuredSamplePost(t,request,{action:"load",expected_source:sourceSHA,expected_sample:sampleSHA,expected_plan:t.plan});
+    if (!structuredSampleCurrent(t,request)) return;
+    if (!galleryFields(reply,"fields,plan_hash,sample_sha256,source_sha256,status") || reply.status!=="loaded" ||
+        reply.source_sha256!==sourceSHA || reply.sample_sha256!==sampleSHA || reply.plan_hash!==t.plan ||
+        !galleryFields(reply.fields,sampleControls.map(c=>c.port).sort().join(","))) throw new Error();
+    let size=0;
+    const values=sampleControls.map(c=>{
+      const row=Object.hasOwn(reply.fields,c.port)?reply.fields[c.port]:null;
+      if (!galleryFields(row,"json,kind") || row.kind!==c.kind || !structuredSampleBounded(row.json,STRUCTURED_FRAGMENT_LIMIT)) throw new Error();
+      size+=structuredSampleBytes(row.json).length;
+      return row.json;
+    });
+    if (size>STRUCTURED_SAMPLE_LIMIT) throw new Error();
+    for (const [i,c] of sampleControls.entries()){
+      c.field.value=values[i];
+      c.fragmentSeed=c.field.value;
+    }
+    sampleStructuredPin={...t,sourceSHA,sampleSHA};
+    sampleBuilderStatus.textContent="Structured fields loaded from validated JSON. No steps ran. Edit one or more ports, then validate and apply.";
+  } catch(error) {
+    if (structuredSampleCurrent(t,request) || (sampleStructuredPending===request && request.signal.aborted))
+      sampleError(error?.message || "Structured sample could not be loaded. The raw sample was not changed.");
+  } finally {
+    window.clearTimeout(timeout);
+    if (sampleStructuredPending===request){sampleStructuredPending=null;syncStructuredSampleButtons();}
+  }
+}
+async function structuredSampleApply() {
+  if (sampleStructuredPending || !sampleStructuredMode || sampleForm.hidden || sampleFormula!==formula.value) return;
+  sampleError();
+  const t=structuredSampleCapture(),pin=sampleStructuredPin;
+  if (!structuredSampleMatches(pin,t) || localDocumentStaged) {
+    sampleStructuredPin=null;syncStructuredSampleButtons();
+    sampleError("The formula or raw sample changed. Reload from JSON before applying.");
+    return;
+  }
+  const changes=Object.create(null);let size=0;
+  try {
+    for (const c of sampleControls) {
+      if (c.field.value===c.fragmentSeed) continue;
+      if (!c.field.value || !structuredSampleBounded(c.field.value,STRUCTURED_FRAGMENT_LIMIT)) throw new Error("Each edited JSON fragment must be nonempty and at most 256 KiB.");
+      size+=structuredSampleBytes(c.field.value).length;changes[c.port]=c.field.value;
+    }
+    if (size>STRUCTURED_SAMPLE_LIMIT) throw new Error("Edited fragments exceed 384 KiB.");
+  } catch(error) {sampleError(error.message);return;}
+  if (Object.keys(changes).length===0) {sampleBuilderStatus.textContent="No structured field changes to apply.";return;}
+  const request=new AbortController();sampleStructuredPending=request;syncStructuredSampleButtons();
+  const timeout=window.setTimeout(()=>request.abort(),7000);
+  try {
+    const reply=await structuredSamplePost(t,request,{action:"recompose",expected_source:pin.sourceSHA,expected_sample:pin.sampleSHA,expected_plan:pin.plan,changes});
+    if (!structuredSampleCurrent(t,request)) return;
+    if (!galleryFields(reply,"candidate_json,candidate_sha256,plan_hash,sample_sha256,source_sha256,status") ||
+        reply.status!=="recomposed" || reply.source_sha256!==pin.sourceSHA || reply.sample_sha256!==pin.sampleSHA ||
+        reply.plan_hash!==pin.plan || !structuredSampleIsPin(reply.candidate_sha256) ||
+        !structuredSampleBounded(reply.candidate_json,STRUCTURED_SAMPLE_LIMIT) || !reply.candidate_json) throw new Error();
+    const candidate=reply.candidate_json;
+    if (await structuredSampleSHA(candidate)!==reply.candidate_sha256 || !structuredSampleCurrent(t,request)) return;
+    if (!window.confirm("Apply the validated edits to Sample inputs JSON? Unchanged port values will be preserved. No formula steps will run.")) {
+      if (structuredSampleCurrent(t,request)) sampleBuilderStatus.textContent="Apply declined. Raw sample and your field edits were kept.";
+      return;
+    }
+    if (!structuredSampleCurrent(t,request)) return;
+    // This is the only mutation: explicit confirmation after exact server
+    // validation. Normal editor input invalidation runs; never Preview.
+    sampleStructuredPending=null;sampleStructuredPin=null;sampleStructuredGeneration++;
+    for (const c of sampleControls) c.fragmentSeed=c.field.value;
+    inputs.value=candidate;inputs.dispatchEvent(new Event("input",{bubbles:true}));
+    syncStructuredSampleButtons();
+    sampleBuilderStatus.textContent="Validated structured sample applied. No steps ran. Reload fields before another edit.";
+    status.textContent="Sample updated. Run Preview deliberately to see the result.";
+  } catch(error) {
+    if (structuredSampleCurrent(t,request) || (sampleStructuredPending===request && request.signal.aborted))
+      sampleError(error?.message || "Structured validation failed. The raw sample was not changed.");
+  } finally {
+    window.clearTimeout(timeout);
+    if (sampleStructuredPending===request){sampleStructuredPending=null;syncStructuredSampleButtons();}
+  }
+}
 
 function sampleError(message = "") {
   sampleBuilderError.textContent = message;
@@ -15643,6 +16901,14 @@ function sampleError(message = "") {
 }
 
 function resetSampleBuilder() {
+  abortStructuredSample();
+  sampleStructuredMode = false;
+  sampleStructuredPin = null;
+  sampleStructuredPlan = null;
+  el("sample-structured-help").hidden = true;
+  structuredSampleLoadButton.textContent = "Load sample values from JSON";
+  structuredSampleApplyButton.textContent = "Apply typed sample";
+  syncStructuredSampleButtons();
   sampleFormula = null;
   sampleControls = [];
   sampleFields.replaceChildren();
@@ -15653,12 +16919,46 @@ function resetSampleBuilder() {
   sampleError();
 }
 
-function loadSamplePorts(ports) {
-  if (sampleFormula === formula.value) return;
+function loadSamplePorts(ports, planHash=null) {
+  if (sampleFormula === formula.value) {
+    if (sampleStructuredMode && structuredSampleIsPin(planHash)) {
+      if (sampleStructuredPlan!==planHash) {
+        abortStructuredSample();
+        sampleStructuredPin=null;
+      }
+      sampleStructuredPlan=planHash;
+      syncStructuredSampleButtons();
+    }
+    return;
+  }
   resetSampleBuilder();
   sampleFormula = formula.value;
   const entries = Object.entries(ports);
-  if (entries.some(([, kind]) => !formSampleKinds.has(kind))) {
+  const structured=entries.some(([,kind])=>!formSampleKinds.has(kind));
+  if (structured && entries.length<=STRUCTURED_PORT_LIMIT && entries.every(([,kind])=>structuredSampleKinds.has(kind))) {
+    sampleStructuredMode=true;
+    sampleStructuredPlan=structuredSampleIsPin(planHash)?planHash:null;
+    for (const [port,kind] of entries) {
+      const holder=document.createElement("div");holder.className="author-field";
+      const label=document.createElement("label"),field=document.createElement("textarea");
+      field.id="sample-port-"+sampleControls.length;label.htmlFor=field.id;
+      label.textContent="Sample "+port+" ("+kind+", JSON fragment)";
+      field.rows=kind==="object"||kind==="array"||kind==="records"?5:2;
+      field.maxLength=STRUCTURED_FRAGMENT_LIMIT;field.spellcheck=false;
+      field.placeholder=sampleTypeExamples.get(kind)||"";
+      holder.append(label,field);sampleFields.append(holder);
+      sampleControls.push({port,kind,field,currency:null,fragmentSeed:""});
+    }
+    el("sample-int-help").hidden=true;
+    el("sample-structured-help").hidden=false;
+    structuredSampleLoadButton.textContent="Load structured values from JSON";
+    structuredSampleApplyButton.textContent="Validate and apply structured sample";
+    sampleForm.hidden=false;
+    syncStructuredSampleButtons();
+    sampleBuilderStatus.textContent=sampleStructuredPlan?"Load a valid raw sample to edit exact per-port JSON.":"Inspect the formula to load its plan before editing structured values.";
+    return;
+  }
+  if (structured) {
     sampleBuilderStatus.textContent = "This formula has an input type the sample builder does not support. Use Sample inputs JSON to enter the complete object.";
     for (const [port, kind] of entries) {
       const row = document.createElement("div");
@@ -15764,8 +17064,12 @@ function sampleMoneyJSON(currency, minor) {
   return '{"currency":' + JSON.stringify(currency) + ',"minor":' + minor + '}';
 }
 
-sampleForm.addEventListener("submit", (event) => {
+sampleForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (sampleStructuredMode) {
+    await structuredSampleApply();
+    return;
+  }
   if (sampleForm.hidden || sampleFormula !== formula.value) return;
   sampleError();
   const lines = [];
@@ -17376,3 +18680,606 @@ function setupManagedGalleryPaging({search,refresh,reserved,found}) {
     },
   };
 }
+
+// Visual typed goal builder: exact goal text only; the existing Lab owns compilation and experiments.
+(() => {
+  const field = name => el("lab-goal-builder-" + name);
+  const panel = field("panel"), kinds = new Set(STARTER_KINDS);
+  const selected = new Map(), literals = new Map();
+  let request = null, serial = 0, rows = new Map(), cursor = "";
+  const profile = () => literalChainProfile.value;
+  const visible = () => panel.open && !panel.hidden && literalChainOpen() &&
+    (profile() === "chain" || profile() === "expression");
+  const scalar = (kind, raw) => {
+    if (typeof raw !== "string" || !raw.isWellFormed()) throw new Error();
+    if (kind === "string" && new Blob([raw]).size <= 256) return JSON.stringify(raw);
+    if (kind === "bool" && (raw === "true" || raw === "false")) return raw;
+    if (kind === "int64" && /^(0|-?[1-9][0-9]{0,18})$/.test(raw)) {
+      const value = BigInt(raw);
+      if (value >= -9223372036854775808n && value <= 9223372036854775807n) return raw;
+    }
+    throw new Error();
+  };
+  const descriptor = atom => {
+    if (!atom || atom.effect !== "pure" || (atom.capabilities !== undefined &&
+        (!Array.isArray(atom.capabilities) || atom.capabilities.length !== 0)) ||
+        typeof atom.name !== "string" || typeof atom.version !== "string" ||
+        !kinds.has(atom.output) || !atom.inputs || typeof atom.inputs !== "object" || Array.isArray(atom.inputs)) return null;
+    const key = atom.name + "@" + atom.version, ports = Object.entries(atom.inputs).sort(([a],[b])=>a<b?-1:a>b?1:0);
+    if (!literalChainOperation(key) || ports.length < 1 || ports.length > 2 ||
+        !ports.every(([name,kind])=>STARTER_ID.test(name)&&kinds.has(kind))) return null;
+    return {key,ports,output:atom.output};
+  };
+  const label = atom => atom.key+" ("+atom.ports.map(([name,kind])=>name+": "+kind).join(", ")+") → "+atom.output;
+  const boundedInt = (name, max) => {
+    const raw = field(name).value;
+    if (!/^[1-9][0-9]{0,3}$/.test(raw) || Number(raw)>max) throw new Error();
+    return Number(raw);
+  };
+  const context = () => ({serial, profile:profile(), revision, formula:formula.value, inputs:inputs.value,
+    goal:literalChainGoal.value, pin:literalChainPin.value, query:field("query").value,
+    output:field("search-output").value});
+  const current = snap => visible() && Object.entries(context()).every(([key,value])=>snap[key]===value);
+  function cancelSearch() {
+    serial++;
+    request?.abort();
+    request = null;
+    rows = new Map();
+    cursor = "";
+    field("results").replaceChildren();
+    field("search").disabled = false;
+    field("next").disabled = true;
+  }
+  const button = (caption, action) => {
+    const node = document.createElement("button");
+    node.type = "button";
+    node.textContent = caption;
+    node.addEventListener("click", action);
+    return node;
+  };
+  function item(text, action) {
+    const li = document.createElement("li"), span = document.createElement("span");
+    span.textContent = text;
+    li.append(span,button("Убрать",action));
+    return li;
+  }
+  function renderSelected() {
+    field("atoms").replaceChildren(...Array.from(selected,([key,atom])=>item(label(atom),()=>{
+      if (!visible()) return;
+      cancelSearch(); selected.delete(key); renderSelected();
+    })));
+    field("literals").replaceChildren(...Array.from(literals,([key,literal])=>item(literal.kind+": "+literal.wire,()=>{
+      if (!visible()) return;
+      cancelSearch(); literals.delete(key); renderSelected();
+    })));
+  }
+  function reset() {
+    cancelSearch(); selected.clear(); literals.clear(); renderSelected();
+    field("literal-value").value = "";
+    field("status").textContent = "";
+  }
+  const note = message => field("status").textContent = message;
+  for (const name of ["kind-a","kind-b","output","search-output"]) {
+    if (name === "search-output") addOption(field(name),"","Любой тип");
+    for (const kind of kinds) addOption(field(name),kind,kind);
+    if (name !== "search-output") field(name).value = "int64";
+  }
+  function sync() {
+    reset();
+    panel.hidden = profile()==="grid";
+    field("second").hidden = profile()!=="expression";
+    field("name-a").disabled = profile()!=="expression";
+    if (profile()==="chain") field("name-a").value = "value";
+  }
+  sync();
+  literalChainProfile.addEventListener("change",sync);
+  const disclosure = new MutationObserver(changes=>{
+    if (changes.some(change=>change.oldValue!==null)) reset();
+  });
+  for (const node of [panel,literalChainPanel,literalChainTools])
+    disclosure.observe(node,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
+  window.addEventListener("hashchange",reset);
+  for (const node of [formula,inputs,importer,el("builtin-example"),literalChainGoal,literalChainPin])
+    for (const event of node===importer?["formula-import-accepted"]:["input","change"]) node.addEventListener(event,reset);
+  for (const name of ["query","search-output","name-a","kind-a","name-b","kind-b","output","depth","states","candidates","literal-kind","literal-value"])
+    field(name).addEventListener("input",()=>{cancelSearch();note("");});
+  field("clear").addEventListener("click",()=>{if(visible())reset();});
+  async function metadata(body, controller) {
+    const reply = await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(body),credentials:"same-origin",redirect:"error",signal:controller.signal});
+    if (!reply.ok || reply.redirected || reply.url!==new URL("/api/authoring",location.href).href) throw new Error();
+    return readGalleryReply(reply,128*1024);
+  }
+  async function selectAtom(atom) {
+    if (!visible() || request || selected.size>=12 || selected.has(atom.key) || rows.get(atom.key)!==atom) return;
+    const snap=context(), controller=new AbortController(); request=controller;
+    field("search").disabled=true; field("next").disabled=true;
+    const timer=window.setTimeout(()=>controller.abort(),6000);
+    try {
+      const data = await metadata({action:"atom_detail",operation:atom.key},controller);
+      if (request!==controller || !current(snap) || controller.signal.aborted) return;
+      const exact=descriptor(data?.atom);
+      if (!exact || JSON.stringify(exact)!==JSON.stringify(atom)) throw new Error();
+      selected.set(exact.key,exact);renderSelected();
+      note("Выбран атом "+exact.key+". Генерации не было.");
+    } catch {
+      if (request===controller && current(snap)) note("Точная версия или типы атома недоступны.");
+    } finally {
+      window.clearTimeout(timer);
+      if (request===controller) { request=null;field("search").disabled=false;field("next").disabled=!cursor; }
+    }
+  }
+  async function search(after="") {
+    if (!visible() || request) return;
+    cancelSearch();
+    const text=field("query").value.trim(), out=field("search-output").value;
+    if (!text.isWellFormed() || new Blob([text]).size>128 || /[\u0000-\u001f\u007f-\u009f]/.test(text) ||
+        (out!==""&&!kinds.has(out))) { note("Некорректный фильтр.");return; }
+    const snap=context(), controller=new AbortController(); request=controller;
+    field("search").disabled=true;
+    const timer=window.setTimeout(()=>controller.abort(),6000);
+    try {
+      const data=await metadata({action:"atom_search",query:{text,limit:12,...(out?{output:out}:{}),...(after?{after}:{})}},controller);
+      if (request!==controller || !current(snap) || controller.signal.aborted) return;
+      const page=data?.page;
+      if (!page || !Array.isArray(page.atoms) || page.atoms.length>12 || !Number.isSafeInteger(page.total) ||
+          page.total<page.atoms.length) throw new Error();
+      const fresh=new Map(); let last=after;
+      for (const raw of page.atoms) {
+        if (typeof raw?.name!=="string" || typeof raw?.version!=="string") throw new Error();
+        const key=raw.name+"@"+raw.version;
+        if (!literalChainOperation(key) || key<=last) throw new Error();
+        last=key;
+        const atom=descriptor(raw);
+        if (atom && (!out||atom.output===out)) fresh.set(key,atom);
+      }
+      if (page.next!==undefined && (!page.atoms.length || page.next!==last)) throw new Error();
+      rows=fresh; cursor=page.next??"";
+      field("results").replaceChildren(...Array.from(rows.values(), atom=>{
+        const li=document.createElement("li"), span=document.createElement("span");
+        span.textContent=label(atom);
+        li.append(span,button("Выбрать точную версию",()=>{ void selectAtom(atom); }));
+        return li;
+      }));
+      note("Найдено в каталоге: "+page.total+". Подходящих по типам и числу портов на странице: "+rows.size+". Выберите явно.");
+    } catch {
+      if (request===controller && current(snap)) note("Не удалось проверить каталог.");
+    } finally {
+      window.clearTimeout(timer);
+      if (request===controller) {request=null;field("search").disabled=false;field("next").disabled=!cursor;}
+    }
+  }
+  field("search").addEventListener("click",()=>{void search();});
+  field("next").addEventListener("click",()=>{if(cursor)void search(cursor);});
+  field("add-literal").addEventListener("click",()=>{
+    if (!visible()) return;
+    try {
+      const kind=field("literal-kind").value, wire=scalar(kind,field("literal-value").value), key=kind+":"+wire;
+      if (literals.has(key) || literals.size>=(profile()==="expression"?4:8)) throw new Error();
+      cancelSearch(); literals.set(key,{kind,wire});renderSelected();
+      note("Литерал добавлен. Генерации не было.");
+    } catch {note("Литерал неверен, повторяется или превышен предел.");}
+  });
+  function goalText() {
+    const expression=profile()==="expression", a=field("name-a").value, b=field("name-b").value,
+          ka=field("kind-a").value, kb=field("kind-b").value, out=field("output").value;
+    if (!kinds.has(ka)||!kinds.has(out)||expression&&(!STARTER_ID.test(a)||!STARTER_ID.test(b)||a===b||!kinds.has(kb)) ||
+        selected.size<1||selected.size>12||literals.size<1||literals.size>(expression?4:8)) throw new Error();
+    const depth=boundedInt("depth",3), states=boundedInt("states",4096), candidates=boundedInt("candidates",8);
+    const contract=expression?'"inputs": '+JSON.stringify(Object.fromEntries([[a,ka],[b,kb]])):'"input": '+JSON.stringify(ka);
+    // Only exact validated scalar tokens are emitted raw; no lossy JSON parse/stringify of Int64.
+    const choices=Array.from(literals.values(),({kind,wire})=>'{"kind": '+JSON.stringify(kind)+', "value": '+wire+'}');
+    // Match Go json.Marshal's default EscapeHTML size accounting without changing the emitted goal tokens.
+    const nativeWire = ({kind,wire}) => kind==="string" ?
+      wire.replace(/[<>&\u2028\u2029]/g, ch=>"\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0")) : wire;
+    if (new Blob([Array.from(literals.values(),nativeWire).join("")]).size>4096) throw new Error();
+    const raw='{\n  "schema": 1,\n  '+contract+',\n  "output": '+JSON.stringify(out)+',\n  "allow": '+JSON.stringify(Array.from(selected.keys()))+
+      ',\n  "literals": [\n    '+choices.join(',\n    ')+'\n  ],\n  "'+(expression?'max_calls':'max_depth')+'": '+depth+
+      ',\n  "max_states": '+states+',\n  "max_candidates": '+candidates+'\n}\n';
+    if (!literalChainGoalAllowed(raw)) throw new Error();
+    return raw;
+  }
+  field("build").addEventListener("click",()=>{
+    if (!visible() || request) return;
+    let raw;
+    try {raw=goalText();} catch {note("Проверьте типы, имена, выбранные атомы, литералы и пределы.");return;}
+    const snap=context();
+    if (snap.goal!=="" && snap.goal!==raw && !window.confirm("Заменить текущий текст цели Lab? Формула и входы останутся без изменений.")) return;
+    if (!current(snap)) return;
+    clearLabLiteralChain();
+    literalChainGoal.value=raw; literalChainPin.value="";
+    note("Цель собрана. Отдельно закрепите SHA-256 и нажмите «Сгенерировать без выполнения».");
+  });
+})();
+// End visual typed goal builder.
+
+// Inert event-to-Worker route review. No owner Store, scheduler, event or Worker execution.
+(() => {
+  const field = name => el("event-worker-review-"+name);
+  const panel=field("panel"), form=field("form"), tools=el("compose-tools");
+  const roles=["event","worker"].map(role=>Object.fromEntries(["file","document","plan"].map(k=>[k,field(role+"-"+k)])));
+  const settings=["attempts","source","type","not-before","deadline"].map(field);
+  let ticket=0, pending=null, ready=null;
+  const open=()=>location.hash==="#compose"&&panel.open&&tools.open;
+  function clear(message="") {
+    ticket++;
+    pending?.abort();pending=null;ready=null;
+    field("check").disabled=false;field("cancel").disabled=true;form.removeAttribute("aria-busy");
+    field("result").hidden=true;field("download").disabled=true;field("download-trigger").disabled=true;
+    for(const name of ["contracts","binding","spec-pin","trigger"])field(name).textContent="";
+    for(const name of ["spec","command"])field(name).value="";
+    field("status").textContent=message;
+  }
+  for(const node of [...settings,...roles.flatMap(x=>Object.values(x)),formula,inputs,importer,el("builtin-example")])
+    for(const event of node===importer?["formula-import-accepted"]:node.type==="file"?["change"]:["input","change"])
+      node.addEventListener(event,()=>clear());
+  const disclosure=new MutationObserver(changes=>{if(changes.some(c=>c.oldValue!==null))clear();});
+  for(const node of [panel,tools])disclosure.observe(node,{attributes:true,attributeFilter:["open"],attributeOldValue:true});
+  window.addEventListener("hashchange",()=>clear());
+  field("cancel").addEventListener("click",()=>clear("Проверка отменена."));
+  const snapshot=()=>({ticket,revision,formula:formula.value,inputs:inputs.value,
+    rows:roles.map(x=>({file:x.file.files[0],document:x.document.value,plan:x.plan.value})),
+    values:settings.map(x=>x.value)});
+  function current(view) {
+    const now=snapshot();
+    return open()&&view.ticket===now.ticket&&view.revision===now.revision&&view.formula===now.formula&&view.inputs===now.inputs&&
+      now.rows.every((r,i)=>r.file===view.rows[i].file&&r.document===view.rows[i].document&&r.plan===view.rows[i].plan)&&
+      now.values.every((v,i)=>v===view.values[i]);
+  }
+  const scalar=(v,max)=>typeof v==="string"&&v!==""&&v.isWellFormed()&&new Blob([v]).size<=max&&!/[\u0000-\u001f\u007f-\u009f]/.test(v);
+  function declared(values) {
+    const [attempts,source,type,not_before,deadline]=values;
+    // Time ordering and RFC3339Nano semantics belong to native validation, never Date/Number coercion.
+    const time=/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})$/;
+    if(!/^(?:[1-9]|1[0-6])$/.test(attempts)||!scalar(source,256)||!scalar(type,128)||
+      !scalar(not_before,40)||!scalar(deadline,40)||!time.test(not_before)||!time.test(deadline))throw new Error();
+    return {attempts:Number(attempts),trigger:{source,type,not_before,deadline}};
+  }
+  function ports(v) {
+    return v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length<=128&&
+      Object.entries(v).every(([name,kind])=>STARTER_ID.test(name)&&STARTER_KINDS.includes(kind));
+  }
+  function contract(v,row) {
+    if(!galleryFields(v,"document_sha256,inputs,outputs,plan_sha256")||
+       v.document_sha256!==row.document||v.plan_sha256!==row.plan||!ports(v.inputs)||!ports(v.outputs))throw new Error();
+    return v;
+  }
+  // Read only this panel's bounded UTF-8 reply. JSON.parse alone accepts
+  // duplicate names (including escaped equivalents) and lone surrogates.
+  // Keep the ordinary shared gallery reader and other routes unchanged.
+  async function readReviewReply(response) {
+    const contentType=response.headers.get("Content-Type");
+    if (!response.ok || !response.body || typeof contentType!=="string" ||
+        !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(contentType.trim())) throw new Error();
+    const reader=response.body.getReader(), decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
+    let n=0,text="";
+    try {
+      while (true) {
+        const {value,done}=await reader.read();
+        if (done) {
+          text+=decoder.decode();
+          return uniqueCaptureJSON(text,(key,value,context)=>{
+            if (!key.isWellFormed() || typeof value==="string"&&!value.isWellFormed()) throw new Error();
+            if (typeof value==="number" && (!Number.isSafeInteger(value) ||
+                !/^(?:0|[1-9][0-9]*)$/.test(context?.source??""))) throw new Error();
+            return value;
+          },6);
+        }
+        n+=value.byteLength;
+        if(n>64*1024) throw new Error();
+        text+=decoder.decode(value,{stream:true});
+      }
+    } finally {
+      void reader.cancel().catch(()=>{});
+    }
+  }
+  async function validate(data,view,settings) {
+    if(!galleryFields(data,"attempts,binding,event,queue_profile,route_spec_json,route_spec_sha256,schema,trigger,worker")||
+      data.schema!==1||data.queue_profile!=="local-v1"||data.attempts!==settings.attempts||
+      !isReceiptPin(data.binding)||!isReceiptPin(data.route_spec_sha256)||
+      typeof data.route_spec_json!=="string"||!data.route_spec_json.isWellFormed()||
+      new Blob([data.route_spec_json]).size>16*1024||await servicePackSHA(data.route_spec_json)!==data.route_spec_sha256||
+      !galleryFields(data.trigger,"deadline,not_before,source,type")||
+      Object.entries(settings.trigger).some(([k,v])=>data.trigger[k]!==v))throw new Error();
+    const e=contract(data.event,view.rows[0]),w=contract(data.worker,view.rows[1]);
+    if(!galleryFields(e.outputs,"result")||e.outputs.result!=="object")throw new Error();
+    const spec=JSON.parse(data.route_spec_json);
+    if(!galleryFields(spec,"attempts,event_plan_sha256,event_sha256,queue_profile,schema,worker_plan_sha256,worker_sha256")||
+      spec.schema!==1||spec.queue_profile!=="local-v1"||spec.attempts!==settings.attempts||
+      spec.event_sha256!==e.document_sha256||spec.event_plan_sha256!==e.plan_sha256||
+      spec.worker_sha256!==w.document_sha256||spec.worker_plan_sha256!==w.plan_sha256)throw new Error();
+    const canonical=JSON.stringify({attempts:settings.attempts,event_plan_sha256:e.plan_sha256,event_sha256:e.document_sha256,
+      queue_profile:"local-v1",schema:1,worker_plan_sha256:w.plan_sha256,worker_sha256:w.document_sha256});
+    if(data.route_spec_json!==canonical)throw new Error();
+    return data;
+  }
+  form.addEventListener("submit",async event=>{
+    event.preventDefault();
+    if(!open()||pending)return;
+    clear();
+    const view=snapshot();
+    let conf;
+    try{
+      conf=declared(view.values);
+      if(view.rows.some(r=>!r.file?.size||r.file.size>256*1024||!isReceiptPin(r.document)||!isReceiptPin(r.plan)))throw new Error();
+    }catch{field("status").textContent="Нужны два точных JSON-файла, четыре SHA-256 и допустимое объявление окна.";return;}
+    const controller=new AbortController();pending=controller;
+    const active=()=>pending===controller&&!controller.signal.aborted&&current(view);
+    field("check").disabled=true;field("cancel").disabled=false;form.setAttribute("aria-busy","true");
+    field("status").textContent="Сверяем файлы и проверяем ровно два плана без исполнения…";
+    const timer=window.setTimeout(()=>{if(pending===controller)clear("Время проверки истекло. Маршрут не подготовлен.");},8000);
+    try{
+      const reviewed=[];
+      for(const r of view.rows){
+        const raw=await exactReplayUTF8(r.file,256*1024);
+        if(!active())return;
+        if(await servicePackSHA(raw)!==r.document)throw new Error();
+        if(!active())return;
+        reviewed.push({document_base64:servicePackBase64(raw),expected_document:r.document,expected_plan:r.plan});
+      }
+      const body=JSON.stringify({action:"event_worker_review",event_document:reviewed[0],worker_document:reviewed[1],...conf});
+      if(new Blob([body]).size>REQUEST_LIMIT||!active())throw new Error();
+      const response=await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body,
+        credentials:"same-origin",redirect:"error",referrerPolicy:"same-origin",signal:controller.signal});
+      if(!active())return;
+      if(!response.ok||response.redirected||response.url!==new URL("/api/authoring",location.href).href)throw new Error();
+      const data=await validate(await readReviewReply(response),view,conf);
+      if(!active())return;
+      const display=(label,c)=>label+"\nВходы: "+JSON.stringify(c.inputs)+"\nВыходы: "+JSON.stringify(c.outputs)+
+        "\nSHA-256 файла: "+c.document_sha256+"\nSHA-256 плана: "+c.plan_sha256;
+      field("contracts").textContent=display("Событие",data.event)+"\n\n"+display("Worker",data.worker)+
+        "\n\nПрофиль local-v1; попыток Worker: "+data.attempts+". Поля будущего result не проверялись.";
+      field("binding").textContent=data.binding;field("spec-pin").textContent=data.route_spec_sha256;
+      field("spec").value=data.route_spec_json;
+      const triggerRaw=JSON.stringify({schema:1,kind:"event-worker-trigger-draft",trigger:data.trigger},null,2)+"\n";
+      field("trigger").textContent=triggerRaw;
+      field("command").value="atomloom event-worker-review --event-document event-plan.json --worker-document worker-plan.json --route-spec route.json --expect-route-spec "+data.route_spec_sha256;
+      ready={view,raw:data.route_spec_json,triggerRaw};
+      field("result").hidden=false;field("download").disabled=false;field("download-trigger").disabled=false;
+      field("status").textContent="Два плана и объявленное окно проверены без исполнения. Хранилище не открыто, маршрут не создан.";
+    }catch{
+      if(active())field("status").textContent="Проверка отклонена. Спецификация не готова. Запуска не было.";
+    }finally{
+      window.clearTimeout(timer);
+      if(pending===controller){pending=null;field("check").disabled=false;field("cancel").disabled=true;form.removeAttribute("aria-busy");}
+    }
+  });
+  field("download").addEventListener("click",()=>{
+    if(!ready||pending||field("download").disabled||!current(ready.view))return;
+    downloadBinaryPreview(ready.raw,"application/json;charset=utf-8","route.json");
+  });
+  field("download-trigger").addEventListener("click",()=>{
+    if(!ready||pending||field("download-trigger").disabled||!current(ready.view))return;
+    downloadBinaryPreview(ready.triggerRaw,"application/json;charset=utf-8","event-trigger-draft.json");
+  });
+})();
+// End inert event-to-Worker route review.
+
+// Universal project Lab: independent pane, no changes to Workspace editors.
+(()=>{
+ const field=n=>document.getElementById("project-lab-"+n);
+ if(!field("list"))return;
+ const active=()=>location.hash==="#lab";
+ const pin=s=>/^[0-9a-f]{64}$/.test(s);
+ const dec=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
+ const enc=new TextEncoder();
+ let generation=0,inputGeneration=0,current=null,jobID=null,jobState="",reportRaw=null,freezePin=null,requestBusy=false,timer=null,pollController=null;
+ const status=s=>{field("status").textContent=s;};
+ const parse=text=>{
+  if(text.startsWith("\uFEFF")||enc.encode(text).length>1<<20)throw Error();
+  return uniqueCaptureJSON(text,(k,v,c)=>{
+   if(!k.isWellFormed()||(typeof v==="string"&&!v.isWellFormed()))throw Error();
+   if(typeof v!=="number")return v;
+   const t=c?.source;if(typeof t!=="string"||!/^(?:0|-?[1-9][0-9]{0,18})$/.test(t))throw Error();
+   const n=BigInt(t);if(n< -9223372036854775808n||n>9223372036854775807n)throw Error();return n;
+  },32);
+ };
+ function exact(v,pretty=false,depth=0){
+  if(depth>32)throw Error();
+  if(typeof v==="bigint")return v.toString();
+  if(typeof v==="number")throw Error();
+  if(v===null||typeof v==="string"||typeof v==="boolean")return JSON.stringify(v);
+  const nl=pretty?"\n":"",pad=pretty?"  ".repeat(depth+1):"",end=pretty?"  ".repeat(depth):"",gap=pretty?" ":"";
+  if(Array.isArray(v))return v.length?"["+nl+pad+v.map(x=>exact(x,pretty,depth+1)).join(","+nl+pad)+nl+end+"]":"[]";
+  if(v&&typeof v==="object"){const rows=Object.entries(v).map(([k,x])=>JSON.stringify(k)+":"+gap+exact(x,pretty,depth+1));return rows.length?"{"+nl+pad+rows.join(","+nl+pad)+nl+end+"}":"{}";}
+  throw Error();
+ }
+ async function rawResponse(r){
+  if(!/^application\/json(?:; charset=utf-8)?$/i.test(r.headers.get("Content-Type")||"")||!r.body)throw Error();
+  const reader=r.body.getReader(),chunks=[];let count=0;
+  try{while(true){const {done,value}=await reader.read();if(done)break;count+=value.byteLength;if(count>1<<20){await reader.cancel();throw Error();}chunks.push(value);}}finally{reader.releaseLock();}
+  const raw=new Uint8Array(count);let pos=0;for(const chunk of chunks){raw.set(chunk,pos);pos+=chunk.length;}
+  const data=parse(dec.decode(raw));if(!data||typeof data!=="object"||Array.isArray(data))throw Error();
+  if(!r.ok)throw Error(typeof data.error?.code==="string"?data.error.code:"error");
+  return {data,raw};
+ }
+ async function call(action,fields={},signal){
+  return rawResponse(await fetch("/api/authoring",{method:"POST",headers:{"Content-Type":"application/json"},body:exact({action:"lab_project_"+action,...fields}),cache:"no-store",redirect:"error",credentials:"same-origin",signal}));
+ }
+ const bound=()=>{if(!current)throw Error();return {project_id:current.id,expected_project:current.pin};};
+ const val=n=>field(n).value;
+ const fileBytes=async(n,limit)=>{const f=field(n).files?.[0];if(!f||f.size===0||f.size>limit)throw Error();const raw=new Uint8Array(await f.arrayBuffer());if(raw.length!==f.size)throw Error();return raw;};
+ const bytes64=raw=>{let bin="";for(let i=0;i<raw.length;i+=32768)bin+=String.fromCharCode(...raw.subarray(i,i+32768));return btoa(bin);};
+ const un64=x=>{if(typeof x!=="string"||x.length>2<<20)throw Error();const a=Uint8Array.from(atob(x),c=>c.charCodeAt(0));if(bytes64(a)!==x)throw Error();return a;};
+ const digest=async raw=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",raw)),x=>x.toString(16).padStart(2,"0")).join("");
+ function save(name,raw){const u=URL.createObjectURL(new Blob([raw],{type:"application/json"})),a=document.createElement("a");a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}
+ function plProjectList(rows){
+  const list=field("project-list");list.replaceChildren();
+  if(!Array.isArray(rows)||rows.length===0){const p=document.createElement("p");p.className="hint";p.textContent="Нет проектов. Создайте исследование.";list.append(p);return;}
+  for(const row of rows){if(!row||typeof row.id!=="string"||typeof row.title!=="string"||!pin(row.project_sha256))throw Error("Список проектов");
+   const item=document.createElement("div"),b=document.createElement("button"),title=document.createElement("span"),sub=document.createElement("small");item.setAttribute("role","listitem");b.type="button";b.dataset.projectId=row.id;b.title=row.title;title.textContent=row.title;sub.textContent=row.candidate_count.toString()+" вариантов";b.append(title,sub);b.setAttribute("aria-current",field("choose").value===row.id?"true":"false");b.addEventListener("click",()=>{field("choose").value=row.id;field("choose").dispatchEvent(new Event("change",{bubbles:true}));});item.append(b);list.append(item);
+  }
+ }
+ function plProjectSelection(){for(const b of field("project-list").querySelectorAll("button"))b.setAttribute("aria-current",b.dataset.projectId===field("choose").value?"true":"false");}
+ function plStage(n){for(const k of ["setup","inspect","select","verify"]){const x=field("stage-"+k);if(k===n)x.setAttribute("aria-current","step");else x.removeAttribute("aria-current");}}
+ function plRenderResult(result){
+  const summary=field("result-summary"),box=field("result-table");box.replaceChildren();if(!result){summary.textContent="Исследование ещё не запущено.";return;}
+  function table(head,rows,winner){const t=document.createElement("table"),h=document.createElement("thead"),b=document.createElement("tbody"),tr=document.createElement("tr");t.setAttribute("role","table");h.setAttribute("role","rowgroup");b.setAttribute("role","rowgroup");tr.setAttribute("role","row");for(const name of head){const x=document.createElement("th");x.scope="col";x.setAttribute("role","columnheader");x.textContent=name;tr.append(x);}h.append(tr);for(const [id,...cols] of rows){const row=document.createElement("tr");row.setAttribute("role","row");if(id===winner)row.dataset.winner="true";for(const [i,v] of [id,...cols].entries()){const td=document.createElement("td");td.setAttribute("role","cell");td.dataset.label=head[i];td.textContent=v===undefined?"—":String(v);row.append(td);}b.append(row);}t.append(h,b);box.append(t);}
+  if(result.kind==="compile_only"&&Array.isArray(result.documents)){
+   summary.textContent="Структура проверена: "+result.documents.length+" документов. Исполнение не проводилось.";
+   table(["Документ","Входов","Выходов","Шагов"],result.documents.map(d=>[d.id,Object.keys(d.inputs||{}).length,Object.keys(d.graph?.outputs||{}).length,d.graph?.nodes?.length]));return;
+  }
+  if(result.kind==="aggregate_native_selection"&&result.selection){
+   const s=result.selection;const best=Array.isArray(s.scores)?s.scores.find(r=>r.id===s.winner):null;summary.textContent=s.status==="selected"?"Закреплён вариант: "+s.winner+(best?" · "+best.total_score.toString()+" баллов · "+best.scored.toString()+" проверок":""):s.status==="ambiguous"?"Несколько сопоставимых вариантов. Выбор не сделан.":"Нет подходящего варианта. Проверьте ограничения, критерий и данные.";
+   if(Array.isArray(s.scores)){
+    table(["Вариант","Баллы","Проверено","Ошибки","Вызовы","Шаги","Байты"],s.scores.map(r=>[r.id,r.total_score,r.scored,r.failed,r.counters?.native_calls,r.counters?.step_budget_used,r.counters?.output_byte_budget_used]),s.winner);
+    const max=s.scores.reduce((m,r)=>typeof r.total_score==="bigint"&&r.total_score>m?r.total_score:m,0n);
+    if(max>0n&&max<=64000000n){
+     const chart=document.createElement("div");chart.className="pl-score-chart";const label=document.createElement("p");label.textContent="Относительный балл: шкала до максимального результата в этом запуске";chart.append(label);
+     for(const r of s.scores){if(typeof r.total_score!=="bigint"||r.total_score<0n||r.total_score>max)continue;const row=document.createElement("div"),name=document.createElement("span"),meter=document.createElement("meter");name.textContent=r.id+" · "+r.total_score.toString();meter.min=0;meter.max=Number(max);meter.value=Number(r.total_score);meter.setAttribute("aria-label",name.textContent);row.append(name,meter);chart.append(row);}box.append(chart);
+    }
+   }return;
+  }
+  if(result.kind==="aggregate_native_verification"&&result.verification){const v=result.verification;summary.textContent=(v.status==="passed"?"Независимая проверка пройдена.":"Независимая проверка не пройдена.")+" "+v.total_score.toString()+" баллов · "+v.scored.toString()+" проверок.";field("holdout-details").open=false;table(["Вариант","Баллы","Проверено","Ошибки"],[[v.winner,v.total_score,v.scored,v.failed]]);return;}
+  summary.textContent="Получена квитанция. Подробности в точном отчёте.";
+ }
+ function plProject(p,s){
+  field("current-title").textContent=p.title;field("current-state").textContent="Открыт без исполнения";
+  field("summary").textContent=p.candidates.length+" вариантов · "+Object.keys(s.experiment.contract.inputs).length+" входов · "+Object.keys(s.experiment.contract.outputs).length+" выходов";
+  field("identity").textContent=p.id+" · "+s.experiment.dataset+" / "+s.experiment.revision+" · SHA-256 "+current.pin;
+  plStage("setup");
+ }
+
+ function clearReport(){reportRaw=null;freezePin=null;field("report").textContent="";field("report-download").disabled=true;plRenderResult(null);}
+ function updateJobControls(){field("progress").hidden=jobState!=="running";field("inspect").disabled=!current||jobState==="running";field("select").disabled=!current||jobState==="running";field("download").disabled=!current||jobState==="running";field("verify").disabled=!current||jobState==="running";field("refresh").disabled=!current||jobID===null;field("recover").disabled=!current||jobID!==null;field("cancel").disabled=!current||jobID===null||jobState!=="running";}
+ function stopPoll(){clearTimeout(timer);timer=null;if(pollController){pollController.abort();pollController=null;}}
+ function resetJob(){stopPoll();jobID=null;jobState="";clearReport();updateJobControls();}
+ function clearVerification(){for(const n of ["freeze-pin","artifact-pin","plan-pin","scorer-pin","holdout-id","holdout-pin","holdout-file"])field(n).value="";}
+ function clearProject(){generation++;current=null;resetJob();clearVerification();field("document").value="";field("contract").textContent="";field("current-title").textContent="Выберите исследование";field("current-state").textContent="Не открыт";field("summary").textContent="Откройте готовый проект или создайте свой.";field("identity").textContent="Нет открытого проекта";field("holdout-details").open=false;plStage("setup");status("");}
+ function matches(x,b=current){return b&&x?.project_id===b.id&&x?.project_sha256===b.pin;}
+ 
+ function showJob(x,raw,g){
+  if(!active()||generation!==g||!current)return;
+  if(!matches(x.job)||typeof x.job.id!=="bigint"||x.job.id!==jobID||!["running","completed","failed","canceled"].includes(x.job.state)){clearReport();throw Error("job scope");}
+  if(x.job.result&&x.job.result.project_id!==current.id){clearReport();throw Error("result scope");}
+  jobState=x.job.state;updateJobControls();field("current-state").textContent=({running:"Выполняется",completed:"Завершено",failed:"Отказ",canceled:"Отменено"})[jobState];plStage(x.job.kind==="inspect"?"inspect":x.job.kind==="select"?"select":x.job.kind==="verify"?"verify":"setup");
+  status("Задание "+x.job.id.toString()+": "+({running:"выполняется",completed:"завершено",failed:"отказ",canceled:"отменено"})[x.job.state]+(x.job.code?" ("+x.job.code+")":""));
+  if(x.job.state==="completed"){
+   field("report").textContent=exact(x.job.result,true);plRenderResult(x.job.result);reportRaw=raw;field("report-download").disabled=false;
+   if(pin(x.job.result?.freeze_sha256||"")){freezePin=x.job.result.freeze_sha256;if(x.job.result.kind==="aggregate_native_selection")field("holdout-details").open=true;}
+  }
+  if(x.job.state==="running")timer=setTimeout(()=>poll(g),350);
+ }
+ async function poll(g=generation,recover=false){
+  clearTimeout(timer);timer=null;
+  if(!active()||g!==generation||!current||pollController||(!recover&&jobID===null))return;
+  const b=current,controller=new AbortController();pollController=controller;
+  try{
+   const x=await call("status",{...bound(),job_id:recover?0n:jobID},controller.signal);
+   if(active()&&g===generation&&current===b&&pollController===controller){
+    if(!matches(x.data.job,b)||typeof x.data.job?.id!=="bigint"||x.data.job.id<=0n||(!recover&&x.data.job.id!==jobID))throw Error("job scope");
+    if(recover)jobID=x.data.job.id;
+    showJob(x.data,x.raw,g);
+   }
+  }catch(e){if(active()&&g===generation&&pollController===controller)status("Состояние недоступно. Проверьте его вручную: "+e.message);}
+  finally{if(pollController===controller)pollController=null;}
+ }
+ function action(n,fn){field(n).addEventListener("click",async()=>{
+  if(!active()||requestBusy)return;requestBusy=true;const g=generation,ig=inputGeneration;
+  const fresh=()=>{if(!active()||g!==generation||ig!==inputGeneration)throw Error("stale");};
+  try{await fn(fresh,g);}catch(e){if(active()&&g===generation)status("Отказ: "+(e.message||"неверные данные или хеш"));}
+  finally{requestBusy=false;}
+ });}
+ action("list",async(fresh)=>{const {data}=await call("list");fresh();clearProject();field("choose").replaceChildren();for(const row of data.projects){const o=document.createElement("option");o.value=row.id;o.dataset.pin=row.project_sha256;o.textContent=row.title;field("choose").append(o);}plProjectList(data.projects);status("Проекты в памяти: "+data.projects.length);});
+ action("open",async(fresh)=>{const o=field("choose").selectedOptions[0];if(!o||!pin(o.dataset.pin))throw Error();const {data}=await call("open",{project_id:o.value,expected_project:o.dataset.pin});const bytes=un64(data.project_base64);if(await digest(bytes)!==o.dataset.pin||data.project_id!==o.value||data.project_sha256!==o.dataset.pin)throw Error();const text=dec.decode(bytes),p=parse(text),s=parse(p.spec_text);fresh();resetJob();clearVerification();current={id:o.value,pin:o.dataset.pin};updateJobControls();field("document").value=text;field("contract").textContent=exact({contract:s.experiment.contract,scorer:s.experiment.scorer,validation_dataset_id:p.validation_dataset_id,holdout_dataset_id:p.holdout_dataset_id,validation_sha256:s.experiment.validation_sha256,holdout_sha256:s.experiment.holdout_sha256,budgets:{validation:s.validation_budget,holdout:s.holdout_budget}},true);plProject(p,s);status("Проект открыт без исполнения.");});
+ action("register",async(fresh)=>{const raw=await fileBytes("import",384<<10),p=val("import-pin");if(!pin(p)||await digest(raw)!==p)throw Error();fresh();await call("register",{project_base64:bytes64(raw),expected_project:p});fresh();status("Проект зарегистрирован. Обновите список.");});
+ action("register-dataset",async(fresh)=>{const role=val("dataset-role"),p=val("dataset-pin");if(!pin(p))throw Error();let data="";if(role==="validation"){const raw=await fileBytes("dataset-file",256<<10);if(await digest(raw)!==p)throw Error();data=bytes64(raw);}else if(field("dataset-file").files.length)throw Error();fresh();await call("register_dataset",{id:val("dataset-id"),dataset:val("dataset-name"),revision:val("dataset-rev"),role,expected_dataset:p,data_base64:data});fresh();status("ID зарегистрирован.");});
+ async function start(kind,fields,fresh,g){const x=await call(kind,fields);fresh();if(!matches(x.data)||typeof x.data.job_id!=="bigint"||x.data.job_id<1n)throw Error();resetJob();jobID=x.data.job_id;jobState="running";updateJobControls();await poll(g);}
+ for(const kind of ["inspect","select"])action(kind,async(fresh,g)=>start(kind,bound(),fresh,g));
+ action("verify",async(fresh,g)=>{const fields={...bound(),expected_freeze:val("freeze-pin"),expected_artifact:val("artifact-pin"),expected_plan:val("plan-pin"),expected_scorer:val("scorer-pin"),holdout_dataset_id:val("holdout-id"),expected_holdout:val("holdout-pin"),holdout_base64:""};for(const k of ["expected_freeze","expected_artifact","expected_plan","expected_scorer","expected_holdout"])if(!pin(fields[k]))throw Error();if(field("holdout-file").files.length){const raw=await fileBytes("holdout-file",256<<10);if(await digest(raw)!==fields.expected_holdout)throw Error();fields.holdout_base64=bytes64(raw);}fresh();await start("verify",fields,fresh,g);});
+ action("download",async(fresh)=>{const k=val("freeze-pin")||freezePin;if(!pin(k||""))throw Error();const {data}=await call("download",{...bound(),expected_freeze:k});const a=un64(data.artifact_base64),f=un64(data.freeze_base64);const b=parse(dec.decode(f));if(!matches(data)||!matches(b)||b.native?.artifact_sha256!==data.artifact_sha256||await digest(f)!==k||await digest(a)!==data.artifact_sha256)throw Error();fresh();save("project-freeze.json",f);save("native-artifact.json",a);});
+ action("refresh",async(_,g)=>poll(g));
+ action("recover",async(_,g)=>poll(g,true));
+ action("cancel",async(fresh,g)=>{if(jobID===null)throw Error();stopPoll();const x=await call("cancel",{...bound(),job_id:jobID});fresh();if(!matches(x.data.job)||x.data.job.id!==jobID)throw Error("job scope");await poll(g);});
+ action("report-download",async(fresh)=>{if(!reportRaw)throw Error();fresh();save("project-job-receipt.json",reportRaw);});
+ // New Study: exact project authoring only. Existing native Lab owns evaluation.
+ const w=n=>field("w-"+n), wstatus=s=>{w("status").textContent=s;};
+ let wStep=1,wEpoch=0,wBusy=false,wCandidates=[],wScorer=null,wDraft=null,wGrid=null,wController=null;
+ const wID=s=>typeof s==="string"&&/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(s);
+ const wText=(s,max)=>typeof s==="string"&&s.isWellFormed()&&s.trim()!==""&&enc.encode(s).length<=max;
+ const wNum=(s,lo,hi)=>{if(!/^(?:0|-?[1-9][0-9]{0,18})$/.test(s))throw Error("Целое число");const n=BigInt(s);if(n<lo||n>hi)throw Error("Число вне границ");return n;};
+ const wSamePorts=(x,y)=>x&&y&&Object.keys(x).length===Object.keys(y).length&&Object.keys(x).every(k=>Object.hasOwn(y,k)&&x[k]===y[k]);
+ const wHash=s=>digest(enc.encode(s));
+ function wDiscardDraft(){wDraft=null;w("document").value="";w("digest").textContent="";w("download").disabled=w("register").disabled=true;}
+ function wInvalidate(){wEpoch++;wDiscardDraft();if(wController){wController.abort();wController=null;}}
+ function wStepTo(n){wStep=Math.max(1,Math.min(4,n));for(const x of field("wizard").querySelectorAll("[data-pl-step]"))x.hidden=Number(x.dataset.plStep)!==wStep;w("step-info").textContent="Шаг "+wStep+" из 4";w("back").disabled=wStep===1;w("next").disabled=wStep===4;}
+ function wReset(){wInvalidate();wCandidates=[];wScorer=null;wGrid=null;for(const n of ["title","id","dataset","revision","validation-id","validation-pin","holdout-id","holdout-pin","cutoff","validation-file","candidate-id","formula-file","formula","description","scorer","values-a","values-b"])w(n).value="";w("candidate-id").value="candidate1";w("axis-a").replaceChildren();w("axis-b").replaceChildren();wRenderCandidates();wStepTo(1);wstatus("");}
+ function wCutoff(s){
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(s))throw Error("Укажите границу UTC");
+  const full=s.length===16?s+":00":s,t=Date.parse(full+"Z");
+  if(!Number.isSafeInteger(t)||t%1000||new Date(t).toISOString().slice(0,19)!==full)throw Error("Неверная дата");
+  const n=BigInt(t/1000);if(n<1n||n>253402300799n)throw Error("Граница вне диапазона");return n;
+ }
+ function wMeta(){
+  const q={id:w("id").value,title:w("title").value,dataset:w("dataset").value,revision:w("revision").value,validation_id:w("validation-id").value,holdout_id:w("holdout-id").value,validation_pin:w("validation-pin").value,holdout_pin:w("holdout-pin").value,cutoff:wCutoff(w("cutoff").value)};
+  if(![q.id,q.dataset,q.revision,q.validation_id,q.holdout_id].every(wID)||q.validation_id===q.holdout_id||!wText(q.title,256)||!pin(q.validation_pin)||!pin(q.holdout_pin)||q.validation_pin===q.holdout_pin)throw Error("Укажите разные ID и SHA-256 двух наборов, название и cutoff.");
+  return q;
+ }
+ function wAction(n,fn){w(n).addEventListener("click",async()=>{
+  if(!active()||field("wizard").hidden||wBusy||requestBusy)return;
+  wBusy=true;requestBusy=true;const g=wEpoch,controller=new AbortController();wController=controller;
+  const fresh=()=>{if(!active()||field("wizard").hidden||g!==wEpoch||controller.signal.aborted||wController!==controller)throw Error("Данные изменились");};
+  try{await fn(fresh,controller.signal);}catch(e){if(active()&&g===wEpoch&&!field("wizard").hidden)wstatus("Отказ: "+(e.message||"неверные данные"));}
+  finally{if(wController===controller)wController=null;wBusy=false;requestBusy=false;}
+ });}
+ async function wPost(path,body,signal){
+  const text=exact(body);if(enc.encode(text).length>1<<20)throw Error("Запрос слишком велик");
+  const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:text,cache:"no-store",redirect:"error",credentials:"same-origin",signal});
+  if(r.redirected||r.url!==new URL(path,location.href).href)throw Error("Адрес ответа");
+  return (await rawResponse(r)).data;
+ }
+ function wDocument(raw){
+  const d=parse(raw),defs=d.definitions,entry=d.entry||d;
+  const all=defs&&typeof defs==="object"&&!Array.isArray(defs)?[entry,...Object.values(defs)]:[entry];
+  const keys=new Set(),local=new Set(defs?Object.keys(defs):[]);
+  const add=k=>{if(typeof k!=="string"||!k||k.length>200)throw Error("Неизвестная операция");if(!local.has(k))keys.add(k);};
+  for(const f of all){if(!Array.isArray(f.steps)||f.steps.length>256)throw Error("Предел шагов");for(const s of f.steps){add(s.use);if(s.control?.cases)for(const k of Object.values(s.control.cases))add(k);}}
+  if(keys.size>128)throw Error("Предел списка атомов");
+  return {allow:[...keys].sort(),bundle:!!defs};
+ }
+ async function wInspectSource(source,signal){
+  if(!wText(source,256<<10))throw Error("Формула пуста или слишком велика");
+  const x=await wPost("/api/preview",{formula:source,inputs:"",execute:false,contract:true},signal);
+  if(x.outputs!==undefined&&x.outputs!==null||!pin(x.hash)||!x.graph||!x.graph.inputs||!x.graph.outputs||!Array.isArray(x.graph.steps)||x.graph.steps.some(s=>s.effect!=="pure"))throw Error("Нужна чистая формула");
+  const raw=x.bundle?x.portable:x.canonical;
+  if(!wText(raw,256<<10))throw Error("Нет переносимого JSON");
+  const d=wDocument(raw);return {raw,sha:await wHash(raw),plan:x.hash,inputs:x.graph.inputs,outputs:x.graph.outputs,allow:d.allow,bundle:d.bundle};
+ }
+ function wContract(rows,description){
+  if(!rows.length)throw Error("Добавьте формулу");
+  const first=rows[0];if(rows.some(c=>!wSamePorts(c.inputs,first.inputs)||!wSamePorts(c.outputs,first.outputs)))throw Error("Типы входов и выходов должны совпадать");
+  return {description,inputs:first.inputs,outputs:first.outputs,allow:[...new Set(rows.flatMap(c=>c.allow))].sort()};
+ }
+ function wRenderCandidates(){const box=w("candidates");box.replaceChildren();for(const c of wCandidates){const d=document.createElement("div"),txt=document.createElement("span"),b=document.createElement("button");txt.textContent=c.id+" · "+Object.keys(c.inputs).length+" входов → "+Object.keys(c.outputs).length+" выходов";b.type="button";b.textContent="Удалить "+c.id;b.addEventListener("click",()=>{wInvalidate();wCandidates=wCandidates.filter(x=>x!==c);wRenderCandidates();});d.append(txt,b);box.append(d);}}
+ function wAddAll(rows){
+  if(wCandidates.length+rows.length>8)throw Error("Не более восьми вариантов");
+  const q=[...wCandidates,...rows];if(new Set(q.map(x=>x.id)).size!==q.length||new Set(q.map(x=>x.plan)).size!==q.length)throw Error("Кандидаты должны быть различными");
+  wContract(q,"Typed candidate contract");wCandidates=q;wDiscardDraft();wRenderCandidates();
+ }
+ field("new").addEventListener("click",()=>{if(!active()||requestBusy)return;wReset();field("wizard").hidden=false;w("title").focus();});
+ field("wizard-close").addEventListener("click",()=>{wInvalidate();field("wizard").hidden=true;field("new").focus();});
+ w("back").addEventListener("click",()=>wStepTo(wStep-1));w("next").addEventListener("click",()=>wStepTo(wStep+1));
+ for(const n of ["title","id","dataset","revision","validation-id","validation-pin","holdout-id","holdout-pin","cutoff","validation-file","candidate-id","formula-file","formula","description","scorer","validation-floor","holdout-floor","v-calls","h-calls","v-steps","h-steps","v-bytes","h-bytes","axis-a","axis-b","values-a","values-b"]){
+  w(n).addEventListener("input",()=>{wInvalidate();if(n==="scorer")wScorer=null;if(n==="formula"||n==="formula-file")wGrid=null;});
+  if(w(n).type==="file")w(n).addEventListener("change",()=>{wInvalidate();if(n==="formula-file")wGrid=null;});
+ }
+ window.addEventListener("hashchange",()=>{wInvalidate();field("wizard").hidden=true;});
+ w("copy-formula").addEventListener("click",()=>{if(!active())return;const s=document.getElementById("formula").value;if(!wText(s,256<<10))return;w("formula").value=s;wInvalidate();wGrid=null;wstatus("Копия исходника взята без выполнения.");});
+ w("copy-scorer").addEventListener("click",()=>{if(!active())return;const s=document.getElementById("formula").value;if(!wText(s,256<<10))return;w("scorer").value=s;wInvalidate();wScorer=null;wstatus("Копия критерия взята без выполнения.");});
+ wAction("read-formula",async(fresh)=>{const raw=await fileBytes("w-formula-file",256<<10);const s=dec.decode(raw);if(!wText(s,256<<10))throw Error("Формат");fresh();w("formula").value=s;wGrid=null;wDiscardDraft();wstatus("Файл прочитан без выполнения.");});
+ wAction("register-validation",async(fresh,signal)=>{const q=wMeta(),raw=await fileBytes("w-validation-file",256<<10);if(await digest(raw)!==q.validation_pin)throw Error("SHA-256 validation не совпадает");fresh();const x=await call("register_dataset",{id:q.validation_id,dataset:q.dataset,revision:q.revision,role:"validation",expected_dataset:q.validation_pin,data_base64:bytes64(raw)},signal);fresh();if(x.data.dataset?.id!==q.validation_id||x.data.dataset.sha256!==q.validation_pin)throw Error("Ответ регистрации");wstatus("Проверочные данные зарегистрированы.");});
+ wAction("register-holdout",async(fresh,signal)=>{const q=wMeta();fresh();const x=await call("register_dataset",{id:q.holdout_id,dataset:q.dataset,revision:q.revision,role:"holdout",expected_dataset:q.holdout_pin,data_base64:""},signal);fresh();if(x.data.dataset?.id!==q.holdout_id||x.data.dataset.sha256!==q.holdout_pin)throw Error("Ответ регистрации");wstatus("Закреплены только метаданные независимой выборки; файл не прочитан.");});
+ wAction("add-candidate",async(fresh,signal)=>{const id=w("candidate-id").value,source=w("formula").value;if(!wID(id)||id==="scorer")throw Error("ID кандидата");const row=await wInspectSource(source,signal);fresh();wAddAll([{id,...row}]);w("candidate-id").value="candidate"+(wCandidates.length+1);wstatus("Вариант скомпилирован без выполнения.");});
+ wAction("inspect-scorer",async(fresh,signal)=>{const row=await wInspectSource(w("scorer").value,signal);fresh();if(!wSamePorts(row.inputs,{actual:"object",expected:"object"})||!wSamePorts(row.outputs,{score:"int64"}))throw Error("Критерий требует actual и expected: object, score: int64");wScorer=row;wDiscardDraft();wstatus("Критерий проверен без исполнения.");});
+ wAction("grid-slots",async(fresh,signal)=>{const row=await wInspectSource(w("formula").value,signal);fresh();if(row.bundle)throw Error("Сетка доступна для плоского JSON");const contract=wContract([row],"Explicit integer grid candidate contract"),text=exact(contract),cp=await wHash(text);fresh();const x=await wPost("/api/authoring",{action:"lab_int_grid_slots",base_base64:bytes64(enc.encode(row.raw)),expected_base:row.sha,expected_plan:row.plan,contract_base64:bytes64(enc.encode(text)),expected_contract:cp},signal);fresh();if(x.schema!==1n||x.base_sha256!==row.sha||x.incumbent_plan!==row.plan||x.contract_sha256!==cp||!Array.isArray(x.slots)||x.slots.length>128)throw Error("Инвентарь параметров");const slots=x.slots;for(const k of ["axis-a","axis-b"]){w(k).replaceChildren();for(const [i,s] of slots.entries()){if(!wID(s.step)||!wID(s.port)||typeof s.operation!=="string")throw Error();wNum(s.value,-9223372036854775808n,9223372036854775807n);const o=document.createElement("option");o.value=String(i);o.textContent=s.step+"."+s.port+" = "+s.value+" · "+s.operation;w(k).append(o);}}wGrid={row,contract,slots,source:w("formula").value};wstatus("Допустимых литералов: "+slots.length+". Выберите два разных.");});
+ wAction("grid-generate",async(fresh,signal)=>{const g=wGrid;if(!g||g.source!==w("formula").value)throw Error("Сначала найдите параметры");const axes=["a","b"].map(k=>{const i=w("axis-"+k).value;if(!/^(0|[1-9][0-9]*)$/.test(i)||!g.slots[Number(i)])throw Error("Выберите параметр");const s=g.slots[Number(i)],v=w("values-"+k).value.split(",").map(x=>wNum(x.trim(),-9223372036854775808n,9223372036854775807n));if(v.length<2||v.length>4||new Set(v).size!==v.length)throw Error("2–4 разных значения");v.sort((a,b)=>a<b?-1:a>b?1:0);return {step:s.step,port:s.port,values:v};});axes.sort((a,b)=>a.step<b.step?-1:a.step>b.step?1:a.port<b.port?-1:a.port>b.port?1:0);const n=axes[0].values.length*axes[1].values.length;if(n+wCandidates.length>8||axes[0].step===axes[1].step&&axes[0].port===axes[1].port)throw Error("Разные параметры, всего не более 8");const req=exact({schema:1n,incumbent_plan:g.row.plan,contract:g.contract,axes,max_candidates:BigInt(n)}),rp=await wHash(req);fresh();const x=await wPost("/api/authoring",{action:"lab_int_grid_candidates",base_base64:bytes64(enc.encode(g.row.raw)),expected_base:g.row.sha,request_base64:bytes64(enc.encode(req)),expected_request:rp},signal);fresh();if(x.schema!==1n||x.status!=="int_literal_grid_candidates"||x.request_sha256!==rp||x.base_sha256!==g.row.sha||x.incumbent_plan!==g.row.plan||!Array.isArray(x.candidates)||x.candidates.length!==n)throw Error("Ответ генератора");const rows=[];let i=0;for(const aa of axes[0].values)for(const bb of axes[1].values){const c=x.candidates[i++];if(c.id!=="candidate"+i||!pin(c.formula_sha256)||!pin(c.plan_sha256)||c.values?.[0]!==aa.toString()||c.values?.[1]!==bb.toString()||await wHash(c.formula_json)!==c.formula_sha256)throw Error("Неполный ответ");const r=await wInspectSource(c.formula_json,signal);if(r.plan!==c.plan_sha256)throw Error("План изменился");rows.push({id:"grid"+i,...r});}fresh();wAddAll(rows);wstatus("Сетка скомпилирована и добавлена; исполнения не было.");});
+ function wBudget(prefix){const b=1099511627776n;return {native_calls:wNum(w(prefix+"-calls").value,0n,b),step_budget_used:wNum(w(prefix+"-steps").value,0n,b),output_byte_budget_used:wNum(w(prefix+"-bytes").value,0n,b)};}
+ wAction("build",async(fresh)=>{const q=wMeta();if(wCandidates.length<2||!wScorer||!wText(w("description").value,4096))throw Error("Нужны кандидаты, проверенный критерий и описание");const contract=wContract(wCandidates,w("description").value);if(contract.allow.length>128)throw Error("Предел списка атомов");const spec=exact({experiment:{schema:1n,dataset:q.dataset,revision:q.revision,validation_sha256:q.validation_pin,holdout_sha256:q.holdout_pin,cutoff_unix:q.cutoff,validation_min_mean:wNum(w("validation-floor").value,0n,1000000n),holdout_min_mean:wNum(w("holdout-floor").value,0n,1000000n),contract,scorer:{sha256:wScorer.sha,plan_sha256:wScorer.plan,allow:wScorer.allow}},validation_budget:wBudget("v"),holdout_budget:wBudget("h")});const sp=await wHash(spec);fresh();const text=exact({schema:1n,id:q.id,title:q.title,spec_text:spec,spec_sha256:sp,scorer_text:wScorer.raw,scorer_sha256:wScorer.sha,candidates:wCandidates.map(c=>({id:c.id,formula_text:c.raw,formula_sha256:c.sha})),validation_dataset_id:q.validation_id,holdout_dataset_id:q.holdout_id});if(!wText(text,384<<10))throw Error("Проект слишком велик");const raw=enc.encode(text),h=await digest(raw);fresh();wDraft={raw,h,id:q.id};w("document").value=text;w("digest").textContent="SHA-256: "+h;w("download").disabled=w("register").disabled=false;wstatus("Проект собран. Проверьте JSON и закрепите хеш. Запуск не выполнен.");});
+ wAction("download",async(fresh)=>{if(!wDraft)throw Error("Сначала соберите проект");fresh();save(wDraft.id+"-project.json",wDraft.raw);});
+ wAction("register",async(fresh,signal)=>{const d=wDraft;if(!d||await digest(d.raw)!==d.h)throw Error("Сначала соберите проект");fresh();const x=await call("register",{project_base64:bytes64(d.raw),expected_project:d.h},signal);fresh();if(x.data.project_id!==d.id||x.data.project_sha256!==d.h)throw Error("Ответ регистрации");w("register").disabled=true;wstatus("Проект зарегистрирован без запуска. Загрузите список и откройте его для проверки.");});
+
+ for(const n of ["freeze-pin","artifact-pin","plan-pin","scorer-pin","holdout-id","holdout-pin","holdout-file","import","import-pin","dataset-id","dataset-name","dataset-rev","dataset-role","dataset-pin","dataset-file"])field(n).addEventListener("input",()=>{inputGeneration++;});
+ field("choose").addEventListener("change",()=>{clearProject();plProjectSelection();});
+ window.addEventListener("hashchange",clearProject);
+ resetJob();plStage("setup");
+})();

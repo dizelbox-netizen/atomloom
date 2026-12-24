@@ -19,15 +19,15 @@ in bytewise order. These are local analyses, not task dispatch or network
 traversal.
 
 For one-to-one eligibility rather than prerequisite order, use
-[the local maintenance-slot example](../examples/maintenance-slot-assignment/README.md).
+[the local maintenance-slot formula](../examples/maintenance-slot-assignment/flow.loom).
 Its `graph.bipartite_match@1.0.0` maximizes the number of pairs from two
 separate ID lists and explicit allowed links. It reports unmatched IDs
 and does not weight, book, or dispatch an assignment.
-[The recurring version](../examples/recurring-maintenance-assignment/README.md)
+[The recurring formula](../examples/recurring-maintenance-assignment/flow.loom)
 expands dates and validates all submitted eligibility before removing holidays.
 
 When candidate links also have nonnegative integer costs, the
-[weighted variant](../examples/maintenance-cost-assignment/README.md)
+[weighted formula](../examples/maintenance-cost-assignment/flow.loom)
 first retains the maximum number of possible assignments, then minimizes
 their total cost. It does not drop a possible assignment to obtain a
 smaller total. Both unmatched lists remain explicit.
@@ -57,7 +57,7 @@ Groups sort by their first member. The function permits cycles to report
 them, but rejects duplicate or missing identifiers, duplicate edges and
 unknown endpoints. It does not infer priorities, schedule or dispatch jobs.
 
-The [cycle audit](../examples/dependency-cycle-audit/README.md) contrasts a
+The [cycle audit portable formula](../examples/dependency-cycle-audit/flow.loom.json) contrasts a
 failed DAG schedule calculation with the exact reported two-node cycle,
 self-loop and acyclic singleton on the same synthetic graph.
 

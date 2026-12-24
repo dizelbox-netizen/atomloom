@@ -44,6 +44,21 @@ func (wb *local) authoring(w http.ResponseWriter, r *http.Request, m al.Inputs) 
 	case "lab_preflight_historical_windows", "lab_run_historical_windows":
 		wb.labHistoricalWindows(w, r, m, action == "lab_run_historical_windows")
 		return
+	case "lab_structural_crossover_inspect", "lab_structural_crossover_prepare":
+		wb.labStructuralCrossover(w, r, m, action)
+		return
+	case "event_worker_review":
+		wb.eventWorkerReview(w, r, m)
+		return
+	case "reference_procedure_inspect":
+		wb.inspectReferenceProcedure(w, r, m)
+		return
+	case "lab_project_list", "lab_project_register", "lab_project_register_dataset", "lab_project_open", "lab_project_inspect", "lab_project_select", "lab_project_status", "lab_project_cancel", "lab_project_download", "lab_project_verify":
+		wb.projectLabAuthoring(w, r, m, action)
+		return
+	case "lab_budgeted_experiment_select", "lab_budgeted_experiment_freeze", "lab_budgeted_experiment_reopen", "lab_budgeted_experiment_verify":
+		wb.labBudgetedExperiment(w, r, m, action)
+		return
 	case "lab_int_grid_experiment_select", "lab_literal_experiment_select", "lab_literal_expression_experiment_select", "lab_literal_experiment_freeze", "lab_literal_experiment_verify":
 		wb.labLiteralExperiment(w, r, m, action)
 		return
@@ -97,6 +112,9 @@ func (wb *local) authoring(w http.ResponseWriter, r *http.Request, m al.Inputs) 
 		return
 	case "export_local_app", "export_local_bundle_app":
 		wb.exportLocalApp(w, r, m)
+		return
+	case "prepare_durable_reducer":
+		wb.prepareDurableReducer(w, r, m)
 		return
 	case "prepare_worker_service":
 		wb.prepareWorkerService(w, r, m)
@@ -173,7 +191,7 @@ func (wb *local) authoring(w http.ResponseWriter, r *http.Request, m al.Inputs) 
 	case "visual_rename_input":
 		wb.visualRenameInput(w, r, m)
 		return
-	case "inspect_portable_bundle_section":
+	case "inspect_portable_bundle_section", "inspect_portable_bundle_step_expression":
 		wb.inspectPortableBundleSection(w, r, m)
 		return
 	case "visual_inventory":

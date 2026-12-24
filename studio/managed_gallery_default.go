@@ -4,6 +4,9 @@ package studio
 
 import (
 	alignedlagcomparison "github.com/dizelbox-netizen/atomloom/examples/aligned-lag-comparison"
+	apicontractreplaylab "github.com/dizelbox-netizen/atomloom/examples/api-contract-replay-lab"
+	apiwirewave126 "github.com/dizelbox-netizen/atomloom/examples/apiwire-wave126"
+	astronomywave120 "github.com/dizelbox-netizen/atomloom/examples/astronomy-wave120"
 	batchlabelreview "github.com/dizelbox-netizen/atomloom/examples/batch-label-review"
 	binaryscorediagnostics "github.com/dizelbox-netizen/atomloom/examples/binary-score-diagnostics"
 	binarytargzip "github.com/dizelbox-netizen/atomloom/examples/binary-tar-gzip"
@@ -11,29 +14,77 @@ import (
 	capacitypolicyversions "github.com/dizelbox-netizen/atomloom/examples/capacity-policy-versions"
 	captiontimingaudit "github.com/dizelbox-netizen/atomloom/examples/caption-timing-audit"
 	captiontimingsummary "github.com/dizelbox-netizen/atomloom/examples/caption-timing-summary"
+	causalwave62 "github.com/dizelbox-netizen/atomloom/examples/causal-wave62"
+	codecwave94 "github.com/dizelbox-netizen/atomloom/examples/codec-wave94"
+	collectivewave97 "github.com/dizelbox-netizen/atomloom/examples/collective-wave97"
+	combinatorialwave96 "github.com/dizelbox-netizen/atomloom/examples/combinatorial-wave96"
+	consistencywave73 "github.com/dizelbox-netizen/atomloom/examples/consistency-wave73"
+	constraintwave67 "github.com/dizelbox-netizen/atomloom/examples/constraint-wave67"
+	corpuswave109 "github.com/dizelbox-netizen/atomloom/examples/corpus-wave109"
+	decisionwave74 "github.com/dizelbox-netizen/atomloom/examples/decision-wave74"
+	domwave106 "github.com/dizelbox-netizen/atomloom/examples/dom-wave106"
+	dspwave88 "github.com/dizelbox-netizen/atomloom/examples/dsp-wave88"
 	embargoedvariantevidence "github.com/dizelbox-netizen/atomloom/examples/embargoed-variant-evidence"
+	energywave91 "github.com/dizelbox-netizen/atomloom/examples/energy-wave91"
+	experimentwave103 "github.com/dizelbox-netizen/atomloom/examples/experiment-wave103"
+	factorwave86 "github.com/dizelbox-netizen/atomloom/examples/factor-wave86"
+	financewave72 "github.com/dizelbox-netizen/atomloom/examples/finance-wave72"
+	finitegamewave63 "github.com/dizelbox-netizen/atomloom/examples/finite-game-wave63"
+	finitemodelwave65 "github.com/dizelbox-netizen/atomloom/examples/finite-model-wave65"
 	flowcalibrationlab "github.com/dizelbox-netizen/atomloom/examples/flow-calibration-lab"
+	formalwave102 "github.com/dizelbox-netizen/atomloom/examples/formal-wave102"
+	geometrywave69 "github.com/dizelbox-netizen/atomloom/examples/geometry-wave69"
 	gitstatusreview "github.com/dizelbox-netizen/atomloom/examples/git-status-review"
 	graphscheduleaudit "github.com/dizelbox-netizen/atomloom/examples/graph-schedule-audit"
 	graphslotplanning "github.com/dizelbox-netizen/atomloom/examples/graph-slot-planning"
+	hierarchywave98 "github.com/dizelbox-netizen/atomloom/examples/hierarchy-wave98"
 	historicalarchiveimpact "github.com/dizelbox-netizen/atomloom/examples/historical-archive-impact"
 	identifieraliaschains "github.com/dizelbox-netizen/atomloom/examples/identifier-alias-chains"
+	identitywave125 "github.com/dizelbox-netizen/atomloom/examples/identity-wave125"
 	incidenthandofflab "github.com/dizelbox-netizen/atomloom/examples/incident-handoff-lab"
+	ingestionwave104 "github.com/dizelbox-netizen/atomloom/examples/ingestion-wave104"
+	inspectionwave93 "github.com/dizelbox-netizen/atomloom/examples/inspection-wave93"
 	jpegorientationreport "github.com/dizelbox-netizen/atomloom/examples/jpeg-orientation-report"
 	keyedintervalaudit "github.com/dizelbox-netizen/atomloom/examples/keyed-interval-audit"
 	kirovcardreplay "github.com/dizelbox-netizen/atomloom/examples/kirov-card-replay"
 	kirovsamelistingphotoreview "github.com/dizelbox-netizen/atomloom/examples/kirov-same-listing-photo-review"
 	kirovsavedjpegbinding "github.com/dizelbox-netizen/atomloom/examples/kirov-saved-jpeg-binding"
+	knowledgewave110 "github.com/dizelbox-netizen/atomloom/examples/knowledge-wave110"
 	labeledintervalcoalescing "github.com/dizelbox-netizen/atomloom/examples/labeled-interval-coalescing"
+	layoutwave89 "github.com/dizelbox-netizen/atomloom/examples/layout-wave89"
+	ledgerwave119 "github.com/dizelbox-netizen/atomloom/examples/ledger-wave119"
 	linearrationalseries "github.com/dizelbox-netizen/atomloom/examples/linear-rational-series"
 	localcsvreconciliation "github.com/dizelbox-netizen/atomloom/examples/local-csv-reconciliation"
+	logisticswave79 "github.com/dizelbox-netizen/atomloom/examples/logistics-wave79"
+	markethistoryexperiment "github.com/dizelbox-netizen/atomloom/examples/market-history-experiment"
+	measurementwave128 "github.com/dizelbox-netizen/atomloom/examples/measurement-wave128"
+	measurementwave60 "github.com/dizelbox-netizen/atomloom/examples/measurement-wave60"
 	mergedhtmltable "github.com/dizelbox-netizen/atomloom/examples/merged-html-table"
+	miningwave78 "github.com/dizelbox-netizen/atomloom/examples/mining-wave78"
+	mlwave70 "github.com/dizelbox-netizen/atomloom/examples/ml-wave70"
 	multisourcemarketregistryresearch "github.com/dizelbox-netizen/atomloom/examples/multi-source-market-registry-research"
+	networkwave90 "github.com/dizelbox-netizen/atomloom/examples/network-wave90"
+	observabilitywave108 "github.com/dizelbox-netizen/atomloom/examples/observability-wave108"
 	observationhistory "github.com/dizelbox-netizen/atomloom/examples/observation-history"
+	observationalwave127 "github.com/dizelbox-netizen/atomloom/examples/observational-wave127"
+	packagewave81 "github.com/dizelbox-netizen/atomloom/examples/package-wave81"
 	pairedclassificationtransitions "github.com/dizelbox-netizen/atomloom/examples/paired-classification-transitions"
 	pairedorderagreement "github.com/dizelbox-netizen/atomloom/examples/paired-order-agreement"
 	pairedsigntest "github.com/dizelbox-netizen/atomloom/examples/paired-sign-test"
+	planningwave105 "github.com/dizelbox-netizen/atomloom/examples/planning-wave105"
+	planningwave57 "github.com/dizelbox-netizen/atomloom/examples/planning-wave57"
+	policywave117 "github.com/dizelbox-netizen/atomloom/examples/policy-wave117"
+	privacywave101 "github.com/dizelbox-netizen/atomloom/examples/privacy-wave101"
+	quantumwave95 "github.com/dizelbox-netizen/atomloom/examples/quantum-wave95"
+	queueingwave87 "github.com/dizelbox-netizen/atomloom/examples/queueing-wave87"
+	rastermaskwave54 "github.com/dizelbox-netizen/atomloom/examples/raster-mask-wave54"
+	rastersciencewave75 "github.com/dizelbox-netizen/atomloom/examples/raster-science-wave75"
+	relationalschemawave58 "github.com/dizelbox-netizen/atomloom/examples/relational-schema-wave58"
+	reliabilitywave66 "github.com/dizelbox-netizen/atomloom/examples/reliability-wave66"
+	resourceprioritylab "github.com/dizelbox-netizen/atomloom/examples/resource-priority-lab"
 	reviewlabeldistance "github.com/dizelbox-netizen/atomloom/examples/review-label-distance"
+	robustwave80 "github.com/dizelbox-netizen/atomloom/examples/robust-wave80"
+	samplingwave82 "github.com/dizelbox-netizen/atomloom/examples/sampling-wave82"
 	savedbinaryresponsecheck "github.com/dizelbox-netizen/atomloom/examples/saved-binary-response-check"
 	savedcontentdisposition "github.com/dizelbox-netizen/atomloom/examples/saved-content-disposition"
 	savedcontenttypejson "github.com/dizelbox-netizen/atomloom/examples/saved-content-type-json"
@@ -41,8 +92,26 @@ import (
 	savedhttpvalidators "github.com/dizelbox-netizen/atomloom/examples/saved-http-validators"
 	savedpaperbarledger "github.com/dizelbox-netizen/atomloom/examples/saved-paper-bar-ledger"
 	savedsourceselectionlab "github.com/dizelbox-netizen/atomloom/examples/saved-source-selection-lab"
+	sciencewave76 "github.com/dizelbox-netizen/atomloom/examples/science-wave76"
+	spatialcadwave100 "github.com/dizelbox-netizen/atomloom/examples/spatial-cad-wave100"
+	spatialwave64 "github.com/dizelbox-netizen/atomloom/examples/spatial-wave64"
+	spectralwave84 "github.com/dizelbox-netizen/atomloom/examples/spectral-wave84"
+	storagewave99 "github.com/dizelbox-netizen/atomloom/examples/storage-wave99"
+	streamobservabilitywave56 "github.com/dizelbox-netizen/atomloom/examples/stream-observability-wave56"
+	synthesiswave107 "github.com/dizelbox-netizen/atomloom/examples/synthesis-wave107"
+	syntheticevidenceauditlab "github.com/dizelbox-netizen/atomloom/examples/synthetic-evidence-audit-lab"
+	systemswave61 "github.com/dizelbox-netizen/atomloom/examples/systems-wave61"
+	tensorwave85 "github.com/dizelbox-netizen/atomloom/examples/tensor-wave85"
+	testengineeringwave83 "github.com/dizelbox-netizen/atomloom/examples/test-engineering-wave83"
+	textwave71 "github.com/dizelbox-netizen/atomloom/examples/text-wave71"
+	timeserieswave68 "github.com/dizelbox-netizen/atomloom/examples/timeseries-wave68"
+	topologywave92 "github.com/dizelbox-netizen/atomloom/examples/topology-wave92"
+	transferwave59 "github.com/dizelbox-netizen/atomloom/examples/transfer-wave59"
 	typeddsvcellaudit "github.com/dizelbox-netizen/atomloom/examples/typed-dsv-cell-audit"
 	typedtableheaderalignment "github.com/dizelbox-netizen/atomloom/examples/typed-table-header-alignment"
+	webcontractwave55 "github.com/dizelbox-netizen/atomloom/examples/web-contract-wave55"
+	workflowwave118 "github.com/dizelbox-netizen/atomloom/examples/workflow-wave118"
+	worksheetwave77 "github.com/dizelbox-netizen/atomloom/examples/worksheet-wave77"
 
 	beareleasevintages "github.com/dizelbox-netizen/atomloom/examples/bea-release-vintages"
 	binarycpionewc "github.com/dizelbox-netizen/atomloom/examples/binary-cpio-newc"
@@ -131,6 +200,866 @@ const minimalManagedGallery = false
 // One row authorizes both metadata and a compiled-in fixture for an ordinary
 // pure example. This is not a filesystem, URL, or live integration registry.
 var managedGallery = map[string]managedGalleryItem{
+	"market-history-body-trend": {
+		managedGalleryMeta{
+			Label:       "Тренд тела свечи",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Тренд тела свечи. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("body-trend"),
+	},
+	"market-history-body-reversion": {
+		managedGalleryMeta{
+			Label:       "Возврат после снижения",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Возврат после снижения. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("body-reversion"),
+	},
+	"market-history-close-momentum-5": {
+		managedGalleryMeta{
+			Label:       "Импульс пяти закрытий",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Импульс пяти закрытий. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("close-momentum-5"),
+	},
+	"market-history-close-reversion-5": {
+		managedGalleryMeta{
+			Label:       "Возврат к предыдущим закрытиям",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Возврат к предыдущим закрытиям. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("close-reversion-5"),
+	},
+	"market-history-higher-high-low": {
+		managedGalleryMeta{
+			Label:       "Растущие максимумы и минимумы",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Растущие максимумы и минимумы. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("higher-high-low"),
+	},
+	"market-history-downtrend-rebound": {
+		managedGalleryMeta{
+			Label:       "Отскок после снижения",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Отскок после снижения. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("downtrend-rebound"),
+	},
+	"market-history-above-close-mean": {
+		managedGalleryMeta{
+			Label:       "Выше средней цены",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Выше средней цены. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("above-close-mean"),
+	},
+	"market-history-below-mean-rebound": {
+		managedGalleryMeta{
+			Label:       "Отскок ниже средней цены",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Отскок ниже средней цены. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("below-mean-rebound"),
+	},
+	"market-history-channel-breakout": {
+		managedGalleryMeta{
+			Label:       "Пробой ценового канала",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Пробой ценового канала. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("channel-breakout"),
+	},
+	"market-history-channel-false-breakdown": {
+		managedGalleryMeta{
+			Label:       "Ложный пробой вниз",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Ложный пробой вниз. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("channel-false-breakdown"),
+	},
+	"market-history-upper-quartile-close": {
+		managedGalleryMeta{
+			Label:       "Закрытие в верхней четверти",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Закрытие в верхней четверти. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("upper-quartile-close"),
+	},
+	"market-history-lower-wick-rejection": {
+		managedGalleryMeta{
+			Label:       "Отказ от нижней тени",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Отказ от нижней тени. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("lower-wick-rejection"),
+	},
+	"market-history-range-expansion": {
+		managedGalleryMeta{
+			Label:       "Расширение диапазона",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Расширение диапазона. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("range-expansion"),
+	},
+	"market-history-range-compression": {
+		managedGalleryMeta{
+			Label:       "Сжатие диапазона",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Сжатие диапазона. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("range-compression"),
+	},
+	"market-history-volume-confirmation": {
+		managedGalleryMeta{
+			Label:       "Подтверждение объёмом",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Подтверждение объёмом. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("volume-confirmation"),
+	},
+	"market-history-volume-capitulation": {
+		managedGalleryMeta{
+			Label:       "Капитуляция объёма",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Капитуляция объёма. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("volume-capitulation"),
+	},
+	"market-history-bullish-engulfing": {
+		managedGalleryMeta{
+			Label:       "Бычье поглощение",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Бычье поглощение. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("bullish-engulfing"),
+	},
+	"market-history-inside-bar-breakout": {
+		managedGalleryMeta{
+			Label:       "Пробой внутренней свечи",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Пробой внутренней свечи. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("inside-bar-breakout"),
+	},
+	"market-history-three-closes-rising": {
+		managedGalleryMeta{
+			Label:       "Три растущих закрытия",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Три растущих закрытия. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("three-closes-rising"),
+	},
+	"market-history-price-volume-divergence": {
+		managedGalleryMeta{
+			Label:       "Расхождение цены и объёма",
+			Kind:        "Исторические ряды · учебные данные",
+			Description: "Расхождение цены и объёма. Причинное правило для следующего смежного бара; реальная проверка требует отдельной версии данных.",
+			Help:        "Вымышленные данные. Готова редактируемая формула, а не исследованный рынок. Загрузка не запускает формулу; Inspect и отдельный Preview вручную. Исторический архив не подключён. Нет сделок, сети или прогноза доходности.",
+			Format:      "loom_bundle",
+		},
+		markethistoryexperiment.Fixture("price-volume-divergence"),
+	},
+	"identity-wave125": {
+		managedGalleryMeta{
+			Label:       "Проверить сопоставление и историю идентичностей",
+			Kind:        "Идентичности · учебные данные",
+			Description: "Конечные сопоставления, разбиения, согласие и объявленные связи.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только объявленные условные записи и идентификаторы; не подтверждает реальную личность и не связывает реальные аккаунты. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		identitywave125.Fixture,
+	},
+	"apiwire-wave126": {
+		managedGalleryMeta{
+			Label:       "Проверить сохранённые форматы API и заголовки",
+			Kind:        "HTTP и API · учебные данные",
+			Description: "Строгая обработка сохранённых строк, заголовков, параметров и тел сообщений.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только явно предоставленные искусственные данные; не выполняет HTTP-запросы, не отправляет или получает сообщения, не подтверждает сервер. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		apiwirewave126.Fixture,
+	},
+	"observational-wave127": {
+		managedGalleryMeta{
+			Label:       "Исследовать условные наблюдательные модели",
+			Kind:        "Наблюдательные модели · учебные данные",
+			Description: "Конечные сравнения, границы и условные оценки на явно заданных таблицах.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Не доказывает причинное влияние, достоверность или применимость к реальным наблюдениям. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		observationalwave127.Fixture,
+	},
+	"measurement-wave128": {
+		managedGalleryMeta{
+			Label:       "Исследовать измерения и интервальные модели",
+			Kind:        "Измерения · учебные данные",
+			Description: "Порядковые границы, огибающие, взвешенные оценки и чувствительность на конечных данных.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только конечные условные данные и математические ограничения; не калибрует реальные приборы и не подтверждает точность измерений. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		measurementwave128.Fixture,
+	},
+	"policy-wave117": {
+		managedGalleryMeta{
+			Label:       "Исследовать правила и конфликт решений",
+			Kind:        "Модели политики · учебные данные",
+			Description: "Перекрытие правил, различия решений, неоднозначность приоритетов, делегирование и ресурсные ограничения.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только объявленные гипотетические правила и свидетельства; не выдаёт доступ и не меняет реальную политику. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		policywave117.Fixture,
+	},
+	"workflow-wave118": {
+		managedGalleryMeta{
+			Label:       "Исследовать последовательности и сбои процессов",
+			Kind:        "Моделирование процессов · учебные данные",
+			Description: "Следы DAG, стоимость ветвей, компенсации, повторы, контрольные точки, кворум и состояния ресурсной модели.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только конечные условные модели; не запускает процессы, не изменяет очереди и не подтверждает надёжность реальной системы. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		workflowwave118.Fixture,
+	},
+	"ledger-wave119": {
+		managedGalleryMeta{
+			Label:       "Исследовать сверку и расчёт учётных записей",
+			Kind:        "Учётные расчёты · учебные данные",
+			Description: "Баланс журналов, сторнирование, сопоставление платежей, просрочка, округление, FIFO и начисления.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только условные учётные записи и арифметика; не проводит платежи, не меняет бухгалтерские регистры и не является финансовой рекомендацией. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		ledgerwave119.Fixture,
+	},
+	"astronomy-wave120": {
+		managedGalleryMeta{
+			Label:       "Исследовать астрономические наблюдения",
+			Kind:        "Астрономия · учебные данные",
+			Description: "Фазовая свёртка, модель транзита, фотометрия апертуры, калибровка кадров, угловое сходство и спектральные измерения.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только искусственные наблюдения: сравнение замороженной модели не доказывает обнаружение объекта; нет доступа к телескопам, научным архивам или реальных открытий. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		astronomywave120.Fixture,
+	},
+	"synthesis-wave107": {
+		managedGalleryMeta{
+			Label:       "Исследовать типизированный поиск формул",
+			Kind:        "Синтез формул · учебная модель",
+			Description: "Достижимость типов, стоимость дерева и разделяемой конструкции, добавление источников, мутации и общие узлы.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только объявленные абстрактные типы и веса; не генерирует проверенный исполняемый код и не выполняет операции. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		synthesiswave107.Fixture,
+	},
+	"observability-wave108": {
+		managedGalleryMeta{
+			Label:       "Исследовать неопределённость наблюдений",
+			Kind:        "Диагностика событий · учебные данные",
+			Description: "Границы часов и задержек, интервалы счётчиков, вклад этапов, недостающие симптомы и интервалы простоя.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только вымышленные записи и ограничения; не проверяет реальный мониторинг и не устанавливает причинность. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		observabilitywave108.Fixture,
+	},
+	"corpus-wave109": {
+		managedGalleryMeta{
+			Label:       "Исследовать структуру и повторения корпуса",
+			Kind:        "Корпусный анализ · учебные данные",
+			Description: "Проверки текстовых коллекций и наблюдаемых повторений с явными источниками и ограничениями.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только искусственные тексты и записи; не получает внешние материалы и не устанавливает истинность содержания. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		corpuswave109.Fixture,
+	},
+	"knowledge-wave110": {
+		managedGalleryMeta{
+			Label:       "Исследовать объявленные отношения знаний",
+			Kind:        "Граф знаний · учебная модель",
+			Description: "Проверки конечных объявленных отношений, правил, связей и свидетельств в структурированных данных.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только заданная искусственная модель; не определяет реальную личность, достоверность или причинность. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		knowledgewave110.Fixture,
+	},
+	"experiment-wave103": {
+		managedGalleryMeta{
+			Label:       "Исследовать план эксперимента и калибровку",
+			Kind:        "Экспериментальный анализ · учебные данные",
+			Description: "Факторный план, алиасы, оптимальный набор, регрессия, чувствительность, интервалы и гистерезис.",
+			Help:        "Вымышленные данные. 12 открытых шагов, 11 выходов. Только искусственные измерения и алгебра; не доказывает значимость и не подтверждает физическую калибровку. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		experimentwave103.Fixture,
+	},
+	"ingestion-wave104": {
+		managedGalleryMeta{
+			Label:       "Исследовать изменения схемы и записей",
+			Kind:        "Интеграция данных · учебные данные",
+			Description: "Стабильные ID полей, миграция, разности кратностей, объединения, покрытие сохранённых пакетов и replay версий.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только сохранённые вымышленные данные; не обращается к базе или сети и не проверяет фактические транзакции. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		ingestionwave104.Fixture,
+	},
+	"planning-wave105": {
+		managedGalleryMeta{
+			Label:       "Исследовать расписания и ресурсные конфликты",
+			Kind:        "Оптимизация ресурсов · учебные данные",
+			Description: "Календарные ограничения, стоимость, очередность работ, устойчивость плана и выявление конфликтующих задач.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только заданы конечные модели; не управляет реальными ресурсами и не гарантирует производственный результат. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		planningwave105.Fixture,
+	},
+	"dom-wave106": {
+		managedGalleryMeta{
+			Label:       "Проверить структуру сохранённой HTML-выборки",
+			Kind:        "Качество извлечения · учебные данные",
+			Description: "Привязка полей к карточкам, повторяющиеся структуры, адреса узлов, полнота, изображения и ссылки.",
+			Help:        "Вымышленные данные. 12 открытых шагов, 11 выходов. Только сохранённое вымышленное дерево; не открывает сайты, не получает изображения и не доказывает полноту реального источника. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		domwave106.Fixture,
+	},
+	"storage-wave99": {
+		managedGalleryMeta{
+			Label:       "Исследовать индексы и версии данных",
+			Kind:        "Модели хранения · учебные данные",
+			Description: "Построение B+ дерева и поиск, видимость версий и закреплённые снимки, фильтр Блума, хеш-таблицы и оценка слияний.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только заданные ключи и записи; не обращается к базе, файлам или реальному хранилищу. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		storagewave99.Fixture,
+	},
+	"spatial-cad-wave100": {
+		managedGalleryMeta{
+			Label:       "Исследовать пересечения и объёмы в 3D",
+			Kind:        "Пространственная геометрия · учебные данные",
+			Description: "Пересечения плоскостей и треугольников, расстояния, объёмы, описывающая сфера и полости воксельной модели.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только абстрактная геометрия; не проверяет физические конструкции, оборудование или соответствие нормам. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		spatialcadwave100.Fixture,
+	},
+	"privacy-wave101": {
+		managedGalleryMeta{
+			Label:       "Исследовать условные модели защиты агрегатов",
+			Kind:        "Математика приватности · учебные данные",
+			Description: "Размеры и разнообразие групп, обобщение категорий, разбиение, чувствительность и конечные каналы вероятностей.",
+			Help:        "Вымышленные данные. 13 открытых шагов, 11 выходов. Только искусственные агрегаты, не личные записи; не устанавливает анонимность и не рекомендует публикацию. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		privacywave101.Fixture,
+	},
+	"formal-wave102": {
+		managedGalleryMeta{
+			Label:       "Проверить конечную модель процесса",
+			Kind:        "Формальная проверка · учебные данные",
+			Description: "Инварианты, допустимые трассы, включение языков, эквивалентность моделей и неоднозначность наблюдаемых событий.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только явная конечная модель; не доказывает свойства реальной системы, процессов или оборудования. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		formalwave102.Fixture,
+	},
+	"quantum-wave95": {
+		managedGalleryMeta{
+			Label:       "Исследовать конечные квантовые модели",
+			Kind:        "Квантовая алгебра · учебные данные",
+			Description: "Вектор Белла, маргиналы, матрицы плотности, Паули, стабилизаторы и конечные кодовые расстояния.",
+			Help:        "Вымышленные данные. 12 открытых шагов, 11 выходов. Только идеальная математическая модель, без устройств, управления или эмпирических выводов. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		quantumwave95.Fixture,
+	},
+	"combinatorial-wave96": {
+		managedGalleryMeta{
+			Label:       "Исследовать симметрии и комбинаторные конструкции",
+			Kind:        "Комбинаторика · учебные данные",
+			Description: "Таблицы Юнга, орбиты конечных цветов, инверсии, ладьи и конечные матроидные ограничения.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только заданные абстрактные конструкции, без внешней системы или прогноза. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		combinatorialwave96.Fixture,
+	},
+	"collective-wave97": {
+		managedGalleryMeta{
+			Label:       "Исследовать условные предпочтения и распределения",
+			Kind:        "Теория решений · учебные данные",
+			Description: "Ранжирование, абстрактные доли, распределение ресурсов, устойчивое сопоставление и математические критерии зависти.",
+			Help:        "Вымышленные данные. 12 открытых шагов, 11 выходов. Не выполняет реальный выбор, голосование, найм или политическое воздействие. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		collectivewave97.Fixture,
+	},
+	"hierarchy-wave98": {
+		managedGalleryMeta{
+			Label:       "Исследовать и сопоставить конечные иерархии",
+			Kind:        "Иерархические модели · учебные данные",
+			Description: "Деревья расстояний, кластеры, квартеты, состояния, ограниченные топологии и редактирование.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только заданные искусственные деревья, без биологических или эмпирических выводов. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		hierarchywave98.Fixture,
+	},
+	"energy-wave91": {
+		managedGalleryMeta{
+			Label:       "Исследовать показания счётчиков и условные тарифы",
+			Kind:        "Энергетический анализ · учебные данные",
+			Description: "Разности показаний, неизвестные интервалы, цены, пиковая нагрузка, условное накопление и баланс энергии.",
+			Help:        "Вымышленные данные. 13 открытых шагов, 11 выходов. Не обращается к приборам, не управляет нагрузкой и не рекомендует реальные тарифы. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		energywave91.Fixture,
+	},
+	"topology-wave92": {
+		managedGalleryMeta{
+			Label:       "Исследовать топологию конечных комплексов",
+			Kind:        "Топологический анализ · учебные данные",
+			Description: "Числа Бетти, циклы, персистентность, относительные группы, нерв покрытий и конечные расстояния диаграмм.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только заданные конечные комплексы; не делает вывода о свойствах реальных объектов. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		topologywave92.Fixture,
+	},
+	"inspection-wave93": {
+		managedGalleryMeta{
+			Label:       "Исследовать конечные планы выборочного контроля",
+			Kind:        "Контроль качества · учебные данные",
+			Description: "Вероятности приёмки, многоступенчатый план, распределение выборки, сигналы и конечная политика остановки.",
+			Help:        "Вымышленные данные. 12 открытых шагов, 12 выходов. Не выполняет настоящую проверку продукции, не сертифицирует качество и не прогнозирует фактический брак. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		inspectionwave93.Fixture,
+	},
+	"codec-wave94": {
+		managedGalleryMeta{
+			Label:       "Исследовать обратимые кодирования данных",
+			Kind:        "Кодирование · учебные данные",
+			Description: "Префиксные коды, Rice, LZ77-токены, вторые разности и move-to-front; декодеры получают данные кодеров.",
+			Help:        "Вымышленные данные. 14 открытых шагов, 11 выходов. Только заданные байты и целые числа; без файлов, звука, внешних запросов и гарантии сжатия. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		codecwave94.Fixture,
+	},
+	"queueing-wave87": {
+		managedGalleryMeta{
+			Label:       "Исследовать очереди и модели потока",
+			Kind:        "Теория очередей · учебные данные",
+			Description: "Стационарные и поглощающие модели, блокировки, обслуживание, терпение, сетевые кривые и пакетный планировщик.",
+			Help:        "Вымышленные данные. 13 открытых шагов, 11 выходов. Не измеряет реальные задержки, не управляет сетями и не гарантирует производительность. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		queueingwave87.Fixture,
+	},
+	"dsp-wave88": {
+		managedGalleryMeta{
+			Label:       "Исследовать обработку числовых массивов датчиков",
+			Kind:        "Цифровая обработка сигналов · учебные данные",
+			Description: "FIR, IIR, ресэмплинг, обратимое преобразование 5/3, корреляция, спектральные расчёты и квантование.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Только заданные числовые массивы, без записи звука, внешних устройств или эмпирических гарантий. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		dspwave88.Fixture,
+	},
+	"layout-wave89": {
+		managedGalleryMeta{
+			Label:       "Исследовать геометрию разметки страниц",
+			Kind:        "Разметка документов · учебные данные",
+			Description: "Строки, порядок чтения, границы таблиц, размещение блоков, подписи и пустые области по заданным координатам.",
+			Help:        "Вымышленные данные. 13 открытых шагов, 11 выходов. Не читает файлы, не выполняет OCR или распознавание и не определяет смысл документа. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		layoutwave89.Fixture,
+	},
+	"network-wave90": {
+		managedGalleryMeta{
+			Label:       "Исследовать структуры и показатели графов",
+			Kind:        "Анализ графов · учебные данные",
+			Description: "Центральности, коэффициенты, разбиение, разрезы, треугольники и триады конечных графов.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Не обращается к сетям и не доказывает реальное влияние или причинность. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		networkwave90.Fixture,
+	},
+	"test-engineering-wave83": {
+		managedGalleryMeta{
+			Label:       "Исследовать тестовые планы и соответствие моделям",
+			Kind:        "Тест-инженерия · учебные данные",
+			Description: "Комбинации параметров, покрытие, булевы таблицы и конечные автоматы; выбор набора тестов.",
+			Help:        "Вымышленные данные. 13 открытых шагов, 12 выходов. Не запускает настоящие программы, тесты или сборку. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		testengineeringwave83.Fixture,
+	},
+	"spectral-wave84": {
+		managedGalleryMeta{
+			Label:       "Исследовать спектральные свойства матриц",
+			Kind:        "Численные методы · учебные данные",
+			Description: "PLU, минимальный многочлен, жордановы блоки, проекторы, CG, SOR, Ланцош и дополнение Шура.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Вычисляет конечные точные примеры; не гарантирует сходимость произвольных численных задач. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		spectralwave84.Fixture,
+	},
+	"tensor-wave85": {
+		managedGalleryMeta{
+			Label:       "Исследовать тензорные операции и представления",
+			Kind:        "Тензоры · учебные данные",
+			Description: "Формы, индексирование, преобразования и свёртки; отдельная видимая композиция представления и сканирования.",
+			Help:        "Вымышленные данные. 13 открытых шагов, 12 выходов. Не выделяет память на реальных ускорителях и не читает внешние файлы. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		tensorwave85.Fixture,
+	},
+	"factor-wave86": {
+		managedGalleryMeta{
+			Label:       "Исследовать вероятностные факторы и перенос информации",
+			Kind:        "Вероятностные модели · учебные данные",
+			Description: "Маргиналы, MAP, сообщения графов, CNF, шаг EM, объединение свидетельств и связки распределений.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Не делает выводов о реальном мире; конечные циклические сообщения не гарантируют точность. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		factorwave86.Fixture,
+	},
+	"sampling-wave82": {
+		managedGalleryMeta{
+			Label:       "Исследовать конечные планы выборок и экспериментов",
+			Kind:        "Планы экспериментов · учебные данные",
+			Description: "Включения, двухступенчатый план, калибровка весов, A/C-оптимальность, гиперкуб и ортогональный массив.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Не собирает данные и не доказывает статистическую значимость, валидность или конфиденциальность. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		samplingwave82.Fixture,
+	},
+	"package-wave81": {
+		managedGalleryMeta{
+			Label:       "Исследовать зависимости и сборку пакетов",
+			Kind:        "Разработка · учебные данные",
+			Description: "Ограничения версий, разрешение зависимостей, lock-аудит, ключи сборки, конфликты файлов и выбор варианта.",
+			Help:        "Вымышленные данные. 12 открытых шагов, 11 выходов. Не устанавливает, не загружает и не собирает реальные файлы или пакеты. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		packagewave81.Fixture,
+	},
+	"synthetic-evidence-audit-lab": {
+		managedGalleryMeta{
+			Label:       "Проверить реестр источников перед ручной оценкой",
+			Kind:        "Аудит источников · учебные данные",
+			Description: "Раздельно учитывает сигналы поиска, работы, ссылки и заявленные группы источников; противоречия и пробелы.",
+			Help:        "Вымышленные данные. 41 открытых шагов, 19 выходов. Только выдуманные записи, без реальных книг, цитат и доступа к сайтам. Метки не подтверждают истинность или независимость. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		syntheticevidenceauditlab.Fixture,
+	},
+	"robust-wave80": {
+		managedGalleryMeta{
+			Label:       "Проверить устойчивость оценок и регрессий",
+			Kind:        "Устойчивые оценки · учебные данные",
+			Description: "Интервальные границы, робастные масштабы, регрессии, согласие и удаление наблюдений.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Не доказывает статистическую значимость, прогноз или доходность. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		robustwave80.Fixture,
+	},
+	"logistics-wave79": {
+		managedGalleryMeta{
+			Label:       "Сравнить конечные модели логистики и запасов",
+			Kind:        "Логистика · учебные данные",
+			Description: "Раскрой, размещение, тарифы, перевозки, окна обслуживания и пополнение запасов.",
+			Help:        "Вымышленные данные. 13 открытых шагов, 12 выходов. Не создаёт реальные заказы, бронирования, маршруты или покупки. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		logisticswave79.Fixture,
+	},
+	"mining-wave78": {
+		managedGalleryMeta{
+			Label:       "Найти закономерности в конечном наборе данных",
+			Kind:        "Исследование данных · учебные данные",
+			Description: "Решётки признаков, последовательности, мотивы, подгруппы, кластеры и выбросы.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Не доказывает причинность, значимость или обобщаемость. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		miningwave78.Fixture,
+	},
+	"worksheet-wave77": {
+		managedGalleryMeta{
+			Label:       "Проверить структуру и расчёт таблицы",
+			Kind:        "Таблицы · учебные данные",
+			Description: "A1-ссылки, зависимости, перенос формул, пересчёт, объединения ячеек и разбиение страниц.",
+			Help:        "Вымышленные данные. 13 открытых шагов, 12 выходов. Не открывает Excel, не читает и не изменяет реальные файлы. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		worksheetwave77.Fixture,
+	},
+	"science-wave76": {
+		managedGalleryMeta{
+			Label:       "Исследовать конечные научные модели",
+			Kind:        "Научные модели · учебные данные",
+			Description: "Ветвление, возрастные модели, диффузия, уравнения переноса и колебания.",
+			Help:        "Вымышленные данные. 11 открытых шагов, 11 выходов. Абстрактная математика, не прогноз и не управление реальными процессами. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		sciencewave76.Fixture,
+	},
+	"raster-science-wave75": {
+		managedGalleryMeta{
+			Label:       "Исследовать числовые растры и сегментацию",
+			Kind:        "Растровые модели · учебные данные",
+			Description: "Площади пикселей, обратимое преобразование, корреляция, реконструкция, затопление, текстура и границы.",
+			Help:        "Вымышленные данные. 13 открытых шагов, 12 выходов. Не обрабатывает реальные изображения и не распознаёт объекты. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		rastersciencewave75.Fixture,
+	},
+	"geometry-wave69": {
+		managedGalleryMeta{
+			Label:       "Исследовать геометрические модели и треугольные сетки",
+			Kind:        "Геометрия · учебные данные",
+			Description: "Учебные точки и сетки: триангуляция, окружность, сумма Минковского, ячейки Вороного, топология и объём.",
+			Help:        "Вымышленные плоские координаты и сетки. 11 открытых шагов; геометрический расчёт не подтверждает целостность реального тела, не управляет движением и не является навигацией. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		geometrywave69.Fixture,
+	},
+	"ml-wave70": {
+		managedGalleryMeta{
+			Label:       "Исследовать конечные модели машинного обучения",
+			Kind:        "Машинное обучение · учебные данные",
+			Description: "Учебные векторы и метки: кластеризация, диагностические индексы, дерево одного разбиения, Байес, дискриминантный анализ и оценка признаков.",
+			Help:        "Вымышленные векторы, метки и вероятности. 11 открытых шагов проверяют заданную выборку и конечные модели, без доказательства обобщения, причинности, калибровки или прогноза. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		mlwave70.Fixture,
+	},
+	"text-wave71": {
+		managedGalleryMeta{
+			Label:       "Исследовать текстовые алгоритмы и грамматики",
+			Kind:        "Текст и грамматики · учебные данные",
+			Description: "Учебные строки и правила: суффиксы, совпадения, палиндромы, расстояние редактирования, обратимое преобразование, разбор и слияние правок.",
+			Help:        "Вымышленные строки и грамматики. 13 открытых шагов с точными позициями Unicode и проверкой разборов; не извлекают реальный текст из внешних источников и не разрешают смысловые конфликты автоматически. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		textwave71.Fixture,
+	},
+	"finance-wave72": {
+		managedGalleryMeta{
+			Label:       "Сравнить исторические финансовые показатели",
+			Kind:        "Финансовые модели · учебные данные",
+			Description: "Учебные периоды, денежные потоки, сценарии потерь и исполнения: доходность, атрибуция, доли риска, издержки и конечная сетка весов.",
+			Help:        "Вымышленные денежные и сценарные данные. 11 открытых шагов вычисляют ретроспективные показатели и конечный оптимум только на условной выборке. Нет рыночных данных, реальных сделок, прогноза, инвестиционных рекомендаций или гарантии доходности. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		financewave72.Fixture,
+	},
+	"consistency-wave73": {
+		managedGalleryMeta{
+			Label:       "Проверить согласованность конечных историй систем",
+			Kind:        "Распределённые модели · учебные данные",
+			Description: "Учебные истории транзакций, репликации и сообщений: порядок, снимки, CRDT, кольцо, кворумы, журналы и гарантии чтения.",
+			Help:        "Вымышленные журналы и конечные модели. 13 открытых шагов не подключаются к базе или сети, не исправляют систему и не доказывают корректность реального протокола. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		consistencywave73.Fixture,
+	},
+	"decision-wave74": {
+		managedGalleryMeta{
+			Label:       "Сравнить многокритериальные решения и эксперименты",
+			Kind:        "Многокритериальный анализ · учебные данные",
+			Description: "Учебные векторы целей и матрицы: гиперобъём, показатели сравнения, TOPSIS, PROMETHEE, ELECTRE, сетка весов и ценность информации.",
+			Help:        "Вымышленные критерии и результаты. 11 открытых шагов рассчитывают заданные конечные модели, без вывода о реальном превосходстве, прогноза или рекомендации сделать выбор. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		decisionwave74.Fixture,
+	},
+	"finite-game-wave63": {
+		managedGalleryMeta{
+			Label:       "Исследовать математические игры и коалиции",
+			Kind:        "Теория игр · учебные данные",
+			Description: "Учебные таблицы выигрышей: минимакс, равновесия, доминирование, сожаление, распределения и ядро коалиций.",
+			Help:        "Вымышленные выигрыши и коалиции. 11 открытых шагов решают заданные конечные модели, включая проверку распределений. Не прогнозирует действия людей и не даёт финансовых рекомендаций. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		finitegamewave63.Fixture,
+	},
+	"spatial-wave64": {
+		managedGalleryMeta{
+			Label:       "Исследовать пространственные измерения",
+			Kind:        "Пространственный анализ · учебные данные",
+			Description: "Учебные точки и веса: локальные показатели, Геари, соединения, квадраты, интерполяция и вариограмма.",
+			Help:        "Вымышленные плоские координаты и значения. 8 открытых шагов; расчёты точны для заданных моделей, без карт, геодезии и выводов о статистической значимости. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		spatialwave64.Fixture,
+	},
+	"finite-model-wave65": {
+		managedGalleryMeta{
+			Label:       "Проверить свойства конечной модели",
+			Kind:        "Формальные модели · учебные данные",
+			Description: "Учебные графы и трассы: CTL, LTL, циклы Бюхи, справедливость, стратегии, сети Петри и потоки данных.",
+			Help:        "Вымышленные графы и трассы. 11 открытых шагов проверяют заданные конечные модели. Не анализируют реальную программу, не доказывают соответствие модели системе и не исполняют переходы. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		finitemodelwave65.Fixture,
+	},
+	"reliability-wave66": {
+		managedGalleryMeta{
+			Label:       "Исследовать модели надёжности и обслуживания",
+			Kind:        "Надёжность · учебные данные",
+			Description: "Учебные наблюдения: выживание с поздним входом, повторные события, переходы состояний, обновления и общие причины отказов.",
+			Help:        "Вымышленные сроки и отказы. 8 открытых шагов вычисляют свойства заданных моделей, не измеряют реальную надёжность и не рекомендуют фактическое обслуживание. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		reliabilitywave66.Fixture,
+	},
+	"constraint-wave67": {
+		managedGalleryMeta{
+			Label:       "Решить и проверить конечные ограничения",
+			Kind:        "Ограничения · учебные данные",
+			Description: "Учебные логические условия: 2-SAT, Хорн, XOR, взвешенные условия, ядро противоречия, граф решений и поддержка доменов.",
+			Help:        "Вымышленные условия. 11 открытых шагов дают свидетели конечной задачи и локальные сужения доменов. Локальная поддержка не равна совместной выполнимости; нет действий во внешней системе. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		constraintwave67.Fixture,
+	},
+	"timeseries-wave68": {
+		managedGalleryMeta{
+			Label:       "Исследовать динамику временных рядов",
+			Kind:        "Временные ряды · учебные данные",
+			Description: "Учебные ряды: выравнивание, повторяемость, сезонность, сегменты, авторегрессия, устойчивость и сглаживание.",
+			Help:        "Вымышленные целочисленные ряды. 11 открытых шагов исследуют их точные свойства, часть использует будущие точки внутри выборки. Это не прогноз, торговый сигнал или обещание прибыли. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		timeserieswave68.Fixture,
+	},
+	"transfer-wave59": {
+		managedGalleryMeta{
+			Label:       "Проверить целостность сохранённых данных",
+			Kind:        "Целостность данных · учебные данные",
+			Description: "Учебные байты: восстановление фрагментов, SECDED, доказательство Меркла, поиск блоков и разбиение.",
+			Help:        "Вымышленные сохранённые байты. 13 открытых шагов: восстановление известных потерь, контроль кодов и сверка с заданным корнем. Не передаёт данные и не подтверждает подлинность источника. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		transferwave59.Fixture,
+	},
+	"measurement-wave60": {
+		managedGalleryMeta{
+			Label:       "Исследовать точность измерений и калибровку",
+			Kind:        "Измерения · учебные данные",
+			Description: "Учебные измерения: вариация, неопределённость, допуски, межлабораторные сравнения и модель Деминга.",
+			Help:        "Вымышленные измерения. 8 открытых шагов с точными отношениями и дисперсиями; нет сертификации, вывода о годности реального прибора или проверки статистической значимости. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		measurementwave60.Fixture,
+	},
+	"systems-wave61": {
+		managedGalleryMeta{
+			Label:       "Сравнить модели памяти и хранения данных",
+			Kind:        "Системы · учебные данные",
+			Description: "Учебные трассы: кэш, TLB, память, копирование при записи, журнал, очистка сегментов, диск и чётность.",
+			Help:        "Вымышленные трассы. 11 открытых шагов: имитация заданных правил и подсчёт операций. Не читает процессы, файлы или реальные журналы; не измеряет скорость оборудования. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		systemswave61.Fixture,
+	},
+	"causal-wave62": {
+		managedGalleryMeta{
+			Label:       "Исследовать причинные модели и контрфакты",
+			Kind:        "Причинные модели · учебные данные",
+			Description: "Учебный граф: d-разделение, критерии корректировки, эквивалентность, вероятности и контрфактический запрос.",
+			Help:        "Вымышленные графы, механизмы и наблюдения. 8 открытых шагов проверяют заданную модель; не открывают причинность по данным и не обосновывают реальные вмешательства. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		causalwave62.Fixture,
+	},
+	"raster-mask-wave54": {
+		managedGalleryMeta{
+			Label:       "Исследовать растровую маску и её геометрию",
+			Kind:        "Изображения · учебные данные",
+			Description: "Учебная сетка: порог, морфология, расстояния, границы, соседство меток и свёртка.",
+			Help:        "Вымышленная целочисленная сетка, не фотография. 12 открытых шагов: маски, расстояния, границы и независимая обработка исходной сетки. Никаких файлов или внешних сервисов. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		rastermaskwave54.Fixture,
+	},
+	"web-contract-wave55": {
+		managedGalleryMeta{
+			Label:       "Проверить контракт веб-API и обратимые JSON-патчи",
+			Kind:        "API · учебные данные",
+			Description: "Учебные JSON-документы, обратимый патч, пересечения маршрутов, диспетчеризация и сборка сохранённых байтов.",
+			Help:        "Вымышленные маршруты и фрагменты, не реальный API. 13 открытых шагов: проверка обратного патча и точный отчёт маршрутов/байтов. Нет отправки HTTP, запуска сервера или записи данных. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		webcontractwave55.Fixture,
+	},
+	"stream-observability-wave56": {
+		managedGalleryMeta{
+			Label:       "Исследовать поток событий и расход SLO",
+			Kind:        "Наблюдаемость · учебные данные",
+			Description: "Учебные события: окна, сессии, множество окон SLO, верхние категории и слияние компактных счётчиков.",
+			Help:        "Вымышленные события и счётчики, не рабочие логи. 12 открытых шагов; SLO — точные отношения, скетчи дают ограниченные оценки. Без подписки, мониторинга, сервера или сети. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		streamobservabilitywave56.Fixture,
+	},
+	"planning-wave57": {
+		managedGalleryMeta{
+			Label:       "Сравнить точные модели планирования работ",
+			Kind:        "Планирование · учебные данные",
+			Description: "Учебные задания: машины, сроки, партии, проект, календарь, периодическое обслуживание и смены исполнителей.",
+			Help:        "Вымышленные задачи и расписания. 11 открытых шагов, оптимизация только заданных малых моделей в пределах лимитов. Не назначает работников и не меняет календарь. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		planningwave57.Fixture,
+	},
+	"relational-schema-wave58": {
+		managedGalleryMeta{
+			Label:       "Исследовать нормализацию и зависимости схемы",
+			Kind:        "Базы данных · учебные данные",
+			Description: "Учебная схема заказа: кандидатные ключи, 2NF/3NF/BCNF, проекция, разложение и конечные зависимости соединения.",
+			Help:        "Вымышленные таблицы и объявленные зависимости. 9 открытых шагов: символическая нормализация и конечное сравнение наблюдений. Не доказывает истинность зависимостей, не открывает БД и не выполняет миграции. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom",
+		},
+		relationalschemawave58.Fixture,
+	},
 	"multi-source-market-registry-research": {
 		managedGalleryMeta{
 			Label:       "Свести и сравнить реестр нескольких источников",
@@ -161,6 +1090,16 @@ var managedGallery = map[string]managedGalleryItem{
 		},
 		savedsourceselectionlab.Fixture,
 	},
+	"api-contract-replay-lab": {
+		managedGalleryMeta{
+			Label:       "Сравнить изменения API-контрактов и ответов",
+			Kind:        "Лаборатория · учебные данные",
+			Description: "Две сохранённые OpenAPI-схемы и восемь ответов: направленная совместимость, повторная проверка тела, HTTP и причины отклонения.",
+			Help:        "Все данные синтетические. Не обращается к API и не мигрирует контракт. Отчёт рекомендует ручную проверку или сообщает о недостаточности выборки. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom_bundle",
+		},
+		apicontractreplaylab.Fixture,
+	},
 	"flow-calibration-grid": {
 		managedGalleryMeta{
 			Label:       "Калибровка потока: найти модель",
@@ -190,6 +1129,16 @@ var managedGallery = map[string]managedGalleryItem{
 			Format:      "loom_bundle",
 		},
 		flowcalibrationlab.TradeoffFixture,
+	},
+	"resource-priority-lab": {
+		managedGalleryMeta{
+			Label:       "Лаборатория приоритетов ресурсов",
+			Kind:        "Лаборатория · учебные данные",
+			Description: "Сравнение двух очередностей одинаковых задач по заданным мощностям и временным окнам.",
+			Help:        "Модель показывает полное размещение, неразмещённые задачи, использование ресурсов и выбор по числу задач либо abstain. Ничего не бронирует и не отправляет. Загрузка не запускает формулу; нажмите Inspect, затем Preview вручную.",
+			Format:      "loom_bundle",
+		},
+		resourceprioritylab.Fixture,
 	},
 	"saved-paper-bar-ledger": {
 		managedGalleryMeta{

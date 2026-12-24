@@ -114,6 +114,54 @@ func Feed(src string, page, pages int64) (any, error) {
 }
 
 func Register(r *al.Registry) error {
+	if e := registerWebAuditWave48(r); e != nil {
+		return e
+	}
+	if e := registerWebAuditWave49(r); e != nil {
+		return e
+	}
+	if e := registerWebAuditWave47(r); e != nil {
+		return e
+	}
+	if e := registerWebAuditWave46(r); e != nil {
+		return e
+	}
+	if e := registerWebAuditWave45(r); e != nil {
+		return e
+	}
+	if e := registerWebAuditWave44(r); e != nil {
+		return e
+	}
+	if e := registerWebAuditWave43(r); e != nil {
+		return e
+	}
+	if e := registerWebPipelineWave42(r); e != nil {
+		return e
+	}
+	if e := registerWebEvidenceWave41(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebMetadataWave40(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebStructures(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebContracts(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebDeclarations(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebContext(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebOrder(r); e != nil {
+		return e
+	}
+	if e := registerSavedWebFields(r); e != nil {
+		return e
+	}
 	if e := registerSavedWebReference(r); e != nil {
 		return e
 	}

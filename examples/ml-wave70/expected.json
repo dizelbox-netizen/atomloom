@@ -1,0 +1,187 @@
+{
+  "kmeans": {
+    "assignments": [
+      0,
+      0,
+      1,
+      1
+    ],
+    "clusters": [
+      {
+        "cluster": 0,
+        "center": [
+          "0",
+          "1"
+        ],
+        "count": 2
+      },
+      {
+        "cluster": 1,
+        "center": [
+          "4",
+          "1"
+        ],
+        "count": 2
+      }
+    ],
+    "objective_sse": "4",
+    "iterations": 2,
+    "converged": true
+  },
+  "medoids": {
+    "medoids": [
+      0,
+      2
+    ],
+    "assignments": [
+      0,
+      0,
+      2,
+      2
+    ],
+    "objective_squared": "8"
+  },
+  "ch": {
+    "within_scatter": "4",
+    "between_scatter": "16",
+    "index": "8"
+  },
+  "dunn": {
+    "minimum_cross_squared": "16",
+    "maximum_within_squared": "4",
+    "dunn_squared": "4"
+  },
+  "bcubed": {
+    "precision": "2/3",
+    "recall": "2/3",
+    "f1_of_macro_precision_recall": "2/3"
+  },
+  "silhouette": {
+    "rows": [
+      {
+        "ordinal": 0,
+        "own_mean_squared": "4",
+        "nearest_other_mean_squared": "18",
+        "nearest_other_label": 1,
+        "silhouette_squared_dissimilarity": "7/9"
+      },
+      {
+        "ordinal": 1,
+        "own_mean_squared": "4",
+        "nearest_other_mean_squared": "18",
+        "nearest_other_label": 1,
+        "silhouette_squared_dissimilarity": "7/9"
+      },
+      {
+        "ordinal": 2,
+        "own_mean_squared": "4",
+        "nearest_other_mean_squared": "18",
+        "nearest_other_label": 0,
+        "silhouette_squared_dissimilarity": "7/9"
+      },
+      {
+        "ordinal": 3,
+        "own_mean_squared": "4",
+        "nearest_other_mean_squared": "18",
+        "nearest_other_label": 0,
+        "silhouette_squared_dissimilarity": "7/9"
+      }
+    ],
+    "mean_silhouette_squared_dissimilarity": "7/9"
+  },
+  "stump": {
+    "feature": 0,
+    "threshold_inclusive": 1,
+    "parent_impurity": "4/9",
+    "weighted_child_impurity": "0",
+    "gain": "4/9",
+    "left_weight": "2",
+    "right_weight": "4",
+    "left_label": 0,
+    "right_label": 1
+  },
+  "nb": [
+    {
+      "ordinal": 0,
+      "prediction": 0,
+      "posterior": [
+        {
+          "label": 0,
+          "probability": "3/4"
+        },
+        {
+          "label": 1,
+          "probability": "1/4"
+        }
+      ]
+    },
+    {
+      "ordinal": 1,
+      "prediction": 1,
+      "posterior": [
+        {
+          "label": 0,
+          "probability": "1/4"
+        },
+        {
+          "label": 1,
+          "probability": "3/4"
+        }
+      ]
+    }
+  ],
+  "lda": [
+    {
+      "ordinal": 0,
+      "prediction": 0,
+      "scores": [
+        {
+          "label": 0,
+          "mahalanobis_squared": "4/3"
+        },
+        {
+          "label": 1,
+          "mahalanobis_squared": "676/3"
+        }
+      ]
+    },
+    {
+      "ordinal": 1,
+      "prediction": 1,
+      "scores": [
+        {
+          "label": 0,
+          "mahalanobis_squared": "784/3"
+        },
+        {
+          "label": 1,
+          "mahalanobis_squared": "16/3"
+        }
+      ]
+    }
+  ],
+  "conformal": {
+    "rank": 3,
+    "threshold_nonconformity": 10,
+    "classes": [
+      0,
+      1
+    ]
+  },
+  "importance": [
+    {
+      "feature": 0,
+      "permutation_count": 6,
+      "baseline_mse": "0",
+      "mean_permuted_mse": "4/3",
+      "importance": "4/3"
+    },
+    {
+      "feature": 1,
+      "permutation_count": 6,
+      "baseline_mse": "0",
+      "mean_permuted_mse": "0",
+      "importance": "0"
+    }
+  ]
+}

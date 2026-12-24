@@ -1,0 +1,213 @@
+{
+  "slots": [
+    {
+      "resource": "lab",
+      "tick": 0,
+      "capacity": 1
+    },
+    {
+      "resource": "analyst",
+      "tick": 0,
+      "capacity": 1
+    },
+    {
+      "resource": "lab",
+      "tick": 1,
+      "capacity": 1
+    },
+    {
+      "resource": "analyst",
+      "tick": 1,
+      "capacity": 1
+    },
+    {
+      "resource": "lab",
+      "tick": 3,
+      "capacity": 1
+    },
+    {
+      "resource": "analyst",
+      "tick": 3,
+      "capacity": 1
+    },
+    {
+      "resource": "analyst",
+      "tick": 2,
+      "capacity": 1
+    }
+  ],
+  "probe_needs": [
+    {
+      "resource": "lab",
+      "amount": 1
+    },
+    {
+      "resource": "analyst",
+      "amount": 1
+    }
+  ],
+  "priority_a": [
+    {
+      "id": "long",
+      "earliest": 0,
+      "latest": 1,
+      "duration": 2,
+      "needs": [
+        {
+          "resource": "lab",
+          "amount": 1
+        },
+        {
+          "resource": "analyst",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "short-a",
+      "earliest": 0,
+      "latest": 0,
+      "duration": 1,
+      "needs": [
+        {
+          "resource": "lab",
+          "amount": 1
+        },
+        {
+          "resource": "analyst",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "short-b",
+      "earliest": 1,
+      "latest": 1,
+      "duration": 1,
+      "needs": [
+        {
+          "resource": "lab",
+          "amount": 1
+        },
+        {
+          "resource": "analyst",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "followup",
+      "earliest": 3,
+      "latest": 3,
+      "duration": 1,
+      "needs": [
+        {
+          "resource": "lab",
+          "amount": 1
+        },
+        {
+          "resource": "analyst",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "earliest": 2,
+      "latest": 2,
+      "duration": 1,
+      "needs": [
+        {
+          "resource": "lab",
+          "amount": 1
+        },
+        {
+          "resource": "analyst",
+          "amount": 1
+        }
+      ]
+    }
+  ],
+  "priority_b": [
+    {
+      "id": "short-a",
+      "earliest": 0,
+      "latest": 0,
+      "duration": 1,
+      "needs": [
+        {
+          "resource": "lab",
+          "amount": 1
+        },
+        {
+          "resource": "analyst",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "short-b",
+      "earliest": 1,
+      "latest": 1,
+      "duration": 1,
+      "needs": [
+        {
+          "resource": "lab",
+          "amount": 1
+        },
+        {
+          "resource": "analyst",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "long",
+      "earliest": 0,
+      "latest": 1,
+      "duration": 2,
+      "needs": [
+        {
+          "resource": "lab",
+          "amount": 1
+        },
+        {
+          "resource": "analyst",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "followup",
+      "earliest": 3,
+      "latest": 3,
+      "duration": 1,
+      "needs": [
+        {
+          "resource": "lab",
+          "amount": 1
+        },
+        {
+          "resource": "analyst",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "id": "gap",
+      "earliest": 2,
+      "latest": 2,
+      "duration": 1,
+      "needs": [
+        {
+          "resource": "lab",
+          "amount": 1
+        },
+        {
+          "resource": "analyst",
+          "amount": 1
+        }
+      ]
+    }
+  ]
+}

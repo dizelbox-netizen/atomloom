@@ -1,0 +1,284 @@
+{
+  "schema": 1,
+  "name": "layout_lab",
+  "inputs": {
+    "lines_tokens": "records",
+    "lines_tolerance": "int64",
+    "xy_boxes": "records",
+    "xy_minimum_gap": "int64",
+    "grid_x_edges": "array",
+    "grid_y_edges": "array",
+    "grid_horizontal": "records",
+    "grid_vertical": "records",
+    "assign_boxes": "records",
+    "assign_minimum_numerator": "int64",
+    "assign_minimum_denominator": "int64",
+    "margins_page_heights": "array",
+    "margins_tokens": "records",
+    "margins_band_numerator": "int64",
+    "margins_band_denominator": "int64",
+    "margins_minimum_pages": "int64",
+    "precedence_boxes": "records",
+    "captions_figures": "records",
+    "captions_captions": "records",
+    "captions_direction": "string",
+    "captions_maximum_gap": "int64",
+    "captions_minimum_numerator": "int64",
+    "captions_minimum_denominator": "int64",
+    "breaks_widths": "array",
+    "breaks_line_width": "int64",
+    "breaks_gap": "int64",
+    "align_left": "records",
+    "align_right": "records",
+    "align_minimum_numerator": "int64",
+    "align_minimum_denominator": "int64",
+    "selection_runs": "records",
+    "selection_start": "int64",
+    "selection_end": "int64",
+    "empty_page": "object",
+    "empty_obstacles": "records"
+  },
+  "steps": [
+    {
+      "id": "lines",
+      "use": "layout.group_baseline_token_lines_int@1.0.0",
+      "with": {
+        "tokens": {
+          "ref": "inputs.lines_tokens"
+        },
+        "tolerance": {
+          "ref": "inputs.lines_tolerance"
+        }
+      }
+    },
+    {
+      "id": "xy",
+      "use": "layout.recursive_xy_whitespace_order_int@1.0.0",
+      "with": {
+        "boxes": {
+          "ref": "inputs.xy_boxes"
+        },
+        "minimum_gap": {
+          "ref": "inputs.xy_minimum_gap"
+        }
+      }
+    },
+    {
+      "id": "grid",
+      "use": "layout.reconstruct_ruled_table_cells_int@1.0.0",
+      "with": {
+        "x_edges": {
+          "ref": "inputs.grid_x_edges"
+        },
+        "y_edges": {
+          "ref": "inputs.grid_y_edges"
+        },
+        "horizontal": {
+          "ref": "inputs.grid_horizontal"
+        },
+        "vertical": {
+          "ref": "inputs.grid_vertical"
+        }
+      }
+    },
+    {
+      "id": "grid_cells",
+      "use": "object.get_records@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.grid"
+        },
+        "field": {
+          "value": "cells"
+        }
+      }
+    },
+    {
+      "id": "cell_boxes",
+      "use": "records.project_pointers@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.grid_cells"
+        },
+        "columns": {
+          "value": {
+            "x0": "/box/x0",
+            "y0": "/box/y0",
+            "x1": "/box/x1",
+            "y1": "/box/y1"
+          }
+        },
+        "missing": {
+          "value": "error"
+        }
+      }
+    },
+    {
+      "id": "assign",
+      "use": "layout.assign_boxes_to_cells_int@1.0.0",
+      "with": {
+        "boxes": {
+          "ref": "inputs.assign_boxes"
+        },
+        "cells": {
+          "ref": "steps.cell_boxes"
+        },
+        "minimum_numerator": {
+          "ref": "inputs.assign_minimum_numerator"
+        },
+        "minimum_denominator": {
+          "ref": "inputs.assign_minimum_denominator"
+        }
+      }
+    },
+    {
+      "id": "margins",
+      "use": "layout.repeated_margin_fingerprints_int@1.0.0",
+      "with": {
+        "page_heights": {
+          "ref": "inputs.margins_page_heights"
+        },
+        "tokens": {
+          "ref": "inputs.margins_tokens"
+        },
+        "band_numerator": {
+          "ref": "inputs.margins_band_numerator"
+        },
+        "band_denominator": {
+          "ref": "inputs.margins_band_denominator"
+        },
+        "minimum_pages": {
+          "ref": "inputs.margins_minimum_pages"
+        }
+      }
+    },
+    {
+      "id": "precedence",
+      "use": "layout.reading_order_precedence_int@1.0.0",
+      "with": {
+        "boxes": {
+          "ref": "inputs.precedence_boxes"
+        }
+      }
+    },
+    {
+      "id": "captions",
+      "use": "layout.match_adjacent_captions_int@1.0.0",
+      "with": {
+        "figures": {
+          "ref": "inputs.captions_figures"
+        },
+        "captions": {
+          "ref": "inputs.captions_captions"
+        },
+        "direction": {
+          "ref": "inputs.captions_direction"
+        },
+        "maximum_gap": {
+          "ref": "inputs.captions_maximum_gap"
+        },
+        "minimum_numerator": {
+          "ref": "inputs.captions_minimum_numerator"
+        },
+        "minimum_denominator": {
+          "ref": "inputs.captions_minimum_denominator"
+        }
+      }
+    },
+    {
+      "id": "breaks",
+      "use": "layout.minimum_ragged_line_breaks_int@1.0.0",
+      "with": {
+        "widths": {
+          "ref": "inputs.breaks_widths"
+        },
+        "line_width": {
+          "ref": "inputs.breaks_line_width"
+        },
+        "gap": {
+          "ref": "inputs.breaks_gap"
+        }
+      }
+    },
+    {
+      "id": "align",
+      "use": "layout.align_ordered_box_sequences_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.align_left"
+        },
+        "right": {
+          "ref": "inputs.align_right"
+        },
+        "minimum_numerator": {
+          "ref": "inputs.align_minimum_numerator"
+        },
+        "minimum_denominator": {
+          "ref": "inputs.align_minimum_denominator"
+        }
+      }
+    },
+    {
+      "id": "selection",
+      "use": "layout.selection_span_boxes_int@1.0.0",
+      "with": {
+        "runs": {
+          "ref": "inputs.selection_runs"
+        },
+        "start": {
+          "ref": "inputs.selection_start"
+        },
+        "end": {
+          "ref": "inputs.selection_end"
+        }
+      }
+    },
+    {
+      "id": "empty",
+      "use": "layout.maximum_empty_page_rectangle_int@1.0.0",
+      "with": {
+        "page": {
+          "ref": "inputs.empty_page"
+        },
+        "obstacles": {
+          "ref": "inputs.empty_obstacles"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "lines": {
+      "ref": "steps.lines"
+    },
+    "xy": {
+      "ref": "steps.xy"
+    },
+    "grid": {
+      "ref": "steps.grid"
+    },
+    "assign": {
+      "ref": "steps.assign"
+    },
+    "margins": {
+      "ref": "steps.margins"
+    },
+    "precedence": {
+      "ref": "steps.precedence"
+    },
+    "captions": {
+      "ref": "steps.captions"
+    },
+    "breaks": {
+      "ref": "steps.breaks"
+    },
+    "align": {
+      "ref": "steps.align"
+    },
+    "selection": {
+      "ref": "steps.selection"
+    },
+    "empty": {
+      "ref": "steps.empty"
+    }
+  }
+}

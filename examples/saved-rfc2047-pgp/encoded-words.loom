@@ -1,0 +1,7 @@
+loom 1;
+formula saved_rfc2047_utf8_b_words;
+input value: string;
+let text=file.encode_rfc2047_utf8_b_words@1.0.0(value=$inputs.value);
+let decoded=file.decode_rfc2047_utf8_b_words@1.0.0(text=$steps.text);
+output text=$steps.text;
+output value=$steps.decoded;

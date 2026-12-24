@@ -1,0 +1,183 @@
+{
+  "l": {
+    "classes": [
+      {
+        "ordinal": 0,
+        "distinct": 1,
+        "satisfied": false
+      },
+      {
+        "ordinal": 1,
+        "distinct": 2,
+        "satisfied": true
+      },
+      {
+        "ordinal": 2,
+        "distinct": 3,
+        "satisfied": true
+      }
+    ],
+    "all_satisfied": false
+  },
+  "t": {
+    "classes": [
+      {
+        "ordinal": 0,
+        "distance": "2",
+        "satisfied": true
+      },
+      {
+        "ordinal": 1,
+        "distance": "1",
+        "satisfied": true
+      },
+      {
+        "ordinal": 2,
+        "distance": "1",
+        "satisfied": true
+      }
+    ],
+    "all_satisfied": true
+  },
+  "general": {
+    "feasible": true,
+    "plan": {
+      "levels": [
+        1,
+        0
+      ],
+      "cost": "1",
+      "generalized_rows": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "class_sizes": [
+        2,
+        2
+      ]
+    }
+  },
+  "partition": {
+    "groups": [
+      {
+        "ordinals": [
+          0,
+          1,
+          2
+        ],
+        "minimum": [
+          -5,
+          0
+        ],
+        "maximum": [
+          0,
+          3
+        ]
+      },
+      {
+        "ordinals": [
+          3,
+          4,
+          5
+        ],
+        "minimum": [
+          1,
+          4
+        ],
+        "maximum": [
+          10,
+          10
+        ]
+      }
+    ]
+  },
+  "sensitivity": {
+    "l1": "7",
+    "linfinity": "6",
+    "l1_edge": 1,
+    "linfinity_edge": 1
+  },
+  "pure": {
+    "unbounded": true,
+    "maximum_ratio": null,
+    "witness": {
+      "edge": 0,
+      "to": 0,
+      "outcome": 2,
+      "from": 1
+    }
+  },
+  "delta": {
+    "delta": "1/4",
+    "witness": {
+      "edge": 0,
+      "to": 1,
+      "outcomes": [
+        0
+      ],
+      "from": 0
+    }
+  },
+  "product": {
+    "delta": "5/12",
+    "witness": {
+      "edge": 0,
+      "to": 0,
+      "outcomes": [
+        2,
+        4,
+        5
+      ],
+      "from": 1
+    },
+    "outcome_shape": [
+      3,
+      2
+    ]
+  },
+  "distribution": {
+    "distribution": [
+      {
+        "ratio": "0",
+        "left_mass": "0",
+        "right_mass": "1/4"
+      },
+      {
+        "ratio": "1/2",
+        "left_mass": "1/4",
+        "right_mass": "1/2"
+      },
+      {
+        "ratio": "3",
+        "left_mass": "3/4",
+        "right_mass": "1/4"
+      }
+    ]
+  },
+  "bayes": {
+    "prior_vulnerability": "1/2",
+    "posterior_vulnerability": "11/16",
+    "gain_ratio": "11/8"
+  },
+  "k": {
+    "population": "4",
+    "smallest_class": 2,
+    "below_class_ordinals": [],
+    "records_below": "0",
+    "satisfied": true
+  }
+}

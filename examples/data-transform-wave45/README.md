@@ -1,0 +1,2 @@
+# Multiclass probability evidence laboratory
+Run `python3 -B check.py /path/to/atomloom --expected-cli-sha256 <verified SHA>`. All cases are saved synthetic distributions; independent Python comparison runs text and canonical JSON forms. The six operations expose tie-aware decision evidence, actual rank bounds, confidence-bin calibration counters, classwise calibration, two-class conditional margins and selective-threshold error bounds. See record-joins documentation. They do not train or choose a model or infer out-of-sample quality.

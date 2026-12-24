@@ -1,0 +1,293 @@
+{
+  "evidence": [
+    {
+      "source": "closed-terminal",
+      "classification": "accepted",
+      "collision_count": 0,
+      "unresolved_links": 0,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 0,
+      "next_declared": true,
+      "collisions": [],
+      "unresolved_declarations": [],
+      "pagination": [
+        {
+          "slot": "next",
+          "shape": "null",
+          "meta_present": false
+        }
+      ]
+    },
+    {
+      "source": "closed-continuation",
+      "classification": "accepted",
+      "collision_count": 0,
+      "unresolved_links": 0,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 0,
+      "next_declared": true,
+      "collisions": [],
+      "unresolved_declarations": [],
+      "pagination": [
+        {
+          "slot": "next",
+          "shape": "object",
+          "meta_present": true
+        }
+      ]
+    },
+    {
+      "source": "unresolved-link",
+      "classification": "review",
+      "collision_count": 0,
+      "unresolved_links": 1,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 0,
+      "next_declared": true,
+      "collisions": [],
+      "unresolved_declarations": [],
+      "pagination": [
+        {
+          "slot": "next",
+          "shape": "null",
+          "meta_present": false
+        }
+      ]
+    },
+    {
+      "source": "relationship-link-only",
+      "classification": "review",
+      "collision_count": 0,
+      "unresolved_links": 0,
+      "relationships_without_data": 1,
+      "undeclared_required_count": 0,
+      "next_declared": true,
+      "collisions": [],
+      "unresolved_declarations": [],
+      "pagination": [
+        {
+          "slot": "next",
+          "shape": "null",
+          "meta_present": false
+        }
+      ]
+    },
+    {
+      "source": "missing-local-declaration",
+      "classification": "review",
+      "collision_count": 0,
+      "unresolved_links": 0,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 1,
+      "next_declared": true,
+      "collisions": [],
+      "unresolved_declarations": [
+        {
+          "ordinal": 2,
+          "member": "owner",
+          "locally_declared": false
+        }
+      ],
+      "pagination": [
+        {
+          "slot": "next",
+          "shape": "null",
+          "meta_present": false
+        }
+      ]
+    },
+    {
+      "source": "missing-next-marker",
+      "classification": "review",
+      "collision_count": 0,
+      "unresolved_links": 0,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 0,
+      "next_declared": false,
+      "collisions": [],
+      "unresolved_declarations": [],
+      "pagination": [
+        {
+          "slot": "first",
+          "shape": "string",
+          "meta_present": false
+        }
+      ]
+    },
+    {
+      "source": "collision-priority",
+      "classification": "refused",
+      "collision_count": 1,
+      "unresolved_links": 1,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 1,
+      "next_declared": false,
+      "collisions": [
+        {
+          "member": "owner",
+          "attribute": true,
+          "relationship": true,
+          "reserved_type_or_id": false
+        }
+      ],
+      "unresolved_declarations": [
+        {
+          "ordinal": 2,
+          "member": "owner",
+          "locally_declared": false
+        }
+      ],
+      "pagination": []
+    }
+  ],
+  "class_counts": {
+    "accepted": 2,
+    "review": 4,
+    "refused": 1
+  },
+  "accepted": [
+    {
+      "source": "closed-terminal",
+      "classification": "accepted",
+      "collision_count": 0,
+      "unresolved_links": 0,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 0,
+      "next_declared": true,
+      "collisions": [],
+      "unresolved_declarations": [],
+      "pagination": [
+        {
+          "slot": "next",
+          "shape": "null",
+          "meta_present": false
+        }
+      ]
+    },
+    {
+      "source": "closed-continuation",
+      "classification": "accepted",
+      "collision_count": 0,
+      "unresolved_links": 0,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 0,
+      "next_declared": true,
+      "collisions": [],
+      "unresolved_declarations": [],
+      "pagination": [
+        {
+          "slot": "next",
+          "shape": "object",
+          "meta_present": true
+        }
+      ]
+    }
+  ],
+  "review": [
+    {
+      "source": "unresolved-link",
+      "classification": "review",
+      "collision_count": 0,
+      "unresolved_links": 1,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 0,
+      "next_declared": true,
+      "collisions": [],
+      "unresolved_declarations": [],
+      "pagination": [
+        {
+          "slot": "next",
+          "shape": "null",
+          "meta_present": false
+        }
+      ]
+    },
+    {
+      "source": "relationship-link-only",
+      "classification": "review",
+      "collision_count": 0,
+      "unresolved_links": 0,
+      "relationships_without_data": 1,
+      "undeclared_required_count": 0,
+      "next_declared": true,
+      "collisions": [],
+      "unresolved_declarations": [],
+      "pagination": [
+        {
+          "slot": "next",
+          "shape": "null",
+          "meta_present": false
+        }
+      ]
+    },
+    {
+      "source": "missing-local-declaration",
+      "classification": "review",
+      "collision_count": 0,
+      "unresolved_links": 0,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 1,
+      "next_declared": true,
+      "collisions": [],
+      "unresolved_declarations": [
+        {
+          "ordinal": 2,
+          "member": "owner",
+          "locally_declared": false
+        }
+      ],
+      "pagination": [
+        {
+          "slot": "next",
+          "shape": "null",
+          "meta_present": false
+        }
+      ]
+    },
+    {
+      "source": "missing-next-marker",
+      "classification": "review",
+      "collision_count": 0,
+      "unresolved_links": 0,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 0,
+      "next_declared": false,
+      "collisions": [],
+      "unresolved_declarations": [],
+      "pagination": [
+        {
+          "slot": "first",
+          "shape": "string",
+          "meta_present": false
+        }
+      ]
+    }
+  ],
+  "refused": [
+    {
+      "source": "collision-priority",
+      "classification": "refused",
+      "collision_count": 1,
+      "unresolved_links": 1,
+      "relationships_without_data": 0,
+      "undeclared_required_count": 1,
+      "next_declared": false,
+      "collisions": [
+        {
+          "member": "owner",
+          "attribute": true,
+          "relationship": true,
+          "reserved_type_or_id": false
+        }
+      ],
+      "unresolved_declarations": [
+        {
+          "ordinal": 2,
+          "member": "owner",
+          "locally_declared": false
+        }
+      ],
+      "pagination": []
+    }
+  ]
+}

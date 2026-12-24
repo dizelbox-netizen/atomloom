@@ -1,0 +1,34 @@
+loom bundle 1;
+
+# Add an ordinary text.trim step here using inputs.second.
+# Then redirect this named output from steps.first to steps.inserted.
+def local.chosen@1.0.0 {
+  loom 1;
+  formula chosen;
+  input first: string;
+  input second: string;
+  input sibling: string;
+  let first = text.trim@1.0.0(text=$inputs.first);
+  let inserted = text.trim@1.0.0(text=$inputs.second);
+  output value = $steps.first;
+}
+
+def local.other@1.0.0 {
+  loom 1;
+  formula other;
+  input first: string;
+  input second: string;
+  input sibling: string;
+  let value = text.trim@1.0.0(text=$inputs.sibling);
+  output value = $steps.value;
+}
+
+entry {
+  loom 1;
+  formula named_output_demo;
+  input first: string;
+  input second: string;
+  input sibling: string;
+  parallel both workers 2 first local.chosen@1.0.0 case sibling = local.other@1.0.0(first=$inputs.first,second=$inputs.second,sibling=$inputs.sibling);
+  output result = $steps.both;
+}

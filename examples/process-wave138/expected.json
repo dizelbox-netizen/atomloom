@@ -1,0 +1,600 @@
+{
+  "direct": {
+    "total_traces": 6,
+    "empty_traces": 3,
+    "starts": [
+      3,
+      0,
+      0,
+      0
+    ],
+    "ends": [
+      0,
+      0,
+      0,
+      3
+    ],
+    "activity_counts": [
+      3,
+      3,
+      3,
+      3
+    ],
+    "directly_follows": [
+      [
+        0,
+        2,
+        1,
+        0
+      ],
+      [
+        0,
+        0,
+        2,
+        1
+      ],
+      [
+        0,
+        1,
+        0,
+        2
+      ],
+      [
+        0,
+        0,
+        0,
+        0
+      ]
+    ]
+  },
+  "alpha": {
+    "starts": [
+      0
+    ],
+    "ends": [
+      3
+    ],
+    "candidate_places": [
+      {
+        "input": [
+          0
+        ],
+        "output": [
+          1
+        ]
+      },
+      {
+        "input": [
+          0
+        ],
+        "output": [
+          2
+        ]
+      },
+      {
+        "input": [
+          1
+        ],
+        "output": [
+          3
+        ]
+      },
+      {
+        "input": [
+          2
+        ],
+        "output": [
+          3
+        ]
+      }
+    ],
+    "empty_traces": 0
+  },
+  "replay": {
+    "status": "complete",
+    "steps": [
+      {
+        "transition": 0,
+        "injected": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "after": [
+          0,
+          1,
+          1,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "transition": 2,
+        "injected": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "after": [
+          0,
+          1,
+          0,
+          0,
+          1,
+          0
+        ]
+      },
+      {
+        "transition": 1,
+        "injected": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "after": [
+          0,
+          0,
+          0,
+          1,
+          1,
+          0
+        ]
+      },
+      {
+        "transition": 3,
+        "injected": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "after": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "injected": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "consumed": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      0
+    ],
+    "produced": [
+      0,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "ending": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      1
+    ],
+    "final_extra": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "final_deficit": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "exact_replay": true
+  },
+  "alignment": {
+    "status": "complete",
+    "found": true,
+    "cost": 1,
+    "moves": [
+      {
+        "kind": "sync",
+        "label": 0,
+        "transition": 0
+      },
+      {
+        "kind": "sync",
+        "label": 1,
+        "transition": 1
+      },
+      {
+        "kind": "model",
+        "label": 2,
+        "transition": 2
+      },
+      {
+        "kind": "sync",
+        "label": 3,
+        "transition": 3
+      }
+    ]
+  },
+  "sound": {
+    "status": "complete",
+    "reachable_markings": 6,
+    "final_reachable": true,
+    "final_absorbing": true,
+    "improper_completion_markings": [],
+    "cannot_finish_markings": [],
+    "dead_transitions": [],
+    "sound_for_declared_model": true
+  },
+  "escaping": {
+    "status": "complete",
+    "prefixes": [
+      {
+        "prefix": [],
+        "visits": 3,
+        "stops": 0,
+        "marking": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "enabled": [
+          0
+        ],
+        "observed_next": [
+          0
+        ],
+        "escaping_enabled": [],
+        "at_final": false
+      },
+      {
+        "prefix": [
+          0
+        ],
+        "visits": 3,
+        "stops": 0,
+        "marking": [
+          0,
+          1,
+          1,
+          0,
+          0,
+          0
+        ],
+        "enabled": [
+          1,
+          2
+        ],
+        "observed_next": [
+          1,
+          2
+        ],
+        "escaping_enabled": [],
+        "at_final": false
+      },
+      {
+        "prefix": [
+          0,
+          1
+        ],
+        "visits": 2,
+        "stops": 0,
+        "marking": [
+          0,
+          0,
+          1,
+          1,
+          0,
+          0
+        ],
+        "enabled": [
+          2
+        ],
+        "observed_next": [
+          2
+        ],
+        "escaping_enabled": [],
+        "at_final": false
+      },
+      {
+        "prefix": [
+          0,
+          1,
+          2
+        ],
+        "visits": 2,
+        "stops": 0,
+        "marking": [
+          0,
+          0,
+          0,
+          1,
+          1,
+          0
+        ],
+        "enabled": [
+          3
+        ],
+        "observed_next": [
+          3
+        ],
+        "escaping_enabled": [],
+        "at_final": false
+      },
+      {
+        "prefix": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "visits": 2,
+        "stops": 2,
+        "marking": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "enabled": [],
+        "observed_next": [],
+        "escaping_enabled": [],
+        "at_final": true
+      },
+      {
+        "prefix": [
+          0,
+          2
+        ],
+        "visits": 1,
+        "stops": 0,
+        "marking": [
+          0,
+          1,
+          0,
+          0,
+          1,
+          0
+        ],
+        "enabled": [
+          1
+        ],
+        "observed_next": [
+          1
+        ],
+        "escaping_enabled": [],
+        "at_final": false
+      },
+      {
+        "prefix": [
+          0,
+          2,
+          1
+        ],
+        "visits": 1,
+        "stops": 0,
+        "marking": [
+          0,
+          0,
+          0,
+          1,
+          1,
+          0
+        ],
+        "enabled": [
+          3
+        ],
+        "observed_next": [
+          3
+        ],
+        "escaping_enabled": [],
+        "at_final": false
+      },
+      {
+        "prefix": [
+          0,
+          2,
+          1,
+          3
+        ],
+        "visits": 1,
+        "stops": 1,
+        "marking": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "enabled": [],
+        "observed_next": [],
+        "escaping_enabled": [],
+        "at_final": true
+      }
+    ],
+    "weighted_enabled_count": 15,
+    "weighted_escaping_count": 0
+  },
+  "shuffle": {
+    "status": "complete",
+    "partitions": [
+      {
+        "left": [
+          0
+        ],
+        "right": [
+          1,
+          2
+        ],
+        "factorizes": false,
+        "missing_shuffle": [
+          1,
+          2,
+          0
+        ]
+      },
+      {
+        "left": [
+          0,
+          1
+        ],
+        "right": [
+          2
+        ],
+        "factorizes": false,
+        "missing_shuffle": [
+          2,
+          0,
+          1
+        ]
+      },
+      {
+        "left": [
+          0,
+          2
+        ],
+        "right": [
+          1
+        ],
+        "factorizes": true,
+        "missing_shuffle": null
+      }
+    ],
+    "distinct_trace_count": 5
+  },
+  "hide": {
+    "status": "complete",
+    "found": true,
+    "cost": 1,
+    "hidden": [
+      2
+    ],
+    "traces": [
+      {
+        "retained": [
+          0,
+          1
+        ],
+        "final_state": 2
+      },
+      {
+        "retained": [
+          0,
+          1
+        ],
+        "final_state": 2
+      },
+      {
+        "retained": [
+          0,
+          1
+        ],
+        "final_state": 2
+      }
+    ]
+  },
+  "orders": {
+    "status": "complete",
+    "accepted_count": "2",
+    "rejected_count": "1",
+    "accepted_order": [
+      0,
+      1,
+      2
+    ],
+    "rejected_order": [
+      1,
+      0,
+      2
+    ]
+  },
+  "diamonds": {
+    "status": "complete",
+    "reachable_markings": 6,
+    "pairs": [
+      {
+        "marking": [
+          0,
+          1,
+          1,
+          0,
+          0,
+          0
+        ],
+        "transitions": [
+          1,
+          2
+        ],
+        "joint_consumption_enabled": true,
+        "both_orders_enabled": true,
+        "same_successor": true,
+        "first_then_second": [
+          0,
+          0,
+          0,
+          1,
+          1,
+          0
+        ],
+        "second_then_first": [
+          0,
+          0,
+          0,
+          1,
+          1,
+          0
+        ]
+      }
+    ]
+  },
+  "mass": {
+    "status": "complete",
+    "prefix_mass": [
+      "1",
+      "1",
+      "2/3",
+      "2/3",
+      "2/3"
+    ],
+    "observation_mass": "2/3",
+    "final_and_observation_mass": "2/3",
+    "conditional_final_given_observation": "1"
+  }
+}

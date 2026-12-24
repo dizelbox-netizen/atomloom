@@ -1,0 +1,633 @@
+{
+  "schema": 1,
+  "definitions": {
+    "local.evaluate_battery_option@1.0.0": {
+      "schema": 1,
+      "name": "evaluate_battery_option",
+      "inputs": {
+        "item": "object",
+        "demand": "array",
+        "prices": "array",
+        "initial": "int64",
+        "terminal": "int64"
+      },
+      "steps": [
+        {
+          "id": "id",
+          "use": "object.get_string@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.item"
+            },
+            "field": {
+              "value": "id"
+            }
+          }
+        },
+        {
+          "id": "capacity",
+          "use": "object.get_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.item"
+            },
+            "field": {
+              "value": "capacity"
+            }
+          }
+        },
+        {
+          "id": "max_change",
+          "use": "object.get_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.item"
+            },
+            "field": {
+              "value": "max_change"
+            }
+          }
+        },
+        {
+          "id": "fixed_cost",
+          "use": "object.get_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.item"
+            },
+            "field": {
+              "value": "fixed_cost"
+            }
+          }
+        },
+        {
+          "id": "neg_fixed",
+          "use": "logic.less@1.0.0",
+          "with": {
+            "a": {
+              "ref": "steps.fixed_cost"
+            },
+            "b": {
+              "value": 0
+            }
+          }
+        },
+        {
+          "id": "fixed_valid",
+          "use": "logic.not@1.0.0",
+          "with": {
+            "a": {
+              "ref": "steps.neg_fixed"
+            }
+          }
+        },
+        {
+          "id": "dispatch",
+          "use": "optimization.minimum_cost_battery_dispatch_int@1.0.0",
+          "with": {
+            "when": {
+              "ref": "steps.fixed_valid"
+            },
+            "demand": {
+              "ref": "inputs.demand"
+            },
+            "prices": {
+              "ref": "inputs.prices"
+            },
+            "capacity": {
+              "ref": "steps.capacity"
+            },
+            "initial": {
+              "ref": "inputs.initial"
+            },
+            "terminal": {
+              "ref": "inputs.terminal"
+            },
+            "max_change": {
+              "ref": "steps.max_change"
+            }
+          },
+          "control": {
+            "op": "assert"
+          }
+        },
+        {
+          "id": "named",
+          "use": "object.set_string@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.dispatch"
+            },
+            "field": {
+              "value": "id"
+            },
+            "value": {
+              "ref": "steps.id"
+            }
+          }
+        },
+        {
+          "id": "with_capacity",
+          "use": "object.set_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.named"
+            },
+            "field": {
+              "value": "capacity"
+            },
+            "value": {
+              "ref": "steps.capacity"
+            }
+          }
+        },
+        {
+          "id": "with_rate",
+          "use": "object.set_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.with_capacity"
+            },
+            "field": {
+              "value": "max_change"
+            },
+            "value": {
+              "ref": "steps.max_change"
+            }
+          }
+        },
+        {
+          "id": "result",
+          "use": "object.set_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.with_rate"
+            },
+            "field": {
+              "value": "fixed_cost"
+            },
+            "value": {
+              "ref": "steps.fixed_cost"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "row": {
+          "ref": "steps.result"
+        }
+      }
+    },
+    "local.price_feasible_battery_option@1.0.0": {
+      "schema": 1,
+      "name": "price_feasible_battery_option",
+      "inputs": {
+        "item": "object"
+      },
+      "steps": [
+        {
+          "id": "cost_text",
+          "use": "object.get_string@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.item"
+            },
+            "field": {
+              "value": "cost"
+            }
+          }
+        },
+        {
+          "id": "operating",
+          "use": "integer.parse_decimal@1.0.0",
+          "with": {
+            "text": {
+              "ref": "steps.cost_text"
+            }
+          }
+        },
+        {
+          "id": "fixed",
+          "use": "object.get_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.item"
+            },
+            "field": {
+              "value": "fixed_cost"
+            }
+          }
+        },
+        {
+          "id": "total",
+          "use": "integer.add@1.0.0",
+          "with": {
+            "left": {
+              "ref": "steps.fixed"
+            },
+            "right": {
+              "ref": "steps.operating"
+            }
+          }
+        },
+        {
+          "id": "with_operating",
+          "use": "object.set_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "inputs.item"
+            },
+            "field": {
+              "value": "operating_cost"
+            },
+            "value": {
+              "ref": "steps.operating"
+            }
+          }
+        },
+        {
+          "id": "result",
+          "use": "object.set_int64@1.0.0",
+          "with": {
+            "object": {
+              "ref": "steps.with_operating"
+            },
+            "field": {
+              "value": "total_cost"
+            },
+            "value": {
+              "ref": "steps.total"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "row": {
+          "ref": "steps.result"
+        }
+      }
+    }
+  },
+  "entry": {
+    "schema": 1,
+    "name": "battery_dispatch_tradeoff_lab",
+    "inputs": {
+      "demand": "array",
+      "prices": "array",
+      "initial": "int64",
+      "terminal": "int64",
+      "scenarios": "records",
+      "fixed_budget": "int64",
+      "total_budget": "int64"
+    },
+    "steps": [
+      {
+        "id": "unique",
+        "use": "records.unique_by@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "inputs.scenarios"
+          },
+          "key": {
+            "value": "id"
+          },
+          "policy": {
+            "value": "error"
+          }
+        }
+      },
+      {
+        "id": "size",
+        "use": "records.count@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.unique"
+          }
+        }
+      },
+      {
+        "id": "nonempty",
+        "use": "logic.greater@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.size"
+          },
+          "b": {
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": "too_many",
+        "use": "logic.greater@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.size"
+          },
+          "b": {
+            "value": 8
+          }
+        }
+      },
+      {
+        "id": "bounded",
+        "use": "logic.not@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.too_many"
+          }
+        }
+      },
+      {
+        "id": "size_valid",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.nonempty"
+          },
+          "b": {
+            "ref": "steps.bounded"
+          }
+        }
+      },
+      {
+        "id": "negative_fixed_budget",
+        "use": "logic.less@1.0.0",
+        "with": {
+          "a": {
+            "ref": "inputs.fixed_budget"
+          },
+          "b": {
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": "negative_total_budget",
+        "use": "logic.less@1.0.0",
+        "with": {
+          "a": {
+            "ref": "inputs.total_budget"
+          },
+          "b": {
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": "negative_budget",
+        "use": "logic.or@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.negative_fixed_budget"
+          },
+          "b": {
+            "ref": "steps.negative_total_budget"
+          }
+        }
+      },
+      {
+        "id": "budgets_valid",
+        "use": "logic.not@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.negative_budget"
+          }
+        }
+      },
+      {
+        "id": "admit",
+        "use": "logic.and@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.size_valid"
+          },
+          "b": {
+            "ref": "steps.budgets_valid"
+          }
+        }
+      },
+      {
+        "id": "approved",
+        "use": "records.sort_by@1.0.0",
+        "with": {
+          "when": {
+            "ref": "steps.admit"
+          },
+          "rows": {
+            "ref": "steps.unique"
+          },
+          "key": {
+            "value": "id"
+          }
+        },
+        "control": {
+          "op": "assert"
+        }
+      },
+      {
+        "id": "options",
+        "use": "local.evaluate_battery_option@1.0.0",
+        "with": {
+          "items": {
+            "ref": "steps.approved"
+          },
+          "demand": {
+            "ref": "inputs.demand"
+          },
+          "prices": {
+            "ref": "inputs.prices"
+          },
+          "initial": {
+            "ref": "inputs.initial"
+          },
+          "terminal": {
+            "ref": "inputs.terminal"
+          }
+        },
+        "control": {
+          "op": "transform"
+        }
+      },
+      {
+        "id": "feasible_raw",
+        "use": "records.where_bool@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.options"
+          },
+          "field": {
+            "value": "feasible"
+          },
+          "equals": {
+            "value": true
+          }
+        }
+      },
+      {
+        "id": "infeasible",
+        "use": "records.where_bool@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.options"
+          },
+          "field": {
+            "value": "feasible"
+          },
+          "equals": {
+            "value": false
+          }
+        }
+      },
+      {
+        "id": "feasible",
+        "use": "local.price_feasible_battery_option@1.0.0",
+        "with": {
+          "items": {
+            "ref": "steps.feasible_raw"
+          }
+        },
+        "control": {
+          "op": "transform"
+        }
+      },
+      {
+        "id": "frontier",
+        "use": "records.pareto_frontier_int@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.feasible"
+          },
+          "objectives": {
+            "value": {
+              "fixed_cost": "min",
+              "operating_cost": "min"
+            }
+          }
+        }
+      },
+      {
+        "id": "fixed_affordable",
+        "use": "records.where_int_range@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.feasible"
+          },
+          "field": {
+            "value": "fixed_cost"
+          },
+          "lower": {
+            "value": 0
+          },
+          "upper": {
+            "ref": "inputs.fixed_budget"
+          }
+        }
+      },
+      {
+        "id": "minimum_signed",
+        "use": "integer.parse_decimal@1.0.0",
+        "with": {
+          "text": {
+            "value": "-9223372036854775808"
+          }
+        }
+      },
+      {
+        "id": "eligible",
+        "use": "records.where_int_range@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.fixed_affordable"
+          },
+          "field": {
+            "value": "total_cost"
+          },
+          "lower": {
+            "ref": "steps.minimum_signed"
+          },
+          "upper": {
+            "ref": "inputs.total_budget"
+          }
+        }
+      },
+      {
+        "id": "shortlist",
+        "use": "records.pareto_frontier_int@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.eligible"
+          },
+          "objectives": {
+            "value": {
+              "fixed_cost": "min",
+              "operating_cost": "min"
+            }
+          }
+        }
+      },
+      {
+        "id": "shortlist_count",
+        "use": "records.count@1.0.0",
+        "with": {
+          "rows": {
+            "ref": "steps.shortlist"
+          }
+        }
+      },
+      {
+        "id": "has_candidate",
+        "use": "logic.greater@1.0.0",
+        "with": {
+          "a": {
+            "ref": "steps.shortlist_count"
+          },
+          "b": {
+            "value": 0
+          }
+        }
+      },
+      {
+        "id": "decision",
+        "use": "logic.choose_string@1.0.0",
+        "with": {
+          "condition": {
+            "ref": "steps.has_candidate"
+          },
+          "yes": {
+            "value": "review_shortlist"
+          },
+          "no": {
+            "value": "abstain_no_eligible_option"
+          }
+        }
+      }
+    ],
+    "outputs": {
+      "options": {
+        "ref": "steps.options"
+      },
+      "feasible": {
+        "ref": "steps.feasible"
+      },
+      "infeasible": {
+        "ref": "steps.infeasible"
+      },
+      "frontier": {
+        "ref": "steps.frontier"
+      },
+      "eligible": {
+        "ref": "steps.eligible"
+      },
+      "shortlist": {
+        "ref": "steps.shortlist"
+      },
+      "shortlist_count": {
+        "ref": "steps.shortlist_count"
+      },
+      "decision": {
+        "ref": "steps.decision"
+      }
+    }
+  }
+}

@@ -1,0 +1,172 @@
+{
+  "brunner": {
+    "effect": {
+      "numerator": "13",
+      "denominator": "18"
+    },
+    "direction": 1,
+    "left_placement_variance": {
+      "numerator": "13",
+      "denominator": "108"
+    },
+    "right_placement_variance": {
+      "numerator": "7",
+      "denominator": "108"
+    },
+    "standard_error_squared": {
+      "numerator": "5",
+      "denominator": "81"
+    },
+    "statistic_squared": {
+      "numerator": "4",
+      "denominator": "5"
+    },
+    "degrees_freedom": {
+      "numerator": "400",
+      "denominator": "109"
+    }
+  },
+  "kruskal": {
+    "degrees_freedom": 2,
+    "tie_correction": {
+      "numerator": "34",
+      "denominator": "35"
+    },
+    "statistic": {
+      "numerator": "215",
+      "denominator": "68"
+    },
+    "groups": [
+      {
+        "count": 2,
+        "rank_sum": {
+          "numerator": "7",
+          "denominator": "2"
+        }
+      },
+      {
+        "count": 2,
+        "rank_sum": {
+          "numerator": "15",
+          "denominator": "2"
+        }
+      },
+      {
+        "count": 2,
+        "rank_sum": {
+          "numerator": "10",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "fleiss": {
+    "raters_per_item": "3",
+    "item_agreements": [
+      {
+        "numerator": "1",
+        "denominator": "3"
+      },
+      {
+        "numerator": "1",
+        "denominator": "1"
+      }
+    ],
+    "category_proportions": [
+      {
+        "numerator": "1",
+        "denominator": "3"
+      },
+      {
+        "numerator": "2",
+        "denominator": "3"
+      }
+    ],
+    "observed_agreement": {
+      "numerator": "2",
+      "denominator": "3"
+    },
+    "expected_agreement": {
+      "numerator": "5",
+      "denominator": "9"
+    },
+    "kappa": {
+      "numerator": "1",
+      "denominator": "4"
+    }
+  },
+  "page": {
+    "blocks": 2,
+    "treatments": 3,
+    "rank_sums": [
+      {
+        "numerator": "2",
+        "denominator": "1"
+      },
+      {
+        "numerator": "5",
+        "denominator": "1"
+      },
+      {
+        "numerator": "5",
+        "denominator": "1"
+      }
+    ],
+    "statistic": {
+      "numerator": "27",
+      "denominator": "1"
+    },
+    "null_expected": {
+      "numerator": "24",
+      "denominator": "1"
+    }
+  },
+  "trend": {
+    "concordant": 10,
+    "tied": 1,
+    "discordant": 1,
+    "pairs": 12,
+    "statistic": {
+      "numerator": "21",
+      "denominator": "2"
+    },
+    "null_expected": {
+      "numerator": "6",
+      "denominator": "1"
+    }
+  },
+  "quade": {
+    "weighted_rank_sums": [
+      {
+        "numerator": "-3",
+        "denominator": "1"
+      },
+      {
+        "numerator": "3",
+        "denominator": "2"
+      },
+      {
+        "numerator": "3",
+        "denominator": "2"
+      }
+    ],
+    "ss_total": {
+      "numerator": "9",
+      "denominator": "1"
+    },
+    "ss_treatments": {
+      "numerator": "27",
+      "denominator": "4"
+    },
+    "ss_error": {
+      "numerator": "9",
+      "denominator": "4"
+    },
+    "df_treatment": 2,
+    "df_error": 2,
+    "statistic": {
+      "numerator": "3",
+      "denominator": "1"
+    }
+  }
+}

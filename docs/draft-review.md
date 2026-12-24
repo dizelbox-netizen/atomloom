@@ -38,8 +38,8 @@ or ability to grant additional privileges.
 
 ## Replay one pure formula against pinned cases
 
-Use [the pinned formula replay example](../examples/pinned-formula-replay/README.md)
-with `replay-formula CONTRACT FORMULA CASES --expect-plan PLAN_SHA256
+The [pinned formula replay checker](../examples/pinned-formula-replay/check.py)
+exercises `replay-formula CONTRACT FORMULA CASES --expect-plan PLAN_SHA256
 --expect-cases CASES_SHA256`. The second pin checks the raw case file, not
 only its decoded content. The entire typed suite must pass admission
 before any execution. Each case then appears once, in input order, with
@@ -133,7 +133,7 @@ contents. The result is not proof of correctness on the intended input
 and does not authorize, queue or execute the job. A changed file needs a
 new review or re-verification before a separate submission decision.
 
-The [local synthetic handoff](../examples/evaluated-worker-handoff/README.md)
+The [local synthetic handoff verifier](../examples/evaluated-worker-handoff/verify.py)
 tests this boundary through the actual CLI on a temporary queue.
 
 Paired replay also accepts a `loom bundle 1` source or portable JSON
@@ -186,16 +186,17 @@ read bytes; the formula pins identify compiled plans, not raw source text.
 A mismatch refuses the whole comparison before any draft is run. The
 report format is unchanged; preserve the reviewed pins separately.
 
-The [calibration slope example](../examples/calibration-slope-split/README.md)
+The [calibration slope split checker](../examples/calibration-slope-split/check.py)
 shows a real tradeoff on synthetic data: both methods match the two clean
 cases, and each alone matches one of the two perturbed cases. It uses
 exact agreement with a predeclared slope and makes no recommendation.
 
 ### Tune one exact integer literal
 
-The [native tuning example](../examples/tune-int-literal/README.md) includes
-a pinned incumbent, strict calibration request, and a separate known/fresh
-verification with an independent golden. Tuning reports a review-only draft
+The [native tuning receipt checker](../examples/tune-int-literal/check_receipt.py) uses
+a pinned incumbent, strict calibration request, and checks a separate known/fresh
+split with one expected improvement in each. The older [golden-file checker](../examples/tune-int-literal/check.py) is retained, but its
+expected.json is not present in this checkout. Tuning reports a review-only draft
 and neither reads the holdout nor writes a candidate to disk.
 
 For a separately pinned calibration exclusion list, append `--receipt` to
@@ -252,7 +253,7 @@ permission to promote or deploy a draft.
 
 ### Find the rows behind an existing disagreement
 
-Use [validation witness reduction](../examples/reduced-validation-witness/README.md)
+Use the [validation witness reduction checker](../examples/reduced-validation-witness/check.py)
 to replay two exact reviewed pure formulas on one validation case and remove
 unneeded rows from one selected input. Its receipt keeps original row
 ordinals and reviewed pins, not inputs or outputs. The result is minimal

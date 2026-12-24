@@ -1,0 +1,152 @@
+{
+  "weights": [
+    0,
+    3,
+    2,
+    4,
+    0
+  ],
+  "edges": [
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 4
+    },
+    {
+      "left": 0,
+      "right": 2
+    },
+    {
+      "left": 2,
+      "right": 3
+    },
+    {
+      "left": 3,
+      "right": 4
+    }
+  ],
+  "left": [
+    0
+  ],
+  "right": [
+    4
+  ],
+  "items": [
+    {
+      "start": 0,
+      "end": 3,
+      "units": 2
+    },
+    {
+      "start": 1,
+      "end": 2,
+      "units": 3
+    },
+    {
+      "start": 3,
+      "end": 5,
+      "units": 4
+    },
+    {
+      "start": 2,
+      "end": 4,
+      "units": 1
+    }
+  ],
+  "transitions": [
+    {
+      "tick": -1,
+      "bad": false
+    },
+    {
+      "tick": 1,
+      "bad": true
+    },
+    {
+      "tick": 4,
+      "bad": false
+    },
+    {
+      "tick": 5,
+      "bad": true
+    },
+    {
+      "tick": 6,
+      "bad": false
+    },
+    {
+      "tick": 7,
+      "bad": true
+    }
+  ],
+  "polls": [
+    0,
+    2,
+    4,
+    6,
+    8
+  ],
+  "horizon": 10,
+  "jobs": [
+    {
+      "release": 0,
+      "deadline": 4,
+      "duration": 4,
+      "reward": 5
+    },
+    {
+      "release": 1,
+      "deadline": 3,
+      "duration": 2,
+      "reward": 4
+    },
+    {
+      "release": 3,
+      "deadline": 5,
+      "duration": 2,
+      "reward": 7
+    }
+  ],
+  "start_tick": 0,
+  "actions": [
+    {
+      "consume": 3,
+      "produce": 1
+    },
+    {
+      "consume": 1,
+      "produce": 5
+    },
+    {
+      "consume": 4,
+      "produce": 2
+    }
+  ],
+  "capacity": 7,
+  "nodes": 4,
+  "arcs": [
+    {
+      "from": 0,
+      "to": 2
+    },
+    {
+      "from": 1,
+      "to": 2
+    },
+    {
+      "from": 2,
+      "to": 3
+    }
+  ],
+  "events": [
+    2,
+    0,
+    2,
+    1,
+    2,
+    0
+  ]
+}

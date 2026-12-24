@@ -1,0 +1,7 @@
+loom 1;
+formula saved_smpte_klv_triplets;
+input triplets: records;
+let data = file.encode_smpte_klv_triplets@1.0.0(triplets = $inputs.triplets);
+let back = file.decode_smpte_klv_triplets@1.0.0(data = $steps.data);
+output data = $steps.data;
+output triplets = $steps.back;

@@ -1,0 +1,380 @@
+{
+  "match_topic": "site//temp",
+  "match_filters": [
+    "site/+/temp",
+    "site/#",
+    "#",
+    "site/+",
+    "$SYS/#"
+  ],
+  "inclusion_subset": "site/#",
+  "inclusion_superset": "site/+/temp",
+  "retained_events": [
+    {
+      "topic": "a",
+      "kind": "put",
+      "payload": "x"
+    },
+    {
+      "topic": "b",
+      "kind": "put",
+      "payload": "y"
+    },
+    {
+      "topic": "a",
+      "kind": "drop",
+      "payload": ""
+    },
+    {
+      "topic": "b",
+      "kind": "put",
+      "payload": "z"
+    }
+  ],
+  "qos_events": [
+    {
+      "id": 1,
+      "qos": 2,
+      "kind": "publish",
+      "digest": "d"
+    },
+    {
+      "id": 1,
+      "qos": 2,
+      "kind": "publish",
+      "digest": "d"
+    },
+    {
+      "id": 1,
+      "qos": 2,
+      "kind": "pubrec",
+      "digest": "d"
+    },
+    {
+      "id": 1,
+      "qos": 2,
+      "kind": "pubrel",
+      "digest": "d"
+    },
+    {
+      "id": 1,
+      "qos": 2,
+      "kind": "pubrec",
+      "digest": "d"
+    },
+    {
+      "id": 1,
+      "qos": 2,
+      "kind": "pubcomp",
+      "digest": "d"
+    },
+    {
+      "id": 1,
+      "qos": 2,
+      "kind": "pubcomp",
+      "digest": "d"
+    },
+    {
+      "id": 1,
+      "qos": 1,
+      "kind": "publish",
+      "digest": "e"
+    }
+  ],
+  "assignment_owners": [
+    0,
+    0,
+    0,
+    1,
+    -1
+  ],
+  "assignment_targets": [
+    2,
+    2,
+    1
+  ],
+  "visibility_messages": [
+    {
+      "id": "a",
+      "ready": 0
+    },
+    {
+      "id": "b",
+      "ready": 9
+    }
+  ],
+  "visibility_events": [
+    {
+      "at": 0,
+      "id": "a",
+      "kind": "claim",
+      "receipt": "r1"
+    },
+    {
+      "at": 3,
+      "id": "a",
+      "kind": "ack",
+      "receipt": "r1"
+    },
+    {
+      "at": 3,
+      "id": "a",
+      "kind": "claim",
+      "receipt": "r2"
+    },
+    {
+      "at": 4,
+      "id": "a",
+      "kind": "release",
+      "receipt": "r2"
+    },
+    {
+      "at": 4,
+      "id": "a",
+      "kind": "claim",
+      "receipt": "r2"
+    },
+    {
+      "at": 5,
+      "id": "a",
+      "kind": "claim",
+      "receipt": "r3"
+    },
+    {
+      "at": 6,
+      "id": "a",
+      "kind": "ack",
+      "receipt": "r3"
+    }
+  ],
+  "visibility_visibility": 3,
+  "outbox_transactions": [
+    {
+      "tx": "t",
+      "decision": "commit",
+      "at": 2
+    },
+    {
+      "tx": "u",
+      "decision": "abort",
+      "at": 1
+    }
+  ],
+  "outbox_messages": [
+    {
+      "id": "a",
+      "tx": "t",
+      "digest": "d"
+    },
+    {
+      "id": "b",
+      "tx": "u",
+      "digest": "e"
+    },
+    {
+      "id": "c",
+      "tx": "v",
+      "digest": "f"
+    }
+  ],
+  "outbox_observations": [
+    {
+      "id": "a",
+      "kind": "publish",
+      "digest": "d",
+      "at": 1
+    },
+    {
+      "id": "a",
+      "kind": "ack",
+      "digest": "d",
+      "at": 2
+    },
+    {
+      "id": "b",
+      "kind": "publish",
+      "digest": "e",
+      "at": 2
+    },
+    {
+      "id": "a",
+      "kind": "publish",
+      "digest": "d",
+      "at": 2
+    },
+    {
+      "id": "a",
+      "kind": "ack",
+      "digest": "d",
+      "at": 3
+    },
+    {
+      "id": "a",
+      "kind": "ack",
+      "digest": "d",
+      "at": 4
+    },
+    {
+      "id": "c",
+      "kind": "publish",
+      "digest": "f",
+      "at": 4
+    }
+  ],
+  "ack_partitions": [
+    {
+      "partition": "p",
+      "start": 2,
+      "end": 6
+    }
+  ],
+  "ack_acks": [
+    {
+      "partition": "p",
+      "offset": 4
+    },
+    {
+      "partition": "p",
+      "offset": 2
+    },
+    {
+      "partition": "p",
+      "offset": 4
+    },
+    {
+      "partition": "p",
+      "offset": 3
+    },
+    {
+      "partition": "p",
+      "offset": 1
+    },
+    {
+      "partition": "p",
+      "offset": 5
+    }
+  ],
+  "dedup_events": [
+    {
+      "key": "k",
+      "digest": "a",
+      "at": 0
+    },
+    {
+      "key": "k",
+      "digest": "a",
+      "at": 1
+    },
+    {
+      "key": "k",
+      "digest": "b",
+      "at": 2
+    },
+    {
+      "key": "k",
+      "digest": "b",
+      "at": 3
+    },
+    {
+      "key": "k",
+      "digest": "a",
+      "at": 4
+    }
+  ],
+  "dedup_ttl": 3,
+  "fanout_subscriptions": [
+    {
+      "member": "a",
+      "group": "",
+      "filter": "site/#"
+    },
+    {
+      "member": "a",
+      "group": "g",
+      "filter": "site/+"
+    },
+    {
+      "member": "b",
+      "group": "g",
+      "filter": "site/#"
+    },
+    {
+      "member": "c",
+      "group": "g",
+      "filter": "site/x"
+    }
+  ],
+  "fanout_topics": [
+    "site/x",
+    "site/y",
+    "site/x",
+    "site/x",
+    "$SYS/a"
+  ],
+  "fence_events": [
+    {
+      "partition": "p",
+      "consumer": "a",
+      "generation": 1,
+      "at": 0,
+      "kind": "grant",
+      "offset": -1
+    },
+    {
+      "partition": "p",
+      "consumer": "a",
+      "generation": 1,
+      "at": 1,
+      "kind": "commit",
+      "offset": 3
+    },
+    {
+      "partition": "p",
+      "consumer": "b",
+      "generation": 2,
+      "at": 2,
+      "kind": "grant",
+      "offset": -1
+    },
+    {
+      "partition": "p",
+      "consumer": "a",
+      "generation": 1,
+      "at": 3,
+      "kind": "revoke",
+      "offset": -1
+    },
+    {
+      "partition": "p",
+      "consumer": "b",
+      "generation": 2,
+      "at": 4,
+      "kind": "grant",
+      "offset": -1
+    },
+    {
+      "partition": "p",
+      "consumer": "a",
+      "generation": 1,
+      "at": 5,
+      "kind": "commit",
+      "offset": 4
+    },
+    {
+      "partition": "p",
+      "consumer": "b",
+      "generation": 2,
+      "at": 6,
+      "kind": "commit",
+      "offset": 2
+    },
+    {
+      "partition": "p",
+      "consumer": "b",
+      "generation": 2,
+      "at": 7,
+      "kind": "commit",
+      "offset": 4
+    }
+  ]
+}

@@ -24,22 +24,89 @@ that future, with explicit contracts and evidence rather than opaque scripts.
 
 [Быстрый старт на русском: Studio, каталог и готовые формулы](docs/quickstart-ru.md).
 
-With Go 1.25 or later, in this checkout:
+With Go 1.25 or later, start Studio from this checkout:
+
+```sh
+GOWORK=off go run ./cmd/atomloom studio
+```
+
+Open [Studio](http://127.0.0.1:7071/) on that computer, then search its
+catalog for `multi-source-market-registry-research`. Open the editable
+formula or import its [Workspace](examples/multi-source-market-registry-research/workspace.json).
+Opening a formula does not execute it.
+
+## Run your first research laboratory: reconcile a multi-source registry
+
+The included synthetic exercise compares two saved snapshots of a market
+registry. It reconciles supplied identities across sources, finds new entries,
+compares same-source prices, retains last-known observations and flags
+price disagreements and comparable-group outliers. All the operations and
+their dependencies are visible in the [formula](examples/multi-source-market-registry-research/flow.loom);
+the [inputs](examples/multi-source-market-registry-research/input.json) and
+[expected output](examples/multi-source-market-registry-research/expected.json)
+are structured JSON. No website, account or external request is involved.
+
+Run exactly the same formula from the CLI:
+
+```sh
+GOWORK=off go run ./cmd/atomloom run-text examples/multi-source-market-registry-research/flow.loom --input examples/multi-source-market-registry-research/input.json
+```
+
+The bundled result includes two newly observed identities (`h10`, `h11`).
+The prices for `h1` disagree across the two sources; its north-source price
+changed from 100 to 500 minor units (delta +400). The selected representative
+price is above the comparable prior-snapshot band [60, 220].
+`h8` is unverified because its source scope was partial; `h9` was not observed
+in a declared complete scope. Both stay in the last-known registry. A separate
+synthetic removal record for `h7` removes its source row; it does not prove a sale.
+
+**Change one observation and run again in Studio.**
+
+1. Choose **Inspect** to see the typed inputs/outputs and step dependencies.
+2. Open **Build typed sample inputs**, then **Load structured values from JSON**.
+   In `observations`, find the row with `id` = `h1`, `source` = `north`,
+   `at` = 20. Change only `price_minor` from 500 to 220.
+3. Choose **Validate and apply structured sample** and confirm the change.
+   Inspection and Apply do not run the formula. Then choose **Preview** explicitly.
+4. Compare the structured result. The expected north-source delta becomes
+   +120; `comparable_review` changes from `above_reference_band` to
+   `inside_reference_band` at the inclusive upper boundary. The two sources
+   still disagree, and the prior reference band and missing/removal evidence
+   remain unchanged.
+
+This is a reproducible change to fictional input, not a live scrape, appraisal,
+or investment result. See [the complete input/output contracts and assumptions](examples/multi-source-market-registry-research/README.md)
+and [structured input editing](docs/studio-structured-sample.md).
+
+### See actual parallel branches
+
+The registry comparison above does not use an explicit `parallel` block. To
+observe one, open the catalog example `dual-saved-pagination` or import its
+[Workspace](examples/dual-saved-pagination/AtomLoom-Dual-Saved-Pagination-Workspace.json).
+Its [source](examples/dual-saved-pagination/flow.loom) declares
+`parallel sources workers 2` with separate saved-capture branches `main` and
+`source_b`. Neither branch opens a website.
+
+Choose **Inspect**, then **Preview with live progress** for one explicit run.
+The ordinary progress list shows completed top-level steps. The separate
+parallel-branch panel (Фактическое выполнение ветвей parallel) displays each
+branch's observed start/end-derived duration and, for a complete successful
+trace, whether their invocation intervals overlapped. Tiny pure branches can
+finish without overlap; overlapping intervals do not establish simultaneous
+CPU execution. An incomplete trace means overlap is unknown. The expected
+outputs are two rounds per source: A stops at a repeated cursor
+(`repeated_cursor`), B at the end (`end_of_capture`). See
+[parallel execution evidence](docs/studio.md#actual-parallel-branch-evidence).
+
+For catalog and language discovery, run:
 
 ```sh
 export GOWORK=off
 go run ./cmd/atomloom catalog
 go run ./cmd/atomloom atoms
-go run ./cmd/atomloom atom text.trim@1.0.0
 go run ./cmd/atomloom operators
 go run ./cmd/atomloom schema
-go run ./cmd/atomloom validate examples/new-open-items/flow.loom.json --input examples/new-open-items/input.json
-go run ./cmd/atomloom explain examples/new-open-items/flow.loom.json
-go run ./cmd/atomloom run examples/new-open-items/flow.loom.json --input examples/new-open-items/input.json
 ```
-
-The last command prints `{"count":2,"items":[{"id":"C","status":"open"},{"id":"B","status":"open"}]}`.
-It keeps the current order and includes reopened items. Errors go to stderr.
 
 ## Extend from another module
 
@@ -181,6 +248,21 @@ replace it with suitable approved observations when carrying out a real study.
 | [Multi-source market registry](examples/multi-source-market-registry-research/) | Reconcile identifiers, compare observed prices, preserve missing evidence, and flag comparable-price outliers. |
 | [Scientific model calibration](examples/flow-calibration-lab/) | Enumerate parameter candidates, compare exact errors, identify a Pareto frontier, and verify a frozen choice on separately supplied holdout data. |
 | [Embargoed variant comparison](examples/embargoed-variant-evidence/) | Compare experimental variants across nonoverlapping periods and check whether a selected candidate generalizes. |
+| [Project capacity investment](examples/project-capacity-investment-lab/) | Compare bounded resource schedules, cost/time Pareto frontiers, and deadline/budget review shortlists. |
+| [Paired alert decisions](examples/paired-alert-decision-lab/) | Compare paired model scores, exact full/partial ROC, Brier evidence, and threshold-specific utility. |
+| [Sampled-state monitoring](examples/sampled-state-monitoring-research/) | Distinguish observed changes, observation gaps, uncertain cutoffs, and empty windows without inferring continuous state. |
+| [JSON:API ingestion triage](examples/jsonapi-ingestion-triage-lab/) | Triage supplied saved API/source evidence under explicit acceptance, review and refusal rules. |
+| [Saved document transfer consistency](examples/saved-document-transfer-lab/) | Compare exact decoded payload digest, display label and manifest evidence before a separate transfer decision. |
+| [Longitudinal multi-source registry](examples/longitudinal-source-registry-research/) | Compare matching source captures, conflict runs, unilateral observations, observed reversals and overlapping transition brackets without inferring missing states. |
+| [Battery dispatch tradeoffs](examples/battery-dispatch-tradeoff-lab/) | Compare supplied bounded no-export storage alternatives, exact modeled dispatch costs, Pareto tradeoffs and budget review shortlists. |
+| [Markov degradation burden](examples/markov-degradation-burden-lab/) | Compare exact finite occupation distributions and first-hit probabilities, even when expected burdens are identical. |
+| [Saved client release triage](examples/saved-client-release-triage-lab/) | Compare saved script-load, cookie repetition, GraphQL location and OpenAPI example evidence against explicit review criteria. |
+| [Survey joint-design sensitivity](examples/survey-joint-design-sensitivity-lab/) | Compare exact Horvitz-Thompson estimates under supplied joint inclusion designs and independent benchmark, retaining negative variance evidence. |
+| [Workforce queue tradeoffs](examples/workforce-queue-tradeoff-lab/) | Compare ordered queue assignments under normal/stress eligibility and capacities, preserving infeasible options and recourse tradeoffs. |
+| [Provider field admission review](examples/provider-field-admission-review/) | Quarantine malformed or duplicate provider records, resolve fields using explicit provider priority, and preserve provenance/missing/conflict review. |
+| [Fleet route capacity](examples/fleet-route-capacity-lab/) | Compare bounded directed route/capacity alternatives, modeled reservation/route cost and explicit Pareto review or abstention. |
+
+[Thirteen ready-to-import Studio laboratories, sample variants and run instructions / Тринадцать готовых лабораторий Studio](docs/composable-labs-studio.md). Explore and verify the exact synthetic presets using the [Lab Cookbook verifier](docs/lab-cookbook-verifier.md).
 
 These examples demonstrate the actual execution mechanics, not financial
 returns, causal effects, live data collection, or a guarantee of scientific

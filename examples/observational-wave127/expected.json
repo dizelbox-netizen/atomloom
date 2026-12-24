@@ -1,0 +1,215 @@
+{
+  "manski": {
+    "lower": "-16/3",
+    "upper": "8",
+    "observed_outcomes": 2,
+    "units": 3
+  },
+  "lee": {
+    "retained_treated_mass": "8/3",
+    "control_mean": "7/2",
+    "lower": "3/8",
+    "upper": "5/4"
+  },
+  "iv": {
+    "feasible": true,
+    "lower": "0",
+    "upper": "1/2",
+    "lower_weights": [
+      "1/4",
+      "0",
+      "0",
+      "0",
+      "0",
+      "1/4",
+      "1/4",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "1/4"
+    ],
+    "upper_weights": [
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "1/2",
+      "1/4",
+      "0",
+      "0",
+      "1/4",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0"
+    ]
+  },
+  "monotone": {
+    "feasible": true,
+    "always": "1/4",
+    "never": "1/4",
+    "complier": "1/2",
+    "late": "0"
+  },
+  "mediation": {
+    "y00": "5/2",
+    "y10": "5",
+    "y11": "7",
+    "direct": "5/2",
+    "indirect": "2",
+    "total": "9/2"
+  },
+  "did": {
+    "rows": [
+      {
+        "group": 1,
+        "time": 1,
+        "treated_count": 1,
+        "control_count": 2,
+        "treated_change": "2",
+        "control_change": "1",
+        "contrast": "1"
+      },
+      {
+        "group": 1,
+        "time": 2,
+        "treated_count": 1,
+        "control_count": 1,
+        "treated_change": "3",
+        "control_change": "2",
+        "contrast": "1"
+      },
+      {
+        "group": 1,
+        "time": 3,
+        "treated_count": 1,
+        "control_count": 0,
+        "treated_change": "4",
+        "control_change": null,
+        "contrast": null
+      },
+      {
+        "group": 2,
+        "time": 2,
+        "treated_count": 1,
+        "control_count": 1,
+        "treated_change": "3",
+        "control_change": "1",
+        "contrast": "2"
+      },
+      {
+        "group": 2,
+        "time": 3,
+        "treated_count": 1,
+        "control_count": 0,
+        "treated_change": "4",
+        "control_change": null,
+        "contrast": null
+      }
+    ]
+  },
+  "balance": {
+    "groups": [
+      {
+        "treated": 0,
+        "weight_sum": "1",
+        "ess": "8/5",
+        "means": [
+          "7/4",
+          "7/2"
+        ]
+      },
+      {
+        "treated": 1,
+        "weight_sum": "1/2",
+        "ess": "1",
+        "means": [
+          "3",
+          "5"
+        ]
+      }
+    ],
+    "treated_minus_control": [
+      "5/4",
+      "3/2"
+    ]
+  },
+  "benefit": {
+    "benefit": {
+      "lower": "1/5",
+      "upper": "3/5"
+    },
+    "harm": {
+      "lower": "0",
+      "upper": "2/5"
+    },
+    "both_success": {
+      "lower": "0",
+      "upper": "2/5"
+    }
+  },
+  "ar": {
+    "assignments": 6,
+    "rows": [
+      {
+        "effect": -1,
+        "observed_absolute": "5",
+        "extreme": 2,
+        "mass": "1/3",
+        "accepted": true
+      },
+      {
+        "effect": 0,
+        "observed_absolute": "5",
+        "extreme": 2,
+        "mass": "1/3",
+        "accepted": true
+      },
+      {
+        "effect": 1,
+        "observed_absolute": "5",
+        "extreme": 2,
+        "mass": "1/3",
+        "accepted": true
+      },
+      {
+        "effect": 2,
+        "observed_absolute": "5",
+        "extreme": 2,
+        "mass": "1/3",
+        "accepted": true
+      }
+    ],
+    "accepted_effects": [
+      -1,
+      0,
+      1,
+      2
+    ]
+  },
+  "placebo": {
+    "ratios": [
+      "13/5",
+      "9",
+      null
+    ],
+    "eligible": 2,
+    "greater": 1,
+    "equal": 1,
+    "upper_rank_fraction": "1"
+  },
+  "bias": {
+    "bias_lower": "-18/5",
+    "bias_upper": "6/5",
+    "adjusted_lower": "19/5",
+    "adjusted_upper": "43/5"
+  }
+}

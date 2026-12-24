@@ -1,0 +1,215 @@
+{
+  "pairs": {
+    "trace": [
+      {
+        "winner": 1,
+        "loser": 2,
+        "margin": 4,
+        "support": 7,
+        "locked": true
+      },
+      {
+        "winner": 2,
+        "loser": 0,
+        "margin": 4,
+        "support": 7,
+        "locked": true
+      },
+      {
+        "winner": 0,
+        "loser": 1,
+        "margin": 2,
+        "support": 6,
+        "locked": false
+      }
+    ],
+    "undominated": [
+      1
+    ]
+  },
+  "peaked": {
+    "all_single_peaked": false,
+    "rows": [
+      {
+        "ordinal": 0,
+        "single_peaked": true,
+        "witness": null
+      },
+      {
+        "ordinal": 1,
+        "single_peaked": false,
+        "witness": {
+          "peak": 1,
+          "closer": 2,
+          "farther": 3
+        }
+      }
+    ]
+  },
+  "delete": {
+    "feasible": true,
+    "plan": {
+      "removed_weight": "2",
+      "removed_ordinals": [
+        1
+      ],
+      "remaining_margins": [
+        {
+          "opponent": 1,
+          "margin": "5"
+        },
+        {
+          "opponent": 2,
+          "margin": "1"
+        }
+      ]
+    }
+  },
+  "grade": {
+    "ranking": [
+      {
+        "candidate": 2,
+        "rank": 1,
+        "median_sequence": [
+          4,
+          3,
+          5,
+          2
+        ]
+      },
+      {
+        "candidate": 0,
+        "rank": 2,
+        "median_sequence": [
+          3,
+          3,
+          4,
+          2
+        ]
+      },
+      {
+        "candidate": 1,
+        "rank": 3,
+        "median_sequence": [
+          3,
+          2,
+          5,
+          1
+        ]
+      }
+    ]
+  },
+  "pav": {
+    "committee": [
+      0,
+      2
+    ],
+    "score": "8"
+  },
+  "hamilton": {
+    "allocation": [
+      3,
+      3,
+      1
+    ],
+    "remainder_awards": [
+      2
+    ]
+  },
+  "divisor": {
+    "allocation": [
+      3,
+      3,
+      1
+    ],
+    "awards": [
+      0,
+      1,
+      0,
+      1,
+      2,
+      0,
+      1
+    ]
+  },
+  "match": {
+    "assignment": [
+      1,
+      0,
+      -1
+    ],
+    "trace": [
+      {
+        "applicant": 0,
+        "recipient": 0,
+        "accepted": true,
+        "displaced": null
+      },
+      {
+        "applicant": 1,
+        "recipient": 0,
+        "accepted": true,
+        "displaced": 0
+      },
+      {
+        "applicant": 0,
+        "recipient": 1,
+        "accepted": true,
+        "displaced": null
+      },
+      {
+        "applicant": 2,
+        "recipient": 1,
+        "accepted": false,
+        "displaced": null
+      },
+      {
+        "applicant": 2,
+        "recipient": 0,
+        "accepted": false,
+        "displaced": null
+      }
+    ]
+  },
+  "audit": {
+    "stable": true,
+    "blocking_pairs": []
+  },
+  "envy": {
+    "pairs": [
+      {
+        "agent": 0,
+        "other": 1,
+        "own_value": "5",
+        "other_value": "4",
+        "envy": false,
+        "ef1": true,
+        "efx_positive_items": true
+      },
+      {
+        "agent": 1,
+        "other": 0,
+        "own_value": "7",
+        "other_value": "2",
+        "envy": false,
+        "ef1": true,
+        "efx_positive_items": true
+      }
+    ],
+    "all_ef1": true,
+    "all_efx_positive_items": true
+  },
+  "nash": {
+    "owners": [
+      0,
+      1,
+      0
+    ],
+    "utilities": [
+      "8",
+      "6"
+    ],
+    "positive_count": 2,
+    "positive_product": "48"
+  }
+}

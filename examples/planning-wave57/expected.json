@@ -1,0 +1,147 @@
+{
+  "machine": {
+    "feasible": true,
+    "makespan": "5",
+    "assignment": [
+      1,
+      0,
+      0
+    ],
+    "loads": [
+      "5",
+      "2"
+    ]
+  },
+  "release": {
+    "objective": "26",
+    "order": [
+      1,
+      0
+    ],
+    "schedule": [
+      {
+        "job": 1,
+        "start": "1",
+        "end": "2"
+      },
+      {
+        "job": 0,
+        "start": "2",
+        "end": "6"
+      }
+    ]
+  },
+  "flow": {
+    "makespan": "6",
+    "order": [
+      1,
+      0
+    ],
+    "schedule": [
+      {
+        "job": 1,
+        "first_start": "0",
+        "second_start": "1",
+        "end": "5"
+      },
+      {
+        "job": 0,
+        "first_start": "1",
+        "second_start": "5",
+        "end": "6"
+      }
+    ]
+  },
+  "batch": {
+    "feasible": true,
+    "objective": "9",
+    "batches": [
+      {
+        "jobs": [
+          1
+        ],
+        "start": "0",
+        "end": "1"
+      },
+      {
+        "jobs": [
+          0
+        ],
+        "start": "1",
+        "end": "4"
+      }
+    ]
+  },
+  "project": {
+    "feasible": true,
+    "cost": "3",
+    "makespan": "5",
+    "modes": [
+      1,
+      0
+    ],
+    "schedule": [
+      {
+        "task": 0,
+        "mode": 1,
+        "start": "0",
+        "end": "2"
+      },
+      {
+        "task": 1,
+        "mode": 0,
+        "start": "2",
+        "end": "5"
+      }
+    ]
+  },
+  "calendar": {
+    "feasible": true,
+    "missed_job": null,
+    "segments": [
+      {
+        "job": 0,
+        "start": 0,
+        "end": 1
+      },
+      {
+        "job": 1,
+        "start": 1,
+        "end": 2
+      },
+      {
+        "job": 0,
+        "start": 4,
+        "end": 7
+      }
+    ]
+  },
+  "periodic": {
+    "max_gap": 5,
+    "selected": [
+      0,
+      5
+    ]
+  },
+  "continuity": {
+    "feasible": true,
+    "switches": 2,
+    "assignments": [
+      [
+        1
+      ],
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  "selected_ticks": [
+    0,
+    5
+  ],
+  "gap_bound": 5,
+  "internal_gap_violations": []
+}

@@ -1,0 +1,148 @@
+{
+  "bind_header": {
+    "value": {
+      "active": false,
+      "n": -8
+    }
+  },
+  "bind_path": {
+    "value": {
+      "flag": false,
+      "num": -7
+    }
+  },
+  "bind_query": {
+    "values": {
+      "filter": {
+        "active": false,
+        "tag": "a&b, c"
+      },
+      "ids": [
+        -9223372036854775808,
+        9223372036854775807
+      ],
+      "note": "",
+      "sort": [
+        "x,y",
+        "space ok"
+      ]
+    }
+  },
+  "collisions": {
+    "collisions": [
+      {
+        "owners": [
+          "filter",
+          "id"
+        ],
+        "wire_name": "id"
+      }
+    ],
+    "unambiguous": false
+  },
+  "compare": {
+    "after_admitted": 3,
+    "after_to_before_count": 2,
+    "all_after_to_before": false,
+    "all_before_to_after": false,
+    "before_admitted": 3,
+    "before_to_after_count": 2,
+    "witnesses": [
+      {
+        "after_to_before": true,
+        "after_wire": "ids=1",
+        "before_to_after": true,
+        "before_wire": "ids=1",
+        "ordinal": 0,
+        "same_wire": true
+      },
+      {
+        "after_to_before": false,
+        "after_wire": "ids=1,2",
+        "before_to_after": false,
+        "before_wire": "ids=1&ids=2",
+        "ordinal": 1,
+        "same_wire": false
+      },
+      {
+        "after_to_before": true,
+        "after_wire": "",
+        "before_to_after": true,
+        "before_wire": "",
+        "ordinal": 2,
+        "same_wire": true
+      },
+      {
+        "after_to_before": null,
+        "after_wire": null,
+        "before_to_after": null,
+        "before_wire": null,
+        "ordinal": 3,
+        "same_wire": null
+      }
+    ]
+  },
+  "encode_header": {
+    "wire": "active=false,n=-8"
+  },
+  "encode_path": {
+    "wire": ".north%20east.x%2Cy"
+  },
+  "encode_query": {
+    "wire": "ids=-9223372036854775808&ids=9223372036854775807&filter%5Bactive%5D=false&filter%5Btag%5D=a%26b%2C%20c&sort=x%2Cy%7Cspace%20ok&note="
+  },
+  "expression": {
+    "found": true,
+    "value": null
+  },
+  "graphql_input": {
+    "defaulted_paths": [
+      "/mode"
+    ],
+    "singleton_paths": [
+      "/items"
+    ],
+    "values": {
+      "explicit": null,
+      "id": "42",
+      "items": [
+        7
+      ],
+      "mode": "fast"
+    }
+  },
+  "graphql_null": {
+    "consistent": false,
+    "errors": [
+      {
+        "bubble_target": [
+          "data"
+        ],
+        "consistent": true,
+        "error_path": [
+          "data",
+          "items",
+          0,
+          "name"
+        ],
+        "observed_null_path": [
+          "data"
+        ],
+        "ordinal": 0,
+        "status": "null_at_target"
+      },
+      {
+        "bubble_target": [
+          "other"
+        ],
+        "consistent": false,
+        "error_path": [
+          "other"
+        ],
+        "observed_null_path": null,
+        "ordinal": 1,
+        "status": "not_null"
+      }
+    ]
+  }
+}

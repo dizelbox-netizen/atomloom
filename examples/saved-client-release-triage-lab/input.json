@@ -1,0 +1,68 @@
+{
+  "releases": [
+    {
+      "release": "baseline",
+      "html": "<script src='/fixture.js' async></script><script src='/fixture.js' async></script>",
+      "cookies": "{\"set_cookie\":[\"fixture=a; Path=/\",\"Fixture=b\"]}",
+      "graphql": "{\"errors\":[{\"locations\":[{\"line\":1,\"column\":4}]}],\"max_columns\":[4,1]}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Fixture\":{\"type\":\"object\",\"required\":[\"title\",\"enabled\"],\"example\":{\"title\":\"synthetic\",\"enabled\":false}}}}}",
+      "schema_name": "Fixture"
+    },
+    {
+      "release": "null-present-example",
+      "html": "<script src='/fixture.js' async></script><script src='/fixture.js' async></script>",
+      "cookies": "{\"set_cookie\":[\"fixture=a; Path=/\",\"Fixture=b\"]}",
+      "graphql": "{\"errors\":[{\"locations\":[{\"line\":1,\"column\":4}]}],\"max_columns\":[4,1]}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Fixture\":{\"type\":\"object\",\"required\":[\"title\",\"enabled\"],\"example\":{\"title\":null,\"enabled\":false}}}}}",
+      "schema_name": "Fixture"
+    },
+    {
+      "release": "repeated-cookie-name",
+      "html": "<script src='/fixture.js' async></script><script src='/fixture.js' async></script>",
+      "cookies": "{\"set_cookie\":[\"fixture=a; Path=/\",\"fixture=b; Path=/x\",\"fixture=c\"]}",
+      "graphql": "{\"errors\":[{\"locations\":[{\"line\":1,\"column\":4}]}],\"max_columns\":[4,1]}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Fixture\":{\"type\":\"object\",\"required\":[\"title\",\"enabled\"],\"example\":{\"title\":\"synthetic\",\"enabled\":false}}}}}",
+      "schema_name": "Fixture"
+    },
+    {
+      "release": "location-bounds",
+      "html": "<script src='/fixture.js' async></script><script src='/fixture.js' async></script>",
+      "cookies": "{\"set_cookie\":[\"fixture=a; Path=/\",\"Fixture=b\"]}",
+      "graphql": "{\"errors\":[{\"locations\":[{\"line\":1,\"column\":5},{\"line\":3,\"column\":1}]}],\"max_columns\":[4,1]}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Fixture\":{\"type\":\"object\",\"required\":[\"title\",\"enabled\"],\"example\":{\"title\":\"synthetic\",\"enabled\":false}}}}}",
+      "schema_name": "Fixture"
+    },
+    {
+      "release": "combined-review",
+      "html": "<script src='/fixture.js' async></script><script src='/fixture.js' async></script>",
+      "cookies": "{\"set_cookie\":[\"fixture=a; Path=/\",\"fixture=b; Path=/x\",\"fixture=c\"]}",
+      "graphql": "{\"errors\":[{\"locations\":[{\"line\":1,\"column\":5},{\"line\":3,\"column\":1}]}],\"max_columns\":[4,1]}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Fixture\":{\"type\":\"object\",\"required\":[\"title\",\"enabled\"],\"example\":{\"title\":\"synthetic\",\"enabled\":false}}}}}",
+      "schema_name": "Fixture"
+    },
+    {
+      "release": "script-conflict",
+      "html": "<script src='/fixture.js' async></script><script src='/fixture.js' defer type=module></script>",
+      "cookies": "{\"set_cookie\":[\"fixture=a; Path=/\",\"Fixture=b\"]}",
+      "graphql": "{\"errors\":[{\"locations\":[{\"line\":1,\"column\":4}]}],\"max_columns\":[4,1]}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Fixture\":{\"type\":\"object\",\"required\":[\"title\",\"enabled\"],\"example\":{\"title\":\"synthetic\",\"enabled\":false}}}}}",
+      "schema_name": "Fixture"
+    },
+    {
+      "release": "missing-example",
+      "html": "<script src='/fixture.js' async></script><script src='/fixture.js' async></script>",
+      "cookies": "{\"set_cookie\":[\"fixture=a; Path=/\",\"Fixture=b\"]}",
+      "graphql": "{\"errors\":[{\"locations\":[{\"line\":1,\"column\":4}]}],\"max_columns\":[4,1]}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Fixture\":{\"type\":\"object\",\"required\":[\"title\",\"enabled\"],\"example\":{\"title\":\"synthetic\"}}}}}",
+      "schema_name": "Fixture"
+    },
+    {
+      "release": "hard-priority",
+      "html": "<script src='/fixture.js' async></script><script src='/fixture.js' defer type=module></script>",
+      "cookies": "{\"set_cookie\":[\"fixture=a; Path=/\",\"fixture=b; Path=/x\",\"fixture=c\"]}",
+      "graphql": "{\"errors\":[{\"locations\":[{\"line\":1,\"column\":5},{\"line\":3,\"column\":1}]}],\"max_columns\":[4,1]}",
+      "openapi": "{\"openapi\":\"3.1.0\",\"components\":{\"schemas\":{\"Fixture\":{\"type\":\"object\",\"required\":[\"title\",\"enabled\"],\"example\":{\"enabled\":false}}}}}",
+      "schema_name": "Fixture"
+    }
+  ]
+}

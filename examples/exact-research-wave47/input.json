@@ -1,0 +1,78 @@
+{
+  "sampling_values": [
+    4,
+    -3
+  ],
+  "sampling_joint_weights": [
+    [
+      4,
+      2
+    ],
+    [
+      2,
+      6
+    ]
+  ],
+  "sampling_scale": 8,
+  "censored_order_left": [
+    {
+      "time": 1,
+      "event": true
+    },
+    {
+      "time": 3,
+      "event": false
+    },
+    {
+      "time": 4,
+      "event": true
+    }
+  ],
+  "censored_order_right": [
+    {
+      "time": 2,
+      "event": false
+    },
+    {
+      "time": 3,
+      "event": true
+    },
+    {
+      "time": 4,
+      "event": false
+    }
+  ],
+  "nonadditivity_table": [
+    [
+      1,
+      2,
+      5
+    ],
+    [
+      4,
+      8,
+      9
+    ],
+    [
+      8,
+      12,
+      20
+    ]
+  ],
+  "occupation_initial_weights": [
+    2,
+    1
+  ],
+  "occupation_transition_weights": [
+    [
+      1,
+      3
+    ],
+    [
+      2,
+      1
+    ]
+  ],
+  "occupation_target_state": 1,
+  "occupation_steps": 3
+}

@@ -1,0 +1,186 @@
+{
+  "schema": 1,
+  "name": "survey_wave147",
+  "inputs": {
+    "pps_weights": "array",
+    "pps_count": "int64",
+    "pivotal_denominator": "int64",
+    "pivotal_inclusion_numerators": "array",
+    "quota_unit_count": "int64",
+    "quota_count": "int64",
+    "quota_quotas": "array",
+    "union_unit_count": "int64",
+    "union_frame_a": "int64",
+    "union_frame_b": "int64",
+    "union_count_a": "int64",
+    "union_count_b": "int64",
+    "ratio_unit_count": "int64",
+    "ratio_mask_weights": "array",
+    "ratio_auxiliary": "array",
+    "ratio_values": "array",
+    "worst_unit_count": "int64",
+    "worst_mask_weights": "array",
+    "worst_bounds": "array",
+    "exchange_unit_count": "int64",
+    "exchange_mask_weights": "array",
+    "exchange_groups": "array",
+    "response_unit_count": "int64",
+    "response_mask_weights": "array",
+    "response_denominator": "int64",
+    "response_response_numerators": "array"
+  },
+  "steps": [
+    {
+      "id": "pps",
+      "use": "design.successive_pps_subset_law_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.pps_weights"
+        },
+        "count": {
+          "ref": "inputs.pps_count"
+        }
+      }
+    },
+    {
+      "id": "pivotal",
+      "use": "design.ordered_pivotal_subset_law_int@1.0.0",
+      "with": {
+        "denominator": {
+          "ref": "inputs.pivotal_denominator"
+        },
+        "inclusion_numerators": {
+          "ref": "inputs.pivotal_inclusion_numerators"
+        }
+      }
+    },
+    {
+      "id": "quota",
+      "use": "design.uniform_joint_quota_subset_law_int@1.0.0",
+      "with": {
+        "unit_count": {
+          "ref": "inputs.quota_unit_count"
+        },
+        "count": {
+          "ref": "inputs.quota_count"
+        },
+        "quotas": {
+          "ref": "inputs.quota_quotas"
+        }
+      }
+    },
+    {
+      "id": "union",
+      "use": "design.independent_overlapping_frame_srs_union_law_int@1.0.0",
+      "with": {
+        "unit_count": {
+          "ref": "inputs.union_unit_count"
+        },
+        "frame_a": {
+          "ref": "inputs.union_frame_a"
+        },
+        "frame_b": {
+          "ref": "inputs.union_frame_b"
+        },
+        "count_a": {
+          "ref": "inputs.union_count_a"
+        },
+        "count_b": {
+          "ref": "inputs.union_count_b"
+        }
+      }
+    },
+    {
+      "id": "ratio",
+      "use": "metrics.finite_design_hajek_ratio_distribution_int@1.0.0",
+      "with": {
+        "unit_count": {
+          "ref": "inputs.ratio_unit_count"
+        },
+        "mask_weights": {
+          "ref": "inputs.ratio_mask_weights"
+        },
+        "auxiliary": {
+          "ref": "inputs.ratio_auxiliary"
+        },
+        "values": {
+          "ref": "inputs.ratio_values"
+        }
+      }
+    },
+    {
+      "id": "worst",
+      "use": "metrics.finite_design_ht_box_maximum_variance_int@1.0.0",
+      "with": {
+        "unit_count": {
+          "ref": "inputs.worst_unit_count"
+        },
+        "mask_weights": {
+          "ref": "inputs.worst_mask_weights"
+        },
+        "bounds": {
+          "ref": "inputs.worst_bounds"
+        }
+      }
+    },
+    {
+      "id": "exchange",
+      "use": "design.audit_finite_subset_law_group_exchangeability_int@1.0.0",
+      "with": {
+        "unit_count": {
+          "ref": "inputs.exchange_unit_count"
+        },
+        "mask_weights": {
+          "ref": "inputs.exchange_mask_weights"
+        },
+        "groups": {
+          "ref": "inputs.exchange_groups"
+        }
+      }
+    },
+    {
+      "id": "response",
+      "use": "design.independent_nonresponse_thinned_subset_law_int@1.0.0",
+      "with": {
+        "unit_count": {
+          "ref": "inputs.response_unit_count"
+        },
+        "mask_weights": {
+          "ref": "inputs.response_mask_weights"
+        },
+        "denominator": {
+          "ref": "inputs.response_denominator"
+        },
+        "response_numerators": {
+          "ref": "inputs.response_response_numerators"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "pps": {
+      "ref": "steps.pps"
+    },
+    "pivotal": {
+      "ref": "steps.pivotal"
+    },
+    "quota": {
+      "ref": "steps.quota"
+    },
+    "union": {
+      "ref": "steps.union"
+    },
+    "ratio": {
+      "ref": "steps.ratio"
+    },
+    "worst": {
+      "ref": "steps.worst"
+    },
+    "exchange": {
+      "ref": "steps.exchange"
+    },
+    "response": {
+      "ref": "steps.response"
+    }
+  }
+}

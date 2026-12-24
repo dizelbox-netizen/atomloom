@@ -1,0 +1,99 @@
+{
+  "ht_sample": [
+    {
+      "value": 6,
+      "p_numerator": 1,
+      "p_denominator": 2
+    },
+    {
+      "value": -3,
+      "p_numerator": 1,
+      "p_denominator": 1
+    }
+  ],
+  "cox_rows": [
+    {
+      "time": 1,
+      "covariate": 0,
+      "event": true
+    },
+    {
+      "time": 1,
+      "covariate": 2,
+      "event": true
+    },
+    {
+      "time": 1,
+      "covariate": 1,
+      "event": false
+    },
+    {
+      "time": 3,
+      "covariate": 3,
+      "event": true
+    }
+  ],
+  "dirichlet_prior": [
+    1,
+    2
+  ],
+  "dirichlet_counts": [
+    2,
+    1
+  ],
+  "split_cells": [
+    {
+      "partition": 0,
+      "class": 0,
+      "count": 3
+    },
+    {
+      "partition": 0,
+      "class": 1,
+      "count": 1
+    },
+    {
+      "partition": 1,
+      "class": 0,
+      "count": 1
+    },
+    {
+      "partition": 1,
+      "class": 1,
+      "count": 3
+    }
+  ],
+  "ipcw_observations": [
+    {
+      "time": 2,
+      "event": true,
+      "survival_numerator": 1,
+      "survival_denominator": 2,
+      "censor_numerator": 1,
+      "censor_denominator": 2
+    },
+    {
+      "time": 2,
+      "event": false,
+      "survival_numerator": 1,
+      "survival_denominator": 2,
+      "censor_numerator": 1,
+      "censor_denominator": 2
+    },
+    {
+      "time": 4,
+      "event": false,
+      "survival_numerator": 3,
+      "survival_denominator": 4,
+      "censor_numerator": 1,
+      "censor_denominator": 2
+    }
+  ],
+  "ipcw_horizon": 2,
+  "cluster_sizes": [
+    2,
+    4
+  ],
+  "cluster_rho_numerator": 1,
+  "cluster_rho_denominator": 2
+}

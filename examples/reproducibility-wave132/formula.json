@@ -1,0 +1,237 @@
+{
+  "schema": 1,
+  "name": "reproducibility_wave132",
+  "inputs": {
+    "bases_parents": "array",
+    "bases_heads": "array",
+    "fingerprint_artifacts": "records",
+    "receipts_receipts": "records",
+    "frontier_parents": "array",
+    "frontier_left": "records",
+    "frontier_right": "records",
+    "replica_contents": "records",
+    "replica_stores": "records",
+    "replica_existing": "records",
+    "cuts_recipes": "array",
+    "cuts_sources": "array",
+    "cuts_target": "int64",
+    "migration_sizes": "array",
+    "migration_edges": "records",
+    "migration_source": "int64",
+    "migration_target": "int64",
+    "polynomial_variables": "int64",
+    "polynomial_nodes": "records",
+    "leakage_parents": "array",
+    "leakage_left": "array",
+    "leakage_right": "array",
+    "leakage_exempt_sources": "array",
+    "merkle_old_count": "int64",
+    "merkle_new_count": "int64",
+    "merkle_old_root": "string",
+    "merkle_new_root": "string",
+    "merkle_old_frontier": "array",
+    "merkle_suffix": "array",
+    "retention_parents": "array",
+    "retention_digests": "array",
+    "retention_roots": "records"
+  },
+  "steps": [
+    {
+      "id": "bases",
+      "use": "records.maximal_common_revision_ancestors_int@1.0.0",
+      "with": {
+        "parents": {
+          "ref": "inputs.bases_parents"
+        },
+        "heads": {
+          "ref": "inputs.bases_heads"
+        }
+      }
+    },
+    {
+      "id": "fingerprint",
+      "use": "digest.fingerprint_declared_artifact_dependency_graph@1.0.0",
+      "with": {
+        "artifacts": {
+          "ref": "inputs.fingerprint_artifacts"
+        }
+      }
+    },
+    {
+      "id": "receipts",
+      "use": "records.group_declared_reproducibility_run_receipts@1.0.0",
+      "with": {
+        "receipts": {
+          "ref": "inputs.receipts_receipts"
+        }
+      }
+    },
+    {
+      "id": "frontier",
+      "use": "records.audit_paired_step_divergence_frontier_int@1.0.0",
+      "with": {
+        "parents": {
+          "ref": "inputs.frontier_parents"
+        },
+        "left": {
+          "ref": "inputs.frontier_left"
+        },
+        "right": {
+          "ref": "inputs.frontier_right"
+        }
+      }
+    },
+    {
+      "id": "replica",
+      "use": "storage.minimum_cost_fault_domain_replica_repair_int@1.0.0",
+      "with": {
+        "contents": {
+          "ref": "inputs.replica_contents"
+        },
+        "stores": {
+          "ref": "inputs.replica_stores"
+        },
+        "existing": {
+          "ref": "inputs.replica_existing"
+        }
+      }
+    },
+    {
+      "id": "cuts",
+      "use": "storage.minimal_source_loss_reconstruction_cut_sets_int@1.0.0",
+      "with": {
+        "recipes": {
+          "ref": "inputs.cuts_recipes"
+        },
+        "sources": {
+          "ref": "inputs.cuts_sources"
+        },
+        "target": {
+          "ref": "inputs.cuts_target"
+        }
+      }
+    },
+    {
+      "id": "migration",
+      "use": "schema.compare_finite_version_migration_path_outputs_int@1.0.0",
+      "with": {
+        "sizes": {
+          "ref": "inputs.migration_sizes"
+        },
+        "edges": {
+          "ref": "inputs.migration_edges"
+        },
+        "source": {
+          "ref": "inputs.migration_source"
+        },
+        "target": {
+          "ref": "inputs.migration_target"
+        }
+      }
+    },
+    {
+      "id": "polynomial",
+      "use": "records.evaluate_declared_provenance_polynomial_int@1.0.0",
+      "with": {
+        "variables": {
+          "ref": "inputs.polynomial_variables"
+        },
+        "nodes": {
+          "ref": "inputs.polynomial_nodes"
+        }
+      }
+    },
+    {
+      "id": "leakage",
+      "use": "records.audit_cross_split_declared_source_lineage_int@1.0.0",
+      "with": {
+        "parents": {
+          "ref": "inputs.leakage_parents"
+        },
+        "left": {
+          "ref": "inputs.leakage_left"
+        },
+        "right": {
+          "ref": "inputs.leakage_right"
+        },
+        "exempt_sources": {
+          "ref": "inputs.leakage_exempt_sources"
+        }
+      }
+    },
+    {
+      "id": "merkle",
+      "use": "digest.verify_saved_merkle_prefix_frontier_consistency@1.0.0",
+      "with": {
+        "old_count": {
+          "ref": "inputs.merkle_old_count"
+        },
+        "new_count": {
+          "ref": "inputs.merkle_new_count"
+        },
+        "old_root": {
+          "ref": "inputs.merkle_old_root"
+        },
+        "new_root": {
+          "ref": "inputs.merkle_new_root"
+        },
+        "old_frontier": {
+          "ref": "inputs.merkle_old_frontier"
+        },
+        "suffix": {
+          "ref": "inputs.merkle_suffix"
+        }
+      }
+    },
+    {
+      "id": "retention",
+      "use": "storage.union_artifact_dependency_retention_windows_int@1.0.0",
+      "with": {
+        "parents": {
+          "ref": "inputs.retention_parents"
+        },
+        "digests": {
+          "ref": "inputs.retention_digests"
+        },
+        "roots": {
+          "ref": "inputs.retention_roots"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "bases": {
+      "ref": "steps.bases"
+    },
+    "fingerprint": {
+      "ref": "steps.fingerprint"
+    },
+    "receipts": {
+      "ref": "steps.receipts"
+    },
+    "frontier": {
+      "ref": "steps.frontier"
+    },
+    "replica": {
+      "ref": "steps.replica"
+    },
+    "cuts": {
+      "ref": "steps.cuts"
+    },
+    "migration": {
+      "ref": "steps.migration"
+    },
+    "polynomial": {
+      "ref": "steps.polynomial"
+    },
+    "leakage": {
+      "ref": "steps.leakage"
+    },
+    "merkle": {
+      "ref": "steps.merkle"
+    },
+    "retention": {
+      "ref": "steps.retention"
+    }
+  }
+}

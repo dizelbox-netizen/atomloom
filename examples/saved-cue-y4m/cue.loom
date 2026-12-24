@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input sheet:object;
+let text=file.encode_cue_audio_sheet@1.0.0(sheet=$inputs.sheet);
+let rows=file.decode_cue_audio_sheet@1.0.0(text=$steps.text);
+output text=$steps.text;
+output sheet=$steps.rows;

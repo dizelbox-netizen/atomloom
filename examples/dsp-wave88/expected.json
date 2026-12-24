@@ -1,0 +1,134 @@
+{
+  "fir": {
+    "output": [
+      "1/2",
+      "3/2",
+      "5/2"
+    ],
+    "next_input_history": [
+      3
+    ]
+  },
+  "iir": {
+    "output": [
+      "1",
+      "5/2",
+      "9/4"
+    ],
+    "next_input_history": [],
+    "next_output_history": [
+      "9/4"
+    ]
+  },
+  "resample": {
+    "samples": [
+      {
+        "upsampled_tick": 0,
+        "value": "1/2"
+      },
+      {
+        "upsampled_tick": 1,
+        "value": "1"
+      },
+      {
+        "upsampled_tick": 2,
+        "value": "3/2"
+      },
+      {
+        "upsampled_tick": 3,
+        "value": "2"
+      },
+      {
+        "upsampled_tick": 4,
+        "value": "1"
+      }
+    ]
+  },
+  "cdf": {
+    "values": [
+      3,
+      5,
+      0,
+      3,
+      4
+    ],
+    "prefix_lengths": [
+      5,
+      3
+    ]
+  },
+  "correlation": {
+    "lags": [
+      {
+        "lag": -1,
+        "overlap": 2,
+        "sign": 1,
+        "correlation_squared": "1"
+      },
+      {
+        "lag": 0,
+        "overlap": 3,
+        "sign": 1,
+        "correlation_squared": "1"
+      },
+      {
+        "lag": 1,
+        "overlap": 2,
+        "sign": 1,
+        "correlation_squared": "1"
+      }
+    ]
+  },
+  "magnitude": {
+    "magnitude_squared": "2"
+  },
+  "delay": {
+    "group_delay": "1/2"
+  },
+  "wiener": {
+    "coefficients": [
+      "7/15",
+      "2/15"
+    ],
+    "model_minimum_mse": "29/15"
+  },
+  "deconv": {
+    "reconstructed": [
+      "1",
+      "2"
+    ],
+    "residual": [
+      "0",
+      "0",
+      "0"
+    ],
+    "exact_convolution": true
+  },
+  "fb": {
+    "forward": [
+      "3/2",
+      "3/2",
+      "5/2"
+    ],
+    "output": [
+      "3/2",
+      "2",
+      "2"
+    ]
+  },
+  "quant": {
+    "quantized": [
+      0,
+      2,
+      0,
+      0
+    ],
+    "error_trace": [
+      1,
+      0,
+      1,
+      0
+    ],
+    "next_error": 0
+  }
+}

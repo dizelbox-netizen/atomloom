@@ -1,0 +1,293 @@
+{
+  "l_histograms": [
+    [
+      1,
+      0,
+      0
+    ],
+    [
+      1,
+      1,
+      0
+    ],
+    [
+      1,
+      1,
+      2
+    ]
+  ],
+  "l_minimum_distinct": 2,
+  "t_histograms": [
+    [
+      1,
+      0,
+      0
+    ],
+    [
+      1,
+      1,
+      0
+    ],
+    [
+      1,
+      1,
+      2
+    ]
+  ],
+  "t_positions": [
+    0,
+    2,
+    5
+  ],
+  "t_maximum_distance": {
+    "numerator": 2,
+    "denominator": 1
+  },
+  "general_rows": [
+    [
+      0,
+      0
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      2,
+      1
+    ],
+    [
+      2,
+      1
+    ]
+  ],
+  "general_hierarchies": [
+    [
+      [
+        0,
+        1,
+        2
+      ],
+      [
+        0,
+        0,
+        1
+      ],
+      [
+        0,
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        0
+      ]
+    ]
+  ],
+  "general_level_costs": [
+    [
+      0,
+      1,
+      4
+    ],
+    [
+      0,
+      2
+    ]
+  ],
+  "general_minimum_size": 2,
+  "partition_rows": [
+    [
+      -5,
+      0
+    ],
+    [
+      -4,
+      2
+    ],
+    [
+      0,
+      3
+    ],
+    [
+      1,
+      4
+    ],
+    [
+      9,
+      10
+    ],
+    [
+      10,
+      10
+    ]
+  ],
+  "partition_minimum_size": 2,
+  "sensitivity_outputs": [
+    [
+      0,
+      1
+    ],
+    [
+      2,
+      -1
+    ],
+    [
+      3,
+      5
+    ]
+  ],
+  "sensitivity_adjacency": [
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 2
+    }
+  ],
+  "pure_weights": [
+    [
+      3,
+      1,
+      0
+    ],
+    [
+      1,
+      2,
+      1
+    ],
+    [
+      0,
+      1,
+      3
+    ]
+  ],
+  "pure_adjacency": [
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 2
+    }
+  ],
+  "delta_weights": [
+    [
+      3,
+      1,
+      0
+    ],
+    [
+      1,
+      2,
+      1
+    ],
+    [
+      0,
+      1,
+      3
+    ]
+  ],
+  "delta_adjacency": [
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 2
+    }
+  ],
+  "delta_multiplier": {
+    "numerator": 2,
+    "denominator": 1
+  },
+  "product_channels": [
+    [
+      [
+        3,
+        1,
+        0
+      ],
+      [
+        1,
+        2,
+        1
+      ],
+      [
+        0,
+        1,
+        3
+      ]
+    ],
+    [
+      [
+        1,
+        2
+      ],
+      [
+        2,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  ],
+  "product_adjacency": [
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 1,
+      "right": 2
+    }
+  ],
+  "product_multiplier": {
+    "numerator": 2,
+    "denominator": 1
+  },
+  "distribution_left": [
+    3,
+    1,
+    0
+  ],
+  "distribution_right": [
+    1,
+    2,
+    1
+  ],
+  "bayes_weights": [
+    [
+      3,
+      1,
+      0
+    ],
+    [
+      1,
+      2,
+      1
+    ],
+    [
+      0,
+      1,
+      3
+    ]
+  ],
+  "bayes_prior_weights": [
+    2,
+    1,
+    1
+  ]
+}

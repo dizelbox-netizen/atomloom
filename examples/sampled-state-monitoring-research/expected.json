@@ -1,0 +1,381 @@
+{
+  "state_changes": [
+    {
+      "entity": "house-17",
+      "before_tick": 0,
+      "after_tick": 12,
+      "before_state": "listed",
+      "after_state": "price_changed",
+      "gap": 12
+    },
+    {
+      "entity": "house-17",
+      "before_tick": 12,
+      "after_tick": 20,
+      "before_state": "price_changed",
+      "after_state": "listed",
+      "gap": 8
+    },
+    {
+      "entity": "house-17",
+      "before_tick": 35,
+      "after_tick": 40,
+      "before_state": "listed",
+      "after_state": "removed_explicitly",
+      "gap": 5
+    }
+  ],
+  "observed_runs": [
+    {
+      "entity": "house-17",
+      "state": "listed",
+      "first_tick": 0,
+      "last_tick": 0,
+      "sample_count": 1,
+      "previous_different_tick": null,
+      "next_different_tick": 12
+    },
+    {
+      "entity": "house-17",
+      "state": "price_changed",
+      "first_tick": 12,
+      "last_tick": 12,
+      "sample_count": 1,
+      "previous_different_tick": 0,
+      "next_different_tick": 20
+    },
+    {
+      "entity": "house-17",
+      "state": "listed",
+      "first_tick": 20,
+      "last_tick": 35,
+      "sample_count": 2,
+      "previous_different_tick": 12,
+      "next_different_tick": 40
+    },
+    {
+      "entity": "house-17",
+      "state": "removed_explicitly",
+      "first_tick": 40,
+      "last_tick": 40,
+      "sample_count": 1,
+      "previous_different_tick": 35,
+      "next_different_tick": null
+    },
+    {
+      "entity": "house-22",
+      "state": "listed",
+      "first_tick": 10,
+      "last_tick": 15,
+      "sample_count": 2,
+      "previous_different_tick": null,
+      "next_different_tick": null
+    }
+  ],
+  "adjacent_gap_profiles": [
+    {
+      "entity": "house-17",
+      "before_state": "listed",
+      "after_state": "listed",
+      "count": 1,
+      "gap_sum": 15,
+      "min_gap": 15,
+      "max_gap": 15
+    },
+    {
+      "entity": "house-17",
+      "before_state": "listed",
+      "after_state": "price_changed",
+      "count": 1,
+      "gap_sum": 12,
+      "min_gap": 12,
+      "max_gap": 12
+    },
+    {
+      "entity": "house-17",
+      "before_state": "listed",
+      "after_state": "removed_explicitly",
+      "count": 1,
+      "gap_sum": 5,
+      "min_gap": 5,
+      "max_gap": 5
+    },
+    {
+      "entity": "house-17",
+      "before_state": "price_changed",
+      "after_state": "listed",
+      "count": 1,
+      "gap_sum": 8,
+      "min_gap": 8,
+      "max_gap": 8
+    },
+    {
+      "entity": "house-22",
+      "before_state": "listed",
+      "after_state": "listed",
+      "count": 1,
+      "gap_sum": 5,
+      "min_gap": 5,
+      "max_gap": 5
+    }
+  ],
+  "sampling_gap_review": [
+    {
+      "entity": "house-17",
+      "before_tick": 0,
+      "after_tick": 12,
+      "gap": 12,
+      "excess": 2
+    },
+    {
+      "entity": "house-17",
+      "before_tick": 20,
+      "after_tick": 35,
+      "gap": 15,
+      "excess": 5
+    }
+  ],
+  "cutoff_evidence": [
+    {
+      "id": "q0",
+      "entity": "house-17",
+      "tick": 12,
+      "before_tick": 12,
+      "before_state": "price_changed",
+      "after_tick": 12,
+      "after_state": "price_changed",
+      "exact_sample": true
+    },
+    {
+      "id": "q1",
+      "entity": "house-17",
+      "tick": 30,
+      "before_tick": 20,
+      "before_state": "listed",
+      "after_tick": 35,
+      "after_state": "listed",
+      "exact_sample": false
+    },
+    {
+      "id": "q2",
+      "entity": "house-22",
+      "tick": 18,
+      "before_tick": 15,
+      "before_state": "listed",
+      "after_tick": null,
+      "after_state": null,
+      "exact_sample": false
+    },
+    {
+      "id": "q3",
+      "entity": "house-999",
+      "tick": 10,
+      "before_tick": null,
+      "before_state": null,
+      "after_tick": null,
+      "after_state": null,
+      "exact_sample": false
+    },
+    {
+      "id": "q4",
+      "entity": "house-17",
+      "tick": -1,
+      "before_tick": null,
+      "before_state": null,
+      "after_tick": 0,
+      "after_state": "listed",
+      "exact_sample": false
+    },
+    {
+      "id": "q5",
+      "entity": "house-17",
+      "tick": 40,
+      "before_tick": 40,
+      "before_state": "removed_explicitly",
+      "after_tick": 40,
+      "after_state": "removed_explicitly",
+      "exact_sample": true
+    }
+  ],
+  "exact_cutoff_observations": [
+    {
+      "id": "q0",
+      "entity": "house-17",
+      "tick": 12,
+      "before_tick": 12,
+      "before_state": "price_changed",
+      "after_tick": 12,
+      "after_state": "price_changed",
+      "exact_sample": true
+    },
+    {
+      "id": "q5",
+      "entity": "house-17",
+      "tick": 40,
+      "before_tick": 40,
+      "before_state": "removed_explicitly",
+      "after_tick": 40,
+      "after_state": "removed_explicitly",
+      "exact_sample": true
+    }
+  ],
+  "uncertain_cutoff_review": [
+    {
+      "id": "q1",
+      "entity": "house-17",
+      "tick": 30,
+      "before_tick": 20,
+      "before_state": "listed",
+      "after_tick": 35,
+      "after_state": "listed",
+      "exact_sample": false
+    },
+    {
+      "id": "q2",
+      "entity": "house-22",
+      "tick": 18,
+      "before_tick": 15,
+      "before_state": "listed",
+      "after_tick": null,
+      "after_state": null,
+      "exact_sample": false
+    },
+    {
+      "id": "q3",
+      "entity": "house-999",
+      "tick": 10,
+      "before_tick": null,
+      "before_state": null,
+      "after_tick": null,
+      "after_state": null,
+      "exact_sample": false
+    },
+    {
+      "id": "q4",
+      "entity": "house-17",
+      "tick": -1,
+      "before_tick": null,
+      "before_state": null,
+      "after_tick": 0,
+      "after_state": "listed",
+      "exact_sample": false
+    }
+  ],
+  "window_coverage": [
+    {
+      "window_id": "w0",
+      "entity": "house-17",
+      "sample_count": 2,
+      "first_tick": 0,
+      "last_tick": 12,
+      "observed_states": [
+        "listed",
+        "price_changed"
+      ]
+    },
+    {
+      "window_id": "w0",
+      "entity": "house-22",
+      "sample_count": 2,
+      "first_tick": 10,
+      "last_tick": 15,
+      "observed_states": [
+        "listed"
+      ]
+    },
+    {
+      "window_id": "w1",
+      "entity": "house-17",
+      "sample_count": 2,
+      "first_tick": 20,
+      "last_tick": 35,
+      "observed_states": [
+        "listed"
+      ]
+    },
+    {
+      "window_id": "w1",
+      "entity": "house-22",
+      "sample_count": 0,
+      "first_tick": null,
+      "last_tick": null,
+      "observed_states": []
+    },
+    {
+      "window_id": "w2",
+      "entity": "house-17",
+      "sample_count": 1,
+      "first_tick": 40,
+      "last_tick": 40,
+      "observed_states": [
+        "removed_explicitly"
+      ]
+    },
+    {
+      "window_id": "w2",
+      "entity": "house-22",
+      "sample_count": 0,
+      "first_tick": null,
+      "last_tick": null,
+      "observed_states": []
+    },
+    {
+      "window_id": "w3",
+      "entity": "house-17",
+      "sample_count": 0,
+      "first_tick": null,
+      "last_tick": null,
+      "observed_states": []
+    },
+    {
+      "window_id": "w3",
+      "entity": "house-22",
+      "sample_count": 0,
+      "first_tick": null,
+      "last_tick": null,
+      "observed_states": []
+    }
+  ],
+  "empty_window_review": [
+    {
+      "window_id": "w1",
+      "entity": "house-22",
+      "sample_count": 0,
+      "first_tick": null,
+      "last_tick": null,
+      "observed_states": []
+    },
+    {
+      "window_id": "w2",
+      "entity": "house-22",
+      "sample_count": 0,
+      "first_tick": null,
+      "last_tick": null,
+      "observed_states": []
+    },
+    {
+      "window_id": "w3",
+      "entity": "house-17",
+      "sample_count": 0,
+      "first_tick": null,
+      "last_tick": null,
+      "observed_states": []
+    },
+    {
+      "window_id": "w3",
+      "entity": "house-22",
+      "sample_count": 0,
+      "first_tick": null,
+      "last_tick": null,
+      "observed_states": []
+    }
+  ],
+  "observation_count": 7,
+  "change_count": 3,
+  "sampling_gap_count": 2,
+  "uncertain_cutoff_count": 4,
+  "empty_window_count": 4,
+  "review_required": true,
+  "review_status": "review_saved_evidence",
+  "max_gap": 10
+}

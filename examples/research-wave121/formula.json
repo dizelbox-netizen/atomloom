@@ -1,0 +1,217 @@
+{
+  "schema": 1,
+  "name": "research_wave121",
+  "inputs": {
+    "ohlc_rows": "records",
+    "ohlc_start": "int64",
+    "ohlc_end": "int64",
+    "ohlc_step": "int64",
+    "ohlc_width": "int64",
+    "drawdown_bars": "records",
+    "uniqueness_intervals": "records",
+    "folds_rows": "records",
+    "folds_groups": "int64",
+    "folds_test_groups": "int64",
+    "folds_embargo": "int64",
+    "block_samples": "array",
+    "block_width": "int64",
+    "block_blocks": "int64",
+    "hac_samples": "array",
+    "hac_lag": "int64",
+    "sign_blocks": "array",
+    "lr_outcomes": "array",
+    "lr_null_probability": "int64",
+    "lr_alternative_probability": "int64",
+    "lr_scale": "int64",
+    "mix_rows": "records",
+    "threshold_rows": "records",
+    "threshold_scale": "int64",
+    "rps_rows": "records",
+    "rps_classes": "int64",
+    "rps_scale": "int64"
+  },
+  "steps": [
+    {
+      "id": "ohlc",
+      "use": "quality.aggregate_complete_ohlc_intervals_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.ohlc_rows"
+        },
+        "start": {
+          "ref": "inputs.ohlc_start"
+        },
+        "end": {
+          "ref": "inputs.ohlc_end"
+        },
+        "step": {
+          "ref": "inputs.ohlc_step"
+        },
+        "width": {
+          "ref": "inputs.ohlc_width"
+        }
+      }
+    },
+    {
+      "id": "drawdown",
+      "use": "metrics.ohlc_extremum_order_drawdown_envelope_int@1.0.0",
+      "with": {
+        "bars": {
+          "ref": "inputs.drawdown_bars"
+        }
+      }
+    },
+    {
+      "id": "uniqueness",
+      "use": "metrics.interval_average_inverse_concurrency_int@1.0.0",
+      "with": {
+        "intervals": {
+          "ref": "inputs.uniqueness_intervals"
+        }
+      }
+    },
+    {
+      "id": "folds",
+      "use": "research.combinatorial_purged_group_fold_plan_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.folds_rows"
+        },
+        "groups": {
+          "ref": "inputs.folds_groups"
+        },
+        "test_groups": {
+          "ref": "inputs.folds_test_groups"
+        },
+        "embargo": {
+          "ref": "inputs.folds_embargo"
+        }
+      }
+    },
+    {
+      "id": "block",
+      "use": "metrics.finite_moving_block_mean_distribution_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.block_samples"
+        },
+        "width": {
+          "ref": "inputs.block_width"
+        },
+        "blocks": {
+          "ref": "inputs.block_blocks"
+        }
+      }
+    },
+    {
+      "id": "hac",
+      "use": "metrics.bartlett_hac_mean_variance_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.hac_samples"
+        },
+        "lag": {
+          "ref": "inputs.hac_lag"
+        }
+      }
+    },
+    {
+      "id": "sign",
+      "use": "metrics.block_sign_flip_absolute_sum_exact_int@1.0.0",
+      "with": {
+        "blocks": {
+          "ref": "inputs.sign_blocks"
+        }
+      }
+    },
+    {
+      "id": "lr",
+      "use": "metrics.binary_likelihood_ratio_capital_path_int@1.0.0",
+      "with": {
+        "outcomes": {
+          "ref": "inputs.lr_outcomes"
+        },
+        "null_probability": {
+          "ref": "inputs.lr_null_probability"
+        },
+        "alternative_probability": {
+          "ref": "inputs.lr_alternative_probability"
+        },
+        "scale": {
+          "ref": "inputs.lr_scale"
+        }
+      }
+    },
+    {
+      "id": "mix",
+      "use": "metrics.optimal_convex_two_prediction_squared_mix_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.mix_rows"
+        }
+      }
+    },
+    {
+      "id": "threshold",
+      "use": "metrics.binary_discrete_threshold_loss_dominance_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.threshold_rows"
+        },
+        "scale": {
+          "ref": "inputs.threshold_scale"
+        }
+      }
+    },
+    {
+      "id": "rps",
+      "use": "metrics.ordered_categorical_ranked_probability_score_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rps_rows"
+        },
+        "classes": {
+          "ref": "inputs.rps_classes"
+        },
+        "scale": {
+          "ref": "inputs.rps_scale"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "ohlc": {
+      "ref": "steps.ohlc"
+    },
+    "drawdown": {
+      "ref": "steps.drawdown"
+    },
+    "uniqueness": {
+      "ref": "steps.uniqueness"
+    },
+    "folds": {
+      "ref": "steps.folds"
+    },
+    "block": {
+      "ref": "steps.block"
+    },
+    "hac": {
+      "ref": "steps.hac"
+    },
+    "sign": {
+      "ref": "steps.sign"
+    },
+    "lr": {
+      "ref": "steps.lr"
+    },
+    "mix": {
+      "ref": "steps.mix"
+    },
+    "threshold": {
+      "ref": "steps.threshold"
+    },
+    "rps": {
+      "ref": "steps.rps"
+    }
+  }
+}

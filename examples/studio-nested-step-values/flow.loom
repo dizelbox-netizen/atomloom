@@ -1,0 +1,21 @@
+loom bundle 1;
+
+# Synthetic direct-call inspection: the same step name has two distinct callers.
+def local.exact@1.0.0 {
+  loom 1;
+  formula exact;
+  input n: int64;
+  let exact_value = integer.add@1.0.0(left=$inputs.n,right=0);
+  output value = $steps.exact_value;
+}
+
+entry {
+  loom 1;
+  formula nested_step_demo;
+  input left: int64;
+  input right: int64;
+  let left_call = local.exact@1.0.0(n=$inputs.left);
+  let right_call = local.exact@1.0.0(n=$inputs.right);
+  output left = $steps.left_call;
+  output right = $steps.right_call;
+}

@@ -1,0 +1,498 @@
+{
+  "cache": {
+    "hits": 1,
+    "misses": 4,
+    "line_reads": 4,
+    "dirty_writebacks": 1,
+    "trace": [
+      {
+        "ordinal": 0,
+        "block": 0,
+        "set": 0,
+        "hit": false,
+        "evicted_block": null,
+        "writeback": false
+      },
+      {
+        "ordinal": 1,
+        "block": 1,
+        "set": 0,
+        "hit": false,
+        "evicted_block": null,
+        "writeback": false
+      },
+      {
+        "ordinal": 2,
+        "block": 0,
+        "set": 0,
+        "hit": true,
+        "evicted_block": null,
+        "writeback": false
+      },
+      {
+        "ordinal": 3,
+        "block": 2,
+        "set": 0,
+        "hit": false,
+        "evicted_block": 1,
+        "writeback": false
+      },
+      {
+        "ordinal": 4,
+        "block": 3,
+        "set": 0,
+        "hit": false,
+        "evicted_block": 0,
+        "writeback": true
+      }
+    ],
+    "sets": [
+      {
+        "set": 0,
+        "lines": [
+          {
+            "block": 2,
+            "dirty": true
+          },
+          {
+            "block": 3,
+            "dirty": false
+          }
+        ]
+      }
+    ]
+  },
+  "tlb": {
+    "current_asid": "p",
+    "hits": 1,
+    "misses": 3,
+    "walk_reads": 12,
+    "invalidated": 1,
+    "evictions": 0,
+    "trace": [
+      {
+        "ordinal": 0,
+        "kind": "switch",
+        "hit": null,
+        "walk_reads": 0,
+        "invalidated": 0,
+        "evicted": null,
+        "current_asid": "p"
+      },
+      {
+        "ordinal": 1,
+        "kind": "access",
+        "hit": false,
+        "walk_reads": 4,
+        "invalidated": 0,
+        "evicted": null,
+        "current_asid": "p"
+      },
+      {
+        "ordinal": 2,
+        "kind": "switch",
+        "hit": null,
+        "walk_reads": 0,
+        "invalidated": 0,
+        "evicted": null,
+        "current_asid": "q"
+      },
+      {
+        "ordinal": 3,
+        "kind": "access",
+        "hit": false,
+        "walk_reads": 4,
+        "invalidated": 0,
+        "evicted": null,
+        "current_asid": "q"
+      },
+      {
+        "ordinal": 4,
+        "kind": "switch",
+        "hit": null,
+        "walk_reads": 0,
+        "invalidated": 0,
+        "evicted": null,
+        "current_asid": "p"
+      },
+      {
+        "ordinal": 5,
+        "kind": "access",
+        "hit": true,
+        "walk_reads": 0,
+        "invalidated": 0,
+        "evicted": null,
+        "current_asid": "p"
+      },
+      {
+        "ordinal": 6,
+        "kind": "invalidate_asid",
+        "hit": null,
+        "walk_reads": 0,
+        "invalidated": 1,
+        "evicted": null,
+        "current_asid": "p"
+      },
+      {
+        "ordinal": 7,
+        "kind": "access",
+        "hit": false,
+        "walk_reads": 4,
+        "invalidated": 0,
+        "evicted": null,
+        "current_asid": "p"
+      }
+    ],
+    "entries": [
+      {
+        "asid": "q",
+        "page": 1
+      },
+      {
+        "asid": "p",
+        "page": 1
+      }
+    ]
+  },
+  "buddy": {
+    "arena_size": 8,
+    "requested_total": 0,
+    "reserved_total": 0,
+    "internal_fragmentation": 0,
+    "peak_reserved": 5,
+    "failed_allocations": 1,
+    "allocations": [],
+    "free_blocks": [
+      {
+        "base": 0,
+        "size": 8
+      }
+    ],
+    "trace": [
+      {
+        "ordinal": 0,
+        "id": "a",
+        "state": "allocated",
+        "base": 0,
+        "reserved_units": 4,
+        "requested_total": 3,
+        "reserved_total": 4
+      },
+      {
+        "ordinal": 1,
+        "id": "b",
+        "state": "allocated",
+        "base": 4,
+        "reserved_units": 1,
+        "requested_total": 4,
+        "reserved_total": 5
+      },
+      {
+        "ordinal": 2,
+        "id": "c",
+        "state": "unavailable",
+        "base": null,
+        "reserved_units": null,
+        "requested_total": 4,
+        "reserved_total": 5
+      },
+      {
+        "ordinal": 3,
+        "id": "a",
+        "state": "freed",
+        "base": 0,
+        "reserved_units": 4,
+        "requested_total": 1,
+        "reserved_total": 1
+      },
+      {
+        "ordinal": 4,
+        "id": "b",
+        "state": "freed",
+        "base": 4,
+        "reserved_units": 1,
+        "requested_total": 0,
+        "reserved_total": 0
+      }
+    ]
+  },
+  "cow": {
+    "live_physical": 1,
+    "peak_physical": 2,
+    "cow_copies": 1,
+    "allocated_physical_total": 2,
+    "mappings": 1,
+    "processes": [
+      {
+        "pid": "p",
+        "pages": [
+          {
+            "page": 0,
+            "physical_page": 0,
+            "references": 1
+          }
+        ]
+      }
+    ],
+    "trace": [
+      {
+        "ordinal": 0,
+        "pid": "p",
+        "state": "created",
+        "physical_page": null,
+        "live_physical": 0,
+        "mappings": 0
+      },
+      {
+        "ordinal": 1,
+        "pid": "p",
+        "state": "mapped",
+        "physical_page": 0,
+        "live_physical": 1,
+        "mappings": 1
+      },
+      {
+        "ordinal": 2,
+        "pid": "p",
+        "state": "forked",
+        "physical_page": null,
+        "live_physical": 1,
+        "mappings": 2
+      },
+      {
+        "ordinal": 3,
+        "pid": "q",
+        "state": "copied",
+        "physical_page": 1,
+        "live_physical": 2,
+        "mappings": 2
+      },
+      {
+        "ordinal": 4,
+        "pid": "p",
+        "state": "private_write",
+        "physical_page": 0,
+        "live_physical": 2,
+        "mappings": 2
+      },
+      {
+        "ordinal": 5,
+        "pid": "q",
+        "state": "exited",
+        "physical_page": null,
+        "live_physical": 1,
+        "mappings": 1
+      }
+    ]
+  },
+  "wal": {
+    "snapshot": [
+      {
+        "key": "a",
+        "value": 1
+      }
+    ],
+    "durable": [
+      {
+        "key": "a",
+        "value": 1
+      }
+    ],
+    "visible": [
+      {
+        "key": "a",
+        "value": 1
+      }
+    ],
+    "durable_log_records": 0,
+    "volatile_log_records": 0,
+    "lost_records": 2,
+    "trace": [
+      {
+        "ordinal": 0,
+        "kind": "append",
+        "durable_log_records": 0,
+        "volatile_log_records": 1,
+        "applied_or_trimmed": 0,
+        "discarded": 0
+      },
+      {
+        "ordinal": 1,
+        "kind": "flush",
+        "durable_log_records": 1,
+        "volatile_log_records": 0,
+        "applied_or_trimmed": 1,
+        "discarded": 0
+      },
+      {
+        "ordinal": 2,
+        "kind": "append",
+        "durable_log_records": 1,
+        "volatile_log_records": 1,
+        "applied_or_trimmed": 0,
+        "discarded": 0
+      },
+      {
+        "ordinal": 3,
+        "kind": "checkpoint",
+        "durable_log_records": 0,
+        "volatile_log_records": 1,
+        "applied_or_trimmed": 1,
+        "discarded": 0
+      },
+      {
+        "ordinal": 4,
+        "kind": "append",
+        "durable_log_records": 0,
+        "volatile_log_records": 2,
+        "applied_or_trimmed": 0,
+        "discarded": 0
+      },
+      {
+        "ordinal": 5,
+        "kind": "crash",
+        "durable_log_records": 0,
+        "volatile_log_records": 0,
+        "applied_or_trimmed": 0,
+        "discarded": 2
+      }
+    ]
+  },
+  "segments": {
+    "logical_writes": 3,
+    "copy_writes": 1,
+    "physical_writes": 4,
+    "erases": 1,
+    "drops": 0,
+    "occupied": 2,
+    "live": 2,
+    "invalid": 0,
+    "segments": [
+      {
+        "segment": 0,
+        "occupied": 0,
+        "live": 0,
+        "invalid": 0
+      },
+      {
+        "segment": 1,
+        "occupied": 1,
+        "live": 1,
+        "invalid": 0
+      },
+      {
+        "segment": 2,
+        "occupied": 1,
+        "live": 1,
+        "invalid": 0
+      }
+    ],
+    "locations": [
+      {
+        "key": "a",
+        "segment": 1,
+        "slot": 0
+      },
+      {
+        "key": "b",
+        "segment": 2,
+        "slot": 0
+      }
+    ],
+    "trace": [
+      {
+        "ordinal": 0,
+        "kind": "put",
+        "state": "written",
+        "segment": 0,
+        "copied": 0
+      },
+      {
+        "ordinal": 1,
+        "kind": "put",
+        "state": "written",
+        "segment": 0,
+        "copied": 0
+      },
+      {
+        "ordinal": 2,
+        "kind": "put",
+        "state": "written",
+        "segment": 1,
+        "copied": 0
+      },
+      {
+        "ordinal": 3,
+        "kind": "clean",
+        "state": "cleaned",
+        "segment": 0,
+        "copied": 1
+      }
+    ]
+  },
+  "disk": {
+    "distance": "11",
+    "seek_time": "11",
+    "end_tick": "17",
+    "final_head": 9,
+    "schedule": [
+      {
+        "ordinal": 1,
+        "from": 0,
+        "to": 2,
+        "start": "0",
+        "end": "4",
+        "distance": 2
+      },
+      {
+        "ordinal": 2,
+        "from": 2,
+        "to": 1,
+        "start": "4",
+        "end": "7",
+        "distance": 1
+      },
+      {
+        "ordinal": 0,
+        "from": 1,
+        "to": 9,
+        "start": "7",
+        "end": "17",
+        "distance": 8
+      }
+    ]
+  },
+  "raid": {
+    "logical_requests": 4,
+    "unique_data_writes": 3,
+    "coalesced_duplicates": 1,
+    "physical_reads": 3,
+    "physical_writes": 5,
+    "stripes": [
+      {
+        "batch": 0,
+        "stripe": 0,
+        "positions": [
+          0,
+          1
+        ],
+        "strategy": "reconstruct_write",
+        "reads": 1,
+        "writes": 3
+      },
+      {
+        "batch": 1,
+        "stripe": 1,
+        "positions": [
+          0
+        ],
+        "strategy": "read_modify_write",
+        "reads": 2,
+        "writes": 2
+      }
+    ]
+  },
+  "stripe_reads": 3,
+  "stripe_writes": 5,
+  "stripe_io_total": 8
+}

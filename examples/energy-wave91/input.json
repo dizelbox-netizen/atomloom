@@ -1,0 +1,255 @@
+{
+  "register_readings": [
+    {
+      "tick": -3,
+      "reading": 98,
+      "wraps": 0,
+      "break_before": false
+    },
+    {
+      "tick": 0,
+      "reading": 2,
+      "wraps": 1,
+      "break_before": false
+    },
+    {
+      "tick": 5,
+      "reading": 20,
+      "wraps": 0,
+      "break_before": false
+    },
+    {
+      "tick": 7,
+      "reading": 3,
+      "wraps": 0,
+      "break_before": true
+    },
+    {
+      "tick": 10,
+      "reading": 7,
+      "wraps": 0,
+      "break_before": false
+    }
+  ],
+  "register_modulus": 100,
+  "bill_usage": [
+    {
+      "start": 0,
+      "end": 5,
+      "amount": 7
+    },
+    {
+      "start": 6,
+      "end": 8,
+      "amount": 4
+    }
+  ],
+  "bill_rates": [
+    {
+      "start": 0,
+      "end": 2,
+      "price": 3
+    },
+    {
+      "start": 2,
+      "end": 7,
+      "price": -1
+    },
+    {
+      "start": 7,
+      "end": 8,
+      "price": 5
+    }
+  ],
+  "tier_fixed": 2,
+  "tier_tiers": [
+    {
+      "limit": 5,
+      "price": 3
+    },
+    {
+      "limit": null,
+      "price": 1
+    }
+  ],
+  "compare_left": {
+    "fixed": 2,
+    "tiers": [
+      {
+        "limit": 5,
+        "price": 3
+      },
+      {
+        "limit": null,
+        "price": 1
+      }
+    ]
+  },
+  "compare_right": {
+    "fixed": 7,
+    "tiers": [
+      {
+        "limit": 8,
+        "price": 1
+      },
+      {
+        "limit": null,
+        "price": 3
+      }
+    ]
+  },
+  "compare_maximum_usage": 12,
+  "peak_rates": [
+    {
+      "start": 0,
+      "end": 3,
+      "rate": 2
+    },
+    {
+      "start": 3,
+      "end": 6,
+      "rate": 7
+    },
+    {
+      "start": 6,
+      "end": 10,
+      "rate": 1
+    }
+  ],
+  "peak_window": 4,
+  "coincident_intervals": [
+    {
+      "duration": 3,
+      "loads": [
+        4,
+        1,
+        2
+      ]
+    },
+    {
+      "duration": 1,
+      "loads": [
+        1,
+        6,
+        1
+      ]
+    },
+    {
+      "duration": 2,
+      "loads": [
+        0,
+        5,
+        6
+      ]
+    }
+  ],
+  "duration_intervals": [
+    {
+      "duration": 3,
+      "rate": 2
+    },
+    {
+      "duration": 3,
+      "rate": 7
+    },
+    {
+      "duration": 4,
+      "rate": 1
+    },
+    {
+      "duration": 5,
+      "rate": 7
+    }
+  ],
+  "storage_initial": 10,
+  "storage_capacity": 20,
+  "storage_steps": [
+    {
+      "charge": 3,
+      "discharge": 0
+    },
+    {
+      "charge": 0,
+      "discharge": 2
+    },
+    {
+      "charge": 0,
+      "discharge": 0
+    }
+  ],
+  "storage_charge_efficiency": {
+    "numerator": 3,
+    "denominator": 4
+  },
+  "storage_discharge_efficiency": {
+    "numerator": 4,
+    "denominator": 5
+  },
+  "storage_retention": {
+    "numerator": 9,
+    "denominator": 10
+  },
+  "degree_knots": [
+    {
+      "tick": 0,
+      "temperature": -3
+    },
+    {
+      "tick": 4,
+      "temperature": 5
+    },
+    {
+      "tick": 9,
+      "temperature": 1
+    }
+  ],
+  "degree_threshold": 2,
+  "curtail_intervals": [
+    {
+      "duration": 3,
+      "rate": 2
+    },
+    {
+      "duration": 3,
+      "rate": 7
+    },
+    {
+      "duration": 4,
+      "rate": 1
+    },
+    {
+      "duration": 5,
+      "rate": 7
+    }
+  ],
+  "curtail_remaining_energy": 20,
+  "net_imports": [
+    {
+      "start": 0,
+      "end": 3,
+      "rate": 6
+    },
+    {
+      "start": 3,
+      "end": 7,
+      "rate": 1
+    }
+  ],
+  "net_exports": [
+    {
+      "start": 0,
+      "end": 2,
+      "rate": 2
+    },
+    {
+      "start": 2,
+      "end": 4,
+      "rate": 4
+    },
+    {
+      "start": 4,
+      "end": 7,
+      "rate": 3
+    }
+  ]
+}

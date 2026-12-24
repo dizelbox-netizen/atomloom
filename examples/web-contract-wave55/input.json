@@ -1,0 +1,71 @@
+{
+  "before": "{\"items\":[1,2],\"service\":{\"keep\":null,\"limit\":5,\"version\":1}}",
+  "target": "{\"items\":[1,2],\"mode\":\"review\",\"service\":{\"keep\":null,\"limit\":5,\"version\":2}}",
+  "ordered_patch": "[{\"op\":\"test\",\"path\":\"/service/version\",\"value\":2},{\"from\":\"/items/0\",\"op\":\"move\",\"path\":\"/items/-\"},{\"from\":\"/service\",\"op\":\"copy\",\"path\":\"/previous\"},{\"op\":\"replace\",\"path\":\"/service/limit\",\"value\":9}]",
+  "routes": [
+    {
+      "id": "literal",
+      "method": "GET",
+      "priority": 2,
+      "tail": false,
+      "segments": [
+        "items",
+        "new"
+      ]
+    },
+    {
+      "id": "enum",
+      "method": "GET",
+      "priority": 1,
+      "tail": false,
+      "segments": [
+        "items",
+        {
+          "name": "id",
+          "values": [
+            "new",
+            "old"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wild",
+      "method": "GET",
+      "priority": 1,
+      "tail": true,
+      "segments": [
+        "items",
+        {
+          "name": "id",
+          "values": []
+        }
+      ]
+    },
+    {
+      "id": "post",
+      "method": "POST",
+      "priority": 3,
+      "tail": false,
+      "segments": [
+        "items"
+      ]
+    }
+  ],
+  "method": "GET",
+  "segments": [
+    "items",
+    "old"
+  ],
+  "total_bytes": 6,
+  "fragments": [
+    {
+      "offset": 2,
+      "data_base64": "Y2RlZg=="
+    },
+    {
+      "offset": 0,
+      "data_base64": "YWJj"
+    }
+  ]
+}

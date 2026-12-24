@@ -1,0 +1,284 @@
+{
+  "d8_grid": [
+    [
+      5,
+      4,
+      null
+    ],
+    [
+      1,
+      3,
+      0
+    ],
+    [
+      2,
+      0,
+      0
+    ]
+  ],
+  "accumulate_nodes": [
+    {
+      "edges": [
+        {
+          "to": 1,
+          "weight": 1
+        },
+        {
+          "to": 2,
+          "weight": 2
+        }
+      ]
+    },
+    {
+      "edges": [
+        {
+          "to": 3,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "edges": [
+        {
+          "to": 3,
+          "weight": 1
+        },
+        {
+          "to": 4,
+          "weight": 1
+        }
+      ]
+    },
+    {
+      "edges": []
+    },
+    {
+      "edges": []
+    }
+  ],
+  "accumulate_source_mass": [
+    6,
+    1,
+    0,
+    2,
+    1
+  ],
+  "orders_receivers": [
+    2,
+    2,
+    4,
+    4,
+    null,
+    null
+  ],
+  "segments_receivers": [
+    2,
+    2,
+    4,
+    4,
+    null,
+    null
+  ],
+  "contour_vertices": [
+    [
+      0,
+      0,
+      0
+    ],
+    [
+      4,
+      0,
+      4
+    ],
+    [
+      0,
+      4,
+      2
+    ],
+    [
+      4,
+      4,
+      4
+    ]
+  ],
+  "contour_faces": [
+    [
+      0,
+      1,
+      2
+    ],
+    [
+      1,
+      3,
+      2
+    ]
+  ],
+  "contour_level": 2,
+  "stage_vertices": [
+    [
+      0,
+      0,
+      0
+    ],
+    [
+      4,
+      0,
+      4
+    ],
+    [
+      0,
+      4,
+      2
+    ],
+    [
+      4,
+      4,
+      4
+    ]
+  ],
+  "stage_faces": [
+    [
+      0,
+      1,
+      2
+    ],
+    [
+      1,
+      3,
+      2
+    ]
+  ],
+  "stage_levels": [
+    -1,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "arrival_nodes": [
+    {
+      "edges": [
+        {
+          "to": 1,
+          "weight": 1,
+          "travel": 1
+        },
+        {
+          "to": 2,
+          "weight": 2,
+          "travel": 2
+        }
+      ]
+    },
+    {
+      "edges": [
+        {
+          "to": 3,
+          "weight": 1,
+          "travel": 1
+        }
+      ]
+    },
+    {
+      "edges": [
+        {
+          "to": 3,
+          "weight": 1,
+          "travel": 1
+        },
+        {
+          "to": 4,
+          "weight": 1,
+          "travel": 2
+        }
+      ]
+    },
+    {
+      "edges": []
+    },
+    {
+      "edges": []
+    }
+  ],
+  "arrival_events": [
+    {
+      "node": 0,
+      "time": 0,
+      "amount": 6
+    },
+    {
+      "node": 2,
+      "time": 1,
+      "amount": 3
+    }
+  ],
+  "arrival_horizon": 10,
+  "runoff_rainfall": [
+    0,
+    2,
+    1,
+    2,
+    4,
+    0
+  ],
+  "runoff_retention": 5,
+  "runoff_initial_abstraction": 3,
+  "horizon_profile": [
+    {
+      "distance": 0,
+      "elevation": 2
+    },
+    {
+      "distance": 1,
+      "elevation": 4
+    },
+    {
+      "distance": 2,
+      "elevation": 6
+    },
+    {
+      "distance": 3,
+      "elevation": 9
+    },
+    {
+      "distance": 4,
+      "elevation": 7
+    }
+  ],
+  "horizon_observer_height": 1,
+  "routes_grid": [
+    [
+      0,
+      6,
+      2
+    ],
+    [
+      0,
+      0,
+      2
+    ]
+  ],
+  "routes_source": 0,
+  "routes_target": 2,
+  "interval_grid": [
+    [
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    [
+      [
+        1,
+        2
+      ],
+      null
+    ]
+  ]
+}

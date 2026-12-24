@@ -144,8 +144,7 @@ does not create, modify, or advance the schedule.
 Both Python SDKs expose `watch_result(store, formula, every_seconds=...,
 expect_plan=..., expect_slot=..., expect_tick=..., initial=..., config=...)`.
 The returned `WatchResult` holds the result as immutable data; it is omitted
-from the receipt's Python representation. See the [isolated CLI
-acceptance example](../examples/watch-result/README.md).
+from the receipt's Python representation. See the [native Unix SDK test](../python/tests/test_watch_result.py), including a read while the owned writer lock is held. The [isolated CLI checker](../examples/watch-result/check.py) is retained but relies on a scheduled-counter/flow.loom.json fixture not present in this checkout.
 
 ## Inspect the latest outcome without results
 

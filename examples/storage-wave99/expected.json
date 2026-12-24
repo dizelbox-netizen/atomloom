@@ -1,0 +1,488 @@
+{
+  "tree": {
+    "leaf_capacity": 3,
+    "fanout": 2,
+    "root": 5,
+    "pages": [
+      {
+        "id": 0,
+        "leaf": true,
+        "keys": [
+          -8,
+          -2,
+          0
+        ],
+        "children": [],
+        "next": 1
+      },
+      {
+        "id": 1,
+        "leaf": true,
+        "keys": [
+          1,
+          5,
+          6
+        ],
+        "children": [],
+        "next": 2
+      },
+      {
+        "id": 2,
+        "leaf": true,
+        "keys": [
+          7,
+          20
+        ],
+        "children": [],
+        "next": null
+      },
+      {
+        "id": 3,
+        "leaf": false,
+        "keys": [
+          1
+        ],
+        "children": [
+          0,
+          1
+        ],
+        "next": null
+      },
+      {
+        "id": 4,
+        "leaf": false,
+        "keys": [],
+        "children": [
+          2
+        ],
+        "next": null
+      },
+      {
+        "id": 5,
+        "leaf": false,
+        "keys": [
+          7
+        ],
+        "children": [
+          3,
+          4
+        ],
+        "next": null
+      }
+    ]
+  },
+  "seek": {
+    "internal_path": [
+      5,
+      3
+    ],
+    "leaf_visits": [
+      0,
+      1,
+      2
+    ],
+    "keys": [
+      -2,
+      0,
+      1,
+      5,
+      6
+    ]
+  },
+  "visible": {
+    "visible": [
+      {
+        "key": 1,
+        "sequence": 5,
+        "tombstone": false,
+        "value": "a"
+      },
+      {
+        "key": 2,
+        "sequence": 3,
+        "tombstone": false,
+        "value": "b"
+      },
+      {
+        "key": 3,
+        "sequence": 6,
+        "tombstone": false,
+        "value": "c"
+      }
+    ]
+  },
+  "compact": {
+    "retained": [
+      {
+        "key": 1,
+        "sequence": 8,
+        "tombstone": true,
+        "value": null
+      },
+      {
+        "key": 1,
+        "sequence": 5,
+        "tombstone": false,
+        "value": "a"
+      },
+      {
+        "key": 1,
+        "sequence": 2,
+        "tombstone": false,
+        "value": "old"
+      },
+      {
+        "key": 2,
+        "sequence": 7,
+        "tombstone": true,
+        "value": null
+      },
+      {
+        "key": 2,
+        "sequence": 3,
+        "tombstone": false,
+        "value": "b"
+      },
+      {
+        "key": 3,
+        "sequence": 6,
+        "tombstone": false,
+        "value": "c"
+      }
+    ],
+    "removed_count": 0,
+    "snapshots": [
+      3,
+      6
+    ]
+  },
+  "closure": {
+    "selected": [
+      0,
+      1,
+      2
+    ],
+    "minimum": 1,
+    "maximum": 12,
+    "total_bytes": "21",
+    "fits_budget": false
+  },
+  "bloom": {
+    "width": 17,
+    "hash_count": 3,
+    "salt": -7,
+    "bits_base64": "w5IB"
+  },
+  "query": {
+    "results": [
+      {
+        "key": -2,
+        "maybe_member": true
+      },
+      {
+        "key": 0,
+        "maybe_member": true
+      },
+      {
+        "key": 4,
+        "maybe_member": true
+      },
+      {
+        "key": 7,
+        "maybe_member": true
+      },
+      {
+        "key": 5,
+        "maybe_member": false
+      },
+      {
+        "key": 8,
+        "maybe_member": false
+      }
+    ]
+  },
+  "robin": {
+    "slots": [
+      {
+        "key": 4,
+        "distance": 0
+      },
+      {
+        "key": 8,
+        "distance": 1
+      },
+      {
+        "key": 1,
+        "distance": 1
+      },
+      null
+    ],
+    "trace": [
+      {
+        "ordinal": 0,
+        "status": "inserted",
+        "slot": 0,
+        "search_probes": [
+          0
+        ],
+        "insert_probes": [
+          0
+        ],
+        "shifts": []
+      },
+      {
+        "ordinal": 1,
+        "status": "inserted",
+        "slot": 1,
+        "search_probes": [
+          1
+        ],
+        "insert_probes": [
+          1
+        ],
+        "shifts": []
+      },
+      {
+        "ordinal": 2,
+        "status": "inserted",
+        "slot": 1,
+        "search_probes": [
+          0,
+          1
+        ],
+        "insert_probes": [
+          0,
+          1,
+          2
+        ],
+        "shifts": []
+      },
+      {
+        "ordinal": 3,
+        "status": "inserted",
+        "slot": 2,
+        "search_probes": [
+          0,
+          1,
+          2
+        ],
+        "insert_probes": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "shifts": []
+      },
+      {
+        "ordinal": 4,
+        "status": "full",
+        "slot": null,
+        "search_probes": [
+          1,
+          2,
+          3,
+          0
+        ],
+        "insert_probes": [],
+        "shifts": []
+      },
+      {
+        "ordinal": 5,
+        "status": "found",
+        "slot": 1,
+        "search_probes": [
+          0,
+          1
+        ],
+        "insert_probes": [],
+        "shifts": []
+      },
+      {
+        "ordinal": 6,
+        "status": "deleted",
+        "slot": 0,
+        "search_probes": [
+          0
+        ],
+        "insert_probes": [],
+        "shifts": [
+          {
+            "key": 4,
+            "to": 0,
+            "from": 1
+          },
+          {
+            "key": 8,
+            "to": 1,
+            "from": 2
+          },
+          {
+            "key": 1,
+            "to": 2,
+            "from": 3
+          }
+        ]
+      },
+      {
+        "ordinal": 7,
+        "status": "found",
+        "slot": 1,
+        "search_probes": [
+          0,
+          1
+        ],
+        "insert_probes": [],
+        "shifts": []
+      },
+      {
+        "ordinal": 8,
+        "status": "missing",
+        "slot": null,
+        "search_probes": [
+          0,
+          1,
+          2
+        ],
+        "insert_probes": [],
+        "shifts": []
+      }
+    ]
+  },
+  "linear": {
+    "buckets": [
+      [
+        0
+      ],
+      [
+        1
+      ],
+      [
+        2
+      ],
+      [
+        3
+      ],
+      [
+        4
+      ],
+      [
+        5
+      ],
+      [
+        6,
+        -2
+      ],
+      []
+    ],
+    "base": 8,
+    "split_pointer": 0,
+    "trace": [
+      {
+        "ordinal": 0,
+        "insert_bucket": 0,
+        "split": null
+      },
+      {
+        "ordinal": 1,
+        "insert_bucket": 0,
+        "split": null
+      },
+      {
+        "ordinal": 2,
+        "insert_bucket": 0,
+        "split": {
+          "new_bucket": 2,
+          "from": 0
+        }
+      },
+      {
+        "ordinal": 3,
+        "insert_bucket": 2,
+        "split": {
+          "new_bucket": 3,
+          "from": 1
+        }
+      },
+      {
+        "ordinal": 4,
+        "insert_bucket": 2,
+        "split": {
+          "new_bucket": 4,
+          "from": 0
+        }
+      },
+      {
+        "ordinal": 5,
+        "insert_bucket": 1,
+        "split": {
+          "new_bucket": 5,
+          "from": 1
+        }
+      },
+      {
+        "ordinal": 6,
+        "insert_bucket": 3,
+        "split": {
+          "new_bucket": 6,
+          "from": 2
+        }
+      },
+      {
+        "ordinal": 7,
+        "insert_bucket": 5,
+        "split": {
+          "new_bucket": 7,
+          "from": 3
+        }
+      }
+    ]
+  },
+  "merge": {
+    "passes": [
+      {
+        "runs": [
+          "6",
+          "10",
+          "5"
+        ],
+        "read_pages": "16",
+        "write_pages": "16"
+      },
+      {
+        "runs": [
+          "16",
+          "5"
+        ],
+        "read_pages": "16",
+        "write_pages": "16"
+      },
+      {
+        "runs": [
+          "21"
+        ],
+        "read_pages": "21",
+        "write_pages": "21"
+      }
+    ],
+    "total_read_pages": "53",
+    "total_write_pages": "53"
+  },
+  "join": {
+    "total_work": "30",
+    "joins": [
+      {
+        "mask": 3,
+        "left": 1,
+        "right": 2,
+        "local_work": "17"
+      },
+      {
+        "mask": 7,
+        "left": 3,
+        "right": 4,
+        "local_work": "13"
+      }
+    ]
+  }
+}

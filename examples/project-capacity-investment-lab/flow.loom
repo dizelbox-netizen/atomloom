@@ -1,0 +1,69 @@
+loom bundle 1;
+
+# Every scenario uses the same tasks and horizon.
+def local.evaluate_project_capacity@1.0.0 {
+  loom 1;
+  formula evaluate_project_capacity;
+  input item: object;
+  input tasks: records;
+  input horizon: int64;
+  input capacity_rate: int64;
+  let id = object.get_string@1.0.0(object=$inputs.item,field="id");
+  let capacity = object.get_int64@1.0.0(object=$inputs.item,field="capacity");
+  let mobilization = object.get_int64@1.0.0(object=$inputs.item,field="mobilization");
+  let neg_capacity = logic.less@1.0.0(a=$steps.capacity,b=0);
+  let neg_fee = logic.less@1.0.0(a=$steps.mobilization,b=0);
+  let negative = logic.or@1.0.0(a=$steps.neg_capacity,b=$steps.neg_fee);
+  let valid = logic.not@1.0.0(a=$steps.negative);
+  assert schedule when $steps.valid then optimization.minimum_resource_constrained_project_makespan_int@1.0.0(tasks=$inputs.tasks,capacity=$steps.capacity,horizon=$inputs.horizon);
+  let hire = integer.multiply@1.0.0(left=$steps.capacity,right=$inputs.capacity_rate);
+  let investment = integer.add@1.0.0(left=$steps.hire,right=$steps.mobilization);
+  let named = object.set_string@1.0.0(object=$steps.schedule,field="id",value=$steps.id);
+  let with_capacity = object.set_int64@1.0.0(object=$steps.named,field="capacity",value=$steps.capacity);
+  let with_mobilization = object.set_int64@1.0.0(object=$steps.with_capacity,field="mobilization",value=$steps.mobilization);
+  let result = object.set_int64@1.0.0(object=$steps.with_mobilization,field="investment",value=$steps.investment);
+  output row = $steps.result;
+}
+
+entry {
+  loom 1;
+  formula project_capacity_investment_lab;
+  input tasks: records;
+  input scenarios: records;
+  input horizon: int64;
+  input capacity_rate: int64;
+  input deadline: int64;
+  input budget: int64;
+  let unique = records.unique_by@1.0.0(rows=$inputs.scenarios,key="id",policy="error");
+  let size = records.count@1.0.0(rows=$steps.unique);
+  let nonempty = logic.greater@1.0.0(a=$steps.size,b=0);
+  let too_many = logic.greater@1.0.0(a=$steps.size,b=8);
+  let bounded = logic.not@1.0.0(a=$steps.too_many);
+  let size_valid = logic.and@1.0.0(a=$steps.nonempty,b=$steps.bounded);
+  let negative_rate = logic.less@1.0.0(a=$inputs.capacity_rate,b=0);
+  let negative_budget = logic.less@1.0.0(a=$inputs.budget,b=0);
+  let negative_deadline = logic.less@1.0.0(a=$inputs.deadline,b=0);
+  let negative_money = logic.or@1.0.0(a=$steps.negative_rate,b=$steps.negative_budget);
+  let negative = logic.or@1.0.0(a=$steps.negative_money,b=$steps.negative_deadline);
+  let numbers_valid = logic.not@1.0.0(a=$steps.negative);
+  let admit = logic.and@1.0.0(a=$steps.size_valid,b=$steps.numbers_valid);
+  assert approved_options when $steps.admit then records.sort_by@1.0.0(rows=$steps.unique,key="id");
+  transform options then local.evaluate_project_capacity@1.0.0(items=$steps.approved_options,tasks=$inputs.tasks,horizon=$inputs.horizon,capacity_rate=$inputs.capacity_rate);
+  let feasible = records.where_bool@1.0.0(rows=$steps.options,field="feasible",equals=true);
+  let infeasible = records.where_bool@1.0.0(rows=$steps.options,field="feasible",equals=false);
+  let frontier = records.pareto_frontier_int@1.0.0(rows=$steps.feasible,objectives={"investment":"min","makespan":"min"});
+  let deadline_met = records.where_int_range@1.0.0(rows=$steps.feasible,field="makespan",lower=0,upper=$inputs.deadline);
+  let eligible = records.where_int_range@1.0.0(rows=$steps.deadline_met,field="investment",lower=0,upper=$inputs.budget);
+  let shortlist = records.pareto_frontier_int@1.0.0(rows=$steps.eligible,objectives={"investment":"min","makespan":"min"});
+  let shortlist_count = records.count@1.0.0(rows=$steps.shortlist);
+  let has_candidate = logic.greater@1.0.0(a=$steps.shortlist_count,b=0);
+  let decision = logic.choose_string@1.0.0(condition=$steps.has_candidate,yes="review_shortlist",no="abstain_no_eligible_option");
+  output options = $steps.options;
+  output feasible = $steps.feasible;
+  output infeasible = $steps.infeasible;
+  output frontier = $steps.frontier;
+  output eligible = $steps.eligible;
+  output shortlist = $steps.shortlist;
+  output shortlist_count = $steps.shortlist_count;
+  output decision = $steps.decision;
+}

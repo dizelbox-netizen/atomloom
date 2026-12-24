@@ -1,0 +1,627 @@
+{
+  "shadow_cases": [
+    {
+      "id": "a",
+      "values": [
+        "x",
+        "1"
+      ]
+    },
+    {
+      "id": "b",
+      "values": [
+        "x",
+        "2"
+      ]
+    },
+    {
+      "id": "c",
+      "values": [
+        "y",
+        "1"
+      ]
+    },
+    {
+      "id": "d",
+      "values": [
+        "y",
+        "2"
+      ]
+    }
+  ],
+  "shadow_rules": [
+    {
+      "when": [
+        [
+          "x"
+        ],
+        [
+          "1"
+        ]
+      ],
+      "decision": "accept"
+    },
+    {
+      "when": [
+        [
+          "x"
+        ],
+        [
+          "2"
+        ]
+      ],
+      "decision": "review"
+    },
+    {
+      "when": [
+        [
+          "x"
+        ],
+        null
+      ],
+      "decision": "reject"
+    },
+    {
+      "when": [
+        [
+          "z"
+        ],
+        null
+      ],
+      "decision": "accept"
+    }
+  ],
+  "shadow_default": "reject",
+  "diff_cases": [
+    {
+      "id": "a",
+      "values": [
+        "x",
+        "1"
+      ]
+    },
+    {
+      "id": "b",
+      "values": [
+        "x",
+        "2"
+      ]
+    },
+    {
+      "id": "c",
+      "values": [
+        "y",
+        "1"
+      ]
+    },
+    {
+      "id": "d",
+      "values": [
+        "y",
+        "2"
+      ]
+    }
+  ],
+  "diff_before": [
+    {
+      "when": [
+        [
+          "x"
+        ],
+        [
+          "1"
+        ]
+      ],
+      "decision": "accept"
+    },
+    {
+      "when": [
+        [
+          "x"
+        ],
+        [
+          "2"
+        ]
+      ],
+      "decision": "review"
+    },
+    {
+      "when": [
+        [
+          "x"
+        ],
+        null
+      ],
+      "decision": "reject"
+    },
+    {
+      "when": [
+        [
+          "z"
+        ],
+        null
+      ],
+      "decision": "accept"
+    }
+  ],
+  "diff_after": [
+    {
+      "when": [
+        [
+          "x"
+        ],
+        null
+      ],
+      "decision": "review"
+    }
+  ],
+  "diff_before_default": "reject",
+  "diff_after_default": "reject",
+  "priority_cases": [
+    {
+      "id": "a",
+      "values": [
+        "x",
+        "1"
+      ]
+    },
+    {
+      "id": "b",
+      "values": [
+        "x",
+        "2"
+      ]
+    },
+    {
+      "id": "c",
+      "values": [
+        "y",
+        "1"
+      ]
+    },
+    {
+      "id": "d",
+      "values": [
+        "y",
+        "2"
+      ]
+    }
+  ],
+  "priority_rules": [
+    {
+      "when": [
+        [
+          "x"
+        ],
+        null
+      ],
+      "decision": "accept",
+      "priority": 1
+    },
+    {
+      "when": [
+        null,
+        [
+          "1"
+        ]
+      ],
+      "decision": "reject",
+      "priority": 1
+    },
+    {
+      "when": [
+        null,
+        null
+      ],
+      "decision": "review",
+      "priority": 2
+    }
+  ],
+  "priority_default": "reject",
+  "equivalent_cases": [
+    {
+      "id": "a",
+      "values": [
+        "x",
+        "1"
+      ]
+    },
+    {
+      "id": "b",
+      "values": [
+        "x",
+        "2"
+      ]
+    },
+    {
+      "id": "c",
+      "values": [
+        "y",
+        "1"
+      ]
+    },
+    {
+      "id": "d",
+      "values": [
+        "y",
+        "2"
+      ]
+    }
+  ],
+  "equivalent_rules": [
+    {
+      "when": [
+        [
+          "x"
+        ],
+        [
+          "1"
+        ]
+      ],
+      "decision": "accept"
+    },
+    {
+      "when": [
+        [
+          "x"
+        ],
+        [
+          "2"
+        ]
+      ],
+      "decision": "review"
+    },
+    {
+      "when": [
+        [
+          "x"
+        ],
+        null
+      ],
+      "decision": "reject"
+    },
+    {
+      "when": [
+        [
+          "z"
+        ],
+        null
+      ],
+      "decision": "accept"
+    }
+  ],
+  "equivalent_default": "reject",
+  "override_cases": [
+    {
+      "id": "a",
+      "values": [
+        "x",
+        "1"
+      ],
+      "baseline": "accept",
+      "requirement": "prohibited"
+    },
+    {
+      "id": "b",
+      "values": [
+        "x",
+        "2"
+      ],
+      "baseline": "accept",
+      "requirement": "preserve"
+    },
+    {
+      "id": "c",
+      "values": [
+        "y",
+        "1"
+      ],
+      "baseline": "review",
+      "requirement": "prohibited"
+    }
+  ],
+  "override_overrides": [
+    {
+      "when": [
+        null,
+        [
+          "1"
+        ]
+      ],
+      "cost": 2
+    },
+    {
+      "when": [
+        [
+          "x"
+        ],
+        null
+      ],
+      "cost": 1
+    },
+    {
+      "when": [
+        [
+          "y"
+        ],
+        null
+      ],
+      "cost": 1
+    }
+  ],
+  "roles_roles": [
+    {
+      "id": "base",
+      "parents": [],
+      "capabilities": [
+        "read"
+      ]
+    },
+    {
+      "id": "edit",
+      "parents": [
+        "base"
+      ],
+      "capabilities": [
+        "write"
+      ]
+    },
+    {
+      "id": "review",
+      "parents": [
+        "base"
+      ],
+      "capabilities": [
+        "approve"
+      ]
+    }
+  ],
+  "roles_subjects": [
+    {
+      "id": "a",
+      "roles": [
+        "edit",
+        "review"
+      ]
+    },
+    {
+      "id": "b",
+      "roles": [
+        "base"
+      ]
+    }
+  ],
+  "roles_conflicts": [
+    {
+      "left": "approve",
+      "right": "write"
+    }
+  ],
+  "review_slots": [
+    {
+      "id": "one",
+      "eligible": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "id": "two",
+      "eligible": [
+        "b",
+        "c"
+      ]
+    },
+    {
+      "id": "three",
+      "eligible": [
+        "a",
+        "c"
+      ]
+    }
+  ],
+  "review_evidence": [
+    "c",
+    "b",
+    "a"
+  ],
+  "review_conflicts": [
+    {
+      "left": "a",
+      "right": "c"
+    }
+  ],
+  "approval_approvals": [
+    {
+      "subject": "s",
+      "action": "a",
+      "scope": "scope",
+      "request": "req",
+      "id": "x",
+      "issued": 0,
+      "expires": 5
+    },
+    {
+      "subject": "s",
+      "action": "a",
+      "scope": "scope",
+      "request": "other",
+      "id": "y",
+      "issued": 0,
+      "expires": 9
+    }
+  ],
+  "approval_revocations": [
+    {
+      "approval": "x",
+      "tick": 3
+    }
+  ],
+  "approval_requests": [
+    {
+      "subject": "s",
+      "action": "a",
+      "scope": "scope",
+      "request": "req",
+      "tick": -1
+    },
+    {
+      "subject": "s",
+      "action": "a",
+      "scope": "scope",
+      "request": "req",
+      "tick": 2
+    },
+    {
+      "subject": "s",
+      "action": "a",
+      "scope": "scope",
+      "request": "req",
+      "tick": 3
+    },
+    {
+      "subject": "s",
+      "action": "a",
+      "scope": "scope",
+      "request": "req",
+      "tick": 6
+    }
+  ],
+  "budget_budget": [
+    5,
+    4
+  ],
+  "budget_events": [
+    {
+      "tick": 0,
+      "kind": "reserve",
+      "id": "x",
+      "amounts": [
+        3,
+        2
+      ],
+      "expires": 3
+    },
+    {
+      "tick": 1,
+      "kind": "reserve",
+      "id": "y",
+      "amounts": [
+        3,
+        1
+      ],
+      "expires": 5
+    },
+    {
+      "tick": 2,
+      "kind": "commit",
+      "id": "x",
+      "amounts": null,
+      "expires": null
+    },
+    {
+      "tick": 3,
+      "kind": "reserve",
+      "id": "y",
+      "amounts": [
+        2,
+        2
+      ],
+      "expires": 4
+    },
+    {
+      "tick": 4,
+      "kind": "release",
+      "id": "y",
+      "amounts": null,
+      "expires": null
+    }
+  ],
+  "budget_horizon": 5,
+  "delegation_grants": [
+    {
+      "id": "r",
+      "parent": null,
+      "actions": [
+        "a",
+        "b"
+      ],
+      "resources": [
+        "x"
+      ],
+      "from": 0,
+      "to": 10
+    },
+    {
+      "id": "c",
+      "parent": "r",
+      "actions": [
+        "a"
+      ],
+      "resources": [
+        "x",
+        "y"
+      ],
+      "from": 1,
+      "to": 9
+    },
+    {
+      "id": "d",
+      "parent": "c",
+      "actions": [
+        "a"
+      ],
+      "resources": [
+        "x"
+      ],
+      "from": 2,
+      "to": 8
+    }
+  ],
+  "obligation_cases": [
+    {
+      "id": "x",
+      "decision": "accept",
+      "facts": [
+        {
+          "key": "a",
+          "value": true
+        },
+        {
+          "key": "b",
+          "value": null
+        }
+      ]
+    },
+    {
+      "id": "y",
+      "decision": "accept",
+      "facts": [
+        {
+          "key": "a",
+          "value": false
+        },
+        {
+          "key": "b",
+          "value": true
+        }
+      ]
+    },
+    {
+      "id": "z",
+      "decision": "review",
+      "facts": []
+    }
+  ],
+  "obligation_obligations": [
+    {
+      "decision": "accept",
+      "required": [
+        "a"
+      ],
+      "prohibited": [
+        "b"
+      ]
+    }
+  ]
+}

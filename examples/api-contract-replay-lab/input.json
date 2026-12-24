@@ -1,0 +1,103 @@
+{
+  "before_doc": "{\"openapi\":\"3.1.0\",\"paths\":{\"/readings\":{\"get\":{\"operationId\":\"localRead\",\"responses\":{\"200\":{\"description\":\"Saved fixture\",\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"reading\":{\"type\":\"integer\",\"format\":\"int64\"},\"quality\":{\"type\":\"integer\",\"format\":\"int64\"},\"legacy\":{\"type\":\"string\"}},\"required\":[\"id\",\"reading\"],\"additionalProperties\":false}}}}}}}}}",
+  "after_doc": "{\"openapi\":\"3.1.0\",\"paths\":{\"/readings\":{\"get\":{\"operationId\":\"localRead\",\"responses\":{\"200\":{\"description\":\"Saved fixture\",\"content\":{\"application/json\":{\"schema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"reading\":{\"type\":\"integer\",\"format\":\"int64\"},\"quality\":{\"type\":\"boolean\"},\"unit\":{\"type\":\"string\"}},\"required\":[\"id\",\"reading\"],\"additionalProperties\":false}}}}}}}}}",
+  "path": "/readings",
+  "observations": [
+    {
+      "case": "old-only",
+      "observed_revision": "before",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "68"
+      ],
+      "body": "{\"id\":\"a\",\"reading\":-9223372036854775808,\"legacy\":\"yes\",\"quality\":5}"
+    },
+    {
+      "case": "new-only",
+      "observed_revision": "after",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "66"
+      ],
+      "body": "{\"id\":\"b\",\"reading\":9223372036854775807,\"unit\":\"m\",\"quality\":true}"
+    },
+    {
+      "case": "shared",
+      "observed_revision": "before",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "22"
+      ],
+      "body": "{\"id\":\"c\",\"reading\":0}"
+    },
+    {
+      "case": "wrong-type",
+      "observed_revision": "after",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "25"
+      ],
+      "body": "{\"id\":\"d\",\"reading\":\"42\"}"
+    },
+    {
+      "case": "missing-field",
+      "observed_revision": "before",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "10"
+      ],
+      "body": "{\"id\":\"e\"}"
+    },
+    {
+      "case": "length-drift",
+      "observed_revision": "after",
+      "status": 200,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "23"
+      ],
+      "body": "{\"id\":\"f\",\"reading\":2}"
+    },
+    {
+      "case": "media-drift",
+      "observed_revision": "after",
+      "status": 200,
+      "content_type": [
+        "text/plain"
+      ],
+      "content_length": [
+        "22"
+      ],
+      "body": "{\"id\":\"g\",\"reading\":3}"
+    },
+    {
+      "case": "status-drift",
+      "observed_revision": "before",
+      "status": 201,
+      "content_type": [
+        "application/json"
+      ],
+      "content_length": [
+        "22"
+      ],
+      "body": "{\"id\":\"h\",\"reading\":4}"
+    }
+  ]
+}

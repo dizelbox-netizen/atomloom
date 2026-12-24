@@ -1,0 +1,124 @@
+{
+  "grid": {
+    "reachable": true,
+    "steps": 4,
+    "positions": [
+      {
+        "a": [
+          0,
+          0
+        ],
+        "b": [
+          0,
+          2
+        ]
+      },
+      {
+        "a": [
+          0,
+          0
+        ],
+        "b": [
+          0,
+          1
+        ]
+      },
+      {
+        "a": [
+          0,
+          0
+        ],
+        "b": [
+          1,
+          1
+        ]
+      },
+      {
+        "a": [
+          0,
+          1
+        ],
+        "b": [
+          1,
+          0
+        ]
+      },
+      {
+        "a": [
+          0,
+          2
+        ],
+        "b": [
+          0,
+          0
+        ]
+      }
+    ]
+  },
+  "completion": {
+    "cost_decimal": "44",
+    "order": [
+      0,
+      1,
+      2
+    ]
+  },
+  "serial": {
+    "serializable": true,
+    "arcs": [
+      {
+        "from": 0,
+        "to": 1,
+        "conflicts": 1
+      },
+      {
+        "from": 2,
+        "to": 1,
+        "conflicts": 1
+      }
+    ],
+    "order": [
+      0,
+      2,
+      1
+    ]
+  },
+  "banker": {
+    "safe": true,
+    "completion_order": [
+      0,
+      1,
+      2
+    ],
+    "work_decimal": [
+      "3",
+      "3"
+    ],
+    "blocked": []
+  },
+  "leaf": {
+    "feasible": true,
+    "cost_decimal": "5",
+    "order": [
+      0,
+      1,
+      2,
+      3
+    ]
+  },
+  "coverage": {
+    "feasible": true,
+    "cost_decimal": "12",
+    "extra_decimal": "2",
+    "augmentations": [
+      {
+        "left": 0,
+        "right": 2,
+        "distance_decimal": "2",
+        "edge_ordinals": [
+          4
+        ]
+      }
+    ]
+  }
+}

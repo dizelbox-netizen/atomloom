@@ -1,0 +1,10 @@
+loom 1;
+formula receiver;
+input x: int64;
+let cross_1 = integer.add@1.0.0(left=$inputs.x,right=1);
+let obsolete = integer.add@1.0.0(left=$inputs.x,right=2);
+let target = integer.add@1.0.0(left=$steps.cross_1,right=$steps.obsolete);
+let main = integer.multiply@1.0.0(left=$steps.target,right=3);
+let keep = integer.add@1.0.0(left=$steps.cross_1,right=7);
+output result=$steps.main;
+output independent=$steps.keep;

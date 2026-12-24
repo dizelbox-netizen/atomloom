@@ -1,0 +1,100 @@
+{
+  "siegel": {
+    "sample_count": 5,
+    "usable_unordered_pairs": 10,
+    "slope": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "intercept": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  },
+  "replacement": {
+    "sample_count": 5,
+    "replacements": 1,
+    "rank": 3,
+    "observed": 6,
+    "lower": 4,
+    "upper": 10
+  },
+  "cluster_randomization": {
+    "cluster_count": 4,
+    "treated_cluster_count": 2,
+    "sample_count": 7,
+    "treated_sample_count": 3,
+    "control_sample_count": 4,
+    "observed_treated_minus_control_mean": {
+      "numerator": "7",
+      "denominator": "2"
+    },
+    "assignment_count": 6,
+    "two_sided_extreme_count": 2,
+    "conditional_randomization_p": {
+      "numerator": "1",
+      "denominator": "3"
+    }
+  },
+  "cuped": {
+    "sample_count": 4,
+    "pooled_pre_mean": {
+      "numerator": "3",
+      "denominator": "2"
+    },
+    "theta": {
+      "numerator": "5",
+      "denominator": "2"
+    },
+    "raw_treated_minus_control_mean": {
+      "numerator": "11",
+      "denominator": "2"
+    },
+    "adjusted_treated_minus_control_mean": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "arms": [
+      {
+        "treated": false,
+        "sample_count": 2,
+        "raw_mean": {
+          "numerator": "2",
+          "denominator": "1"
+        },
+        "adjusted_mean": {
+          "numerator": "9",
+          "denominator": "2"
+        },
+        "raw_sample_variance": {
+          "numerator": "2",
+          "denominator": "1"
+        },
+        "adjusted_sample_variance": {
+          "numerator": "1",
+          "denominator": "8"
+        }
+      },
+      {
+        "treated": true,
+        "sample_count": 2,
+        "raw_mean": {
+          "numerator": "15",
+          "denominator": "2"
+        },
+        "adjusted_mean": {
+          "numerator": "5",
+          "denominator": "1"
+        },
+        "raw_sample_variance": {
+          "numerator": "1",
+          "denominator": "2"
+        },
+        "adjusted_sample_variance": {
+          "numerator": "9",
+          "denominator": "8"
+        }
+      }
+    ]
+  }
+}

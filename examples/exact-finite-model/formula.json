@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "name": "exact_finite_model",
+  "inputs": {
+    "polynomial": "array",
+    "coefficients": "array",
+    "modulus": "array",
+    "prime": "int64",
+    "initial_weights": "array",
+    "transition_weights": "array",
+    "emission_weights": "array",
+    "observations": "array",
+    "groups": "array",
+    "left_count": "int64",
+    "right_count": "int64",
+    "left_exposure": "int64",
+    "right_exposure": "int64",
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "irreducible",
+      "use": "math.polynomial_irreducible_mod_prime_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.polynomial"
+        },
+        "prime": {
+          "ref": "inputs.prime"
+        }
+      }
+    },
+    {
+      "id": "inverse",
+      "use": "math.polynomial_inverse_mod_prime_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.coefficients"
+        },
+        "modulus": {
+          "ref": "inputs.modulus"
+        },
+        "prime": {
+          "ref": "inputs.prime"
+        }
+      }
+    },
+    {
+      "id": "hmm",
+      "use": "probability.hidden_markov_forward_backward_int@1.0.0",
+      "with": {
+        "initial_weights": {
+          "ref": "inputs.initial_weights"
+        },
+        "transition_weights": {
+          "ref": "inputs.transition_weights"
+        },
+        "emission_weights": {
+          "ref": "inputs.emission_weights"
+        },
+        "observations": {
+          "ref": "inputs.observations"
+        }
+      }
+    },
+    {
+      "id": "lump",
+      "use": "probability.markov_strong_lumpability_int@1.0.0",
+      "with": {
+        "transition_weights": {
+          "ref": "inputs.transition_weights"
+        },
+        "groups": {
+          "ref": "inputs.groups"
+        }
+      }
+    },
+    {
+      "id": "poisson",
+      "use": "metrics.poisson_rate_conditional_exact_test_int@1.0.0",
+      "with": {
+        "left_count": {
+          "ref": "inputs.left_count"
+        },
+        "right_count": {
+          "ref": "inputs.right_count"
+        },
+        "left_exposure": {
+          "ref": "inputs.left_exposure"
+        },
+        "right_exposure": {
+          "ref": "inputs.right_exposure"
+        }
+      }
+    },
+    {
+      "id": "trend",
+      "use": "metrics.cochran_armitage_trend_statistic_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "irreducible": {
+      "ref": "steps.irreducible"
+    },
+    "inverse": {
+      "ref": "steps.inverse"
+    },
+    "hmm": {
+      "ref": "steps.hmm"
+    },
+    "lump": {
+      "ref": "steps.lump"
+    },
+    "poisson": {
+      "ref": "steps.poisson"
+    },
+    "trend": {
+      "ref": "steps.trend"
+    }
+  }
+}

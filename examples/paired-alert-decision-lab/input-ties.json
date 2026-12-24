@@ -1,0 +1,57 @@
+{
+  "cases": [
+    {
+      "id": "case-000",
+      "event": true,
+      "baseline_score": 5,
+      "candidate_score": 5
+    },
+    {
+      "id": "case-001",
+      "event": true,
+      "baseline_score": 5,
+      "candidate_score": 5
+    },
+    {
+      "id": "case-002",
+      "event": true,
+      "baseline_score": 5,
+      "candidate_score": 5
+    },
+    {
+      "id": "case-003",
+      "event": true,
+      "baseline_score": 5,
+      "candidate_score": 5
+    },
+    {
+      "id": "case-004",
+      "event": false,
+      "baseline_score": 5,
+      "candidate_score": 5
+    },
+    {
+      "id": "case-005",
+      "event": false,
+      "baseline_score": 5,
+      "candidate_score": 5
+    },
+    {
+      "id": "case-006",
+      "event": false,
+      "baseline_score": 5,
+      "candidate_score": 5
+    },
+    {
+      "id": "case-007",
+      "event": false,
+      "baseline_score": 5,
+      "candidate_score": 5
+    }
+  ],
+  "scale": 10,
+  "threshold_a": 3,
+  "threshold_b": 7,
+  "fpr_numerator": 1,
+  "fpr_denominator": 4
+}

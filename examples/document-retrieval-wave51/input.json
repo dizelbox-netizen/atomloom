@@ -1,0 +1,91 @@
+{
+  "documents": [
+    {
+      "id": "empty",
+      "tokens": []
+    },
+    {
+      "id": "B",
+      "tokens": [
+        "oak",
+        "red",
+        "oak"
+      ]
+    },
+    {
+      "id": "A",
+      "tokens": [
+        "red",
+        "oak",
+        "red",
+        "pine"
+      ]
+    }
+  ],
+  "phrases_query": [
+    "red",
+    "oak"
+  ],
+  "ordered_query": [
+    "oak",
+    "pine"
+  ],
+  "unordered_query": [
+    "red",
+    "red",
+    "oak"
+  ],
+  "bm25_weights": [
+    {
+      "token": "red",
+      "numerator": 2,
+      "denominator": 1
+    },
+    {
+      "token": "oak",
+      "numerator": 1,
+      "denominator": 1
+    }
+  ],
+  "bm25_k1_num": 1,
+  "bm25_k1_den": 1,
+  "bm25_b_num": 0,
+  "bm25_b_den": 1,
+  "fusion_rankings": [
+    {
+      "id": "s2",
+      "documents": [
+        "B",
+        "C"
+      ]
+    },
+    {
+      "id": "s1",
+      "documents": [
+        "A",
+        "B"
+      ]
+    }
+  ],
+  "fusion_rank_constant": 1,
+  "rbp_relevance": [
+    true,
+    false,
+    true
+  ],
+  "rbp_p_num": 1,
+  "rbp_p_den": 2,
+  "err_grades": [
+    2,
+    1,
+    0
+  ],
+  "err_max_grade": 2,
+  "ap_bounds_labels": [
+    "unjudged",
+    "nonrelevant",
+    "relevant",
+    "unjudged"
+  ],
+  "shingles_shingle_size": 2
+}

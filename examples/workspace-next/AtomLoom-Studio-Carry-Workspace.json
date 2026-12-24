@@ -1,0 +1,6 @@
+{
+  "format": "atomloom.studio.workspace",
+  "version": 1,
+  "formula": "loom 1;\nformula carry_registry;\ninput prior: records;\ninput observed: records;\nlet combined = records.concat@1.0.0(rows=$inputs.observed, more=$inputs.prior);\nlet next_records = records.unique_by@1.0.0(rows=$steps.combined, key=\"id\", policy=\"first\");\noutput next = $steps.next_records;\n",
+  "inputs": "{\n  \"prior\": [\n    {\n      \"id\": 1,\n      \"label\": \"old\"\n    },\n    {\n      \"id\": 9223372036854775807,\n      \"label\": \"retain\"\n    }\n  ],\n  \"observed\": [\n    {\n      \"id\": 1,\n      \"label\": \"new\"\n    }\n  ]\n}\n"
+}

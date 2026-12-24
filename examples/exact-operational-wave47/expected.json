@@ -1,0 +1,49 @@
+{
+  "layout": {
+    "cost": "31",
+    "locations": [
+      1,
+      0,
+      2
+    ]
+  },
+  "storage": {
+    "feasible": true,
+    "cost": "15",
+    "states": [
+      0,
+      2,
+      0,
+      0
+    ],
+    "purchased": [
+      "3",
+      "0",
+      "2"
+    ]
+  },
+  "batches": {
+    "feasible": true,
+    "batch_count": 3,
+    "assignment": [
+      0,
+      1,
+      0,
+      1,
+      2
+    ]
+  },
+  "cycles": {
+    "feasible": true,
+    "mean": {
+      "numerator": "1",
+      "denominator": "3"
+    },
+    "total": "1",
+    "cycle": [
+      1,
+      2,
+      3
+    ]
+  }
+}

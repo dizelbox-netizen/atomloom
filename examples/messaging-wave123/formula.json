@@ -1,0 +1,193 @@
+{
+  "schema": 1,
+  "name": "messaging_wave123",
+  "inputs": {
+    "match_topic": "string",
+    "match_filters": "array",
+    "inclusion_subset": "string",
+    "inclusion_superset": "string",
+    "retained_events": "records",
+    "qos_events": "records",
+    "assignment_owners": "array",
+    "assignment_targets": "array",
+    "visibility_messages": "records",
+    "visibility_events": "records",
+    "visibility_visibility": "int64",
+    "outbox_transactions": "records",
+    "outbox_messages": "records",
+    "outbox_observations": "records",
+    "ack_partitions": "records",
+    "ack_acks": "records",
+    "dedup_events": "records",
+    "dedup_ttl": "int64",
+    "fanout_subscriptions": "records",
+    "fanout_topics": "array",
+    "fence_events": "records"
+  },
+  "steps": [
+    {
+      "id": "match",
+      "use": "messaging.match_bounded_mqtt_topic_filters@1.0.0",
+      "with": {
+        "topic": {
+          "ref": "inputs.match_topic"
+        },
+        "filters": {
+          "ref": "inputs.match_filters"
+        }
+      }
+    },
+    {
+      "id": "inclusion",
+      "use": "messaging.bounded_mqtt_filter_inclusion_witness@1.0.0",
+      "with": {
+        "subset": {
+          "ref": "inputs.inclusion_subset"
+        },
+        "superset": {
+          "ref": "inputs.inclusion_superset"
+        }
+      }
+    },
+    {
+      "id": "retained",
+      "use": "messaging.replay_declared_retained_message_snapshot@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.retained_events"
+        }
+      }
+    },
+    {
+      "id": "qos",
+      "use": "messaging.audit_saved_sender_qos_packet_lifecycle@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.qos_events"
+        }
+      }
+    },
+    {
+      "id": "assignment",
+      "use": "messaging.minimum_move_partition_target_assignment_int@1.0.0",
+      "with": {
+        "owners": {
+          "ref": "inputs.assignment_owners"
+        },
+        "targets": {
+          "ref": "inputs.assignment_targets"
+        }
+      }
+    },
+    {
+      "id": "visibility",
+      "use": "messaging.replay_declared_queue_visibility_receipts_int@1.0.0",
+      "with": {
+        "messages": {
+          "ref": "inputs.visibility_messages"
+        },
+        "events": {
+          "ref": "inputs.visibility_events"
+        },
+        "visibility": {
+          "ref": "inputs.visibility_visibility"
+        }
+      }
+    },
+    {
+      "id": "outbox",
+      "use": "messaging.audit_declared_outbox_commit_delivery_int@1.0.0",
+      "with": {
+        "transactions": {
+          "ref": "inputs.outbox_transactions"
+        },
+        "messages": {
+          "ref": "inputs.outbox_messages"
+        },
+        "observations": {
+          "ref": "inputs.outbox_observations"
+        }
+      }
+    },
+    {
+      "id": "ack",
+      "use": "messaging.replay_contiguous_partition_ack_frontiers_int@1.0.0",
+      "with": {
+        "partitions": {
+          "ref": "inputs.ack_partitions"
+        },
+        "acks": {
+          "ref": "inputs.ack_acks"
+        }
+      }
+    },
+    {
+      "id": "dedup",
+      "use": "messaging.replay_fixed_expiry_message_dedup_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.dedup_events"
+        },
+        "ttl": {
+          "ref": "inputs.dedup_ttl"
+        }
+      }
+    },
+    {
+      "id": "fanout",
+      "use": "messaging.plan_declared_shared_subscription_fanout@1.0.0",
+      "with": {
+        "subscriptions": {
+          "ref": "inputs.fanout_subscriptions"
+        },
+        "topics": {
+          "ref": "inputs.fanout_topics"
+        }
+      }
+    },
+    {
+      "id": "fence",
+      "use": "messaging.audit_generation_fenced_partition_commits_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.fence_events"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "match": {
+      "ref": "steps.match"
+    },
+    "inclusion": {
+      "ref": "steps.inclusion"
+    },
+    "retained": {
+      "ref": "steps.retained"
+    },
+    "qos": {
+      "ref": "steps.qos"
+    },
+    "assignment": {
+      "ref": "steps.assignment"
+    },
+    "visibility": {
+      "ref": "steps.visibility"
+    },
+    "outbox": {
+      "ref": "steps.outbox"
+    },
+    "ack": {
+      "ref": "steps.ack"
+    },
+    "dedup": {
+      "ref": "steps.dedup"
+    },
+    "fanout": {
+      "ref": "steps.fanout"
+    },
+    "fence": {
+      "ref": "steps.fence"
+    }
+  }
+}

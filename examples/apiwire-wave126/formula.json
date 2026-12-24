@@ -1,0 +1,201 @@
+{
+  "inputs": {
+    "bind_header_rule": "object",
+    "bind_header_wire": "string",
+    "bind_path_rule": "object",
+    "bind_path_wire": "string",
+    "bind_query_rules": "records",
+    "bind_query_wire": "string",
+    "collisions_rules": "records",
+    "compare_after": "records",
+    "compare_before": "records",
+    "compare_witnesses": "array",
+    "encode_header_input": "object",
+    "encode_header_rule": "object",
+    "encode_path_input": "object",
+    "encode_path_rule": "object",
+    "encode_query_rules": "records",
+    "encode_query_values": "object",
+    "expression_exchange": "object",
+    "expression_expression": "string",
+    "graphql_input_schema": "object",
+    "graphql_input_values": "object",
+    "graphql_null_declarations": "records",
+    "graphql_null_envelope": "object",
+    "graphql_null_error_paths": "array"
+  },
+  "name": "apiwire_wave126",
+  "outputs": {
+    "bind_header": {
+      "ref": "steps.bind_header"
+    },
+    "bind_path": {
+      "ref": "steps.bind_path"
+    },
+    "bind_query": {
+      "ref": "steps.bind_query"
+    },
+    "collisions": {
+      "ref": "steps.collisions"
+    },
+    "compare": {
+      "ref": "steps.compare"
+    },
+    "encode_header": {
+      "ref": "steps.encode_header"
+    },
+    "encode_path": {
+      "ref": "steps.encode_path"
+    },
+    "encode_query": {
+      "ref": "steps.encode_query"
+    },
+    "expression": {
+      "ref": "steps.expression"
+    },
+    "graphql_input": {
+      "ref": "steps.graphql_input"
+    },
+    "graphql_null": {
+      "ref": "steps.graphql_null"
+    }
+  },
+  "schema": 1,
+  "steps": [
+    {
+      "id": "encode_query",
+      "use": "api.encode_declared_structured_query@1.0.0",
+      "with": {
+        "rules": {
+          "ref": "inputs.encode_query_rules"
+        },
+        "values": {
+          "ref": "inputs.encode_query_values"
+        }
+      }
+    },
+    {
+      "id": "bind_query",
+      "use": "api.bind_declared_structured_query@1.0.0",
+      "with": {
+        "rules": {
+          "ref": "inputs.bind_query_rules"
+        },
+        "wire": {
+          "ref": "inputs.bind_query_wire"
+        }
+      }
+    },
+    {
+      "id": "encode_path",
+      "use": "api.encode_declared_structured_path_segment@1.0.0",
+      "with": {
+        "input": {
+          "ref": "inputs.encode_path_input"
+        },
+        "rule": {
+          "ref": "inputs.encode_path_rule"
+        }
+      }
+    },
+    {
+      "id": "bind_path",
+      "use": "api.bind_declared_structured_path_segment@1.0.0",
+      "with": {
+        "rule": {
+          "ref": "inputs.bind_path_rule"
+        },
+        "wire": {
+          "ref": "inputs.bind_path_wire"
+        }
+      }
+    },
+    {
+      "id": "encode_header",
+      "use": "api.encode_declared_simple_header_collection@1.0.0",
+      "with": {
+        "input": {
+          "ref": "inputs.encode_header_input"
+        },
+        "rule": {
+          "ref": "inputs.encode_header_rule"
+        }
+      }
+    },
+    {
+      "id": "bind_header",
+      "use": "api.bind_declared_simple_header_collection@1.0.0",
+      "with": {
+        "rule": {
+          "ref": "inputs.bind_header_rule"
+        },
+        "wire": {
+          "ref": "inputs.bind_header_wire"
+        }
+      }
+    },
+    {
+      "id": "collisions",
+      "use": "api.audit_declared_query_name_collisions@1.0.0",
+      "with": {
+        "rules": {
+          "ref": "inputs.collisions_rules"
+        }
+      }
+    },
+    {
+      "id": "expression",
+      "use": "api.evaluate_saved_link_runtime_expression@1.0.0",
+      "with": {
+        "exchange": {
+          "ref": "inputs.expression_exchange"
+        },
+        "expression": {
+          "ref": "inputs.expression_expression"
+        }
+      }
+    },
+    {
+      "id": "compare",
+      "use": "api.compare_declared_structured_parameter_wire_contracts@1.0.0",
+      "with": {
+        "after": {
+          "ref": "inputs.compare_after"
+        },
+        "before": {
+          "ref": "inputs.compare_before"
+        },
+        "witnesses": {
+          "ref": "inputs.compare_witnesses"
+        }
+      }
+    },
+    {
+      "id": "graphql_input",
+      "use": "api.coerce_declared_graphql_input_values@1.0.0",
+      "with": {
+        "schema": {
+          "ref": "inputs.graphql_input_schema"
+        },
+        "values": {
+          "ref": "inputs.graphql_input_values"
+        }
+      }
+    },
+    {
+      "id": "graphql_null",
+      "use": "api.audit_declared_graphql_null_propagation@1.0.0",
+      "with": {
+        "declarations": {
+          "ref": "inputs.graphql_null_declarations"
+        },
+        "envelope": {
+          "ref": "inputs.graphql_null_envelope"
+        },
+        "error_paths": {
+          "ref": "inputs.graphql_null_error_paths"
+        }
+      }
+    }
+  ]
+}

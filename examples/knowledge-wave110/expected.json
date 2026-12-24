@@ -1,0 +1,387 @@
+{
+  "schema": {
+    "valid": false,
+    "triple_violations": [
+      {
+        "ordinal": 1,
+        "reason": "domain"
+      },
+      {
+        "ordinal": 1,
+        "reason": "range"
+      },
+      {
+        "ordinal": 2,
+        "reason": "range"
+      },
+      {
+        "ordinal": 3,
+        "reason": "undeclared_predicate"
+      }
+    ],
+    "cardinalities": [
+      {
+        "entity": "a",
+        "predicate": "p",
+        "count": 2,
+        "valid": false
+      },
+      {
+        "entity": "c",
+        "predicate": "p",
+        "count": 0,
+        "valid": false
+      }
+    ]
+  },
+  "path": {
+    "paths": [
+      {
+        "nodes": [
+          "a",
+          "c",
+          "d"
+        ],
+        "triples": [
+          2,
+          3
+        ]
+      }
+    ]
+  },
+  "closure": {
+    "facts": [
+      {
+        "triple": {
+          "subject": "a",
+          "predicate": "p",
+          "object": "b"
+        },
+        "round": 0,
+        "rule": null,
+        "premises": []
+      },
+      {
+        "triple": {
+          "subject": "a",
+          "predicate": "p",
+          "object": "c"
+        },
+        "round": 0,
+        "rule": null,
+        "premises": []
+      },
+      {
+        "triple": {
+          "subject": "a",
+          "predicate": "r",
+          "object": "d"
+        },
+        "round": 1,
+        "rule": "link",
+        "premises": [
+          {
+            "subject": "a",
+            "predicate": "p",
+            "object": "c"
+          },
+          {
+            "subject": "c",
+            "predicate": "q",
+            "object": "d"
+          }
+        ]
+      },
+      {
+        "triple": {
+          "subject": "b",
+          "predicate": "back",
+          "object": "a"
+        },
+        "round": 1,
+        "rule": "inv",
+        "premises": [
+          {
+            "subject": "a",
+            "predicate": "p",
+            "object": "b"
+          }
+        ]
+      },
+      {
+        "triple": {
+          "subject": "b",
+          "predicate": "p",
+          "object": "c"
+        },
+        "round": 0,
+        "rule": null,
+        "premises": []
+      },
+      {
+        "triple": {
+          "subject": "b",
+          "predicate": "r",
+          "object": "d"
+        },
+        "round": 1,
+        "rule": "link",
+        "premises": [
+          {
+            "subject": "b",
+            "predicate": "p",
+            "object": "c"
+          },
+          {
+            "subject": "c",
+            "predicate": "q",
+            "object": "d"
+          }
+        ]
+      },
+      {
+        "triple": {
+          "subject": "c",
+          "predicate": "back",
+          "object": "a"
+        },
+        "round": 1,
+        "rule": "inv",
+        "premises": [
+          {
+            "subject": "a",
+            "predicate": "p",
+            "object": "c"
+          }
+        ]
+      },
+      {
+        "triple": {
+          "subject": "c",
+          "predicate": "back",
+          "object": "b"
+        },
+        "round": 1,
+        "rule": "inv",
+        "premises": [
+          {
+            "subject": "b",
+            "predicate": "p",
+            "object": "c"
+          }
+        ]
+      },
+      {
+        "triple": {
+          "subject": "c",
+          "predicate": "q",
+          "object": "d"
+        },
+        "round": 0,
+        "rule": null,
+        "premises": []
+      }
+    ]
+  },
+  "equal": {
+    "consistent": false,
+    "classes": [
+      {
+        "representative": "a",
+        "members": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      {
+        "representative": "d",
+        "members": [
+          "d"
+        ]
+      }
+    ],
+    "conflicts": [
+      {
+        "left": "a",
+        "right": "c"
+      }
+    ],
+    "triples": [
+      {
+        "triple": {
+          "subject": "a",
+          "predicate": "p",
+          "object": "a"
+        },
+        "base_ordinals": [
+          0,
+          1,
+          2
+        ]
+      },
+      {
+        "triple": {
+          "subject": "a",
+          "predicate": "q",
+          "object": "d"
+        },
+        "base_ordinals": [
+          3
+        ]
+      }
+    ]
+  },
+  "types": {
+    "consistent": false,
+    "entities": [
+      {
+        "entity": "x",
+        "types": [
+          {
+            "type": "Child",
+            "path": [
+              "Child"
+            ]
+          },
+          {
+            "type": "Other",
+            "path": [
+              "Other"
+            ]
+          },
+          {
+            "type": "Parent",
+            "path": [
+              "Child",
+              "Parent"
+            ]
+          },
+          {
+            "type": "Top",
+            "path": [
+              "Child",
+              "Parent",
+              "Top"
+            ]
+          }
+        ]
+      }
+    ],
+    "violations": [
+      {
+        "entity": "x",
+        "left": "Other",
+        "right": "Top",
+        "left_path": [
+          "Other"
+        ],
+        "right_path": [
+          "Child",
+          "Parent",
+          "Top"
+        ]
+      }
+    ]
+  },
+  "temporal": {
+    "consistent": false,
+    "conflicts": [
+      {
+        "left": 0,
+        "right": 1,
+        "start": 2,
+        "end": 3,
+        "left_source": "one",
+        "right_source": "two"
+      },
+      {
+        "left": 1,
+        "right": 3,
+        "start": 2,
+        "end": 4,
+        "left_source": "two",
+        "right_source": "same"
+      }
+    ]
+  },
+  "supports": {
+    "found": true,
+    "supports": [
+      [
+        2,
+        3
+      ],
+      [
+        0,
+        1,
+        3
+      ]
+    ]
+  },
+  "core": {
+    "consistent": false,
+    "core": [
+      2
+    ],
+    "violated": [
+      {
+        "subject": "c",
+        "predicate": "back",
+        "object": "a"
+      }
+    ]
+  },
+  "repair": {
+    "removed": [
+      0,
+      2
+    ],
+    "retained": [
+      1,
+      3
+    ],
+    "deletion_count": 2
+  },
+  "join": {
+    "matches": [
+      {
+        "bindings": {
+          "x": "b",
+          "y": "c",
+          "z": "d"
+        },
+        "triple_ordinals": [
+          1,
+          3
+        ]
+      },
+      {
+        "bindings": {
+          "x": "a",
+          "y": "c",
+          "z": "d"
+        },
+        "triple_ordinals": [
+          2,
+          3
+        ]
+      }
+    ]
+  },
+  "homo": {
+    "found": true,
+    "mapping": {
+      "x": {
+        "const": "a"
+      },
+      "y": {
+        "var": "u"
+      }
+    },
+    "target_patterns": [
+      0,
+      1
+    ]
+  }
+}

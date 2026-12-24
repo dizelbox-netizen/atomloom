@@ -392,9 +392,11 @@ func TestStudioGalleryUsesExactNativeFixtures(t *testing.T) {
 					"box": al.Inputs{"x": int64(1), "y": int64(0), "width": int64(3), "height": int64(3)}},
 				"mask_base64": "iVBORw0KGgoAAAANSUhEUgAAAAUAAAAECAAAAABjWKqcAAAAJUlEQVR4nAAYAOf/AgD/AAAAAAAAAAAAAgAAAP8AAAAAAAAAAwAeQgIDw5qkAgAAAABJRU5ErkJggg==",
 			}
-			if err != nil || !reflect.DeepEqual(got, want) {
-				t.Fatal("wrong synthetic PNG result", got, err)
+			result, ok := got.(al.Inputs)
+			if err != nil || !ok || len(result) != 2 || !reflect.DeepEqual(result["diff"], want["diff"]) {
+				t.Fatal("wrong synthetic PNG comparison metadata", err)
 			}
+			assertFixedPNGFixturePixels(t, result["mask_base64"], want["mask_base64"], 5, 4)
 			continue
 		}
 		if tc.id == "png-pixel-crop" || tc.id == "png-preparation" || tc.id == "png-contact-sheet" {
@@ -436,6 +438,18 @@ func TestStudioGalleryUsesExactNativeFixtures(t *testing.T) {
 		}
 		got, gotErr := al.Decode([]byte(view.Outputs))
 		want, wantErr := al.Decode(expected)
+		// This named saved fixture uses the standard PNG encoder. Different
+		// Go versions can encode identical pixels with different IDAT bytes.
+		if tc.id == "raster-pixel-resize" {
+			result, resultOK := got.(al.Inputs)
+			expectedResult, expectedOK := want.(al.Inputs)
+			if gotErr != nil || wantErr != nil || !resultOK || !expectedOK || len(result) != 2 || len(expectedResult) != 2 ||
+				!reflect.DeepEqual(result["dimensions"], expectedResult["dimensions"]) {
+				t.Fatal("raster resize fixture metadata differs", gotErr, wantErr)
+			}
+			assertFixedPNGFixturePixels(t, result["thumbnail"], expectedResult["thumbnail"], 2, 1)
+			continue
+		}
 		if gotErr != nil || wantErr != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: got %v (%v), want %v (%v)", tc.id, got, gotErr, want, wantErr)
 		}

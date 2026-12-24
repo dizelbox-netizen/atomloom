@@ -1,0 +1,22 @@
+{
+  "rows": [
+    {
+      "id": "A:2",
+      "price": 100
+    },
+    {
+      "id": "A:1",
+      "price": 90
+    },
+    {
+      "id": "A:2",
+      "price": 99
+    },
+    {
+      "id": "B:3",
+      "price": 150
+    }
+  ],
+  "key": "id",
+  "policy": "first"
+}

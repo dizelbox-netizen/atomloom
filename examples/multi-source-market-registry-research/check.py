@@ -60,6 +60,20 @@ def expected(d):
 
 def positive_cases(base):
     yield "fixture",base
+    # First-lab walkthrough: change just one saved current source observation.
+    d=deepcopy(base)
+    matches=[r for r in d["observations"] if (r["id"],r["source"],r["at"])==("h1","north",20)]
+    assert len(matches)==1 and matches[0]["price_minor"]==500
+    matches[0]["price_minor"]=220
+    old,new=expected(base),expected(d)
+    assert old["price_delta_scores"][0]["score"]=="400" and new["price_delta_scores"][0]["score"]=="120"
+    a=next(r for r in old["comparable_review"] if r["id"]=="h1")
+    b=next(r for r in new["comparable_review"] if r["id"]=="h1")
+    assert a["classification"]=="above_reference_band" and b["classification"]=="inside_reference_band"
+    assert b["price_minor"]*2==b["high_fence_times_2"]==440
+    for k in ("current_source_agreement","presence_without_explicit_removal","explicit_removal_evidence","comparable_reference"):
+        assert old[k]==new[k]
+    yield "first_lab_single_price_edit",d
     rng=random.Random(1418)
     for i in range(10):
         d=deepcopy(base);rng.shuffle(d["observations"])

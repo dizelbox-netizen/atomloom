@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "name": "research_wave49",
+  "inputs": {
+    "siegel_rows": "records",
+    "replacement_values": "array",
+    "replacement_replacements": "int64",
+    "replacement_numerator": "int64",
+    "replacement_denominator": "int64",
+    "replacement_support_lower": "int64",
+    "replacement_support_upper": "int64",
+    "cluster_randomization_clusters": "records",
+    "cuped_rows": "records"
+  },
+  "steps": [
+    {
+      "id": "siegel",
+      "use": "metrics.siegel_repeated_median_regression_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.siegel_rows"
+        }
+      }
+    },
+    {
+      "id": "replacement",
+      "use": "metrics.replacement_contamination_quantile_bounds_int@1.0.0",
+      "with": {
+        "values": {
+          "ref": "inputs.replacement_values"
+        },
+        "replacements": {
+          "ref": "inputs.replacement_replacements"
+        },
+        "numerator": {
+          "ref": "inputs.replacement_numerator"
+        },
+        "denominator": {
+          "ref": "inputs.replacement_denominator"
+        },
+        "support_lower": {
+          "ref": "inputs.replacement_support_lower"
+        },
+        "support_upper": {
+          "ref": "inputs.replacement_support_upper"
+        }
+      }
+    },
+    {
+      "id": "cluster_randomization",
+      "use": "metrics.cluster_randomization_pooled_mean_exact_int@1.0.0",
+      "with": {
+        "clusters": {
+          "ref": "inputs.cluster_randomization_clusters"
+        }
+      }
+    },
+    {
+      "id": "cuped",
+      "use": "metrics.cuped_covariate_adjusted_contrast_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.cuped_rows"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "siegel": {
+      "ref": "steps.siegel"
+    },
+    "replacement": {
+      "ref": "steps.replacement"
+    },
+    "cluster_randomization": {
+      "ref": "steps.cluster_randomization"
+    },
+    "cuped": {
+      "ref": "steps.cuped"
+    }
+  }
+}

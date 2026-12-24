@@ -1,0 +1,7 @@
+loom 1;
+formula saved_rtf;
+input text:string;
+let encoded=file.encode_rtf_plain@1.0.0(text=$inputs.text);
+let decoded=file.decode_rtf_plain@1.0.0(text=$steps.encoded);
+output rtf=$steps.encoded;
+output text=$steps.decoded;

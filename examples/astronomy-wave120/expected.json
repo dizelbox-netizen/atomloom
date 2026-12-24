@@ -1,0 +1,289 @@
+{
+  "fold": {
+    "observations": [
+      {
+        "ordinal": 0,
+        "phase": "3/4",
+        "bin": 3
+      },
+      {
+        "ordinal": 1,
+        "phase": "0",
+        "bin": 0
+      },
+      {
+        "ordinal": 2,
+        "phase": "1/4",
+        "bin": 1
+      },
+      {
+        "ordinal": 3,
+        "phase": "0",
+        "bin": 0
+      }
+    ],
+    "bins": [
+      {
+        "bin": 0,
+        "measured": 2,
+        "missing": 0,
+        "weight": 4,
+        "mean": "7/2"
+      },
+      {
+        "bin": 1,
+        "measured": 0,
+        "missing": 1,
+        "weight": 0,
+        "mean": null
+      },
+      {
+        "bin": 2,
+        "measured": 0,
+        "missing": 0,
+        "weight": 0,
+        "mean": null
+      },
+      {
+        "bin": 3,
+        "measured": 1,
+        "missing": 0,
+        "weight": 2,
+        "mean": "10"
+      }
+    ]
+  },
+  "box": {
+    "candidates": [
+      {
+        "ordinal": 0,
+        "inside": 2,
+        "outside": 6,
+        "inside_missing": 0,
+        "outside_missing": 0,
+        "inside_mean": "2",
+        "outside_mean": "10",
+        "depth": "8",
+        "eligible": true,
+        "improvement": "96"
+      },
+      {
+        "ordinal": 1,
+        "inside": 2,
+        "outside": 6,
+        "inside_missing": 0,
+        "outside_missing": 0,
+        "inside_mean": "10",
+        "outside_mean": "22/3",
+        "depth": "-8/3",
+        "eligible": false,
+        "improvement": null
+      }
+    ],
+    "status": "selected",
+    "selected": 0,
+    "holdout": {
+      "inside": 1,
+      "outside": 3,
+      "inside_missing": 0,
+      "outside_missing": 0,
+      "fixed_training_sse": "4",
+      "training_null_sse": "28",
+      "improvement": "24",
+      "observed_depth": "6"
+    }
+  },
+  "coverage": {
+    "windows": [
+      {
+        "window_start": 0,
+        "start": 0,
+        "end": 2,
+        "covered_ticks": 2,
+        "fraction": "1"
+      },
+      {
+        "window_start": 4,
+        "start": 4,
+        "end": 6,
+        "covered_ticks": 1,
+        "fraction": "1/2"
+      }
+    ],
+    "modeled_ticks": 4,
+    "covered_ticks": 3,
+    "fraction": "3/4"
+  },
+  "aperture": {
+    "source_measured": 1,
+    "source_missing": 1,
+    "background_measured": 3,
+    "background_missing": 0,
+    "source_sum": 20,
+    "background_mean": "4",
+    "net_flux": "16",
+    "independent_variance": "13/3"
+  },
+  "annulus": {
+    "measured": 7,
+    "missing": 1,
+    "median": "4",
+    "mad": "2",
+    "retained_pixels": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ],
+      [
+        1,
+        0
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        2,
+        0
+      ]
+    ],
+    "clipped_background": "7/2"
+  },
+  "calibration": {
+    "corrected": [
+      [
+        "32",
+        null
+      ],
+      [
+        null,
+        "1"
+      ]
+    ],
+    "issues": [
+      {
+        "row": 0,
+        "column": 1,
+        "reason": "nonpositive_flat"
+      },
+      {
+        "row": 1,
+        "column": 0,
+        "reason": "missing"
+      }
+    ]
+  },
+  "difference": {
+    "difference": [
+      [
+        null,
+        "3/2",
+        "2"
+      ],
+      [
+        null,
+        null,
+        "4"
+      ]
+    ],
+    "overlap_pixels": 4,
+    "measured_pixels": 3,
+    "sum": "15/2",
+    "squared_sum": "89/4",
+    "mean_squared": "89/12"
+  },
+  "angular": {
+    "ranked": [
+      {
+        "id": "same",
+        "ordinal": 1,
+        "sign": 1,
+        "cosine_squared": "1"
+      },
+      {
+        "id": "tilt",
+        "ordinal": 2,
+        "sign": 1,
+        "cosine_squared": "1/2"
+      },
+      {
+        "id": "right",
+        "ordinal": 3,
+        "sign": 0,
+        "cosine_squared": "0"
+      },
+      {
+        "id": "opposite",
+        "ordinal": 0,
+        "sign": -1,
+        "cosine_squared": "1"
+      }
+    ]
+  },
+  "width": {
+    "equivalent_width": "7/10",
+    "covered_wavelength": 3,
+    "segments": [
+      {
+        "left": 0,
+        "right": 1,
+        "width": "1/10"
+      },
+      {
+        "left": 1,
+        "right": 2,
+        "width": "3/5"
+      }
+    ]
+  },
+  "centroid": {
+    "indices": [
+      1,
+      2
+    ],
+    "missing": 1,
+    "weight": 6,
+    "centroid": "37/3",
+    "fractional_wavelength_shift": "1/36"
+  },
+  "coadd": {
+    "mean": [
+      [
+        "5/2",
+        "5"
+      ],
+      [
+        "3",
+        "5"
+      ]
+    ],
+    "independent_variance": [
+      [
+        "3/4",
+        "1"
+      ],
+      [
+        "2",
+        "1"
+      ]
+    ],
+    "contributing_frames": [
+      [
+        2,
+        1
+      ],
+      [
+        1,
+        2
+      ]
+    ]
+  }
+}

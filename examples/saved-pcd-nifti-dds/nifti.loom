@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input volume:object;
+let data=file.encode_nifti1_integer_volume@1.0.0(volume=$inputs.volume);
+let decoded=file.decode_nifti1_integer_volume@1.0.0(data=$steps.data);
+output data=$steps.data;
+output volume=$steps.decoded;

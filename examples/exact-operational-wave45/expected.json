@@ -1,0 +1,50 @@
+{
+  "band": {
+    "bandwidth": 2,
+    "order": [
+      1,
+      0,
+      2,
+      3
+    ]
+  },
+  "packing": {
+    "weight": "11",
+    "indices": [
+      1,
+      2,
+      3
+    ]
+  },
+  "robust": {
+    "worst_cost": "12",
+    "assignment": [
+      1,
+      0
+    ]
+  },
+  "disp": {
+    "dispersion": "8",
+    "indices": [
+      0,
+      2
+    ]
+  },
+  "degree": {
+    "weight": "15",
+    "edge_indices": [
+      2,
+      3
+    ]
+  },
+  "machines": {
+    "weighted_completion": "24",
+    "machine_a": [
+      0,
+      2
+    ],
+    "machine_b": [
+      1
+    ]
+  }
+}

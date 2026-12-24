@@ -1,0 +1,106 @@
+{
+  "richness": {
+    "observed_richness": 4,
+    "total_observations": "9",
+    "singletons": 2,
+    "doubletons": 1,
+    "estimated_unseen": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "estimated_richness": {
+      "numerator": "9",
+      "denominator": "2"
+    }
+  },
+  "spatial": {
+    "node_count": 3,
+    "edge_count": 2,
+    "undirected_weight_sum": "3",
+    "moran_i": {
+      "numerator": "1",
+      "denominator": "19"
+    },
+    "randomization_expectation": {
+      "numerator": "-1",
+      "denominator": "2"
+    }
+  },
+  "lack": {
+    "row_count": 4,
+    "distinct_x_count": 3,
+    "slope": {
+      "numerator": "15",
+      "denominator": "11"
+    },
+    "intercept": {
+      "numerator": "8",
+      "denominator": "11"
+    },
+    "pure_error_ss": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "lack_of_fit_ss": {
+      "numerator": "18",
+      "denominator": "11"
+    },
+    "residual_ss": {
+      "numerator": "40",
+      "denominator": "11"
+    },
+    "lack_of_fit_df": 1,
+    "pure_error_df": 1,
+    "f_statistic": {
+      "numerator": "9",
+      "denominator": "11"
+    }
+  },
+  "quadrants": {
+    "count": 4,
+    "median_x": {
+      "numerator": "3",
+      "denominator": "2"
+    },
+    "median_y": {
+      "numerator": "3",
+      "denominator": "2"
+    },
+    "concordant_quadrants": 2,
+    "discordant_quadrants": 2,
+    "median_ties_excluded": 0,
+    "beta": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  },
+  "negative_binomial": {
+    "probability": {
+      "numerator": "3",
+      "denominator": "16"
+    },
+    "mean_failures": {
+      "numerator": "3",
+      "denominator": "1"
+    },
+    "failure_variance": {
+      "numerator": "6",
+      "denominator": "1"
+    }
+  },
+  "dispersion": {
+    "count": 3,
+    "mean": {
+      "numerator": "5",
+      "denominator": "3"
+    },
+    "sample_variance": {
+      "numerator": "13",
+      "denominator": "3"
+    },
+    "dispersion_index": {
+      "numerator": "13",
+      "denominator": "5"
+    }
+  }
+}

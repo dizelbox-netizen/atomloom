@@ -1,0 +1,271 @@
+{
+  "schema": 1,
+  "name": "tensor85",
+  "inputs": {
+    "i0_shape": "array",
+    "i0_strides": "array",
+    "i0_offset": "int64",
+    "i0_storage_count": "int64",
+    "i1_shape": "array",
+    "i1_strides": "array",
+    "i1_offset": "int64",
+    "i1_storage": "array",
+    "i2_left": "object",
+    "i2_right": "object",
+    "i2_output_labels": "array",
+    "i3_shape": "array",
+    "i3_entries": "array",
+    "i4_left": "object",
+    "i4_right": "object",
+    "i4_output_labels": "array",
+    "i5_shape": "array",
+    "i5_chunk_shape": "array",
+    "i5_halo": "array",
+    "i6_shape": "array",
+    "i6_chunks": "array",
+    "i7_shape": "array",
+    "i7_entries": "array",
+    "i7_reducer": "string",
+    "i8_shape": "array",
+    "i8_values": "array",
+    "i8_axis": "int64",
+    "i9_offsets": "array",
+    "i9_values": "array",
+    "i9_reducer": "string",
+    "i10_shape": "array",
+    "i10_values": "array",
+    "i10_queries": "array"
+  },
+  "steps": [
+    {
+      "id": "r0",
+      "use": "tensor.audit_signed_strided_view_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.i0_shape"
+        },
+        "strides": {
+          "ref": "inputs.i0_strides"
+        },
+        "offset": {
+          "ref": "inputs.i0_offset"
+        },
+        "storage_count": {
+          "ref": "inputs.i0_storage_count"
+        }
+      }
+    },
+    {
+      "id": "r1",
+      "use": "tensor.materialize_signed_strided_view_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.i1_shape"
+        },
+        "strides": {
+          "ref": "inputs.i1_strides"
+        },
+        "offset": {
+          "ref": "inputs.i1_offset"
+        },
+        "storage": {
+          "ref": "inputs.i1_storage"
+        }
+      }
+    },
+    {
+      "id": "view_values",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r1"
+        },
+        "field": {
+          "value": "values"
+        }
+      }
+    },
+    {
+      "id": "view_scan",
+      "use": "tensor.scan_axis_exact_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.i1_shape"
+        },
+        "values": {
+          "ref": "steps.view_values"
+        },
+        "axis": {
+          "value": 0
+        }
+      }
+    },
+    {
+      "id": "r2",
+      "use": "tensor.contract_labeled_dense_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.i2_left"
+        },
+        "right": {
+          "ref": "inputs.i2_right"
+        },
+        "output_labels": {
+          "ref": "inputs.i2_output_labels"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "use": "tensor.coalesce_sparse_coordinates_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.i3_shape"
+        },
+        "entries": {
+          "ref": "inputs.i3_entries"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "use": "tensor.contract_labeled_sparse_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.i4_left"
+        },
+        "right": {
+          "ref": "inputs.i4_right"
+        },
+        "output_labels": {
+          "ref": "inputs.i4_output_labels"
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "use": "tensor.plan_rectangular_chunks_with_halo_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.i5_shape"
+        },
+        "chunk_shape": {
+          "ref": "inputs.i5_chunk_shape"
+        },
+        "halo": {
+          "ref": "inputs.i5_halo"
+        }
+      }
+    },
+    {
+      "id": "r6",
+      "use": "tensor.stitch_rectangular_chunk_cores_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.i6_shape"
+        },
+        "chunks": {
+          "ref": "inputs.i6_chunks"
+        }
+      }
+    },
+    {
+      "id": "r7",
+      "use": "tensor.scatter_coordinate_reduce_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.i7_shape"
+        },
+        "entries": {
+          "ref": "inputs.i7_entries"
+        },
+        "reducer": {
+          "ref": "inputs.i7_reducer"
+        }
+      }
+    },
+    {
+      "id": "r8",
+      "use": "tensor.scan_axis_exact_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.i8_shape"
+        },
+        "values": {
+          "ref": "inputs.i8_values"
+        },
+        "axis": {
+          "ref": "inputs.i8_axis"
+        }
+      }
+    },
+    {
+      "id": "r9",
+      "use": "tensor.reduce_ragged_offset_segments_int@1.0.0",
+      "with": {
+        "offsets": {
+          "ref": "inputs.i9_offsets"
+        },
+        "values": {
+          "ref": "inputs.i9_values"
+        },
+        "reducer": {
+          "ref": "inputs.i9_reducer"
+        }
+      }
+    },
+    {
+      "id": "r10",
+      "use": "tensor.query_summed_rectangles_int@1.0.0",
+      "with": {
+        "shape": {
+          "ref": "inputs.i10_shape"
+        },
+        "values": {
+          "ref": "inputs.i10_values"
+        },
+        "queries": {
+          "ref": "inputs.i10_queries"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "r0": {
+      "ref": "steps.r0"
+    },
+    "r1": {
+      "ref": "steps.r1"
+    },
+    "view_scan": {
+      "ref": "steps.view_scan"
+    },
+    "r2": {
+      "ref": "steps.r2"
+    },
+    "r3": {
+      "ref": "steps.r3"
+    },
+    "r4": {
+      "ref": "steps.r4"
+    },
+    "r5": {
+      "ref": "steps.r5"
+    },
+    "r6": {
+      "ref": "steps.r6"
+    },
+    "r7": {
+      "ref": "steps.r7"
+    },
+    "r8": {
+      "ref": "steps.r8"
+    },
+    "r9": {
+      "ref": "steps.r9"
+    },
+    "r10": {
+      "ref": "steps.r10"
+    }
+  }
+}

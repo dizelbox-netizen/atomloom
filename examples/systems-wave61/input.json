@@ -1,0 +1,202 @@
+{
+  "cache_events": [
+    {
+      "kind": "write",
+      "address": 0
+    },
+    {
+      "kind": "read",
+      "address": 4
+    },
+    {
+      "kind": "read",
+      "address": 1
+    },
+    {
+      "kind": "write",
+      "address": 8
+    },
+    {
+      "kind": "read",
+      "address": 12
+    }
+  ],
+  "cache_block_size": 4,
+  "cache_sets": 1,
+  "cache_ways": 2,
+  "tlb_events": [
+    {
+      "kind": "switch",
+      "asid": "p"
+    },
+    {
+      "kind": "access",
+      "page": 1
+    },
+    {
+      "kind": "switch",
+      "asid": "q"
+    },
+    {
+      "kind": "access",
+      "page": 1
+    },
+    {
+      "kind": "switch",
+      "asid": "p"
+    },
+    {
+      "kind": "access",
+      "page": 1
+    },
+    {
+      "kind": "invalidate_asid",
+      "asid": "p"
+    },
+    {
+      "kind": "access",
+      "page": 1
+    }
+  ],
+  "tlb_entries": 2,
+  "tlb_walk_levels": 4,
+  "buddy_events": [
+    {
+      "kind": "alloc",
+      "id": "a",
+      "size": 3
+    },
+    {
+      "kind": "alloc",
+      "id": "b",
+      "size": 1
+    },
+    {
+      "kind": "alloc",
+      "id": "c",
+      "size": 4
+    },
+    {
+      "kind": "free",
+      "id": "a"
+    },
+    {
+      "kind": "free",
+      "id": "b"
+    }
+  ],
+  "buddy_arena_order": 3,
+  "cow_events": [
+    {
+      "kind": "create",
+      "pid": "p"
+    },
+    {
+      "kind": "map",
+      "pid": "p",
+      "page": 0
+    },
+    {
+      "kind": "fork",
+      "pid": "p",
+      "child": "q"
+    },
+    {
+      "kind": "write",
+      "pid": "q",
+      "page": 0
+    },
+    {
+      "kind": "write",
+      "pid": "p",
+      "page": 0
+    },
+    {
+      "kind": "exit",
+      "pid": "q"
+    }
+  ],
+  "wal_events": [
+    {
+      "kind": "append",
+      "key": "a",
+      "value": 1
+    },
+    {
+      "kind": "flush"
+    },
+    {
+      "kind": "append",
+      "key": "a",
+      "value": 2
+    },
+    {
+      "kind": "checkpoint"
+    },
+    {
+      "kind": "append",
+      "key": "b",
+      "value": 3
+    },
+    {
+      "kind": "crash"
+    }
+  ],
+  "segments_events": [
+    {
+      "kind": "put",
+      "key": "a"
+    },
+    {
+      "kind": "put",
+      "key": "b"
+    },
+    {
+      "kind": "put",
+      "key": "a"
+    },
+    {
+      "kind": "clean",
+      "segment": 0
+    }
+  ],
+  "segments_segments": 3,
+  "segments_segment_capacity": 2,
+  "disk_requests": [
+    {
+      "arrival": 0,
+      "cylinder": 9
+    },
+    {
+      "arrival": 0,
+      "cylinder": 2
+    },
+    {
+      "arrival": 4,
+      "cylinder": 1
+    }
+  ],
+  "disk_start_tick": 0,
+  "disk_initial_head": 0,
+  "disk_seek_ticks": 1,
+  "disk_service_ticks": 2,
+  "raid_writes": [
+    {
+      "batch": 0,
+      "block": 0
+    },
+    {
+      "batch": 0,
+      "block": 0
+    },
+    {
+      "batch": 0,
+      "block": 1
+    },
+    {
+      "batch": 1,
+      "block": 3
+    }
+  ],
+  "raid_data_disks": 3
+}

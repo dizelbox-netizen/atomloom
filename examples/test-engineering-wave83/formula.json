@@ -1,0 +1,250 @@
+{
+  "schema": 1,
+  "name": "test_engineering83",
+  "inputs": {
+    "i0_level_counts": "array",
+    "i0_feasible_rows": "array",
+    "i0_strength": "int64",
+    "i0_selected": "array",
+    "i1_level_counts": "array",
+    "i1_feasible_rows": "array",
+    "i1_strength": "int64",
+    "i2_variable_count": "int64",
+    "i2_outputs": "array",
+    "i2_selected": "array",
+    "i3_variable_count": "int64",
+    "i3_outputs": "array",
+    "i4_machine": "object",
+    "i4_word": "array",
+    "i4_observed": "array",
+    "i5_machine": "object",
+    "i5_left": "int64",
+    "i5_right": "int64",
+    "i6_machine": "object",
+    "i7_left": "object",
+    "i7_right": "object",
+    "i8_machine": "object",
+    "i9_machine": "object",
+    "i9_words": "array",
+    "i10_left": "object",
+    "i10_right": "object",
+    "i10_word": "array"
+  },
+  "steps": [
+    {
+      "id": "r0",
+      "use": "design.audit_feasible_t_way_test_coverage_int@1.0.0",
+      "with": {
+        "level_counts": {
+          "ref": "inputs.i0_level_counts"
+        },
+        "feasible_rows": {
+          "ref": "inputs.i0_feasible_rows"
+        },
+        "strength": {
+          "ref": "inputs.i0_strength"
+        },
+        "selected": {
+          "ref": "inputs.i0_selected"
+        }
+      }
+    },
+    {
+      "id": "r1",
+      "use": "design.minimum_feasible_t_way_test_suite_int@1.0.0",
+      "with": {
+        "level_counts": {
+          "ref": "inputs.i1_level_counts"
+        },
+        "feasible_rows": {
+          "ref": "inputs.i1_feasible_rows"
+        },
+        "strength": {
+          "ref": "inputs.i1_strength"
+        }
+      }
+    },
+    {
+      "id": "selected",
+      "use": "object.get_array@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.r1"
+        },
+        "field": {
+          "value": "selected"
+        }
+      }
+    },
+    {
+      "id": "verified_coverage",
+      "use": "design.audit_feasible_t_way_test_coverage_int@1.0.0",
+      "with": {
+        "level_counts": {
+          "ref": "inputs.i1_level_counts"
+        },
+        "feasible_rows": {
+          "ref": "inputs.i1_feasible_rows"
+        },
+        "strength": {
+          "ref": "inputs.i1_strength"
+        },
+        "selected": {
+          "ref": "steps.selected"
+        }
+      }
+    },
+    {
+      "id": "r2",
+      "use": "design.audit_unique_cause_mcdc_int@1.0.0",
+      "with": {
+        "variable_count": {
+          "ref": "inputs.i2_variable_count"
+        },
+        "outputs": {
+          "ref": "inputs.i2_outputs"
+        },
+        "selected": {
+          "ref": "inputs.i2_selected"
+        }
+      }
+    },
+    {
+      "id": "r3",
+      "use": "design.minimum_unique_cause_mcdc_suite_int@1.0.0",
+      "with": {
+        "variable_count": {
+          "ref": "inputs.i3_variable_count"
+        },
+        "outputs": {
+          "ref": "inputs.i3_outputs"
+        }
+      }
+    },
+    {
+      "id": "r4",
+      "use": "logic.audit_saved_mealy_trace_int@1.0.0",
+      "with": {
+        "machine": {
+          "ref": "inputs.i4_machine"
+        },
+        "word": {
+          "ref": "inputs.i4_word"
+        },
+        "observed": {
+          "ref": "inputs.i4_observed"
+        }
+      }
+    },
+    {
+      "id": "r5",
+      "use": "logic.shortest_mealy_state_distinguishing_word_int@1.0.0",
+      "with": {
+        "machine": {
+          "ref": "inputs.i5_machine"
+        },
+        "left": {
+          "ref": "inputs.i5_left"
+        },
+        "right": {
+          "ref": "inputs.i5_right"
+        }
+      }
+    },
+    {
+      "id": "r6",
+      "use": "logic.build_mealy_characterizing_suffix_suite_int@1.0.0",
+      "with": {
+        "machine": {
+          "ref": "inputs.i6_machine"
+        }
+      }
+    },
+    {
+      "id": "r7",
+      "use": "logic.compare_mealy_output_languages_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.i7_left"
+        },
+        "right": {
+          "ref": "inputs.i7_right"
+        }
+      }
+    },
+    {
+      "id": "r8",
+      "use": "logic.shortest_mealy_transition_cover_walk_int@1.0.0",
+      "with": {
+        "machine": {
+          "ref": "inputs.i8_machine"
+        }
+      }
+    },
+    {
+      "id": "r9",
+      "use": "design.minimum_saved_mealy_transition_pair_suite_int@1.0.0",
+      "with": {
+        "machine": {
+          "ref": "inputs.i9_machine"
+        },
+        "words": {
+          "ref": "inputs.i9_words"
+        }
+      }
+    },
+    {
+      "id": "r10",
+      "use": "design.shrink_mealy_terminal_output_mismatch_word_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.i10_left"
+        },
+        "right": {
+          "ref": "inputs.i10_right"
+        },
+        "word": {
+          "ref": "inputs.i10_word"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "r0": {
+      "ref": "steps.r0"
+    },
+    "r1": {
+      "ref": "steps.r1"
+    },
+    "verified_coverage": {
+      "ref": "steps.verified_coverage"
+    },
+    "r2": {
+      "ref": "steps.r2"
+    },
+    "r3": {
+      "ref": "steps.r3"
+    },
+    "r4": {
+      "ref": "steps.r4"
+    },
+    "r5": {
+      "ref": "steps.r5"
+    },
+    "r6": {
+      "ref": "steps.r6"
+    },
+    "r7": {
+      "ref": "steps.r7"
+    },
+    "r8": {
+      "ref": "steps.r8"
+    },
+    "r9": {
+      "ref": "steps.r9"
+    },
+    "r10": {
+      "ref": "steps.r10"
+    }
+  }
+}

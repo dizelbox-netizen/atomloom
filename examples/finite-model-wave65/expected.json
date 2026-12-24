@@ -1,0 +1,306 @@
+{
+  "ctl": {
+    "satisfying": [
+      1
+    ],
+    "initial_satisfying": [],
+    "all_initial_satisfy": false,
+    "stutter_deadlocks": [
+      1,
+      2
+    ]
+  },
+  "ltl": {
+    "at_start": true,
+    "satisfying_positions": [
+      0
+    ]
+  },
+  "buchi": {
+    "accepted": true,
+    "prefix": [
+      0,
+      1
+    ],
+    "loop": [
+      1,
+      2,
+      1
+    ],
+    "component": [
+      1,
+      2
+    ]
+  },
+  "fairness": {
+    "fair": false,
+    "rules": [
+      {
+        "action": "b",
+        "kind": "weak",
+        "enabled_positions": 1,
+        "taken_positions": 0,
+        "required": false,
+        "satisfied": true
+      },
+      {
+        "action": "b",
+        "kind": "strong",
+        "enabled_positions": 1,
+        "taken_positions": 0,
+        "required": true,
+        "satisfied": false
+      }
+    ]
+  },
+  "targets": [
+    1
+  ],
+  "game": {
+    "winning": [
+      0,
+      1
+    ],
+    "losing": [
+      2
+    ],
+    "states": [
+      {
+        "state": 0,
+        "winning": true,
+        "rank": 1,
+        "strategy_successor": 1
+      },
+      {
+        "state": 1,
+        "winning": true,
+        "rank": 0,
+        "strategy_successor": null
+      },
+      {
+        "state": 2,
+        "winning": false,
+        "rank": null,
+        "strategy_successor": null
+      }
+    ]
+  },
+  "bisim": {
+    "class_of": [
+      0,
+      0,
+      1
+    ],
+    "classes": [
+      [
+        0,
+        1
+      ],
+      [
+        2
+      ]
+    ],
+    "refinement_rounds": 0
+  },
+  "petri": {
+    "states": [
+      {
+        "id": 0,
+        "marking": [
+          1,
+          0
+        ],
+        "parent": null,
+        "via": null,
+        "successors": [
+          {
+            "transition": 0,
+            "to": 1
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "marking": [
+          0,
+          1
+        ],
+        "parent": 0,
+        "via": 0,
+        "successors": []
+      }
+    ],
+    "deadlocks": [
+      1
+    ],
+    "state_count": 2
+  },
+  "liveness": {
+    "blocks": [
+      {
+        "block": 0,
+        "reachable": true,
+        "live_in": [
+          "y"
+        ],
+        "live_out": [
+          "x",
+          "y"
+        ]
+      },
+      {
+        "block": 1,
+        "reachable": true,
+        "live_in": [
+          "x"
+        ],
+        "live_out": [
+          "y"
+        ]
+      },
+      {
+        "block": 2,
+        "reachable": true,
+        "live_in": [
+          "y"
+        ],
+        "live_out": [
+          "y"
+        ]
+      },
+      {
+        "block": 3,
+        "reachable": true,
+        "live_in": [
+          "y"
+        ],
+        "live_out": []
+      }
+    ]
+  },
+  "reaching": {
+    "blocks": [
+      {
+        "block": 0,
+        "reachable": true,
+        "reaching_in": [],
+        "reaching_out": [
+          {
+            "block": 0,
+            "variable": "x"
+          }
+        ]
+      },
+      {
+        "block": 1,
+        "reachable": true,
+        "reaching_in": [
+          {
+            "block": 0,
+            "variable": "x"
+          }
+        ],
+        "reaching_out": [
+          {
+            "block": 0,
+            "variable": "x"
+          },
+          {
+            "block": 1,
+            "variable": "y"
+          }
+        ]
+      },
+      {
+        "block": 2,
+        "reachable": true,
+        "reaching_in": [
+          {
+            "block": 0,
+            "variable": "x"
+          }
+        ],
+        "reaching_out": [
+          {
+            "block": 0,
+            "variable": "x"
+          }
+        ]
+      },
+      {
+        "block": 3,
+        "reachable": true,
+        "reaching_in": [
+          {
+            "block": 0,
+            "variable": "x"
+          },
+          {
+            "block": 1,
+            "variable": "y"
+          }
+        ],
+        "reaching_out": [
+          {
+            "block": 0,
+            "variable": "x"
+          },
+          {
+            "block": 1,
+            "variable": "y"
+          }
+        ]
+      }
+    ]
+  },
+  "definite": {
+    "all_reachable_uses_definitely_assigned": false,
+    "blocks": [
+      {
+        "block": 0,
+        "reachable": true,
+        "definitely_in": [],
+        "definitely_out": [
+          "x"
+        ],
+        "possibly_unassigned_uses": []
+      },
+      {
+        "block": 1,
+        "reachable": true,
+        "definitely_in": [
+          "x"
+        ],
+        "definitely_out": [
+          "x",
+          "y"
+        ],
+        "possibly_unassigned_uses": []
+      },
+      {
+        "block": 2,
+        "reachable": true,
+        "definitely_in": [
+          "x"
+        ],
+        "definitely_out": [
+          "x"
+        ],
+        "possibly_unassigned_uses": []
+      },
+      {
+        "block": 3,
+        "reachable": true,
+        "definitely_in": [
+          "x"
+        ],
+        "definitely_out": [
+          "x"
+        ],
+        "possibly_unassigned_uses": [
+          "y"
+        ]
+      }
+    ]
+  }
+}

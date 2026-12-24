@@ -1,0 +1,81 @@
+loom bundle 1;
+
+# Compare explicit storage options under the same modeled demand, prices and endpoint states.
+def local.evaluate_battery_option@1.0.0 {
+  loom 1;
+  formula evaluate_battery_option;
+  input item: object;
+  input demand: array;
+  input prices: array;
+  input initial: int64;
+  input terminal: int64;
+  let id = object.get_string@1.0.0(object=$inputs.item, field="id");
+  let capacity = object.get_int64@1.0.0(object=$inputs.item, field="capacity");
+  let max_change = object.get_int64@1.0.0(object=$inputs.item, field="max_change");
+  let fixed_cost = object.get_int64@1.0.0(object=$inputs.item, field="fixed_cost");
+  let neg_fixed = logic.less@1.0.0(a=$steps.fixed_cost, b=0);
+  let fixed_valid = logic.not@1.0.0(a=$steps.neg_fixed);
+  assert dispatch when $steps.fixed_valid then optimization.minimum_cost_battery_dispatch_int@1.0.0(demand=$inputs.demand, prices=$inputs.prices, capacity=$steps.capacity, initial=$inputs.initial, terminal=$inputs.terminal, max_change=$steps.max_change);
+  let named = object.set_string@1.0.0(object=$steps.dispatch, field="id", value=$steps.id);
+  let with_capacity = object.set_int64@1.0.0(object=$steps.named, field="capacity", value=$steps.capacity);
+  let with_rate = object.set_int64@1.0.0(object=$steps.with_capacity, field="max_change", value=$steps.max_change);
+  let result = object.set_int64@1.0.0(object=$steps.with_rate, field="fixed_cost", value=$steps.fixed_cost);
+  output row = $steps.result;
+}
+
+def local.price_feasible_battery_option@1.0.0 {
+  loom 1;
+  formula price_feasible_battery_option;
+  input item: object;
+  let cost_text = object.get_string@1.0.0(object=$inputs.item, field="cost");
+  let operating = integer.parse_decimal@1.0.0(text=$steps.cost_text);
+  let fixed = object.get_int64@1.0.0(object=$inputs.item, field="fixed_cost");
+  let total = integer.add@1.0.0(left=$steps.fixed, right=$steps.operating);
+  let with_operating = object.set_int64@1.0.0(object=$inputs.item, field="operating_cost", value=$steps.operating);
+  let result = object.set_int64@1.0.0(object=$steps.with_operating, field="total_cost", value=$steps.total);
+  output row = $steps.result;
+}
+
+entry {
+  loom 1;
+  formula battery_dispatch_tradeoff_lab;
+  input demand: array;
+  input prices: array;
+  input initial: int64;
+  input terminal: int64;
+  input scenarios: records;
+  input fixed_budget: int64;
+  input total_budget: int64;
+  let unique = records.unique_by@1.0.0(rows=$inputs.scenarios, key="id", policy="error");
+  let size = records.count@1.0.0(rows=$steps.unique);
+  let nonempty = logic.greater@1.0.0(a=$steps.size, b=0);
+  let too_many = logic.greater@1.0.0(a=$steps.size, b=8);
+  let bounded = logic.not@1.0.0(a=$steps.too_many);
+  let size_valid = logic.and@1.0.0(a=$steps.nonempty, b=$steps.bounded);
+  let negative_fixed_budget = logic.less@1.0.0(a=$inputs.fixed_budget, b=0);
+  let negative_total_budget = logic.less@1.0.0(a=$inputs.total_budget, b=0);
+  let negative_budget = logic.or@1.0.0(a=$steps.negative_fixed_budget, b=$steps.negative_total_budget);
+  let budgets_valid = logic.not@1.0.0(a=$steps.negative_budget);
+  let admit = logic.and@1.0.0(a=$steps.size_valid, b=$steps.budgets_valid);
+  assert approved when $steps.admit then records.sort_by@1.0.0(rows=$steps.unique, key="id");
+  transform options then local.evaluate_battery_option@1.0.0(items=$steps.approved, demand=$inputs.demand, prices=$inputs.prices, initial=$inputs.initial, terminal=$inputs.terminal);
+  let feasible_raw = records.where_bool@1.0.0(rows=$steps.options, field="feasible", equals=true);
+  let infeasible = records.where_bool@1.0.0(rows=$steps.options, field="feasible", equals=false);
+  transform feasible then local.price_feasible_battery_option@1.0.0(items=$steps.feasible_raw);
+  let frontier = records.pareto_frontier_int@1.0.0(rows=$steps.feasible, objectives={"fixed_cost":"min","operating_cost":"min"});
+  let fixed_affordable = records.where_int_range@1.0.0(rows=$steps.feasible, field="fixed_cost", lower=0, upper=$inputs.fixed_budget);
+  let minimum_signed = integer.parse_decimal@1.0.0(text="-9223372036854775808");
+  let eligible = records.where_int_range@1.0.0(rows=$steps.fixed_affordable, field="total_cost", lower=$steps.minimum_signed, upper=$inputs.total_budget);
+  let shortlist = records.pareto_frontier_int@1.0.0(rows=$steps.eligible, objectives={"fixed_cost":"min","operating_cost":"min"});
+  let shortlist_count = records.count@1.0.0(rows=$steps.shortlist);
+  let has_candidate = logic.greater@1.0.0(a=$steps.shortlist_count, b=0);
+  let decision = logic.choose_string@1.0.0(condition=$steps.has_candidate, yes="review_shortlist", no="abstain_no_eligible_option");
+  output options = $steps.options;
+  output feasible = $steps.feasible;
+  output infeasible = $steps.infeasible;
+  output frontier = $steps.frontier;
+  output eligible = $steps.eligible;
+  output shortlist = $steps.shortlist;
+  output shortlist_count = $steps.shortlist_count;
+  output decision = $steps.decision;
+}

@@ -1,0 +1,221 @@
+{
+  "schema": 1,
+  "name": "ledger_wave119",
+  "inputs": {
+    "journal_opening": "records",
+    "journal_postings": "records",
+    "reverse_original": "records",
+    "reverse_reversals": "records",
+    "allocate_invoices": "records",
+    "allocate_payments": "records",
+    "match_statements": "records",
+    "match_lines": "records",
+    "match_maximum_lag": "int64",
+    "aging_invoices": "records",
+    "aging_allocations": "records",
+    "aging_as_of": "int64",
+    "aging_overdue_boundaries": "array",
+    "tax_lines": "records",
+    "tax_rounding": "string",
+    "fifo_events": "records",
+    "avg_events": "records",
+    "fx_quantity": "int64",
+    "fx_book_numerator": "int64",
+    "fx_book_denominator": "int64",
+    "fx_side": "string",
+    "fx_settlements": "records",
+    "accrual_amount": "int64",
+    "accrual_boundaries": "array",
+    "accrual_observed": "records",
+    "three_orders": "records",
+    "three_receipts": "records",
+    "three_invoices": "records"
+  },
+  "steps": [
+    {
+      "id": "journal",
+      "use": "accounting.audit_multicurrency_double_entry_int@1.0.0",
+      "with": {
+        "opening": {
+          "ref": "inputs.journal_opening"
+        },
+        "postings": {
+          "ref": "inputs.journal_postings"
+        }
+      }
+    },
+    {
+      "id": "reverse",
+      "use": "accounting.audit_referenced_journal_reversals_int@1.0.0",
+      "with": {
+        "original": {
+          "ref": "inputs.reverse_original"
+        },
+        "reversals": {
+          "ref": "inputs.reverse_reversals"
+        }
+      }
+    },
+    {
+      "id": "allocate",
+      "use": "accounting.allocate_dated_receivable_payments_int@1.0.0",
+      "with": {
+        "invoices": {
+          "ref": "inputs.allocate_invoices"
+        },
+        "payments": {
+          "ref": "inputs.allocate_payments"
+        }
+      }
+    },
+    {
+      "id": "match",
+      "use": "accounting.match_disjoint_statement_line_subsets_int@1.0.0",
+      "with": {
+        "statements": {
+          "ref": "inputs.match_statements"
+        },
+        "lines": {
+          "ref": "inputs.match_lines"
+        },
+        "maximum_lag": {
+          "ref": "inputs.match_maximum_lag"
+        }
+      }
+    },
+    {
+      "id": "aging",
+      "use": "accounting.receivable_aging_asof_int@1.0.0",
+      "with": {
+        "invoices": {
+          "ref": "inputs.aging_invoices"
+        },
+        "allocations": {
+          "ref": "inputs.aging_allocations"
+        },
+        "as_of": {
+          "ref": "inputs.aging_as_of"
+        },
+        "overdue_boundaries": {
+          "ref": "inputs.aging_overdue_boundaries"
+        }
+      }
+    },
+    {
+      "id": "tax",
+      "use": "accounting.invoice_tax_rounding_components_int@1.0.0",
+      "with": {
+        "lines": {
+          "ref": "inputs.tax_lines"
+        },
+        "rounding": {
+          "ref": "inputs.tax_rounding"
+        }
+      }
+    },
+    {
+      "id": "fifo",
+      "use": "accounting.perpetual_fifo_inventory_cost_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.fifo_events"
+        }
+      }
+    },
+    {
+      "id": "avg",
+      "use": "accounting.perpetual_weighted_average_cost_int@1.0.0",
+      "with": {
+        "events": {
+          "ref": "inputs.avg_events"
+        }
+      }
+    },
+    {
+      "id": "fx",
+      "use": "accounting.partial_foreign_settlement_difference_int@1.0.0",
+      "with": {
+        "quantity": {
+          "ref": "inputs.fx_quantity"
+        },
+        "book_numerator": {
+          "ref": "inputs.fx_book_numerator"
+        },
+        "book_denominator": {
+          "ref": "inputs.fx_book_denominator"
+        },
+        "side": {
+          "ref": "inputs.fx_side"
+        },
+        "settlements": {
+          "ref": "inputs.fx_settlements"
+        }
+      }
+    },
+    {
+      "id": "accrual",
+      "use": "accounting.allocate_service_period_accrual_int@1.0.0",
+      "with": {
+        "amount": {
+          "ref": "inputs.accrual_amount"
+        },
+        "boundaries": {
+          "ref": "inputs.accrual_boundaries"
+        },
+        "observed": {
+          "ref": "inputs.accrual_observed"
+        }
+      }
+    },
+    {
+      "id": "three",
+      "use": "accounting.audit_declared_three_way_purchase_match_int@1.0.0",
+      "with": {
+        "orders": {
+          "ref": "inputs.three_orders"
+        },
+        "receipts": {
+          "ref": "inputs.three_receipts"
+        },
+        "invoices": {
+          "ref": "inputs.three_invoices"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "journal": {
+      "ref": "steps.journal"
+    },
+    "reverse": {
+      "ref": "steps.reverse"
+    },
+    "allocate": {
+      "ref": "steps.allocate"
+    },
+    "match": {
+      "ref": "steps.match"
+    },
+    "aging": {
+      "ref": "steps.aging"
+    },
+    "tax": {
+      "ref": "steps.tax"
+    },
+    "fifo": {
+      "ref": "steps.fifo"
+    },
+    "avg": {
+      "ref": "steps.avg"
+    },
+    "fx": {
+      "ref": "steps.fx"
+    },
+    "accrual": {
+      "ref": "steps.accrual"
+    },
+    "three": {
+      "ref": "steps.three"
+    }
+  }
+}

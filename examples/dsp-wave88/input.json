@@ -1,0 +1,115 @@
+{
+  "fir_samples": [
+    1,
+    2,
+    3
+  ],
+  "fir_coefficients": [
+    1,
+    1
+  ],
+  "fir_scale": 2,
+  "fir_input_history": [
+    0
+  ],
+  "iir_samples": [
+    2,
+    4,
+    2
+  ],
+  "iir_numerator": [
+    1
+  ],
+  "iir_denominator": [
+    2,
+    -1
+  ],
+  "iir_input_history": [],
+  "iir_output_history": [
+    "0"
+  ],
+  "resample_samples": [
+    1,
+    2
+  ],
+  "resample_coefficients": [
+    1,
+    2,
+    1
+  ],
+  "resample_scale": 2,
+  "resample_up": 2,
+  "resample_down": 1,
+  "resample_phase": 0,
+  "cdf_values": [
+    1,
+    4,
+    2,
+    6,
+    3
+  ],
+  "cdf_inverse": false,
+  "correlation_left": [
+    1,
+    2,
+    3
+  ],
+  "correlation_right": [
+    2,
+    4,
+    6
+  ],
+  "correlation_max_lag": 1,
+  "magnitude_coefficients": [
+    1,
+    1
+  ],
+  "magnitude_scale": 1,
+  "magnitude_cosine_numerator": 0,
+  "magnitude_cosine_denominator": 1,
+  "delay_coefficients": [
+    1,
+    1
+  ],
+  "delay_cosine_numerator": 0,
+  "delay_cosine_denominator": 1,
+  "wiener_autocorrelation": [
+    4,
+    1
+  ],
+  "wiener_crosscorrelation": [
+    2,
+    1
+  ],
+  "wiener_target_variance": 3,
+  "deconv_observed": [
+    1,
+    3,
+    2
+  ],
+  "deconv_kernel": [
+    1,
+    1
+  ],
+  "fb_samples": [
+    1,
+    2,
+    3
+  ],
+  "fb_coefficients": [
+    1,
+    1
+  ],
+  "fb_scale": 2,
+  "quant_samples": [
+    1,
+    1,
+    1,
+    -1
+  ],
+  "quant_step": 2,
+  "quant_minimum": -4,
+  "quant_maximum": 4,
+  "quant_initial_error": 0,
+  "cdf_levels": 2
+}

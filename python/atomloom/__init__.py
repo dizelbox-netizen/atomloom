@@ -2503,6 +2503,20 @@ class Engine:
             raise failure
         return hub_review_comparison(row, expect_baseline, expect_candidate)
 
+    def select_budgeted_scored_experiment(self, spec, validation, *, scorer, candidates, artifact) -> BudgetedExperimentSelection:
+        """Select on validation only; retain the emitted artifact pin independently."""
+        from ._budgeted_scored_experiment import _LIMIT, selection_args, selection_report
+        from ._bounded_cli import read_process
+        args, pins = selection_args(spec, validation, scorer, candidates, artifact)
+        return selection_report(read_process(self.binary, args, self.timeout, stdout_limit=_LIMIT), pins)
+
+    def verify_budgeted_scored_experiment(self, artifact, holdout, *, expect_artifact: str) -> BudgetedExperimentEvaluation:
+        """Verify the already frozen winner; never select a replacement."""
+        from ._budgeted_scored_experiment import _LIMIT, evaluation_args, evaluation_report
+        from ._bounded_cli import read_process
+        args = evaluation_args(artifact, holdout, expect_artifact)
+        return evaluation_report(read_process(self.binary, args, self.timeout, stdout_limit=_LIMIT), expect_artifact)
+
     def verify_scored_holdout_groups(
         self, artifact: str | os.PathLike[str], holdout: str | os.PathLike[str], *, expect_artifact: str,
     ) -> ScoredHoldoutGroupsReport:
@@ -3138,6 +3152,7 @@ from ._cache_pair_draft import CachePairDraftReport
 from ._family_review import FamilyReviewCandidate, FamilyReviewFold, FamilyReviewReport
 from ._case_materialization import CaseMaterializationReceipt
 from ._scored_holdout_groups import ScoredHoldoutGroupsReport
+from ._budgeted_scored_experiment import BudgetedExperimentCandidate, ExperimentCounters, BudgetedExperimentScore, BudgetedExperimentSelection, BudgetedExperimentEvaluation
 from ._hub_review_compare import HubPackReviewComparison, HubPackReviewDelta
 from ._hub_operation_compare import HubPackDependency, HubPackOperationCase, HubPackOperationComparison, HubPackRevision
 from ._formula_replay import FormulaReplayCase, FormulaReplayReport
@@ -3242,3 +3257,5 @@ __all__.extend(["LiteralCandidate", "LiteralCandidateReport"])
 from ._worker_service_snapshot import WorkerServiceSnapshot
 
 __all__.append("WorkerServiceSnapshot")
+
+__all__.extend(("BudgetedExperimentCandidate", "ExperimentCounters", "BudgetedExperimentScore", "BudgetedExperimentSelection", "BudgetedExperimentEvaluation"))

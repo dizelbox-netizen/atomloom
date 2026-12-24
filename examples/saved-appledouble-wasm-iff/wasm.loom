@@ -1,0 +1,7 @@
+loom 1;
+formula saved;
+input sections:records;
+let data=file.encode_wasm_core_sections@1.0.0(sections=$inputs.sections);
+let decoded=file.decode_wasm_core_sections@1.0.0(data=$steps.data);
+output data=$steps.data;
+output sections=$steps.decoded;

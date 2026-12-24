@@ -1,0 +1,154 @@
+{
+  "r0": {
+    "formula": "=SUM(B2:$B$2) + $A2 + C$1"
+  },
+  "r1": {
+    "formula": "=SUM($A$1:B2)+C5"
+  },
+  "r2": {
+    "dependencies": [
+      {
+        "cell": "B1",
+        "dependencies": [
+          "A1",
+          "A2"
+        ]
+      },
+      {
+        "cell": "B2",
+        "dependencies": [
+          "B1",
+          "A2"
+        ]
+      }
+    ],
+    "missing": [],
+    "cycles": [],
+    "evaluation_order": [
+      "A1",
+      "A2",
+      "B1",
+      "B2"
+    ]
+  },
+  "r3": {
+    "values": [
+      {
+        "cell": "A1",
+        "value": "2"
+      },
+      {
+        "cell": "B1",
+        "value": "5/2"
+      },
+      {
+        "cell": "A2",
+        "value": "3"
+      },
+      {
+        "cell": "B2",
+        "value": "11/2"
+      }
+    ],
+    "evaluation_order": [
+      "A1",
+      "A2",
+      "B1",
+      "B2"
+    ]
+  },
+  "value_count": 4,
+  "r4": {
+    "recalculate": [
+      "B1",
+      "B2"
+    ]
+  },
+  "r5": {
+    "families": [
+      {
+        "pattern": "+(r0c-1,n1)",
+        "cells": [
+          "B1",
+          "B2"
+        ]
+      }
+    ]
+  },
+  "r6": {
+    "targets": [
+      {
+        "cell": "B2",
+        "input_leaves": [
+          "A1",
+          "A2"
+        ]
+      }
+    ]
+  },
+  "r7": {
+    "valid": false,
+    "overlaps": [
+      {
+        "left": 0,
+        "right": 1
+      }
+    ],
+    "covered_occupied": [
+      {
+        "merge": 0,
+        "cell": "B2"
+      }
+    ]
+  },
+  "r8": {
+    "columns": [
+      {
+        "column": "A",
+        "path": [
+          "Group",
+          "X"
+        ]
+      },
+      {
+        "column": "B",
+        "path": [
+          "Group",
+          "Y"
+        ]
+      }
+    ]
+  },
+  "r9": {
+    "regions": [
+      {
+        "first": "A1",
+        "top_left": "A1",
+        "bottom_right": "B2",
+        "occupied_count": 3,
+        "bounding_noncomponent_count": 1
+      },
+      {
+        "first": "D4",
+        "top_left": "D4",
+        "bottom_right": "D4",
+        "occupied_count": 1,
+        "bounding_noncomponent_count": 0
+      }
+    ]
+  },
+  "r10": {
+    "pages": [
+      {
+        "start": 1,
+        "end": 3,
+        "used_height": 8
+      },
+      {
+        "start": 3,
+        "end": 4,
+        "used_height": 4
+      }
+    ]
+  }
+}

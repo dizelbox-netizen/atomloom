@@ -1,0 +1,168 @@
+{
+  "haar": [
+    "1",
+    "3",
+    "3",
+    "1"
+  ],
+  "restore": [
+    "-1",
+    "2",
+    "3",
+    "4"
+  ],
+  "newton": [
+    {
+      "node": 0,
+      "coefficient": {
+        "numerator": "1",
+        "denominator": "1"
+      }
+    },
+    {
+      "node": 2,
+      "coefficient": {
+        "numerator": "2",
+        "denominator": "1"
+      }
+    }
+  ],
+  "split": {
+    "left": [
+      {
+        "x": {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        "y": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      },
+      {
+        "x": {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        "y": {
+          "numerator": "3",
+          "denominator": "1"
+        }
+      }
+    ],
+    "right": [
+      {
+        "x": {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        "y": {
+          "numerator": "3",
+          "denominator": "1"
+        }
+      },
+      {
+        "x": {
+          "numerator": "2",
+          "denominator": "1"
+        },
+        "y": {
+          "numerator": "5",
+          "denominator": "1"
+        }
+      }
+    ]
+  },
+  "reward": {
+    "total_expected_reward": {
+      "numerator": "5",
+      "denominator": "2"
+    },
+    "steps": [
+      {
+        "step": 0,
+        "expected_reward": {
+          "numerator": "0",
+          "denominator": "1"
+        },
+        "cumulative_reward": {
+          "numerator": "0",
+          "denominator": "1"
+        }
+      },
+      {
+        "step": 1,
+        "expected_reward": {
+          "numerator": "1",
+          "denominator": "1"
+        },
+        "cumulative_reward": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      },
+      {
+        "step": 2,
+        "expected_reward": {
+          "numerator": "3",
+          "denominator": "2"
+        },
+        "cumulative_reward": {
+          "numerator": "5",
+          "denominator": "2"
+        }
+      }
+    ]
+  },
+  "information": {
+    "actions": [
+      {
+        "action": 0,
+        "expected_payoff": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      },
+      {
+        "action": 1,
+        "expected_payoff": {
+          "numerator": "3",
+          "denominator": "2"
+        }
+      }
+    ],
+    "optimal_actions": [
+      1
+    ],
+    "best_fixed_expected_payoff": {
+      "numerator": "3",
+      "denominator": "2"
+    },
+    "perfect_expected_payoff": {
+      "numerator": "5",
+      "denominator": "2"
+    },
+    "value_of_information": {
+      "numerator": "1",
+      "denominator": "1"
+    }
+  },
+  "semivariogram": {
+    "bins": [
+      {
+        "upper_squared": 0,
+        "pair_count": 0,
+        "semivariance": null
+      },
+      {
+        "upper_squared": 2,
+        "pair_count": 1,
+        "semivariance": {
+          "numerator": "2",
+          "denominator": "1"
+        }
+      }
+    ],
+    "outside_pairs": 0
+  }
+}

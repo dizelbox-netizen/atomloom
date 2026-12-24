@@ -1,0 +1,215 @@
+{
+  "schema": 1,
+  "name": "storage_lab",
+  "inputs": {
+    "tree_keys": "array",
+    "tree_leaf_capacity": "int64",
+    "tree_fanout": "int64",
+    "seek_lower": "int64",
+    "seek_upper": "int64",
+    "visible_runs": "array",
+    "visible_cutoff": "int64",
+    "compact_runs": "array",
+    "compact_snapshots": "array",
+    "closure_files": "records",
+    "closure_start_ordinal": "int64",
+    "closure_maximum_bytes": "int64",
+    "bloom_keys": "array",
+    "bloom_width": "int64",
+    "bloom_hash_count": "int64",
+    "bloom_salt": "int64",
+    "query_keys": "array",
+    "robin_slots": "int64",
+    "robin_operations": "records",
+    "linear_keys": "array",
+    "linear_target_load": "int64",
+    "merge_run_pages": "array",
+    "merge_fan_in": "int64",
+    "join_relation_count": "int64",
+    "join_subset_cardinalities": "array"
+  },
+  "steps": [
+    {
+      "id": "tree",
+      "use": "storage.bplus_balanced_bulk_index_int@1.0.0",
+      "with": {
+        "keys": {
+          "ref": "inputs.tree_keys"
+        },
+        "leaf_capacity": {
+          "ref": "inputs.tree_leaf_capacity"
+        },
+        "fanout": {
+          "ref": "inputs.tree_fanout"
+        }
+      }
+    },
+    {
+      "id": "seek",
+      "use": "storage.bplus_checked_range_seek_int@1.0.0",
+      "with": {
+        "tree": {
+          "ref": "steps.tree"
+        },
+        "lower": {
+          "ref": "inputs.seek_lower"
+        },
+        "upper": {
+          "ref": "inputs.seek_upper"
+        }
+      }
+    },
+    {
+      "id": "visible",
+      "use": "storage.lsm_snapshot_visibility_int@1.0.0",
+      "with": {
+        "runs": {
+          "ref": "inputs.visible_runs"
+        },
+        "cutoff": {
+          "ref": "inputs.visible_cutoff"
+        }
+      }
+    },
+    {
+      "id": "compact",
+      "use": "storage.lsm_retain_pinned_versions_int@1.0.0",
+      "with": {
+        "runs": {
+          "ref": "inputs.compact_runs"
+        },
+        "snapshots": {
+          "ref": "inputs.compact_snapshots"
+        }
+      }
+    },
+    {
+      "id": "closure",
+      "use": "storage.leveled_overlap_closure_int@1.0.0",
+      "with": {
+        "files": {
+          "ref": "inputs.closure_files"
+        },
+        "start_ordinal": {
+          "ref": "inputs.closure_start_ordinal"
+        },
+        "maximum_bytes": {
+          "ref": "inputs.closure_maximum_bytes"
+        }
+      }
+    },
+    {
+      "id": "bloom",
+      "use": "storage.bloom_build_int@1.0.0",
+      "with": {
+        "keys": {
+          "ref": "inputs.bloom_keys"
+        },
+        "width": {
+          "ref": "inputs.bloom_width"
+        },
+        "hash_count": {
+          "ref": "inputs.bloom_hash_count"
+        },
+        "salt": {
+          "ref": "inputs.bloom_salt"
+        }
+      }
+    },
+    {
+      "id": "query",
+      "use": "storage.bloom_query_int@1.0.0",
+      "with": {
+        "filter": {
+          "ref": "steps.bloom"
+        },
+        "keys": {
+          "ref": "inputs.query_keys"
+        }
+      }
+    },
+    {
+      "id": "robin",
+      "use": "storage.robin_hood_table_replay_int@1.0.0",
+      "with": {
+        "slots": {
+          "ref": "inputs.robin_slots"
+        },
+        "operations": {
+          "ref": "inputs.robin_operations"
+        }
+      }
+    },
+    {
+      "id": "linear",
+      "use": "storage.linear_hash_split_replay_int@1.0.0",
+      "with": {
+        "keys": {
+          "ref": "inputs.linear_keys"
+        },
+        "target_load": {
+          "ref": "inputs.linear_target_load"
+        }
+      }
+    },
+    {
+      "id": "merge",
+      "use": "storage.external_merge_pass_plan_int@1.0.0",
+      "with": {
+        "run_pages": {
+          "ref": "inputs.merge_run_pages"
+        },
+        "fan_in": {
+          "ref": "inputs.merge_fan_in"
+        }
+      }
+    },
+    {
+      "id": "join",
+      "use": "storage.minimum_bushy_join_work_int@1.0.0",
+      "with": {
+        "relation_count": {
+          "ref": "inputs.join_relation_count"
+        },
+        "subset_cardinalities": {
+          "ref": "inputs.join_subset_cardinalities"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "tree": {
+      "ref": "steps.tree"
+    },
+    "seek": {
+      "ref": "steps.seek"
+    },
+    "visible": {
+      "ref": "steps.visible"
+    },
+    "compact": {
+      "ref": "steps.compact"
+    },
+    "closure": {
+      "ref": "steps.closure"
+    },
+    "bloom": {
+      "ref": "steps.bloom"
+    },
+    "query": {
+      "ref": "steps.query"
+    },
+    "robin": {
+      "ref": "steps.robin"
+    },
+    "linear": {
+      "ref": "steps.linear"
+    },
+    "merge": {
+      "ref": "steps.merge"
+    },
+    "join": {
+      "ref": "steps.join"
+    }
+  }
+}

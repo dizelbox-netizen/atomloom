@@ -1,0 +1,7 @@
+loom 1;
+formula saved_rfc2397_base64_data_url;
+input document: object;
+let text = file.encode_rfc2397_base64_data_url@1.0.0(document=$inputs.document);
+let decoded = file.decode_rfc2397_base64_data_url@1.0.0(text=$steps.text);
+output text=$steps.text;
+output document=$steps.decoded;

@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "name": "exact_scientific_model",
+  "inputs": {
+    "knots": "records",
+    "left": "array",
+    "right": "array",
+    "matrix": "array",
+    "rhs": "array",
+    "initial": "array",
+    "iterations": "int64",
+    "circle_points": "records",
+    "vertices": "records",
+    "point": "object",
+    "rows": "records",
+    "numerator": "int64",
+    "denominator": "int64",
+    "upper": "bool"
+  },
+  "steps": [
+    {
+      "id": "spline",
+      "use": "math.natural_cubic_spline_coefficients_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.knots"
+        }
+      }
+    },
+    {
+      "id": "tensor",
+      "use": "math.matrix_kronecker_product_int@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.left"
+        },
+        "right": {
+          "ref": "inputs.right"
+        }
+      }
+    },
+    {
+      "id": "iterations_result",
+      "use": "math.jacobi_linear_iteration_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.matrix"
+        },
+        "rhs": {
+          "ref": "inputs.rhs"
+        },
+        "initial": {
+          "ref": "inputs.initial"
+        },
+        "iterations": {
+          "ref": "inputs.iterations"
+        }
+      }
+    },
+    {
+      "id": "circle",
+      "use": "math.planar_circumcircle_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.circle_points"
+        }
+      }
+    },
+    {
+      "id": "tetra",
+      "use": "math.spatial_tetrahedron_barycentric_int@1.0.0",
+      "with": {
+        "vertices": {
+          "ref": "inputs.vertices"
+        },
+        "point": {
+          "ref": "inputs.point"
+        }
+      }
+    },
+    {
+      "id": "tail",
+      "use": "metrics.weighted_tail_mean_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "numerator": {
+          "ref": "inputs.numerator"
+        },
+        "denominator": {
+          "ref": "inputs.denominator"
+        },
+        "upper": {
+          "ref": "inputs.upper"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "spline": {
+      "ref": "steps.spline"
+    },
+    "tensor": {
+      "ref": "steps.tensor"
+    },
+    "iterations_result": {
+      "ref": "steps.iterations_result"
+    },
+    "circle": {
+      "ref": "steps.circle"
+    },
+    "tetra": {
+      "ref": "steps.tetra"
+    },
+    "tail": {
+      "ref": "steps.tail"
+    }
+  }
+}

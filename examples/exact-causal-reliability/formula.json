@@ -1,0 +1,136 @@
+{
+  "schema": 1,
+  "name": "exact_causal_reliability",
+  "inputs": {
+    "rows": "records",
+    "differences": "array",
+    "gamma_numerator": "int64",
+    "gamma_denominator": "int64",
+    "first": "int64",
+    "second": "int64",
+    "overlap": "int64",
+    "studies": "records",
+    "alpha": "int64",
+    "beta": "int64",
+    "successes": "int64",
+    "failures": "int64",
+    "lower_numerator": "int64",
+    "lower_denominator": "int64",
+    "upper_numerator": "int64",
+    "upper_denominator": "int64",
+    "components": "records",
+    "required": "int64"
+  },
+  "steps": [
+    {
+      "id": "aipw",
+      "use": "metrics.augmented_inverse_probability_weighted_effect_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        }
+      }
+    },
+    {
+      "id": "sensitivity",
+      "use": "metrics.rosenbaum_matched_sign_sensitivity_int@1.0.0",
+      "with": {
+        "differences": {
+          "ref": "inputs.differences"
+        },
+        "gamma_numerator": {
+          "ref": "inputs.gamma_numerator"
+        },
+        "gamma_denominator": {
+          "ref": "inputs.gamma_denominator"
+        }
+      }
+    },
+    {
+      "id": "capture",
+      "use": "metrics.capture_recapture_chapman_int@1.0.0",
+      "with": {
+        "first": {
+          "ref": "inputs.first"
+        },
+        "second": {
+          "ref": "inputs.second"
+        },
+        "overlap": {
+          "ref": "inputs.overlap"
+        }
+      }
+    },
+    {
+      "id": "meta",
+      "use": "metrics.inverse_variance_meta_analysis_int@1.0.0",
+      "with": {
+        "studies": {
+          "ref": "inputs.studies"
+        }
+      }
+    },
+    {
+      "id": "beta_mass",
+      "use": "probability.beta_posterior_interval_mass_int@1.0.0",
+      "with": {
+        "alpha": {
+          "ref": "inputs.alpha"
+        },
+        "beta": {
+          "ref": "inputs.beta"
+        },
+        "successes": {
+          "ref": "inputs.successes"
+        },
+        "failures": {
+          "ref": "inputs.failures"
+        },
+        "lower_numerator": {
+          "ref": "inputs.lower_numerator"
+        },
+        "lower_denominator": {
+          "ref": "inputs.lower_denominator"
+        },
+        "upper_numerator": {
+          "ref": "inputs.upper_numerator"
+        },
+        "upper_denominator": {
+          "ref": "inputs.upper_denominator"
+        }
+      }
+    },
+    {
+      "id": "importance",
+      "use": "probability.k_of_n_component_importance_int@1.0.0",
+      "with": {
+        "components": {
+          "ref": "inputs.components"
+        },
+        "required": {
+          "ref": "inputs.required"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "aipw": {
+      "ref": "steps.aipw"
+    },
+    "sensitivity": {
+      "ref": "steps.sensitivity"
+    },
+    "capture": {
+      "ref": "steps.capture"
+    },
+    "meta": {
+      "ref": "steps.meta"
+    },
+    "beta_mass": {
+      "ref": "steps.beta_mass"
+    },
+    "importance": {
+      "ref": "steps.importance"
+    }
+  }
+}

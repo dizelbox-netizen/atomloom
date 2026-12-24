@@ -1,0 +1,76 @@
+{
+  "partitions": [
+    "holdout",
+    "train",
+    "validation"
+  ],
+  "feature_names": [
+    "color",
+    "size",
+    "token"
+  ],
+  "rows": [
+    {
+      "id": "1",
+      "partition": "train",
+      "features": [
+        "red",
+        "small",
+        ""
+      ],
+      "label": "yes"
+    },
+    {
+      "id": "2",
+      "partition": "train",
+      "features": [
+        "red",
+        "small",
+        ""
+      ],
+      "label": "no"
+    },
+    {
+      "id": "3",
+      "partition": "validation",
+      "features": [
+        "red",
+        "small",
+        ""
+      ],
+      "label": "yes"
+    },
+    {
+      "id": "4",
+      "partition": "holdout",
+      "features": [
+        "blue",
+        "small",
+        "🍊"
+      ],
+      "label": "no"
+    },
+    {
+      "id": "5",
+      "partition": "holdout",
+      "features": [
+        "red",
+        "large",
+        ""
+      ],
+      "label": "no"
+    },
+    {
+      "id": "6",
+      "partition": "train",
+      "features": [
+        "blue",
+        "large",
+        ""
+      ],
+      "label": "no"
+    }
+  ],
+  "max_distance": 2,
+  "reference_partition": "train"
+}

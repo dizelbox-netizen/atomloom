@@ -1,0 +1,7 @@
+{
+  "display_name_ext_value": "UTF-8'ru'%D0%9E%D1%82%D1%87%D1%91%D1%82%202027.pdf",
+  "payload_data_url": "data:application/octet-stream;base64,c3ludGhldGljIHBheWxvYWQA/w==",
+  "sha256_manifest": "38b3e8caef0e598c2390e77892a4ba1da97b30be0656db1423735586a8b58ccc *Отчёт 2027.pdf\n38b3e8caef0e598c2390e77892a4ba1da97b30be0656db1423735586a8b58ccc  Отчёт 2027.pdf\n",
+  "expected_display_name": "Отчёт 2027.pdf",
+  "expected_media_type": "application/octet-stream"
+}

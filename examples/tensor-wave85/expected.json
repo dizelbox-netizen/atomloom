@@ -1,0 +1,222 @@
+{
+  "r0": {
+    "in_bounds": true,
+    "non_aliasing": false,
+    "minimum_index": 0,
+    "maximum_index": 1,
+    "alias": {
+      "first": [
+        0,
+        0
+      ],
+      "second": [
+        1,
+        0
+      ],
+      "storage_index": 0
+    }
+  },
+  "r1": {
+    "shape": [
+      2,
+      2
+    ],
+    "values": [
+      "12",
+      "13",
+      "10",
+      "11"
+    ]
+  },
+  "view_scan": {
+    "shape": [
+      2,
+      2
+    ],
+    "values": [
+      "12",
+      "13",
+      "22",
+      "24"
+    ]
+  },
+  "r2": {
+    "shape": [
+      2,
+      2
+    ],
+    "labels": [
+      "x",
+      "y"
+    ],
+    "values": [
+      "19",
+      "22",
+      "43",
+      "50"
+    ]
+  },
+  "r3": {
+    "shape": [
+      2,
+      2
+    ],
+    "entries": [
+      {
+        "coordinate": [
+          0,
+          1
+        ],
+        "value": "3"
+      }
+    ]
+  },
+  "r4": {
+    "shape": [
+      2,
+      2
+    ],
+    "labels": [
+      "x",
+      "y"
+    ],
+    "entries": [
+      {
+        "coordinate": [
+          0,
+          1
+        ],
+        "value": "6"
+      },
+      {
+        "coordinate": [
+          1,
+          0
+        ],
+        "value": "28"
+      }
+    ]
+  },
+  "r5": {
+    "shape": [
+      3,
+      4
+    ],
+    "chunks": [
+      {
+        "core_start": [
+          0,
+          0
+        ],
+        "core_end": [
+          2,
+          3
+        ],
+        "halo_start": [
+          0,
+          0
+        ],
+        "halo_end": [
+          3,
+          4
+        ]
+      },
+      {
+        "core_start": [
+          0,
+          3
+        ],
+        "core_end": [
+          2,
+          4
+        ],
+        "halo_start": [
+          0,
+          1
+        ],
+        "halo_end": [
+          3,
+          4
+        ]
+      },
+      {
+        "core_start": [
+          2,
+          0
+        ],
+        "core_end": [
+          3,
+          3
+        ],
+        "halo_start": [
+          1,
+          0
+        ],
+        "halo_end": [
+          3,
+          4
+        ]
+      },
+      {
+        "core_start": [
+          2,
+          3
+        ],
+        "core_end": [
+          3,
+          4
+        ],
+        "halo_start": [
+          1,
+          1
+        ],
+        "halo_end": [
+          3,
+          4
+        ]
+      }
+    ]
+  },
+  "r6": {
+    "shape": [
+      2
+    ],
+    "values": [
+      "2",
+      "3"
+    ]
+  },
+  "r7": {
+    "shape": [
+      2
+    ],
+    "values": [
+      null,
+      "-2"
+    ],
+    "touched": 1
+  },
+  "r8": {
+    "shape": [
+      2,
+      2
+    ],
+    "values": [
+      "9223372036854775807",
+      "2",
+      "18446744073709551614",
+      "6"
+    ]
+  },
+  "r9": {
+    "values": [
+      null,
+      "-3"
+    ]
+  },
+  "r10": {
+    "sums": [
+      "6"
+    ]
+  }
+}

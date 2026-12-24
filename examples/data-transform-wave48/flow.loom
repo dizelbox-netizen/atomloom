@@ -1,0 +1,14 @@
+loom 1;
+formula provider_policy_robustness;
+input keys:array;
+input rows:records;
+input rules:records;
+input scenarios:records;
+let fallback = records.project_source_field_fallback_paths@1.0.0(keys=$inputs.keys,rows=$inputs.rows,rules=$inputs.rules);
+let scenarios = records.audit_source_failure_policy_scenarios@1.0.0(keys=$inputs.keys,rows=$inputs.rows,rules=$inputs.rules,scenarios=$inputs.scenarios);
+let tuple = records.audit_resolved_tuple_source_witnesses@1.0.0(keys=$inputs.keys,rows=$inputs.rows,rules=$inputs.rules);
+let coverage = records.group_source_field_admissibility_counts_int@1.0.0(keys=$inputs.keys,rows=$inputs.rows,rules=$inputs.rules);
+output fallback=$steps.fallback;
+output scenarios=$steps.scenarios;
+output tuple=$steps.tuple;
+output coverage=$steps.coverage;

@@ -1,0 +1,144 @@
+{
+  "i0_formula": "=SUM(A1:$B$2) + $A1 + B$1",
+  "i0_source": "C3",
+  "i0_target": "D4",
+  "i1_formula": "=SUM($A$1:B4)+C7",
+  "i1_axis": "row",
+  "i1_kind": "delete",
+  "i1_index": 2,
+  "i1_count": 2,
+  "i2_cells": [
+    {
+      "cell": "A1",
+      "value": 2
+    },
+    {
+      "cell": "A2",
+      "value": 3
+    },
+    {
+      "cell": "B1",
+      "formula": "=SUM(A1:A2)/2"
+    },
+    {
+      "cell": "B2",
+      "formula": "=B1+A2"
+    }
+  ],
+  "i3_cells": [
+    {
+      "cell": "A1",
+      "value": 2
+    },
+    {
+      "cell": "A2",
+      "value": 3
+    },
+    {
+      "cell": "B1",
+      "formula": "=SUM(A1:A2)/2"
+    },
+    {
+      "cell": "B2",
+      "formula": "=B1+A2"
+    }
+  ],
+  "i4_cells": [
+    {
+      "cell": "A1",
+      "value": 2
+    },
+    {
+      "cell": "A2",
+      "value": 3
+    },
+    {
+      "cell": "B1",
+      "formula": "=SUM(A1:A2)/2"
+    },
+    {
+      "cell": "B2",
+      "formula": "=B1+A2"
+    }
+  ],
+  "i4_changed": [
+    "A1"
+  ],
+  "i5_cells": [
+    {
+      "cell": "B1",
+      "formula": "=A1+1"
+    },
+    {
+      "cell": "B2",
+      "formula": "= A2 + 1"
+    }
+  ],
+  "i6_cells": [
+    {
+      "cell": "A1",
+      "value": 2
+    },
+    {
+      "cell": "A2",
+      "value": 3
+    },
+    {
+      "cell": "B1",
+      "formula": "=SUM(A1:A2)/2"
+    },
+    {
+      "cell": "B2",
+      "formula": "=B1+A2"
+    }
+  ],
+  "i6_targets": [
+    "B2"
+  ],
+  "i7_merges": [
+    "A1:B2",
+    "B2:C3"
+  ],
+  "i7_occupied": [
+    "B2"
+  ],
+  "i8_rows": 2,
+  "i8_columns": 2,
+  "i8_cells": [
+    {
+      "cell": "A1",
+      "text": "Group"
+    },
+    {
+      "cell": "A2",
+      "text": "X"
+    },
+    {
+      "cell": "B2",
+      "text": "Y"
+    }
+  ],
+  "i8_merges": [
+    "A1:B1"
+  ],
+  "i9_occupied": [
+    "A1",
+    "B1",
+    "B2",
+    "D4"
+  ],
+  "i10_heights": [
+    2,
+    3,
+    3,
+    2
+  ],
+  "i10_header_rows": 1,
+  "i10_page_height": 8,
+  "i10_keep_together": [
+    {
+      "start": 1,
+      "end": 3
+    }
+  ]
+}

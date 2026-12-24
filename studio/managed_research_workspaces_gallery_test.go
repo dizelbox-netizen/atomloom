@@ -25,11 +25,13 @@ func TestStudioResearchWorkspaceGallery(t *testing.T) {
 		bundle                                            bool
 	}{
 		{"saved-source-selection-lab", "saved-source-selection-lab", "workspace.json", "input.json", "expected.json", "", 0, false, true},
+		{"api-contract-replay-lab", "api-contract-replay-lab", "workspace.json", "input.json", "expected.json", "", 0, false, true},
 		{"incident-handoff-lab", "incident-handoff-lab", "workspace.json", "input.json", "expected.json", "", 0, false, true},
 		{"multi-source-market-registry-research", "multi-source-market-registry-research", "workspace.json", "input.json", "expected.json", "", 0, false, true},
 		{"flow-calibration-grid", "flow-calibration-lab", "Flow-Calibration-Lab-Workspace.json", "input.json", "expected.json", "recommend_for_review", 1, true, true},
 		{"flow-calibration-shift", "flow-calibration-lab", "Flow-Calibration-Shift-Workspace.json", "holdout-shift.input.json", "", "abstain_holdout", 1, true, true},
 		{"flow-calibration-tradeoff", "flow-calibration-lab", "Flow-Calibration-Tradeoff-Workspace.json", "calibration-tradeoff.input.json", "", "abstain_calibration", 3, false, true},
+		{"resource-priority-lab", "resource-priority-lab", "AtomLoom-Resource-Priority-Lab-Workspace.json", "input.json", "expected.json", "", 0, false, true},
 		{"saved-paper-bar-ledger", "saved-paper-bar-ledger", "AtomLoom-Synthetic-Paper-Bar-Ledger-Workspace.json", "input.json", "expected.json", "", 0, false, true},
 		{"embargoed-variant-evidence", "embargoed-variant-evidence", "Validation-Workspace.json", "validation.json", "validation-expected.json", "", 0, false, false},
 	}

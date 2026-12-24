@@ -23,15 +23,17 @@ const graph={inputs:{outside:"int64"},outputs:{result:"object",other:"bool",lite
 const traced={scope:"top_level",steps:[{id:"flag",state:"completed",output_kind:"bool"},{id:"caller",state:"completed",output_kind:"object"}]};
 const c={document:{createElement:n=>new Tag(n)},window:{addEventListener:(k,f)=>events[k]=f},el,graph,traced,revision:7,
   traceGraph:null,traceOutputCompletion:null,addOption:()=>{},code:String,
-  renderCompletedGraphLinks:()=>{},
+  renderCompletedGraphLinks:()=>{},clearInspectorRunContext:()=>{},
   focusGraphRow:(id,step)=>focuses.push([id,step]),fetch:()=>assert.fail("network request")};
 vm.createContext(c);
 vm.runInContext(asset.match(/^const STARTER_KINDS = .*;$/m)[0]+asset.match(/^const STARTER_ID = .*;$/m)[0]+
   part("function bindingReference(","function fillPorts(")+part("function setupTrace(","function clearRecordPreview(")+
   part("function renderPreviewCompletion(","function renderCompletedGraphLinks("),c);
 const run=s=>vm.runInContext(s,c);
-assert(asset.includes("if (execute && allowPlainText && !kirovMode && kinds)"));
-assert(asset.includes("traceOutputCompletion = {graph:data.graph,revision,kinds};"));
+assert(asset.includes("execute && allowPlainText && !kirovMode && currentInspectorRunTicket(runContextTicket)"));
+assert(asset.includes("if (open && kinds)"));
+assert(asset.includes("completion = {graph:data.graph,revision,ticket:runContextTicket,kinds};"));
+assert(asset.includes("traceOutputCompletion = completion;"));
 assert(part("function clearResult()","function settlePreviewRequest()").includes("traceOutputCompletion = null;"));
 const pick=(name)=>{const e=el("output-trace");e.value=name;e.events.change({currentTarget:e});return el("output-trace-status").children[0];};
 run("setupTrace(graph)");

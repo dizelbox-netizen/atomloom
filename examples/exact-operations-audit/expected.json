@@ -1,0 +1,135 @@
+{
+  "separator": {
+    "feasible": true,
+    "weight_decimal": "5",
+    "removed": [
+      1,
+      2
+    ]
+  },
+  "layout": {
+    "width": 5,
+    "placements": [
+      {
+        "ordinal": 0,
+        "offset": 0
+      },
+      {
+        "ordinal": 1,
+        "offset": 2
+      },
+      {
+        "ordinal": 2,
+        "offset": 0
+      },
+      {
+        "ordinal": 3,
+        "offset": 4
+      }
+    ]
+  },
+  "detection": [
+    {
+      "onset": 1,
+      "observed_end": 4,
+      "left_boundary": false,
+      "right_censored": false,
+      "sampled_bad_tick": 2,
+      "detection_delay_decimal": "1",
+      "sampled_recovery_tick": 4
+    },
+    {
+      "onset": 5,
+      "observed_end": 6,
+      "left_boundary": false,
+      "right_censored": false,
+      "sampled_bad_tick": null,
+      "detection_delay_decimal": null,
+      "sampled_recovery_tick": null
+    },
+    {
+      "onset": 7,
+      "observed_end": 10,
+      "left_boundary": false,
+      "right_censored": true,
+      "sampled_bad_tick": 8,
+      "detection_delay_decimal": "1",
+      "sampled_recovery_tick": null
+    }
+  ],
+  "schedule": {
+    "reward_decimal": "11",
+    "finish": 5,
+    "schedule": [
+      {
+        "job": 1,
+        "start": 1,
+        "end": 3
+      },
+      {
+        "job": 2,
+        "start": 3,
+        "end": 5
+      }
+    ]
+  },
+  "cycle": {
+    "net_decimal": "0",
+    "repeated_feasible": true,
+    "minimum_initial": 3,
+    "maximum_initial": 5
+  },
+  "frontier": {
+    "events": [
+      {
+        "ordinal": 0,
+        "node": 2,
+        "status": "blocked",
+        "missing_predecessors": [
+          0,
+          1
+        ]
+      },
+      {
+        "ordinal": 1,
+        "node": 0,
+        "status": "accepted",
+        "missing_predecessors": []
+      },
+      {
+        "ordinal": 2,
+        "node": 2,
+        "status": "blocked",
+        "missing_predecessors": [
+          1
+        ]
+      },
+      {
+        "ordinal": 3,
+        "node": 1,
+        "status": "accepted",
+        "missing_predecessors": []
+      },
+      {
+        "ordinal": 4,
+        "node": 2,
+        "status": "accepted",
+        "missing_predecessors": []
+      },
+      {
+        "ordinal": 5,
+        "node": 0,
+        "status": "duplicate",
+        "missing_predecessors": []
+      }
+    ],
+    "accepted": [
+      0,
+      1,
+      2
+    ],
+    "ready": [
+      3
+    ]
+  }
+}

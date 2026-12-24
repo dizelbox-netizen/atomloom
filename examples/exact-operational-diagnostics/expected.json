@@ -1,0 +1,90 @@
+{
+  "balance": {
+    "count": 2,
+    "treated_ordinals": [
+      0,
+      2
+    ]
+  },
+  "inversion": [
+    {
+      "wait_ordinal": 0,
+      "lower_priority_owner": true,
+      "wait_ticks_decimal": "8",
+      "intermediate_run_ticks_decimal": "5",
+      "intersections": 2
+    },
+    {
+      "wait_ordinal": 1,
+      "lower_priority_owner": false,
+      "wait_ticks_decimal": "4",
+      "intermediate_run_ticks_decimal": "0",
+      "intersections": 0
+    }
+  ],
+  "connectivity": {
+    "queries": [
+      {
+        "ordinal": 2,
+        "connected": true
+      },
+      {
+        "ordinal": 4,
+        "connected": false
+      },
+      {
+        "ordinal": 5,
+        "connected": true
+      }
+    ],
+    "final_edge_count": 1
+  },
+  "cover": {
+    "weight_decimal": "8",
+    "left": [],
+    "right": [
+      0,
+      1,
+      2
+    ]
+  },
+  "subtrees": [
+    {
+      "first_ordinal": 0,
+      "second_ordinal": 0,
+      "nodes": 5,
+      "first_count": 1,
+      "second_count": 1
+    },
+    {
+      "first_ordinal": 1,
+      "second_ordinal": 2,
+      "nodes": 2,
+      "first_count": 1,
+      "second_count": 1
+    },
+    {
+      "first_ordinal": 2,
+      "second_ordinal": 1,
+      "nodes": 2,
+      "first_count": 1,
+      "second_count": 1
+    },
+    {
+      "first_ordinal": 3,
+      "second_ordinal": 3,
+      "nodes": 1,
+      "first_count": 2,
+      "second_count": 2
+    }
+  ],
+  "supersequence": {
+    "length": 4,
+    "tokens": [
+      2,
+      1,
+      2,
+      1
+    ]
+  }
+}

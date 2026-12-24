@@ -1,0 +1,171 @@
+{
+  "schema": 1,
+  "name": "graph_wave50",
+  "inputs": {
+    "cuts_nodes": "array",
+    "cuts_edges": "records",
+    "cores_nodes": "array",
+    "cores_edges": "records",
+    "colors_nodes": "array",
+    "colors_edges": "records",
+    "euler_nodes": "array",
+    "euler_edges": "records",
+    "chains_nodes": "array",
+    "chains_edges": "records",
+    "schedules_nodes": "array",
+    "schedules_edges": "records",
+    "cover_left": "array",
+    "cover_right": "array",
+    "cover_edges": "records",
+    "dominators_nodes": "array",
+    "dominators_edges": "records",
+    "dominators_start": "string",
+    "width_nodes": "array",
+    "width_edges": "records"
+  },
+  "steps": [
+    {
+      "id": "cuts",
+      "use": "graph.undirected_cut_failures_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.cuts_nodes"
+        },
+        "edges": {
+          "ref": "inputs.cuts_edges"
+        }
+      }
+    },
+    {
+      "id": "cores",
+      "use": "graph.undirected_core_numbers_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.cores_nodes"
+        },
+        "edges": {
+          "ref": "inputs.cores_edges"
+        }
+      }
+    },
+    {
+      "id": "colors",
+      "use": "graph.undirected_bipartite_witness@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.colors_nodes"
+        },
+        "edges": {
+          "ref": "inputs.colors_edges"
+        }
+      }
+    },
+    {
+      "id": "euler",
+      "use": "graph.undirected_euler_trail@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.euler_nodes"
+        },
+        "edges": {
+          "ref": "inputs.euler_edges"
+        }
+      }
+    },
+    {
+      "id": "chains",
+      "use": "graph.dag_minimum_chain_cover@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.chains_nodes"
+        },
+        "edges": {
+          "ref": "inputs.chains_edges"
+        }
+      }
+    },
+    {
+      "id": "schedules",
+      "use": "graph.dag_topological_order_count_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.schedules_nodes"
+        },
+        "edges": {
+          "ref": "inputs.schedules_edges"
+        }
+      }
+    },
+    {
+      "id": "cover",
+      "use": "graph.bipartite_minimum_vertex_cover@1.0.0",
+      "with": {
+        "left": {
+          "ref": "inputs.cover_left"
+        },
+        "right": {
+          "ref": "inputs.cover_right"
+        },
+        "edges": {
+          "ref": "inputs.cover_edges"
+        }
+      }
+    },
+    {
+      "id": "dominators",
+      "use": "graph.directed_immediate_dominators@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.dominators_nodes"
+        },
+        "edges": {
+          "ref": "inputs.dominators_edges"
+        },
+        "start": {
+          "ref": "inputs.dominators_start"
+        }
+      }
+    },
+    {
+      "id": "width",
+      "use": "graph.dag_maximum_antichain@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.width_nodes"
+        },
+        "edges": {
+          "ref": "inputs.width_edges"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "cuts": {
+      "ref": "steps.cuts"
+    },
+    "cores": {
+      "ref": "steps.cores"
+    },
+    "colors": {
+      "ref": "steps.colors"
+    },
+    "euler": {
+      "ref": "steps.euler"
+    },
+    "chains": {
+      "ref": "steps.chains"
+    },
+    "schedules": {
+      "ref": "steps.schedules"
+    },
+    "cover": {
+      "ref": "steps.cover"
+    },
+    "dominators": {
+      "ref": "steps.dominators"
+    },
+    "width": {
+      "ref": "steps.width"
+    }
+  }
+}

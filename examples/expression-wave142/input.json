@@ -1,0 +1,449 @@
+{
+  "gradient_model": {
+    "variables": 2,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "variable",
+        1
+      ],
+      [
+        "*",
+        0,
+        1
+      ],
+      [
+        "+",
+        2,
+        0
+      ],
+      [
+        "constant",
+        2
+      ],
+      [
+        "+",
+        1,
+        4
+      ],
+      [
+        "/",
+        3,
+        5
+      ]
+    ],
+    "output": 6
+  },
+  "gradient_point": [
+    2,
+    1
+  ],
+  "hessian_model": {
+    "variables": 2,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "variable",
+        1
+      ],
+      [
+        "*",
+        0,
+        1
+      ],
+      [
+        "+",
+        2,
+        0
+      ],
+      [
+        "constant",
+        2
+      ],
+      [
+        "+",
+        1,
+        4
+      ],
+      [
+        "/",
+        3,
+        5
+      ]
+    ],
+    "output": 6
+  },
+  "hessian_point": [
+    2,
+    1
+  ],
+  "hessian_direction": [
+    1,
+    -1
+  ],
+  "taylor_model": {
+    "variables": 2,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "variable",
+        1
+      ],
+      [
+        "*",
+        0,
+        1
+      ],
+      [
+        "+",
+        2,
+        0
+      ],
+      [
+        "constant",
+        2
+      ],
+      [
+        "+",
+        1,
+        4
+      ],
+      [
+        "/",
+        3,
+        5
+      ]
+    ],
+    "output": 6
+  },
+  "taylor_point": [
+    2,
+    1
+  ],
+  "taylor_direction": [
+    1,
+    -1
+  ],
+  "taylor_order": 5,
+  "polynomial_model": {
+    "variables": 2,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "variable",
+        1
+      ],
+      [
+        "*",
+        0,
+        0
+      ],
+      [
+        "*",
+        0,
+        1
+      ],
+      [
+        "+",
+        2,
+        3
+      ],
+      [
+        "-",
+        4,
+        1
+      ]
+    ],
+    "output": 5
+  },
+  "identity_left": {
+    "variables": 1,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "/",
+        0,
+        0
+      ]
+    ],
+    "output": 1
+  },
+  "identity_right": {
+    "variables": 1,
+    "nodes": [
+      [
+        "constant",
+        1
+      ]
+    ],
+    "output": 0
+  },
+  "interval_model": {
+    "variables": 2,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "variable",
+        1
+      ],
+      [
+        "*",
+        0,
+        1
+      ],
+      [
+        "+",
+        2,
+        0
+      ],
+      [
+        "constant",
+        2
+      ],
+      [
+        "+",
+        1,
+        4
+      ],
+      [
+        "/",
+        3,
+        5
+      ]
+    ],
+    "output": 6
+  },
+  "interval_box": [
+    [
+      0,
+      2
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "affine_model": {
+    "variables": 2,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "variable",
+        1
+      ],
+      [
+        "*",
+        0,
+        1
+      ],
+      [
+        "-",
+        2,
+        2
+      ]
+    ],
+    "output": 3
+  },
+  "affine_box": [
+    [
+      -1,
+      2
+    ],
+    [
+      0,
+      3
+    ]
+  ],
+  "contract_model": {
+    "variables": 2,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "variable",
+        1
+      ],
+      [
+        "+",
+        0,
+        1
+      ]
+    ],
+    "output": 2
+  },
+  "contract_box": [
+    [
+      0,
+      5
+    ],
+    [
+      0,
+      5
+    ]
+  ],
+  "contract_target": [
+    8,
+    9
+  ],
+  "contract_iterations": 8,
+  "bernstein_model": {
+    "variables": 2,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "variable",
+        1
+      ],
+      [
+        "*",
+        0,
+        0
+      ],
+      [
+        "*",
+        0,
+        1
+      ],
+      [
+        "+",
+        2,
+        3
+      ],
+      [
+        "-",
+        4,
+        1
+      ]
+    ],
+    "output": 5
+  },
+  "bernstein_box": [
+    [
+      0,
+      2
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "interval_gradient_model": {
+    "variables": 2,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "variable",
+        1
+      ],
+      [
+        "*",
+        0,
+        1
+      ],
+      [
+        "+",
+        2,
+        0
+      ],
+      [
+        "constant",
+        2
+      ],
+      [
+        "+",
+        1,
+        4
+      ],
+      [
+        "/",
+        3,
+        5
+      ]
+    ],
+    "output": 6
+  },
+  "interval_gradient_box": [
+    [
+      0,
+      2
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "branch_model": {
+    "variables": 2,
+    "nodes": [
+      [
+        "variable",
+        0
+      ],
+      [
+        "variable",
+        1
+      ],
+      [
+        "*",
+        0,
+        0
+      ],
+      [
+        "*",
+        0,
+        1
+      ],
+      [
+        "+",
+        2,
+        3
+      ],
+      [
+        "-",
+        4,
+        1
+      ]
+    ],
+    "output": 5
+  },
+  "branch_box": [
+    [
+      0,
+      2
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "branch_leaf_limit": 8
+}

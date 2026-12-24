@@ -1,0 +1,207 @@
+{
+  "eliminate_domains": [
+    2,
+    2
+  ],
+  "eliminate_factors": [
+    {
+      "scope": [
+        0,
+        1
+      ],
+      "weights": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "eliminate_evidence": [],
+  "eliminate_eliminate": [
+    1
+  ],
+  "schedule_domains": [
+    2,
+    2,
+    2
+  ],
+  "schedule_scopes": [
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      2
+    ]
+  ],
+  "map_domains": [
+    2,
+    2
+  ],
+  "map_factors": [
+    {
+      "scope": [
+        0,
+        1
+      ],
+      "weights": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "map_evidence": [],
+  "map_count": 2,
+  "tree_domains": [
+    2,
+    2
+  ],
+  "tree_factors": [
+    {
+      "scope": [
+        0,
+        1
+      ],
+      "weights": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "tree_evidence": [],
+  "loopy_domains": [
+    2,
+    2
+  ],
+  "loopy_factors": [
+    {
+      "scope": [
+        0,
+        1
+      ],
+      "weights": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "scope": [
+        0,
+        1
+      ],
+      "weights": [
+        2,
+        1,
+        1,
+        2
+      ]
+    }
+  ],
+  "loopy_evidence": [],
+  "loopy_rounds": 2,
+  "gradient_domains": [
+    2,
+    2
+  ],
+  "gradient_factors": [
+    {
+      "scope": [
+        0,
+        1
+      ],
+      "weights": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "gradient_evidence": [],
+  "cnf_true_weights": [
+    1,
+    1
+  ],
+  "cnf_scale": 2,
+  "cnf_clauses": [
+    [
+      1,
+      2
+    ]
+  ],
+  "em_counts": [
+    2,
+    2
+  ],
+  "em_component_weights": [
+    1,
+    1
+  ],
+  "em_category_weights": [
+    [
+      3,
+      1
+    ],
+    [
+      1,
+      3
+    ]
+  ],
+  "ds_frame_size": 2,
+  "ds_left": [
+    {
+      "mask": 1,
+      "weight": 1
+    },
+    {
+      "mask": 3,
+      "weight": 1
+    }
+  ],
+  "ds_right": [
+    {
+      "mask": 2,
+      "weight": 1
+    },
+    {
+      "mask": 3,
+      "weight": 1
+    }
+  ],
+  "ds_queries": [
+    1,
+    2,
+    3
+  ],
+  "coupling_left": [
+    3,
+    1
+  ],
+  "coupling_right": [
+    1,
+    3
+  ],
+  "credal_intervals": [
+    {
+      "lower": 1,
+      "upper": 3
+    }
+  ],
+  "credal_scale": 4,
+  "credal_likelihood": [
+    2,
+    4
+  ],
+  "credal_event": [
+    false,
+    true
+  ]
+}

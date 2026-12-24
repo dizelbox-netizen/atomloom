@@ -1,0 +1,228 @@
+{
+  "i0_stock_length": 10,
+  "i0_kerf": 1,
+  "i0_pieces": [
+    4,
+    5,
+    6
+  ],
+  "i1_width": 3,
+  "i1_height_limit": 4,
+  "i1_rectangles": [
+    {
+      "width": 2,
+      "height": 2,
+      "rotate": false
+    },
+    {
+      "width": 1,
+      "height": 2,
+      "rotate": true
+    }
+  ],
+  "i2_quantity": 4,
+  "i2_suppliers": [
+    {
+      "minimum": 1,
+      "maximum": 4,
+      "fixed": 2,
+      "tiers": [
+        {
+          "minimum": 1,
+          "price": 4
+        },
+        {
+          "minimum": 4,
+          "price": 1
+        }
+      ]
+    }
+  ],
+  "i3_supply": [
+    2,
+    1
+  ],
+  "i3_demand": [
+    1,
+    2
+  ],
+  "i3_lanes": [
+    [
+      {
+        "capacity": 2,
+        "unit": 1,
+        "fixed": 1
+      },
+      {
+        "capacity": 2,
+        "unit": 1,
+        "fixed": 1
+      }
+    ],
+    [
+      {
+        "capacity": 2,
+        "unit": 1,
+        "fixed": 1
+      },
+      {
+        "capacity": 2,
+        "unit": 1,
+        "fixed": 1
+      }
+    ]
+  ],
+  "i4_travel": [
+    [
+      0,
+      1,
+      1
+    ],
+    [
+      1,
+      0,
+      1
+    ],
+    [
+      1,
+      1,
+      0
+    ]
+  ],
+  "i4_requests": [
+    {
+      "quantity": 1,
+      "pickup": {
+        "earliest": 2,
+        "latest": 5,
+        "service": 0
+      },
+      "delivery": {
+        "earliest": 3,
+        "latest": 7,
+        "service": 0
+      }
+    }
+  ],
+  "i4_capacity": 1,
+  "i4_start": 0,
+  "i4_deadline": 8,
+  "i5_distances": [
+    [
+      1,
+      4
+    ],
+    [
+      5,
+      1
+    ]
+  ],
+  "i5_count": 1,
+  "i6_distances": [
+    [
+      1,
+      4
+    ],
+    [
+      5,
+      1
+    ]
+  ],
+  "i6_weights": [
+    9,
+    1
+  ],
+  "i6_radius": 1,
+  "i6_count": 1,
+  "i7_scenarios": [
+    {
+      "demand": 1,
+      "weight": 1
+    },
+    {
+      "demand": 3,
+      "weight": 1
+    }
+  ],
+  "i7_underage": 1,
+  "i7_overage": 1,
+  "i7_maximum_order": 5,
+  "i8_lots": [
+    {
+      "id": "a",
+      "arrival": 0,
+      "expiry": 2,
+      "quantity": 4
+    },
+    {
+      "id": "b",
+      "arrival": 0,
+      "expiry": 4,
+      "quantity": 2
+    }
+  ],
+  "i8_demands": [
+    {
+      "time": 1,
+      "quantity": 2
+    },
+    {
+      "time": 2,
+      "quantity": 3
+    }
+  ],
+  "i8_horizon": 3,
+  "i9_periods": [
+    [
+      {
+        "demand": 0,
+        "weight": 1
+      },
+      {
+        "demand": 1,
+        "weight": 1
+      }
+    ],
+    [
+      {
+        "demand": 0,
+        "weight": 1
+      },
+      {
+        "demand": 1,
+        "weight": 1
+      }
+    ]
+  ],
+  "i9_service_numerator": 3,
+  "i9_service_denominator": 4,
+  "i10_capacity": [
+    2,
+    2
+  ],
+  "i10_initial": [
+    0,
+    0
+  ],
+  "i10_terminal": [
+    0,
+    0
+  ],
+  "i10_periods": [
+    {
+      "demand": [
+        1,
+        1
+      ],
+      "unit": [
+        2,
+        3
+      ],
+      "holding": [
+        0,
+        0
+      ],
+      "fixed": 4
+    }
+  ]
+}

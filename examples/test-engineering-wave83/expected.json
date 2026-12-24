@@ -1,0 +1,178 @@
+{
+  "r0": {
+    "complete": false,
+    "feasible_interactions": 4,
+    "covered_interactions": 2,
+    "missing": [
+      {
+        "factors": [
+          0,
+          1
+        ],
+        "levels": [
+          0,
+          1
+        ]
+      },
+      {
+        "factors": [
+          0,
+          1
+        ],
+        "levels": [
+          1,
+          0
+        ]
+      }
+    ]
+  },
+  "r1": {
+    "selected": [
+      0,
+      3
+    ],
+    "test_count": 2,
+    "feasible_interactions": 4
+  },
+  "verified_coverage": {
+    "complete": true,
+    "feasible_interactions": 4,
+    "covered_interactions": 4,
+    "missing": []
+  },
+  "r2": {
+    "complete": true,
+    "pairs": [
+      {
+        "variable": 0,
+        "low": 2,
+        "high": 3
+      },
+      {
+        "variable": 1,
+        "low": 1,
+        "high": 3
+      }
+    ],
+    "missing_variables": []
+  },
+  "r3": {
+    "feasible": true,
+    "selected": [
+      1,
+      2,
+      3
+    ],
+    "pairs": [
+      {
+        "variable": 0,
+        "low": 2,
+        "high": 3
+      },
+      {
+        "variable": 1,
+        "low": 1,
+        "high": 3
+      }
+    ],
+    "missing_variables": []
+  },
+  "r4": {
+    "conforms": false,
+    "expected": [
+      0,
+      1
+    ],
+    "end_state": 0,
+    "transitions": [
+      1,
+      2
+    ],
+    "mismatches": [
+      {
+        "position": 1,
+        "expected": 1,
+        "observed": 0
+      }
+    ]
+  },
+  "r5": {
+    "distinguishable": true,
+    "word": [
+      0
+    ],
+    "left_outputs": [
+      0
+    ],
+    "right_outputs": [
+      1
+    ]
+  },
+  "r6": {
+    "words": [
+      [
+        0
+      ]
+    ],
+    "indistinguishable_pairs": []
+  },
+  "r7": {
+    "equivalent": false,
+    "word": [
+      1,
+      0
+    ],
+    "left_outputs": [
+      0,
+      1
+    ],
+    "right_outputs": [
+      0,
+      0
+    ]
+  },
+  "r8": {
+    "feasible": true,
+    "word": [
+      0,
+      1,
+      1,
+      0
+    ],
+    "transitions": [
+      0,
+      1,
+      3,
+      2
+    ],
+    "end_state": 0,
+    "required_count": 4
+  },
+  "r9": {
+    "selected": [
+      0,
+      2
+    ],
+    "test_count": 2,
+    "observed_transition_pairs": 2
+  },
+  "r10": {
+    "shrunk": true,
+    "selected": [
+      1,
+      2
+    ],
+    "word": [
+      1,
+      0
+    ],
+    "left_outputs": [
+      0,
+      1
+    ],
+    "right_outputs": [
+      0,
+      0
+    ]
+  }
+}

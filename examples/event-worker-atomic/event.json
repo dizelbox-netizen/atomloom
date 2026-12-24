@@ -1,0 +1,15 @@
+{
+ "specversion": "1.0",
+ "id": "synthetic-evidence-1",
+ "source": "urn:example:synthetic-review",
+ "type": "example.review.v1",
+ "time": "2026-01-01T00:00:00Z",
+ "data": {
+  "observations": [
+   {"id": "fictional-a", "label": "review", "value": -9223372036854775808},
+   {"id": "fictional-b", "label": "unknown", "value": 9223372036854775807},
+   {"id": "fictional-c", "label": "review", "value": 0},
+   {"id": "fictional-d", "label": "other", "value": 1}
+  ]
+ }
+}

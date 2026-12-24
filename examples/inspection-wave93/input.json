@@ -1,0 +1,121 @@
+{
+  "single_population": 6,
+  "single_defects": 2,
+  "single_sample": 2,
+  "single_accept_max": 0,
+  "sequential_population": 6,
+  "sequential_defects": 2,
+  "sequential_stages": [
+    {
+      "draw": 2,
+      "accept_max": 0,
+      "reject_min": 2
+    },
+    {
+      "draw": 2,
+      "accept_max": 1,
+      "reject_min": 2
+    }
+  ],
+  "invert_population": 6,
+  "invert_sample": 3,
+  "invert_observed": 1,
+  "invert_tail": {
+    "numerator": 1,
+    "denominator": 10
+  },
+  "minimum_population": 6,
+  "minimum_good_defects": 0,
+  "minimum_bad_defects": 3,
+  "minimum_max_good_reject": {
+    "numerator": 1,
+    "denominator": 10
+  },
+  "minimum_max_bad_accept": {
+    "numerator": 1,
+    "denominator": 4
+  },
+  "aoq_population": 6,
+  "aoq_sample": 2,
+  "aoq_accept_max": 0,
+  "strat_strata": [
+    {
+      "population": 4,
+      "defects": 1,
+      "sample": 1
+    },
+    {
+      "population": 3,
+      "defects": 2,
+      "sample": 1
+    }
+  ],
+  "allocate_strata": [
+    {
+      "population": 4,
+      "defects": 1,
+      "unit_cost": 1
+    },
+    {
+      "population": 3,
+      "defects": 2,
+      "unit_cost": 2
+    }
+  ],
+  "allocate_maximum_cost": 5,
+  "allocate_minimum_detection": {
+    "numerator": 3,
+    "denominator": 4
+  },
+  "screen_trials": 3,
+  "screen_reject_min": 2,
+  "screen_defective_prior": {
+    "numerator": 1,
+    "denominator": 5
+  },
+  "screen_true_positive": {
+    "numerator": 3,
+    "denominator": 4
+  },
+  "screen_false_positive": {
+    "numerator": 1,
+    "denominator": 4
+  },
+  "alarm_window": 3,
+  "alarm_minimum_ones": 2,
+  "alarm_horizon": 5,
+  "alarm_p": {
+    "numerator": 1,
+    "denominator": 3
+  },
+  "ewma_samples": [
+    1,
+    7,
+    10,
+    1,
+    -8
+  ],
+  "ewma_initial": 0,
+  "ewma_alpha": {
+    "numerator": 1,
+    "denominator": 2
+  },
+  "ewma_lower": -2,
+  "ewma_upper": 4,
+  "policy_population": 5,
+  "policy_prior": [
+    {
+      "defects": 0,
+      "weight": 1
+    },
+    {
+      "defects": 3,
+      "weight": 1
+    }
+  ],
+  "policy_good_max": 1,
+  "policy_max_draws": 3,
+  "policy_draw_cost": 1,
+  "policy_bad_accept_cost": 10,
+  "policy_good_reject_cost": 8
+}

@@ -1,0 +1,169 @@
+{
+  "i0_variable_count": 2,
+  "i0_clauses": [
+    [
+      1,
+      2
+    ],
+    [
+      -1,
+      2
+    ],
+    [
+      1,
+      -2
+    ]
+  ],
+  "i1_variable_count": 3,
+  "i1_clauses": [
+    [
+      1
+    ],
+    [
+      -1,
+      2
+    ]
+  ],
+  "i2_variable_count": 3,
+  "i2_equations": [
+    {
+      "variables": [
+        1,
+        2
+      ],
+      "rhs": true
+    },
+    {
+      "variables": [
+        2,
+        3
+      ],
+      "rhs": false
+    }
+  ],
+  "i3_variable_count": 2,
+  "i3_clauses": [
+    {
+      "literals": [
+        1
+      ],
+      "weight": 5
+    },
+    {
+      "literals": [
+        -1,
+        2
+      ],
+      "weight": 2
+    }
+  ],
+  "i4_variable_count": 2,
+  "i4_clauses": [
+    [
+      1,
+      2
+    ],
+    [
+      -1,
+      2
+    ],
+    [
+      1,
+      -2
+    ]
+  ],
+  "i5_variable_count": 2,
+  "i5_clauses": [
+    [
+      1
+    ],
+    [
+      -1
+    ],
+    [
+      2
+    ]
+  ],
+  "i6_variable_count": 2,
+  "i6_clauses": [
+    [
+      1,
+      2
+    ],
+    [
+      -1,
+      2
+    ],
+    [
+      1,
+      -2
+    ]
+  ],
+  "i7_domains": [
+    [
+      1,
+      2
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      1,
+      2,
+      3
+    ]
+  ],
+  "i7_constraints": [
+    {
+      "left": 0,
+      "right": 2,
+      "pairs": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          2
+        ],
+        [
+          1,
+          3
+        ]
+      ]
+    }
+  ],
+  "i9_domains": [
+    [
+      1,
+      2
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      1,
+      2,
+      3
+    ]
+  ],
+  "i9_tuples": [
+    [
+      1,
+      2,
+      3
+    ],
+    [
+      2,
+      1,
+      3
+    ],
+    [
+      2,
+      2,
+      4
+    ]
+  ]
+}

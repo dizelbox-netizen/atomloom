@@ -1,0 +1,91 @@
+{
+  "i0_text": "banana🍌",
+  "i1_text": "абаба😀",
+  "i1_patterns": [
+    "а",
+    "аба",
+    "😀",
+    "аба"
+  ],
+  "i2_text": "banana",
+  "i3_text": "abab",
+  "i4_text": "a😀b",
+  "i4_pattern": "ab",
+  "i4_max_distance": 1,
+  "i5_text": "абаб",
+  "i7_terminals": [
+    "a",
+    "b"
+  ],
+  "i7_nonterminals": [
+    "A",
+    "S"
+  ],
+  "i7_start": "S",
+  "i7_productions": [
+    {
+      "lhs": "S",
+      "rhs": [
+        "A",
+        "b"
+      ]
+    },
+    {
+      "lhs": "A",
+      "rhs": [
+        "a",
+        "A"
+      ]
+    },
+    {
+      "lhs": "A",
+      "rhs": []
+    }
+  ],
+  "i8_terminals": [
+    "a"
+  ],
+  "i8_nonterminals": [
+    "S"
+  ],
+  "i8_start": "S",
+  "i8_productions": [
+    {
+      "lhs": "S",
+      "rhs": [
+        "S",
+        "S"
+      ]
+    },
+    {
+      "lhs": "S",
+      "rhs": [
+        "a"
+      ]
+    }
+  ],
+  "i8_tokens": [
+    "a",
+    "a",
+    "a",
+    "a"
+  ],
+  "i9_base": "a😀bc",
+  "i9_left": [
+    {
+      "start": 0,
+      "end": 1,
+      "text": "A"
+    }
+  ],
+  "i9_right": [
+    {
+      "start": 2,
+      "end": 4,
+      "text": "BC"
+    }
+  ],
+  "i10_left": "aba😀a",
+  "i10_right": "ba😀",
+  "i10_minimum_length": 2
+}

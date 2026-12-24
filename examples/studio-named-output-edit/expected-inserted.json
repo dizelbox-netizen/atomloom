@@ -1,0 +1,10 @@
+{
+  "result": {
+    "main": {
+      "value": "one"
+    },
+    "sibling": {
+      "value": "unchanged"
+    }
+  }
+}

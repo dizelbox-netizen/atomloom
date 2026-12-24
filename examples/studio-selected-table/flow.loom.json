@@ -1,0 +1,1 @@
+{"schema":1,"name":"selected_output_table","inputs":{"rows":"records"},"steps":[{"id":"sorted","use":"records.sort_by@1.0.0","with":{"key":{"value":"id"},"rows":{"ref":"inputs.rows"}}}],"outputs":{"next":{"ref":"steps.sorted"}}}

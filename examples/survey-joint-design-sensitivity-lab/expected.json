@@ -1,0 +1,47 @@
+{
+  "baseline_design": {
+    "sample_count": 2,
+    "estimated_total": {
+      "numerator": "12",
+      "denominator": "1"
+    },
+    "estimated_variance": {
+      "numerator": "4",
+      "denominator": "1"
+    },
+    "variance_nonnegative": true
+  },
+  "candidate_design": {
+    "sample_count": 2,
+    "estimated_total": {
+      "numerator": "12",
+      "denominator": "1"
+    },
+    "estimated_variance": {
+      "numerator": "52",
+      "denominator": "1"
+    },
+    "variance_nonnegative": true
+  },
+  "independent_benchmark": {
+    "sample_count": 2,
+    "total_estimate": {
+      "numerator": "12",
+      "denominator": "1"
+    },
+    "variance_estimate": {
+      "numerator": "36",
+      "denominator": "1"
+    }
+  },
+  "same_total": true,
+  "same_variance": false,
+  "same_total_different_variance": true,
+  "baseline_total_matches_independent": true,
+  "candidate_total_matches_independent": true,
+  "baseline_variance_matches_independent": false,
+  "candidate_variance_matches_independent": false,
+  "baseline_nonnegative": true,
+  "candidate_nonnegative": true,
+  "any_negative_variance": false
+}

@@ -36,7 +36,7 @@ Invalid requests and stale pins exit with code 1 and a JSON error on stderr.
 ### Reproduce the full check
 
 From the repository root, build the native CLI and make a faulty copy of
-the [scanner example](../examples/experiment-hypotheses/README.md). The
+the [scanner formula fixture](../examples/experiment-hypotheses/add-one.loom.json). The
 commands below compute pins locally for this synthetic exercise. In a real
 review, obtain expected pins from a trusted source.
 
@@ -80,15 +80,15 @@ from text DSL, obtain the plan hash by running `compile-text` and then
 `validate` on the compiled JSON. Pin the original DSL bytes for
 `--expect-file` when supplying that source to `repair-atom`.
 
-The [standalone Go example](../lab/testdata/atom_repair.go) produces the
-same kind of artifact for an embedded host. The multi-step Go test computes
-quantity × unit price + fee. It distinguishes a wrong total from integer
+The standalone Go example is not present in this checkout. The
+[multi-step Go API test](../lab/atom_repair_test.go) uses the embedded host
+API to produce and verify an artifact and computes quantity × unit price + fee. It distinguishes a wrong total from integer
 overflow, fixes the subtotal and leaves the fee calculation unchanged.
 
 ## Use the Go API
 
 Supply an independently reviewed plan fingerprint, a flat JSON or text
-formula, and an [experiment specification and chronological case split](../examples/experiment-hypotheses/README.md).
+formula, and an [experiment specification](../examples/experiment-hypotheses/spec-pass.json) and [chronological validation](../examples/experiment-hypotheses/validation.json) / [holdout](../examples/experiment-hypotheses/holdout-pass.json) split.
 Keep a trusted copy of the resulting artifact fingerprint before releasing
 the held-out cases to the verifier. Computing a checksum beside a file, as
 in the local demonstration above, does not authenticate that file.

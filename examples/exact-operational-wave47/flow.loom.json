@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "name": "exact_operational_wave47",
+  "inputs": {
+    "layout_flows": "array",
+    "layout_distances": "array",
+    "storage_demand": "array",
+    "storage_prices": "array",
+    "storage_capacity": "int64",
+    "storage_initial": "int64",
+    "storage_terminal": "int64",
+    "storage_max_change": "int64",
+    "batches_weights": "array",
+    "batches_capacity": "int64",
+    "batches_incompatibilities": "records",
+    "cycles_node_count": "int64",
+    "cycles_edges": "records"
+  },
+  "steps": [
+    {
+      "id": "step_layout",
+      "use": "optimization.minimum_quadratic_facility_assignment_int@1.0.0",
+      "with": {
+        "flows": {
+          "ref": "inputs.layout_flows"
+        },
+        "distances": {
+          "ref": "inputs.layout_distances"
+        }
+      }
+    },
+    {
+      "id": "step_storage",
+      "use": "optimization.minimum_cost_battery_dispatch_int@1.0.0",
+      "with": {
+        "demand": {
+          "ref": "inputs.storage_demand"
+        },
+        "prices": {
+          "ref": "inputs.storage_prices"
+        },
+        "capacity": {
+          "ref": "inputs.storage_capacity"
+        },
+        "initial": {
+          "ref": "inputs.storage_initial"
+        },
+        "terminal": {
+          "ref": "inputs.storage_terminal"
+        },
+        "max_change": {
+          "ref": "inputs.storage_max_change"
+        }
+      }
+    },
+    {
+      "id": "step_batches",
+      "use": "optimization.minimum_capacity_incompatible_batches_int@1.0.0",
+      "with": {
+        "weights": {
+          "ref": "inputs.batches_weights"
+        },
+        "capacity": {
+          "ref": "inputs.batches_capacity"
+        },
+        "incompatibilities": {
+          "ref": "inputs.batches_incompatibilities"
+        }
+      }
+    },
+    {
+      "id": "step_cycles",
+      "use": "optimization.minimum_mean_directed_cycle_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.cycles_node_count"
+        },
+        "edges": {
+          "ref": "inputs.cycles_edges"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "layout": {
+      "ref": "steps.step_layout"
+    },
+    "storage": {
+      "ref": "steps.step_storage"
+    },
+    "batches": {
+      "ref": "steps.step_batches"
+    },
+    "cycles": {
+      "ref": "steps.step_cycles"
+    }
+  }
+}

@@ -1,0 +1,3 @@
+# Synthetic finite sampling design laboratory
+
+Use either `formula.loom` or equivalent `formula.json`, with `input.json`. All eight operations are visible and independently editable, and use a small synthetic population. The bundle compares probability laws, overlap and conditional nonresponse, finite ratio error, exact worst-case HT variance, and declared permutation invariance. `expected.json` contains exact rational source-only oracle results. No data collection or inference is implied. Once the operations have been reviewed and registered in a verified binary, run `atomloom run-text formula.loom --input input.json`, or `atomloom run formula.json --input input.json`. This candidate is not yet registered. Source-only reference: `python3 check.py --oracle-only`.

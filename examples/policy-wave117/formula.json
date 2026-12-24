@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "name": "policy_wave117",
+  "inputs": {
+    "shadow_cases": "records",
+    "shadow_rules": "records",
+    "shadow_default": "string",
+    "diff_cases": "records",
+    "diff_before": "records",
+    "diff_after": "records",
+    "diff_before_default": "string",
+    "diff_after_default": "string",
+    "priority_cases": "records",
+    "priority_rules": "records",
+    "priority_default": "string",
+    "equivalent_cases": "records",
+    "equivalent_rules": "records",
+    "equivalent_default": "string",
+    "override_cases": "records",
+    "override_overrides": "records",
+    "roles_roles": "records",
+    "roles_subjects": "records",
+    "roles_conflicts": "records",
+    "review_slots": "records",
+    "review_evidence": "array",
+    "review_conflicts": "records",
+    "approval_approvals": "records",
+    "approval_revocations": "records",
+    "approval_requests": "records",
+    "budget_budget": "array",
+    "budget_events": "records",
+    "budget_horizon": "int64",
+    "delegation_grants": "records",
+    "obligation_cases": "records",
+    "obligation_obligations": "records"
+  },
+  "steps": [
+    {
+      "id": "shadow",
+      "use": "policy.audit_decision_shadow_certificates@1.0.0",
+      "with": {
+        "cases": {
+          "ref": "inputs.shadow_cases"
+        },
+        "rules": {
+          "ref": "inputs.shadow_rules"
+        },
+        "default": {
+          "ref": "inputs.shadow_default"
+        }
+      }
+    },
+    {
+      "id": "diff",
+      "use": "policy.compare_declared_decision_lists@1.0.0",
+      "with": {
+        "cases": {
+          "ref": "inputs.diff_cases"
+        },
+        "before": {
+          "ref": "inputs.diff_before"
+        },
+        "after": {
+          "ref": "inputs.diff_after"
+        },
+        "before_default": {
+          "ref": "inputs.diff_before_default"
+        },
+        "after_default": {
+          "ref": "inputs.diff_after_default"
+        }
+      }
+    },
+    {
+      "id": "priority",
+      "use": "policy.audit_equal_priority_decision_ambiguity_int@1.0.0",
+      "with": {
+        "cases": {
+          "ref": "inputs.priority_cases"
+        },
+        "rules": {
+          "ref": "inputs.priority_rules"
+        },
+        "default": {
+          "ref": "inputs.priority_default"
+        }
+      }
+    },
+    {
+      "id": "equivalent",
+      "use": "policy.minimum_equivalent_decision_subsequence@1.0.0",
+      "with": {
+        "cases": {
+          "ref": "inputs.equivalent_cases"
+        },
+        "rules": {
+          "ref": "inputs.equivalent_rules"
+        },
+        "default": {
+          "ref": "inputs.equivalent_default"
+        }
+      }
+    },
+    {
+      "id": "override",
+      "use": "policy.minimum_conservative_reject_overrides_int@1.0.0",
+      "with": {
+        "cases": {
+          "ref": "inputs.override_cases"
+        },
+        "overrides": {
+          "ref": "inputs.override_overrides"
+        }
+      }
+    },
+    {
+      "id": "roles",
+      "use": "policy.audit_declared_role_capability_separation@1.0.0",
+      "with": {
+        "roles": {
+          "ref": "inputs.roles_roles"
+        },
+        "subjects": {
+          "ref": "inputs.roles_subjects"
+        },
+        "conflicts": {
+          "ref": "inputs.roles_conflicts"
+        }
+      }
+    },
+    {
+      "id": "review",
+      "use": "policy.maximum_independent_reviewer_slot_evidence@1.0.0",
+      "with": {
+        "slots": {
+          "ref": "inputs.review_slots"
+        },
+        "evidence": {
+          "ref": "inputs.review_evidence"
+        },
+        "conflicts": {
+          "ref": "inputs.review_conflicts"
+        }
+      }
+    },
+    {
+      "id": "approval",
+      "use": "policy.audit_pinned_approval_time_revocation_int@1.0.0",
+      "with": {
+        "approvals": {
+          "ref": "inputs.approval_approvals"
+        },
+        "revocations": {
+          "ref": "inputs.approval_revocations"
+        },
+        "requests": {
+          "ref": "inputs.approval_requests"
+        }
+      }
+    },
+    {
+      "id": "budget",
+      "use": "policy.replay_multidimensional_reservation_evidence_int@1.0.0",
+      "with": {
+        "budget": {
+          "ref": "inputs.budget_budget"
+        },
+        "events": {
+          "ref": "inputs.budget_events"
+        },
+        "horizon": {
+          "ref": "inputs.budget_horizon"
+        }
+      }
+    },
+    {
+      "id": "delegation",
+      "use": "policy.audit_declared_delegation_attenuation_int@1.0.0",
+      "with": {
+        "grants": {
+          "ref": "inputs.delegation_grants"
+        }
+      }
+    },
+    {
+      "id": "obligation",
+      "use": "policy.audit_decision_obligation_evidence@1.0.0",
+      "with": {
+        "cases": {
+          "ref": "inputs.obligation_cases"
+        },
+        "obligations": {
+          "ref": "inputs.obligation_obligations"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "shadow": {
+      "ref": "steps.shadow"
+    },
+    "diff": {
+      "ref": "steps.diff"
+    },
+    "priority": {
+      "ref": "steps.priority"
+    },
+    "equivalent": {
+      "ref": "steps.equivalent"
+    },
+    "override": {
+      "ref": "steps.override"
+    },
+    "roles": {
+      "ref": "steps.roles"
+    },
+    "review": {
+      "ref": "steps.review"
+    },
+    "approval": {
+      "ref": "steps.approval"
+    },
+    "budget": {
+      "ref": "steps.budget"
+    },
+    "delegation": {
+      "ref": "steps.delegation"
+    },
+    "obligation": {
+      "ref": "steps.obligation"
+    }
+  }
+}

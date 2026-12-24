@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "name": "exact_inverse_design",
+  "inputs": {
+    "matrix": "array",
+    "moments": "array",
+    "degree": "int64",
+    "alphabet_size": "int64",
+    "selection": "array",
+    "size": "int64",
+    "rank": "string",
+    "design": "array",
+    "universe_size": "int64",
+    "options": "records"
+  },
+  "steps": [
+    {
+      "id": "pseudo",
+      "use": "math.matrix_moore_penrose_pseudoinverse_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.matrix"
+        }
+      }
+    },
+    {
+      "id": "orthogonal",
+      "use": "math.monic_orthogonal_polynomial_coefficients_int@1.0.0",
+      "with": {
+        "moments": {
+          "ref": "inputs.moments"
+        },
+        "degree": {
+          "ref": "inputs.degree"
+        }
+      }
+    },
+    {
+      "id": "ranked",
+      "use": "math.multicombination_rank_int@1.0.0",
+      "with": {
+        "alphabet_size": {
+          "ref": "inputs.alphabet_size"
+        },
+        "selection": {
+          "ref": "inputs.selection"
+        }
+      }
+    },
+    {
+      "id": "unranked",
+      "use": "math.multicombination_unrank_int@1.0.0",
+      "with": {
+        "alphabet_size": {
+          "ref": "inputs.alphabet_size"
+        },
+        "size": {
+          "ref": "inputs.size"
+        },
+        "rank": {
+          "ref": "inputs.rank"
+        }
+      }
+    },
+    {
+      "id": "inflation",
+      "use": "metrics.variance_inflation_factors_int@1.0.0",
+      "with": {
+        "matrix": {
+          "ref": "inputs.design"
+        }
+      }
+    },
+    {
+      "id": "cover",
+      "use": "optimization.minimum_cost_exact_cover_int@1.0.0",
+      "with": {
+        "universe_size": {
+          "ref": "inputs.universe_size"
+        },
+        "options": {
+          "ref": "inputs.options"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "pseudo": {
+      "ref": "steps.pseudo"
+    },
+    "orthogonal": {
+      "ref": "steps.orthogonal"
+    },
+    "ranked": {
+      "ref": "steps.ranked"
+    },
+    "unranked": {
+      "ref": "steps.unranked"
+    },
+    "inflation": {
+      "ref": "steps.inflation"
+    },
+    "cover": {
+      "ref": "steps.cover"
+    }
+  }
+}

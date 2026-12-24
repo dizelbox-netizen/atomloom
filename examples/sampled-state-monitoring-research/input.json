@@ -1,0 +1,94 @@
+{
+  "observations": [
+    {
+      "entity": "house-17",
+      "tick": 35,
+      "state": "listed"
+    },
+    {
+      "entity": "house-17",
+      "tick": 0,
+      "state": "listed"
+    },
+    {
+      "entity": "house-22",
+      "tick": 10,
+      "state": "listed"
+    },
+    {
+      "entity": "house-17",
+      "tick": 12,
+      "state": "price_changed"
+    },
+    {
+      "entity": "house-17",
+      "tick": 20,
+      "state": "listed"
+    },
+    {
+      "entity": "house-22",
+      "tick": 15,
+      "state": "listed"
+    },
+    {
+      "entity": "house-17",
+      "tick": 40,
+      "state": "removed_explicitly"
+    }
+  ],
+  "max_gap": 10,
+  "cutoff_queries": [
+    {
+      "id": "q0",
+      "entity": "house-17",
+      "tick": 12
+    },
+    {
+      "id": "q1",
+      "entity": "house-17",
+      "tick": 30
+    },
+    {
+      "id": "q2",
+      "entity": "house-22",
+      "tick": 18
+    },
+    {
+      "id": "q3",
+      "entity": "house-999",
+      "tick": 10
+    },
+    {
+      "id": "q4",
+      "entity": "house-17",
+      "tick": -1
+    },
+    {
+      "id": "q5",
+      "entity": "house-17",
+      "tick": 40
+    }
+  ],
+  "windows": [
+    {
+      "id": "w0",
+      "start": 0,
+      "end": 16
+    },
+    {
+      "id": "w1",
+      "start": 16,
+      "end": 36
+    },
+    {
+      "id": "w2",
+      "start": 36,
+      "end": 41
+    },
+    {
+      "id": "w3",
+      "start": 41,
+      "end": 50
+    }
+  ]
+}

@@ -1,0 +1,151 @@
+{
+  "tokens": [
+    1,
+    2,
+    1,
+    2,
+    3
+  ],
+  "dictionary": [
+    {
+      "tokens": [
+        1,
+        2
+      ],
+      "cost": 4
+    },
+    {
+      "tokens": [
+        1
+      ],
+      "cost": 3
+    },
+    {
+      "tokens": [
+        2,
+        3
+      ],
+      "cost": 1
+    },
+    {
+      "tokens": [
+        3
+      ],
+      "cost": 8
+    }
+  ],
+  "node_count": 4,
+  "evidence": [
+    {
+      "left": 0,
+      "right": 1,
+      "together_cost": 0,
+      "apart_cost": 5
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "together_cost": 2,
+      "apart_cost": 1
+    },
+    {
+      "left": 0,
+      "right": 2,
+      "together_cost": 8,
+      "apart_cost": 0
+    },
+    {
+      "left": 2,
+      "right": 3,
+      "together_cost": 0,
+      "apart_cost": 4
+    }
+  ],
+  "points": [
+    {
+      "x": 2,
+      "y": 2,
+      "weight": 4
+    },
+    {
+      "x": 0,
+      "y": 0,
+      "weight": 3
+    },
+    {
+      "x": 1,
+      "y": 2,
+      "weight": 5
+    },
+    {
+      "x": 3,
+      "y": 3,
+      "weight": 6
+    },
+    {
+      "x": 2,
+      "y": 0,
+      "weight": 20
+    }
+  ],
+  "left_count": 2,
+  "edges": [
+    {
+      "left": 0,
+      "right": 1,
+      "weight": 10
+    },
+    {
+      "left": 0,
+      "right": 2,
+      "weight": 2
+    },
+    {
+      "left": 1,
+      "right": 3,
+      "weight": 2
+    },
+    {
+      "left": 2,
+      "right": 3,
+      "weight": 9
+    }
+  ],
+  "signal_a": [
+    {
+      "start": -3,
+      "end": 0,
+      "value": 2
+    },
+    {
+      "start": 1,
+      "end": 5,
+      "value": -1
+    }
+  ],
+  "signal_b": [
+    {
+      "start": -1,
+      "end": 2,
+      "value": 3
+    },
+    {
+      "start": 3,
+      "end": 6,
+      "value": -2
+    }
+  ],
+  "first": [
+    1,
+    2,
+    1,
+    2
+  ],
+  "second": [
+    2,
+    1,
+    2,
+    1
+  ],
+  "length": 2
+}

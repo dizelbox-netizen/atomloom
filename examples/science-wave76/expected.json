@@ -1,0 +1,276 @@
+{
+  "branch": [
+    {
+      "generation": 0,
+      "probabilities_by_count": [
+        "0",
+        "1"
+      ],
+      "extinction_probability": "0"
+    },
+    {
+      "generation": 1,
+      "probabilities_by_count": [
+        "1/2",
+        "0",
+        "1/2"
+      ],
+      "extinction_probability": "1/2"
+    },
+    {
+      "generation": 2,
+      "probabilities_by_count": [
+        "5/8",
+        "0",
+        "1/4",
+        "0",
+        "1/8"
+      ],
+      "extinction_probability": "5/8"
+    }
+  ],
+  "wright_fisher": [
+    {
+      "generation": 0,
+      "probabilities_by_count": [
+        "0",
+        "1",
+        "0"
+      ],
+      "expected_count": "1"
+    },
+    {
+      "generation": 1,
+      "probabilities_by_count": [
+        "1/4",
+        "1/2",
+        "1/4"
+      ],
+      "expected_count": "1"
+    },
+    {
+      "generation": 2,
+      "probabilities_by_count": [
+        "3/8",
+        "1/4",
+        "3/8"
+      ],
+      "expected_count": "1"
+    }
+  ],
+  "leslie": [
+    {
+      "step": 0,
+      "ages": [
+        "2",
+        "1"
+      ],
+      "total": "3",
+      "births": "0",
+      "deaths": "0"
+    },
+    {
+      "step": 1,
+      "ages": [
+        "1",
+        "1"
+      ],
+      "total": "2",
+      "births": "1",
+      "deaths": "2"
+    },
+    {
+      "step": 2,
+      "ages": [
+        "1",
+        "1/2"
+      ],
+      "total": "3/2",
+      "births": "1",
+      "deaths": "3/2"
+    }
+  ],
+  "consumer": [
+    {
+      "step": 0,
+      "resource": "4",
+      "consumer": "1"
+    },
+    {
+      "step": 1,
+      "resource": "4",
+      "consumer": "1"
+    },
+    {
+      "step": 2,
+      "resource": "4",
+      "consumer": "1"
+    }
+  ],
+  "sir": [
+    {
+      "step": 0,
+      "susceptible": "3",
+      "infectious": "1",
+      "removed": "0"
+    },
+    {
+      "step": 1,
+      "susceptible": "21/8",
+      "infectious": "7/8",
+      "removed": "1/2"
+    },
+    {
+      "step": 2,
+      "susceptible": "1197/512",
+      "infectious": "371/512",
+      "removed": "15/16"
+    }
+  ],
+  "diffusion": [
+    {
+      "step": 0,
+      "masses": [
+        "2",
+        "0"
+      ],
+      "total": "2"
+    },
+    {
+      "step": 1,
+      "masses": [
+        "1",
+        "1"
+      ],
+      "total": "2"
+    },
+    {
+      "step": 2,
+      "masses": [
+        "1",
+        "1"
+      ],
+      "total": "2"
+    }
+  ],
+  "heat": [
+    {
+      "step": 0,
+      "values": [
+        "0",
+        "1",
+        "0"
+      ]
+    },
+    {
+      "step": 1,
+      "values": [
+        "0",
+        "1/3",
+        "0"
+      ]
+    },
+    {
+      "step": 2,
+      "values": [
+        "0",
+        "1/9",
+        "0"
+      ]
+    }
+  ],
+  "transport": [
+    {
+      "step": 0,
+      "values": [
+        "1",
+        "0",
+        "0"
+      ],
+      "total": "1"
+    },
+    {
+      "step": 1,
+      "values": [
+        "0",
+        "1",
+        "0"
+      ],
+      "total": "1"
+    },
+    {
+      "step": 2,
+      "values": [
+        "0",
+        "0",
+        "1"
+      ],
+      "total": "1"
+    },
+    {
+      "step": 3,
+      "values": [
+        "1",
+        "0",
+        "0"
+      ],
+      "total": "1"
+    }
+  ],
+  "extent": [
+    {
+      "step": 0,
+      "inventory": [
+        "3",
+        "0"
+      ],
+      "conserved": [
+        "3"
+      ]
+    },
+    {
+      "step": 1,
+      "inventory": [
+        "1",
+        "2"
+      ],
+      "conserved": [
+        "3"
+      ]
+    }
+  ],
+  "automaton": {
+    "states": [
+      "100",
+      "001",
+      "010",
+      "100",
+      "001"
+    ],
+    "first_repeat": {
+      "first_step": 0,
+      "repeat_step": 3,
+      "period": 3
+    }
+  },
+  "verlet": [
+    {
+      "step": 0,
+      "position": "1",
+      "momentum": "0",
+      "energy": "1/2"
+    },
+    {
+      "step": 1,
+      "position": "1/2",
+      "momentum": "-3/4",
+      "energy": "13/32"
+    },
+    {
+      "step": 2,
+      "position": "-1/2",
+      "momentum": "-3/4",
+      "energy": "13/32"
+    }
+  ]
+}

@@ -1,0 +1,244 @@
+{
+  "manski_rows": [
+    {
+      "treated": 1,
+      "outcome": 7
+    },
+    {
+      "treated": 0,
+      "outcome": 3
+    },
+    {
+      "treated": 1,
+      "outcome": null
+    }
+  ],
+  "manski_lower": 0,
+  "manski_upper": 10,
+  "lee_treated_selected": [
+    1,
+    4,
+    8
+  ],
+  "lee_control_selected": [
+    2,
+    5
+  ],
+  "lee_treated_total": 4,
+  "lee_control_total": 3,
+  "iv_table": [
+    [
+      2,
+      1,
+      0,
+      1
+    ],
+    [
+      1,
+      0,
+      1,
+      2
+    ]
+  ],
+  "monotone_table": [
+    [
+      2,
+      1,
+      0,
+      1
+    ],
+    [
+      1,
+      0,
+      1,
+      2
+    ]
+  ],
+  "mediation_mediator_control": [
+    3,
+    1
+  ],
+  "mediation_mediator_treated": [
+    1,
+    3
+  ],
+  "mediation_outcome_control": [
+    2,
+    4
+  ],
+  "mediation_outcome_treated": [
+    4,
+    8
+  ],
+  "mediation_scale": 4,
+  "did_units": [
+    {
+      "adopt": 1,
+      "outcomes": [
+        1,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "adopt": 2,
+      "outcomes": [
+        2,
+        3,
+        6,
+        7
+      ]
+    },
+    {
+      "adopt": null,
+      "outcomes": [
+        0,
+        1,
+        2,
+        null
+      ]
+    }
+  ],
+  "balance_rows": [
+    {
+      "treated": 0,
+      "propensity": 1,
+      "covariates": [
+        1,
+        2
+      ]
+    },
+    {
+      "treated": 1,
+      "propensity": 2,
+      "covariates": [
+        3,
+        5
+      ]
+    },
+    {
+      "treated": 0,
+      "propensity": 3,
+      "covariates": [
+        2,
+        4
+      ]
+    }
+  ],
+  "balance_scale": 4,
+  "benefit_control_probability": 2,
+  "benefit_treated_probability": 3,
+  "benefit_scale": 5,
+  "ar_outcomes": [
+    1,
+    3,
+    6,
+    8
+  ],
+  "ar_received": [
+    0,
+    1,
+    0,
+    1
+  ],
+  "ar_observed": [
+    0,
+    0,
+    1,
+    1
+  ],
+  "ar_assignments": [
+    [
+      0,
+      0,
+      1,
+      1
+    ],
+    [
+      0,
+      1,
+      0,
+      1
+    ],
+    [
+      0,
+      1,
+      1,
+      0
+    ],
+    [
+      1,
+      0,
+      0,
+      1
+    ],
+    [
+      1,
+      0,
+      1,
+      0
+    ],
+    [
+      1,
+      1,
+      0,
+      0
+    ]
+  ],
+  "ar_effects": [
+    -1,
+    0,
+    1,
+    2
+  ],
+  "ar_alpha_numerator": 1,
+  "ar_alpha_denominator": 3,
+  "placebo_units": [
+    {
+      "pre_errors": [
+        1,
+        2
+      ],
+      "post_errors": [
+        2,
+        3
+      ]
+    },
+    {
+      "pre_errors": [
+        1,
+        1
+      ],
+      "post_errors": [
+        3,
+        3
+      ]
+    },
+    {
+      "pre_errors": [
+        0,
+        0
+      ],
+      "post_errors": [
+        1,
+        2
+      ]
+    }
+  ],
+  "placebo_target": 0,
+  "bias_observed_difference": 5,
+  "bias_treated_prevalence": [
+    1,
+    3
+  ],
+  "bias_control_prevalence": [
+    2,
+    4
+  ],
+  "bias_confounder_effect": [
+    -2,
+    6
+  ],
+  "bias_scale": 5
+}

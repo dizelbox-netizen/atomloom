@@ -1,0 +1,7 @@
+loom 1;
+formula saved_sfnt;
+input font:object;
+let encoded=file.encode_sfnt_table_payloads@1.0.0(font=$inputs.font);
+let decoded=file.decode_sfnt_table_payloads@1.0.0(bytes_base64=$steps.encoded);
+output bytes_base64=$steps.encoded;
+output font=$steps.decoded;

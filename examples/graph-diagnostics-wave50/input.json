@@ -1,0 +1,242 @@
+{
+  "cuts_nodes": [
+    "E",
+    "C",
+    "A",
+    "D",
+    "B"
+  ],
+  "cuts_edges": [
+    {
+      "from": "D",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "C"
+    },
+    {
+      "from": "A",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "A"
+    }
+  ],
+  "cores_nodes": [
+    "E",
+    "C",
+    "A",
+    "D",
+    "B"
+  ],
+  "cores_edges": [
+    {
+      "from": "D",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "C"
+    },
+    {
+      "from": "A",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "A"
+    }
+  ],
+  "colors_nodes": [
+    "E",
+    "C",
+    "A",
+    "D",
+    "B"
+  ],
+  "colors_edges": [
+    {
+      "from": "D",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "C"
+    },
+    {
+      "from": "A",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "A"
+    }
+  ],
+  "euler_nodes": [
+    "E",
+    "C",
+    "A",
+    "D",
+    "B"
+  ],
+  "euler_edges": [
+    {
+      "from": "D",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "C"
+    },
+    {
+      "from": "A",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "A"
+    }
+  ],
+  "chains_nodes": [
+    "E",
+    "C",
+    "A",
+    "D",
+    "B"
+  ],
+  "chains_edges": [
+    {
+      "from": "A",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "C"
+    },
+    {
+      "from": "C",
+      "to": "D"
+    },
+    {
+      "from": "C",
+      "to": "E"
+    }
+  ],
+  "schedules_nodes": [
+    "E",
+    "C",
+    "A",
+    "D",
+    "B"
+  ],
+  "schedules_edges": [
+    {
+      "from": "C",
+      "to": "D"
+    },
+    {
+      "from": "A",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "D"
+    },
+    {
+      "from": "A",
+      "to": "B"
+    }
+  ],
+  "cover_left": [
+    "L3",
+    "L2",
+    "L1"
+  ],
+  "cover_right": [
+    "R2",
+    "R1"
+  ],
+  "cover_edges": [
+    {
+      "left": "L2",
+      "right": "R2"
+    },
+    {
+      "left": "L3",
+      "right": "R1"
+    },
+    {
+      "left": "L2",
+      "right": "R1"
+    },
+    {
+      "left": "L1",
+      "right": "R1"
+    }
+  ],
+  "dominators_nodes": [
+    "E",
+    "C",
+    "A",
+    "D",
+    "B"
+  ],
+  "dominators_edges": [
+    {
+      "from": "A",
+      "to": "C"
+    },
+    {
+      "from": "C",
+      "to": "B"
+    },
+    {
+      "from": "B",
+      "to": "D"
+    },
+    {
+      "from": "A",
+      "to": "B"
+    },
+    {
+      "from": "B",
+      "to": "C"
+    },
+    {
+      "from": "C",
+      "to": "D"
+    },
+    {
+      "from": "E",
+      "to": "D"
+    }
+  ],
+  "dominators_start": "A",
+  "width_nodes": [
+    "E",
+    "C",
+    "A",
+    "D",
+    "B"
+  ],
+  "width_edges": [
+    {
+      "from": "C",
+      "to": "D"
+    },
+    {
+      "from": "A",
+      "to": "C"
+    },
+    {
+      "from": "B",
+      "to": "D"
+    },
+    {
+      "from": "A",
+      "to": "B"
+    }
+  ]
+}

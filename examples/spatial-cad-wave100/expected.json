@@ -1,0 +1,236 @@
+{
+  "plane": {
+    "kind": "point",
+    "point": [
+      "0",
+      "0",
+      "0"
+    ],
+    "t": "1/4"
+  },
+  "triangle": {
+    "kind": "segment",
+    "first": [
+      "0",
+      "1",
+      "0"
+    ],
+    "last": [
+      "1",
+      "1",
+      "0"
+    ],
+    "t_min": "1/4",
+    "t_max": "1/2"
+  },
+  "nearest": {
+    "point": [
+      "1",
+      "1",
+      "0"
+    ],
+    "distance_squared": "3",
+    "barycentric": [
+      "0",
+      "1/2",
+      "1/2"
+    ]
+  },
+  "segments": {
+    "left": [
+      "1",
+      "0",
+      "0"
+    ],
+    "right": [
+      "1",
+      "0",
+      "1"
+    ],
+    "s": "1/2",
+    "t": "1/2",
+    "distance_squared": "1"
+  },
+  "boxes": {
+    "volume": "15"
+  },
+  "moments": {
+    "volume": "4/3",
+    "centroid": [
+      "1/2",
+      "1/2",
+      "1/2"
+    ],
+    "raw_second_moment": [
+      [
+        "2/5",
+        "1/5",
+        "1/5"
+      ],
+      [
+        "1/5",
+        "2/5",
+        "1/5"
+      ],
+      [
+        "1/5",
+        "1/5",
+        "2/5"
+      ]
+    ],
+    "centroidal_covariance": [
+      [
+        "3/20",
+        "-1/20",
+        "-1/20"
+      ],
+      [
+        "-1/20",
+        "3/20",
+        "-1/20"
+      ],
+      [
+        "-1/20",
+        "-1/20",
+        "3/20"
+      ]
+    ],
+    "unit_mass_centroidal_inertia": [
+      [
+        "3/10",
+        "1/20",
+        "1/20"
+      ],
+      [
+        "1/20",
+        "3/10",
+        "1/20"
+      ],
+      [
+        "1/20",
+        "1/20",
+        "3/10"
+      ]
+    ]
+  },
+  "section": {
+    "kind": "polygon",
+    "vertices": [
+      [
+        "1",
+        "0",
+        "0"
+      ],
+      [
+        "0",
+        "1",
+        "0"
+      ],
+      [
+        "0",
+        "0",
+        "1"
+      ]
+    ],
+    "area_squared": "3/4"
+  },
+  "hull": {
+    "facets": [
+      {
+        "vertices": [
+          0,
+          2,
+          3
+        ],
+        "coplanar_points": [
+          0,
+          2,
+          3
+        ]
+      },
+      {
+        "vertices": [
+          1,
+          2,
+          3
+        ],
+        "coplanar_points": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "vertices": [
+          0,
+          1,
+          2
+        ],
+        "coplanar_points": [
+          0,
+          1,
+          2,
+          4
+        ]
+      },
+      {
+        "vertices": [
+          0,
+          1,
+          3
+        ],
+        "coplanar_points": [
+          0,
+          1,
+          3,
+          4
+        ]
+      }
+    ]
+  },
+  "sphere": {
+    "center": [
+      "2/3",
+      "2/3",
+      "2/3"
+    ],
+    "radius_squared": "8/3",
+    "support": [
+      1,
+      2,
+      3
+    ]
+  },
+  "delaunay": {
+    "tetrahedra": [
+      [
+        0,
+        1,
+        2,
+        3
+      ],
+      [
+        1,
+        2,
+        3,
+        4
+      ]
+    ]
+  },
+  "voxel": {
+    "exterior_faces": 54,
+    "cavity_faces": 6,
+    "cavities": [
+      {
+        "first": [
+          1,
+          1,
+          1
+        ],
+        "cells": 1,
+        "faces": 6
+      }
+    ],
+    "occupied_count": 26
+  }
+}

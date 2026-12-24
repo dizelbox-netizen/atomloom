@@ -1,0 +1,1 @@
+{"matrix":[[1,2],[2,4]],"moments":[3,0,2,0,2],"degree":2,"alphabet_size":3,"selection":[0,2],"size":2,"rank":"2","design":[[1,2],[2,4],[3,6]],"universe_size":2,"options":[{"items":[0],"cost":1},{"items":[1],"cost":2}]}

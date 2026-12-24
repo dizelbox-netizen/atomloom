@@ -1,0 +1,137 @@
+{
+  "annotated": [
+    {
+      "id": "f1",
+      "key": "XYZ",
+      "start": 1797588000,
+      "end": 1797588900,
+      "traded": true,
+      "gross_delta": 20,
+      "charged_fee": 2,
+      "capital": 100,
+      "net_delta": 18,
+      "regime": "regular",
+      "coverage_reason": "contained"
+    },
+    {
+      "id": "f2",
+      "key": "XYZ",
+      "start": 1797590700,
+      "end": 1797591600,
+      "traded": true,
+      "gross_delta": -7,
+      "charged_fee": 3,
+      "capital": 100,
+      "net_delta": -10,
+      "regime": "regular",
+      "coverage_reason": "contained"
+    },
+    {
+      "id": "s1",
+      "key": "XYZ",
+      "start": 1797674400,
+      "end": 1797675300,
+      "traded": true,
+      "gross_delta": 12,
+      "charged_fee": 2,
+      "capital": 200,
+      "net_delta": 10,
+      "regime": "weekend",
+      "coverage_reason": "contained"
+    },
+    {
+      "id": "s2",
+      "key": "XYZ",
+      "start": 1797675300,
+      "end": 1797676200,
+      "traded": false,
+      "gross_delta": 0,
+      "charged_fee": 0,
+      "capital": 0,
+      "net_delta": 0,
+      "regime": "weekend",
+      "coverage_reason": "contained"
+    },
+    {
+      "id": "cross",
+      "key": "XYZ",
+      "start": 1797675900,
+      "end": 1797676800,
+      "traded": true,
+      "gross_delta": 100,
+      "charged_fee": 5,
+      "capital": 100,
+      "net_delta": 95,
+      "regime": "unknown",
+      "coverage_reason": "crossing"
+    },
+    {
+      "id": "gap",
+      "key": "XYZ",
+      "start": 1797676200,
+      "end": 1797677100,
+      "traded": true,
+      "gross_delta": -8,
+      "charged_fee": 2,
+      "capital": 100,
+      "net_delta": -10,
+      "regime": "unknown",
+      "coverage_reason": "gap"
+    },
+    {
+      "id": "missing",
+      "key": "OTHER",
+      "start": 1797674400,
+      "end": 1797675300,
+      "traded": true,
+      "gross_delta": 1,
+      "charged_fee": 1,
+      "capital": 100,
+      "net_delta": 0,
+      "regime": "unknown",
+      "coverage_reason": "unknown_key"
+    }
+  ],
+  "summaries": [
+    {
+      "key": "regular",
+      "ratio": {
+        "numerator": "1",
+        "denominator": "25"
+      },
+      "observation_count": 2,
+      "trade_count": 2,
+      "gross_delta_sum": 13,
+      "charged_fee_sum": 5,
+      "net_delta_sum": 8,
+      "capital_sum": 200
+    },
+    {
+      "key": "weekend",
+      "ratio": {
+        "numerator": "1",
+        "denominator": "20"
+      },
+      "observation_count": 2,
+      "trade_count": 1,
+      "gross_delta_sum": 12,
+      "charged_fee_sum": 2,
+      "net_delta_sum": 10,
+      "capital_sum": 200
+    },
+    {
+      "key": "unknown",
+      "ratio": {
+        "numerator": "17",
+        "denominator": "60"
+      },
+      "observation_count": 3,
+      "trade_count": 3,
+      "gross_delta_sum": 93,
+      "charged_fee_sum": 8,
+      "net_delta_sum": 85,
+      "capital_sum": 300
+    }
+  ],
+  "coverage_complete": false
+}

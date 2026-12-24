@@ -1,0 +1,200 @@
+{
+  "influence": {
+    "count": 4,
+    "slope": {
+      "numerator": "7",
+      "denominator": "10"
+    },
+    "intercept": {
+      "numerator": "7",
+      "denominator": "10"
+    },
+    "residual_mean_square": {
+      "numerator": "63",
+      "denominator": "20"
+    },
+    "observations": [
+      {
+        "ordinal": 0,
+        "residual": {
+          "numerator": "3",
+          "denominator": "10"
+        },
+        "leverage": {
+          "numerator": "7",
+          "denominator": "10"
+        },
+        "cook_distance": {
+          "numerator": "1",
+          "denominator": "9"
+        }
+      },
+      {
+        "ordinal": 1,
+        "residual": {
+          "numerator": "-7",
+          "denominator": "5"
+        },
+        "leverage": {
+          "numerator": "3",
+          "denominator": "10"
+        },
+        "cook_distance": {
+          "numerator": "4",
+          "denominator": "21"
+        }
+      },
+      {
+        "ordinal": 2,
+        "residual": {
+          "numerator": "19",
+          "denominator": "10"
+        },
+        "leverage": {
+          "numerator": "3",
+          "denominator": "10"
+        },
+        "cook_distance": {
+          "numerator": "361",
+          "denominator": "1029"
+        }
+      },
+      {
+        "ordinal": 3,
+        "residual": {
+          "numerator": "-4",
+          "denominator": "5"
+        },
+        "leverage": {
+          "numerator": "7",
+          "denominator": "10"
+        },
+        "cook_distance": {
+          "numerator": "64",
+          "denominator": "81"
+        }
+      }
+    ]
+  },
+  "decision": {
+    "count": 4,
+    "event_count": 2,
+    "true_positive": 2,
+    "false_positive": 1,
+    "threshold": {
+      "numerator": "1",
+      "denominator": "2"
+    },
+    "model_net_benefit": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "treat_all_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    },
+    "treat_none_net_benefit": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  },
+  "agreement": {
+    "count": 3,
+    "mean_difference": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "difference_sample_variance": {
+      "numerator": "4",
+      "denominator": "1"
+    },
+    "mean_pair_average": {
+      "numerator": "29",
+      "denominator": "6"
+    },
+    "difference_slope_on_pair_average": {
+      "numerator": "9",
+      "denominator": "26"
+    },
+    "difference_intercept": {
+      "numerator": "-35",
+      "denominator": "52"
+    },
+    "regression_residual_mean_square": {
+      "numerator": "50",
+      "denominator": "13"
+    }
+  },
+  "partial_auc": {
+    "positive_count": 2,
+    "negative_count": 2,
+    "fpr_limit": {
+      "numerator": "1",
+      "denominator": "4"
+    },
+    "partial_auc": {
+      "numerator": "1",
+      "denominator": "32"
+    },
+    "mean_tpr_over_fpr": {
+      "numerator": "1",
+      "denominator": "8"
+    }
+  },
+  "hotelling": {
+    "observation_count": 4,
+    "dimension": 2,
+    "mean_difference": [
+      {
+        "numerator": "1",
+        "denominator": "1"
+      },
+      {
+        "numerator": "3",
+        "denominator": "4"
+      }
+    ],
+    "t_squared": {
+      "numerator": "13",
+      "denominator": "5"
+    },
+    "f_statistic": {
+      "numerator": "13",
+      "denominator": "15"
+    },
+    "numerator_df": 2,
+    "denominator_df": 2
+  },
+  "decomposition": {
+    "group0_count": 2,
+    "group1_count": 2,
+    "group0_slope": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "group1_slope": {
+      "numerator": "3",
+      "denominator": "1"
+    },
+    "group0_intercept": {
+      "numerator": "1",
+      "denominator": "1"
+    },
+    "group1_intercept": {
+      "numerator": "-1",
+      "denominator": "1"
+    },
+    "mean_gap_1_minus_0": {
+      "numerator": "3",
+      "denominator": "1"
+    },
+    "endowment_component": {
+      "numerator": "3",
+      "denominator": "1"
+    },
+    "coefficient_component": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  }
+}

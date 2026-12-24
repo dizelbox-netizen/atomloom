@@ -1,0 +1,312 @@
+{
+  "gyo_edges": [
+    [
+      "a",
+      "b"
+    ],
+    [
+      "b",
+      "c"
+    ],
+    [
+      "c",
+      "d"
+    ]
+  ],
+  "semi_relations": [
+    {
+      "fields": [
+        "a",
+        "b"
+      ],
+      "rows": [
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "fields": [
+        "b",
+        "c"
+      ],
+      "rows": [
+        [
+          2,
+          8
+        ],
+        [
+          3,
+          9
+        ],
+        [
+          5,
+          10
+        ]
+      ]
+    },
+    {
+      "fields": [
+        "c"
+      ],
+      "rows": [
+        [
+          8
+        ],
+        [
+          10
+        ]
+      ]
+    }
+  ],
+  "semi_parents": [
+    -1,
+    0,
+    1
+  ],
+  "cover_edges": [
+    [
+      "a",
+      "b"
+    ],
+    [
+      "b",
+      "c"
+    ],
+    [
+      "a",
+      "c"
+    ]
+  ],
+  "cover_costs": [
+    1,
+    1,
+    1
+  ],
+  "hist_left": [
+    {
+      "key": 1,
+      "count": 4
+    },
+    {
+      "key": 2,
+      "count": 2
+    },
+    {
+      "key": null,
+      "count": 3
+    }
+  ],
+  "hist_right": [
+    {
+      "key": 1,
+      "count": 5
+    },
+    {
+      "key": 3,
+      "count": 2
+    },
+    {
+      "key": null,
+      "count": 1
+    }
+  ],
+  "merge_left": [
+    {
+      "key": 1,
+      "count": 4
+    },
+    {
+      "key": 2,
+      "count": 2
+    },
+    {
+      "key": null,
+      "count": 3
+    }
+  ],
+  "merge_right": [
+    {
+      "key": 1,
+      "count": 5
+    },
+    {
+      "key": 3,
+      "count": 2
+    },
+    {
+      "key": null,
+      "count": 1
+    }
+  ],
+  "merge_memory_rows": 2,
+  "hash_partitions": [
+    {
+      "left": 4,
+      "right": 2
+    },
+    {
+      "left": 5,
+      "right": 6
+    },
+    {
+      "left": 0,
+      "right": 10
+    }
+  ],
+  "hash_memory_rows": 3,
+  "index_index_fields": [
+    "a",
+    "b",
+    "c"
+  ],
+  "index_predicates": [
+    {
+      "field": "c",
+      "op": "eq"
+    },
+    {
+      "field": "a",
+      "op": "eq"
+    },
+    {
+      "field": "b",
+      "op": "range"
+    }
+  ],
+  "index_projected": [
+    "c"
+  ],
+  "portfolio_sizes": [
+    3,
+    2,
+    4
+  ],
+  "portfolio_baseline": [
+    10,
+    9
+  ],
+  "portfolio_costs": [
+    [
+      2,
+      5,
+      0
+    ],
+    [
+      7,
+      2,
+      4
+    ]
+  ],
+  "portfolio_budget": 5,
+  "predicate_rows": [
+    {
+      "a": 1,
+      "b": null
+    },
+    {
+      "a": 2,
+      "b": 3
+    },
+    {
+      "a": null,
+      "b": 4
+    },
+    {
+      "a": 3,
+      "b": 1
+    }
+  ],
+  "predicate_predicate": {
+    "op": "and",
+    "args": [
+      {
+        "op": "ge",
+        "left": {
+          "field": "a"
+        },
+        "right": {
+          "value": 2
+        }
+      },
+      {
+        "op": "not",
+        "arg": {
+          "op": "eq",
+          "left": {
+            "field": "b"
+          },
+          "right": {
+            "value": 1
+          }
+        }
+      }
+    ]
+  },
+  "anti_left": [
+    null,
+    1,
+    2,
+    3
+  ],
+  "anti_right": [
+    null,
+    1,
+    3
+  ],
+  "provenance_relations": [
+    {
+      "fields": [
+        "a",
+        "b"
+      ],
+      "rows": [
+        {
+          "values": [
+            1,
+            2
+          ],
+          "token": "x"
+        },
+        {
+          "values": [
+            1,
+            2
+          ],
+          "token": "y"
+        }
+      ]
+    },
+    {
+      "fields": [
+        "b"
+      ],
+      "rows": [
+        {
+          "values": [
+            2
+          ],
+          "token": "x"
+        },
+        {
+          "values": [
+            2
+          ],
+          "token": "z"
+        }
+      ]
+    }
+  ],
+  "provenance_projected": [
+    "a"
+  ]
+}

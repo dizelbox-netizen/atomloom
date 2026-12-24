@@ -1,0 +1,224 @@
+loom bundle 1;
+def local.market_signal@1.0.0 {
+  loom 1;
+  formula market_signal;
+  input state: object;
+  input eligible: bool;
+  input checked_close: int64;
+  input open: int64;
+  input high: int64;
+  input low: int64;
+  input volume: int64;
+  input session_ok: bool;
+  let c1 = object.get_int64@1.0.0(object=$inputs.state,field="c1");
+  let c2 = object.get_int64@1.0.0(object=$inputs.state,field="c2");
+  let c3 = object.get_int64@1.0.0(object=$inputs.state,field="c3");
+  let c4 = object.get_int64@1.0.0(object=$inputs.state,field="c4");
+  let h1 = object.get_int64@1.0.0(object=$inputs.state,field="h1");
+  let h2 = object.get_int64@1.0.0(object=$inputs.state,field="h2");
+  let h3 = object.get_int64@1.0.0(object=$inputs.state,field="h3");
+  let h4 = object.get_int64@1.0.0(object=$inputs.state,field="h4");
+  let l1 = object.get_int64@1.0.0(object=$inputs.state,field="l1");
+  let l2 = object.get_int64@1.0.0(object=$inputs.state,field="l2");
+  let l3 = object.get_int64@1.0.0(object=$inputs.state,field="l3");
+  let l4 = object.get_int64@1.0.0(object=$inputs.state,field="l4");
+  let o1 = object.get_int64@1.0.0(object=$inputs.state,field="o1");
+  let o2 = object.get_int64@1.0.0(object=$inputs.state,field="o2");
+  let o3 = object.get_int64@1.0.0(object=$inputs.state,field="o3");
+  let o4 = object.get_int64@1.0.0(object=$inputs.state,field="o4");
+  let v1 = object.get_int64@1.0.0(object=$inputs.state,field="v1");
+  let v2 = object.get_int64@1.0.0(object=$inputs.state,field="v2");
+  let v3 = object.get_int64@1.0.0(object=$inputs.state,field="v3");
+  let v4 = object.get_int64@1.0.0(object=$inputs.state,field="v4");
+  let streak = object.get_int64@1.0.0(object=$inputs.state,field="streak");
+  let can_continue = logic.and@1.0.0(a=$inputs.eligible,b=$inputs.session_ok);
+  let enough = logic.greater@1.0.0(a=$steps.streak,b=3);
+  let warm = logic.and@1.0.0(a=$steps.can_continue,b=$steps.enough);
+  let liquid = logic.greater@1.0.0(a=$inputs.volume,b=0);
+  let ready = logic.and@1.0.0(a=$steps.warm,b=$steps.liquid);
+  let streak_plus = integer.add@1.0.0(left=$steps.streak,right=1);
+  let fresh_box = logic.choose_object@1.0.0(condition=$inputs.session_ok,yes={"n":1},no={"n":0});
+  let next_box = object.set_int64@1.0.0(object={},field="n",value=$steps.streak_plus);
+  let nbox = logic.choose_object@1.0.0(condition=$steps.can_continue,yes=$steps.next_box,no=$steps.fresh_box);
+  let streak_next = object.get_int64@1.0.0(object=$steps.nbox,field="n");
+  let rule0 = logic.less@1.0.0(a=$inputs.checked_close,b=$inputs.open);
+  let next_signal = logic.and@1.0.0(a=$steps.ready,b=$steps.rule0);
+
+  let hist_c4 = object.set_int64@1.0.0(object=$inputs.state,field="c4",value=$steps.c3);
+  let hist_c3 = object.set_int64@1.0.0(object=$steps.hist_c4,field="c3",value=$steps.c2);
+  let hist_c2 = object.set_int64@1.0.0(object=$steps.hist_c3,field="c2",value=$steps.c1);
+  let hist_c1 = object.set_int64@1.0.0(object=$steps.hist_c2,field="c1",value=$inputs.checked_close);
+  let hist_h4 = object.set_int64@1.0.0(object=$steps.hist_c1,field="h4",value=$steps.h3);
+  let hist_h3 = object.set_int64@1.0.0(object=$steps.hist_h4,field="h3",value=$steps.h2);
+  let hist_h2 = object.set_int64@1.0.0(object=$steps.hist_h3,field="h2",value=$steps.h1);
+  let hist_h1 = object.set_int64@1.0.0(object=$steps.hist_h2,field="h1",value=$inputs.high);
+  let hist_l4 = object.set_int64@1.0.0(object=$steps.hist_h1,field="l4",value=$steps.l3);
+  let hist_l3 = object.set_int64@1.0.0(object=$steps.hist_l4,field="l3",value=$steps.l2);
+  let hist_l2 = object.set_int64@1.0.0(object=$steps.hist_l3,field="l2",value=$steps.l1);
+  let hist_l1 = object.set_int64@1.0.0(object=$steps.hist_l2,field="l1",value=$inputs.low);
+  let hist_o4 = object.set_int64@1.0.0(object=$steps.hist_l1,field="o4",value=$steps.o3);
+  let hist_o3 = object.set_int64@1.0.0(object=$steps.hist_o4,field="o3",value=$steps.o2);
+  let hist_o2 = object.set_int64@1.0.0(object=$steps.hist_o3,field="o2",value=$steps.o1);
+  let hist_o1 = object.set_int64@1.0.0(object=$steps.hist_o2,field="o1",value=$inputs.open);
+  let hist_v4 = object.set_int64@1.0.0(object=$steps.hist_o1,field="v4",value=$steps.v3);
+  let hist_v3 = object.set_int64@1.0.0(object=$steps.hist_v4,field="v3",value=$steps.v2);
+  let hist_v2 = object.set_int64@1.0.0(object=$steps.hist_v3,field="v2",value=$steps.v1);
+  let hist_v1 = object.set_int64@1.0.0(object=$steps.hist_v2,field="v1",value=$inputs.volume);
+  let final_state = object.set_int64@1.0.0(object=$steps.hist_v1,field="streak",value=$steps.streak_next);
+  output next_signal = $steps.next_signal;
+  output history = $steps.final_state;
+}
+# All state transitions are explicit pure stock atoms; no market connection.
+def local.paper_bar@1.0.0 {
+  loom 1;
+  formula paper_bar;
+  input item: object;
+  input state: object;
+
+  # Closed signed-int64 OHLC bar; half-open [start,end).
+  let keys = object.keys@1.0.0(object=$inputs.item);
+  let shape_ok = logic.equal_array@1.0.0(a=$steps.keys,b=["close","end","high","low","open","session_ok","start","volume"]);
+  let start = object.get_int64@1.0.0(object=$inputs.item,field="start");
+  let end = object.get_int64@1.0.0(object=$inputs.item,field="end");
+  let open = object.get_int64@1.0.0(object=$inputs.item,field="open");
+  let high = object.get_int64@1.0.0(object=$inputs.item,field="high");
+  let low = object.get_int64@1.0.0(object=$inputs.item,field="low");
+  let close = object.get_int64@1.0.0(object=$inputs.item,field="close");
+  let volume = object.get_int64@1.0.0(object=$inputs.item,field="volume");
+  let session_ok = object.get_bool@1.0.0(object=$inputs.item,field="session_ok");
+  let volume_low = logic.less@1.0.0(a=$steps.volume,b=0);
+  let volume_high = logic.greater@1.0.0(a=$steps.volume,b=1000000000000);
+  let volume_bad = logic.or@1.0.0(a=$steps.volume_low,b=$steps.volume_high);
+  let volume_valid = logic.not@1.0.0(a=$steps.volume_bad);
+  let positive_low = logic.greater@1.0.0(a=$steps.low,b=0);
+  let prices_volume_ok = logic.and@1.0.0(a=$steps.volume_valid,b=$steps.positive_low);
+  let span_ok = logic.less@1.0.0(a=$steps.start,b=$steps.end);
+  let open_below = logic.less@1.0.0(a=$steps.open,b=$steps.low);
+  let close_below = logic.less@1.0.0(a=$steps.close,b=$steps.low);
+  let open_above = logic.greater@1.0.0(a=$steps.open,b=$steps.high);
+  let close_above = logic.greater@1.0.0(a=$steps.close,b=$steps.high);
+  let below = logic.or@1.0.0(a=$steps.open_below,b=$steps.close_below);
+  let above = logic.or@1.0.0(a=$steps.open_above,b=$steps.close_above);
+  let ohlc_bad = logic.or@1.0.0(a=$steps.below,b=$steps.above);
+  let too_low = logic.less@1.0.0(a=$steps.low,b=-1000000000000);
+  let too_high = logic.greater@1.0.0(a=$steps.high,b=1000000000000);
+  let price_bad = logic.or@1.0.0(a=$steps.too_low,b=$steps.too_high);
+  let values_bad = logic.or@1.0.0(a=$steps.ohlc_bad,b=$steps.price_bad);
+  let values_ok = logic.not@1.0.0(a=$steps.values_bad);
+
+  # The previous observation is available only after its close.
+  let seen = object.get_bool@1.0.0(object=$inputs.state,field="seen");
+  let prev_end = object.get_int64@1.0.0(object=$inputs.state,field="prev_end");
+  let prior_signal = object.get_bool@1.0.0(object=$inputs.state,field="prior_signal");
+  let too_early = logic.less@1.0.0(a=$steps.start,b=$steps.prev_end);
+  let overlap = logic.and@1.0.0(a=$steps.seen,b=$steps.too_early);
+  let order_ok = logic.not@1.0.0(a=$steps.overlap);
+  let valid_shape = logic.and@1.0.0(a=$steps.shape_ok,b=$steps.span_ok);
+  let valid_values = logic.and@1.0.0(a=$steps.values_ok,b=$steps.order_ok);
+  let valid_base = logic.and@1.0.0(a=$steps.valid_shape,b=$steps.valid_values);
+  let valid = logic.and@1.0.0(a=$steps.valid_base,b=$steps.prices_volume_ok);
+  assert checked_close when $steps.valid then integer.add@1.0.0(left=$steps.close,right=0);
+
+  # Explicit paper position: only prior bullish bar AND contiguous interval.
+  let touches = logic.equal_int64@1.0.0(a=$steps.start,b=$steps.prev_end);
+  let eligible = logic.and@1.0.0(a=$steps.seen,b=$steps.touches);
+  let prior_trade = logic.and@1.0.0(a=$steps.eligible,b=$steps.prior_signal);
+  let trade = logic.and@1.0.0(a=$steps.prior_trade,b=$steps.session_ok);
+  let units_box = logic.choose_object@1.0.0(condition=$steps.trade,yes={"n":1},no={"n":0});
+  # Conservative synthetic funding: reserve nonnegative entry price and both fixed fees.
+  # A proposed trade that cannot be funded refuses the whole run; no borrowing model.
+  let prev_wealth = object.get_int64@1.0.0(object=$inputs.state,field="wealth");
+  let entry_fee = object.get_int64@1.0.0(object=$inputs.state,field="entry_cost");
+  let exit_fee = object.get_int64@1.0.0(object=$inputs.state,field="exit_cost");
+  let both_fees = integer.add@1.0.0(left=$steps.entry_fee,right=$steps.exit_fee);
+  let positive_open = logic.greater@1.0.0(a=$steps.open,b=0);
+  let open_box = object.set_int64@1.0.0(object={},field="n",value=$steps.open);
+  let charge_box = logic.choose_object@1.0.0(condition=$steps.positive_open,yes=$steps.open_box,no={"n":0});
+  let charge = object.get_int64@1.0.0(object=$steps.charge_box,field="n");
+  let reserve = integer.add@1.0.0(left=$steps.charge,right=$steps.both_fees);
+  let cash_short = logic.less@1.0.0(a=$steps.prev_wealth,b=$steps.reserve);
+  let unfunded = logic.and@1.0.0(a=$steps.trade,b=$steps.cash_short);
+  let capital_ok = logic.not@1.0.0(a=$steps.unfunded);
+  assert units when $steps.capital_ok then object.get_int64@1.0.0(object=$steps.units_box,field="n");
+  let capital_required = integer.multiply@1.0.0(left=$steps.reserve,right=$steps.units);
+  let signal_reason = logic.choose_string@1.0.0(condition=$steps.trade,yes="prior_signal_true",no="not_admitted_or_no_signal");
+  let gap_reason = logic.choose_string@1.0.0(condition=$steps.eligible,yes=$steps.signal_reason,no="gap_no_fill");
+  let reason = logic.choose_string@1.0.0(condition=$steps.seen,yes=$steps.gap_reason,no="first_observation");
+
+  # The bar close is used only to settle this bar and set the NEXT signal.
+  let neg_open = integer.multiply@1.0.0(left=$steps.open,right=-1);
+  let range = integer.add@1.0.0(left=$steps.checked_close,right=$steps.neg_open);
+  let gross = integer.multiply@1.0.0(left=$steps.range,right=$steps.units);
+  let paid = integer.multiply@1.0.0(left=$steps.both_fees,right=$steps.units);
+  let neg_paid = integer.multiply@1.0.0(left=$steps.paid,right=-1);
+  let net = integer.add@1.0.0(left=$steps.gross,right=$steps.neg_paid);
+  let wealth = integer.add@1.0.0(left=$steps.prev_wealth,right=$steps.net);
+  let prev_peak = object.get_int64@1.0.0(object=$inputs.state,field="peak");
+  let new_peak = logic.greater@1.0.0(a=$steps.wealth,b=$steps.prev_peak);
+  let wealth_box = object.set_int64@1.0.0(object={},field="n",value=$steps.wealth);
+  let old_peak_box = object.set_int64@1.0.0(object={},field="n",value=$steps.prev_peak);
+  let peak_box = logic.choose_object@1.0.0(condition=$steps.new_peak,yes=$steps.wealth_box,no=$steps.old_peak_box);
+  let peak = object.get_int64@1.0.0(object=$steps.peak_box,field="n");
+  let neg_wealth = integer.multiply@1.0.0(left=$steps.wealth,right=-1);
+  let drawdown = integer.add@1.0.0(left=$steps.peak,right=$steps.neg_wealth);
+  let old_dd = object.get_int64@1.0.0(object=$inputs.state,field="max_drawdown");
+  let new_dd = logic.greater@1.0.0(a=$steps.drawdown,b=$steps.old_dd);
+  let dd_box = object.set_int64@1.0.0(object={},field="n",value=$steps.drawdown);
+  let old_dd_box = object.set_int64@1.0.0(object={},field="n",value=$steps.old_dd);
+  let max_dd_box = logic.choose_object@1.0.0(condition=$steps.new_dd,yes=$steps.dd_box,no=$steps.old_dd_box);
+  let max_dd = object.get_int64@1.0.0(object=$steps.max_dd_box,field="n");
+  let features = local.market_signal@1.0.0(state=$inputs.state,eligible=$steps.eligible,checked_close=$steps.checked_close,open=$steps.open,high=$steps.high,low=$steps.low,volume=$steps.volume,session_ok=$steps.session_ok);
+  let next_signal = object.get_bool@1.0.0(object=$steps.features,field="next_signal");
+  let history = object.get_object@1.0.0(object=$steps.features,field="history");
+
+  # State snapshot is the ledger row. Both positions outside the bar are zero.
+  let s01 = object.set_object@1.0.0(object=$steps.history,field="bar",value=$inputs.item);
+  let s02 = object.set_bool@1.0.0(object=$steps.s01,field="decision_signal",value=$steps.prior_signal);
+  let s03 = object.set_bool@1.0.0(object=$steps.s02,field="eligible",value=$steps.eligible);
+  let s04 = object.set_int64@1.0.0(object=$steps.s03,field="units_during",value=$steps.units);
+  let s05 = object.set_string@1.0.0(object=$steps.s04,field="reason",value=$steps.reason);
+  let s06 = object.set_int64@1.0.0(object=$steps.s05,field="gross_delta",value=$steps.gross);
+  let s07 = object.set_int64@1.0.0(object=$steps.s06,field="cost",value=$steps.paid);
+  let s08 = object.set_int64@1.0.0(object=$steps.s07,field="net_delta",value=$steps.net);
+  let s09 = object.set_int64@1.0.0(object=$steps.s08,field="wealth",value=$steps.wealth);
+  let s10 = object.set_int64@1.0.0(object=$steps.s09,field="peak",value=$steps.peak);
+  let s11 = object.set_int64@1.0.0(object=$steps.s10,field="drawdown",value=$steps.drawdown);
+  let s12 = object.set_int64@1.0.0(object=$steps.s11,field="max_drawdown",value=$steps.max_dd);
+  let s13 = object.set_bool@1.0.0(object=$steps.s12,field="seen",value=true);
+  let s14 = object.set_int64@1.0.0(object=$steps.s13,field="prev_end",value=$steps.end);
+  let s15 = object.set_bool@1.0.0(object=$steps.s14,field="prior_signal",value=$steps.next_signal);
+  let s16 = object.set_int64@1.0.0(object=$steps.s15,field="capital_required",value=$steps.capital_required);
+  output state = $steps.s16;
+}
+entry {
+  loom 1;
+  formula body_reversion;
+  input bars: records;
+  input initial_wealth: int64;
+  input entry_cost: int64;
+  input exit_cost: int64;
+
+  # Bounds keep the illustrative ledger exact with fixed-width integer arithmetic.
+  let count = records.count@1.0.0(rows=$inputs.bars);
+  let bounded = logic.less@1.0.0(a=$steps.count,b=65);
+  let initial_low = logic.less@1.0.0(a=$inputs.initial_wealth,b=0);
+  let initial_high = logic.greater@1.0.0(a=$inputs.initial_wealth,b=1000000000000);
+  let initial_bad = logic.or@1.0.0(a=$steps.initial_low,b=$steps.initial_high);
+  let entry_low = logic.less@1.0.0(a=$inputs.entry_cost,b=0);
+  let entry_high = logic.greater@1.0.0(a=$inputs.entry_cost,b=1000000000000);
+  let exit_low = logic.less@1.0.0(a=$inputs.exit_cost,b=0);
+  let exit_high = logic.greater@1.0.0(a=$inputs.exit_cost,b=1000000000000);
+  let entry_bad = logic.or@1.0.0(a=$steps.entry_low,b=$steps.entry_high);
+  let exit_bad = logic.or@1.0.0(a=$steps.exit_low,b=$steps.exit_high);
+  let fee_bad = logic.or@1.0.0(a=$steps.entry_bad,b=$steps.exit_bad);
+  let any_bad = logic.or@1.0.0(a=$steps.initial_bad,b=$steps.fee_bad);
+  let settings_ok = logic.not@1.0.0(a=$steps.any_bad);
+  let valid = logic.and@1.0.0(a=$steps.bounded,b=$steps.settings_ok);
+  assert accepted when $steps.valid then object.set_int64@1.0.0(object={"seen":false,"prev_end":0,"prior_signal":false,"max_drawdown":0,"position_before":0,"position_after":0,"streak":0,"c1":0,"c2":0,"c3":0,"c4":0,"h1":0,"h2":0,"h3":0,"h4":0,"l1":0,"l2":0,"l3":0,"l4":0,"o1":0,"o2":0,"o3":0,"o4":0,"v1":0,"v2":0,"v3":0,"v4":0},field="wealth",value=$inputs.initial_wealth);
+  let initial_peak = object.set_int64@1.0.0(object=$steps.accepted,field="peak",value=$inputs.initial_wealth);
+  let entry = object.set_int64@1.0.0(object=$steps.initial_peak,field="entry_cost",value=$inputs.entry_cost);
+  let initial = object.set_int64@1.0.0(object=$steps.entry,field="exit_cost",value=$inputs.exit_cost);
+  scan ledger then local.paper_bar@1.0.0(items=$inputs.bars,state=$steps.initial);
+  output initial_state = $steps.initial;
+  output ledger = $steps.ledger;
+}

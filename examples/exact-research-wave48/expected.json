@@ -1,0 +1,125 @@
+{
+  "huber": {
+    "sample_count": 2,
+    "minimizer_lower": {
+      "numerator": "2",
+      "denominator": "1"
+    },
+    "minimizer_upper": {
+      "numerator": "8",
+      "denominator": "1"
+    },
+    "midpoint": {
+      "numerator": "5",
+      "denominator": "1"
+    },
+    "doubled_loss": {
+      "numerator": "32",
+      "denominator": "1"
+    }
+  },
+  "brier_bounds": {
+    "sample_count": 3,
+    "unknown_outcomes": 1,
+    "left_mean_brier": {
+      "lower": {
+        "numerator": "13",
+        "denominator": "48"
+      },
+      "upper": {
+        "numerator": "13",
+        "denominator": "48"
+      }
+    },
+    "right_mean_brier": {
+      "lower": {
+        "numerator": "3",
+        "denominator": "16"
+      },
+      "upper": {
+        "numerator": "25",
+        "denominator": "48"
+      }
+    },
+    "paired_right_minus_left_mean_brier": {
+      "lower": {
+        "numerator": "-1",
+        "denominator": "12"
+      },
+      "upper": {
+        "numerator": "1",
+        "denominator": "4"
+      }
+    },
+    "paired_sign_evidence": "sign_not_identified"
+  },
+  "estimability": {
+    "row_count": 2,
+    "parameter_count": 3,
+    "rank": 2,
+    "contrasts": [
+      {
+        "ordinal": 0,
+        "estimable": true,
+        "row_weights": [
+          {
+            "numerator": "1",
+            "denominator": "1"
+          },
+          {
+            "numerator": "1",
+            "denominator": "1"
+          }
+        ],
+        "null_witness": null
+      },
+      {
+        "ordinal": 1,
+        "estimable": false,
+        "row_weights": null,
+        "null_witness": [
+          {
+            "numerator": "-1",
+            "denominator": "1"
+          },
+          {
+            "numerator": "-1",
+            "denominator": "1"
+          },
+          {
+            "numerator": "1",
+            "denominator": "1"
+          }
+        ]
+      },
+      {
+        "ordinal": 2,
+        "estimable": true,
+        "row_weights": [
+          {
+            "numerator": "0",
+            "denominator": "1"
+          },
+          {
+            "numerator": "0",
+            "denominator": "1"
+          }
+        ],
+        "null_witness": null
+      }
+    ]
+  },
+  "rand": {
+    "sample_count": 4,
+    "pair_count": 6,
+    "same_both": 1,
+    "same_left_only": 1,
+    "same_right_only": 2,
+    "different_both": 2,
+    "adjusted_rand_defined": true,
+    "adjusted_rand_index": {
+      "numerator": "0",
+      "denominator": "1"
+    }
+  }
+}

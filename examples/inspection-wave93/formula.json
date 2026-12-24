@@ -1,0 +1,300 @@
+{
+  "schema": 1,
+  "name": "inspection_lab",
+  "inputs": {
+    "single_population": "int64",
+    "single_defects": "int64",
+    "single_sample": "int64",
+    "single_accept_max": "int64",
+    "sequential_population": "int64",
+    "sequential_defects": "int64",
+    "sequential_stages": "records",
+    "invert_population": "int64",
+    "invert_sample": "int64",
+    "invert_observed": "int64",
+    "invert_tail": "object",
+    "minimum_population": "int64",
+    "minimum_good_defects": "int64",
+    "minimum_bad_defects": "int64",
+    "minimum_max_good_reject": "object",
+    "minimum_max_bad_accept": "object",
+    "aoq_population": "int64",
+    "aoq_sample": "int64",
+    "aoq_accept_max": "int64",
+    "strat_strata": "records",
+    "allocate_strata": "records",
+    "allocate_maximum_cost": "int64",
+    "allocate_minimum_detection": "object",
+    "screen_trials": "int64",
+    "screen_reject_min": "int64",
+    "screen_defective_prior": "object",
+    "screen_true_positive": "object",
+    "screen_false_positive": "object",
+    "alarm_window": "int64",
+    "alarm_minimum_ones": "int64",
+    "alarm_horizon": "int64",
+    "alarm_p": "object",
+    "ewma_samples": "array",
+    "ewma_initial": "int64",
+    "ewma_alpha": "object",
+    "ewma_lower": "int64",
+    "ewma_upper": "int64",
+    "policy_population": "int64",
+    "policy_prior": "records",
+    "policy_good_max": "int64",
+    "policy_max_draws": "int64",
+    "policy_draw_cost": "int64",
+    "policy_bad_accept_cost": "int64",
+    "policy_good_reject_cost": "int64"
+  },
+  "steps": [
+    {
+      "id": "single",
+      "use": "inspection.single_lot_rectification_int@1.0.0",
+      "with": {
+        "population": {
+          "ref": "inputs.single_population"
+        },
+        "defects": {
+          "ref": "inputs.single_defects"
+        },
+        "sample": {
+          "ref": "inputs.single_sample"
+        },
+        "accept_max": {
+          "ref": "inputs.single_accept_max"
+        }
+      }
+    },
+    {
+      "id": "sequential",
+      "use": "inspection.grouped_sequential_lot_plan_int@1.0.0",
+      "with": {
+        "population": {
+          "ref": "inputs.sequential_population"
+        },
+        "defects": {
+          "ref": "inputs.sequential_defects"
+        },
+        "stages": {
+          "ref": "inputs.sequential_stages"
+        }
+      }
+    },
+    {
+      "id": "invert",
+      "use": "inspection.invert_lot_count_equal_tails_int@1.0.0",
+      "with": {
+        "population": {
+          "ref": "inputs.invert_population"
+        },
+        "sample": {
+          "ref": "inputs.invert_sample"
+        },
+        "observed": {
+          "ref": "inputs.invert_observed"
+        },
+        "tail": {
+          "ref": "inputs.invert_tail"
+        }
+      }
+    },
+    {
+      "id": "minimum",
+      "use": "inspection.minimum_two_risk_sampling_plan_int@1.0.0",
+      "with": {
+        "population": {
+          "ref": "inputs.minimum_population"
+        },
+        "good_defects": {
+          "ref": "inputs.minimum_good_defects"
+        },
+        "bad_defects": {
+          "ref": "inputs.minimum_bad_defects"
+        },
+        "max_good_reject": {
+          "ref": "inputs.minimum_max_good_reject"
+        },
+        "max_bad_accept": {
+          "ref": "inputs.minimum_max_bad_accept"
+        }
+      }
+    },
+    {
+      "id": "aoq",
+      "use": "inspection.maximum_rectified_outgoing_defects_int@1.0.0",
+      "with": {
+        "population": {
+          "ref": "inputs.aoq_population"
+        },
+        "sample": {
+          "ref": "inputs.aoq_sample"
+        },
+        "accept_max": {
+          "ref": "inputs.aoq_accept_max"
+        }
+      }
+    },
+    {
+      "id": "strat",
+      "use": "inspection.stratified_detection_probability_int@1.0.0",
+      "with": {
+        "strata": {
+          "ref": "inputs.strat_strata"
+        }
+      }
+    },
+    {
+      "id": "allocate",
+      "use": "inspection.minimum_cost_stratified_detection_int@1.0.0",
+      "with": {
+        "strata": {
+          "ref": "inputs.allocate_strata"
+        },
+        "maximum_cost": {
+          "ref": "inputs.allocate_maximum_cost"
+        },
+        "minimum_detection": {
+          "ref": "inputs.allocate_minimum_detection"
+        }
+      }
+    },
+    {
+      "id": "screen",
+      "use": "inspection.repeat_screen_binary_decision_int@1.0.0",
+      "with": {
+        "trials": {
+          "ref": "inputs.screen_trials"
+        },
+        "reject_min": {
+          "ref": "inputs.screen_reject_min"
+        },
+        "defective_prior": {
+          "ref": "inputs.screen_defective_prior"
+        },
+        "true_positive": {
+          "ref": "inputs.screen_true_positive"
+        },
+        "false_positive": {
+          "ref": "inputs.screen_false_positive"
+        }
+      }
+    },
+    {
+      "id": "alarm",
+      "use": "inspection.binary_window_first_alarm_int@1.0.0",
+      "with": {
+        "window": {
+          "ref": "inputs.alarm_window"
+        },
+        "minimum_ones": {
+          "ref": "inputs.alarm_minimum_ones"
+        },
+        "horizon": {
+          "ref": "inputs.alarm_horizon"
+        },
+        "p": {
+          "ref": "inputs.alarm_p"
+        }
+      }
+    },
+    {
+      "id": "ewma",
+      "use": "inspection.ewma_limit_trace_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.ewma_samples"
+        },
+        "initial": {
+          "ref": "inputs.ewma_initial"
+        },
+        "alpha": {
+          "ref": "inputs.ewma_alpha"
+        },
+        "lower": {
+          "ref": "inputs.ewma_lower"
+        },
+        "upper": {
+          "ref": "inputs.ewma_upper"
+        }
+      }
+    },
+    {
+      "id": "policy",
+      "use": "inspection.optimal_finite_lot_stop_policy_int@1.0.0",
+      "with": {
+        "population": {
+          "ref": "inputs.policy_population"
+        },
+        "prior": {
+          "ref": "inputs.policy_prior"
+        },
+        "good_max": {
+          "ref": "inputs.policy_good_max"
+        },
+        "max_draws": {
+          "ref": "inputs.policy_max_draws"
+        },
+        "draw_cost": {
+          "ref": "inputs.policy_draw_cost"
+        },
+        "bad_accept_cost": {
+          "ref": "inputs.policy_bad_accept_cost"
+        },
+        "good_reject_cost": {
+          "ref": "inputs.policy_good_reject_cost"
+        }
+      }
+    },
+    {
+      "id": "feasible",
+      "use": "object.get_bool@1.0.0",
+      "with": {
+        "object": {
+          "ref": "steps.minimum"
+        },
+        "field": {
+          "value": "feasible"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "single": {
+      "ref": "steps.single"
+    },
+    "sequential": {
+      "ref": "steps.sequential"
+    },
+    "invert": {
+      "ref": "steps.invert"
+    },
+    "minimum": {
+      "ref": "steps.minimum"
+    },
+    "aoq": {
+      "ref": "steps.aoq"
+    },
+    "strat": {
+      "ref": "steps.strat"
+    },
+    "allocate": {
+      "ref": "steps.allocate"
+    },
+    "screen": {
+      "ref": "steps.screen"
+    },
+    "alarm": {
+      "ref": "steps.alarm"
+    },
+    "ewma": {
+      "ref": "steps.ewma"
+    },
+    "policy": {
+      "ref": "steps.policy"
+    },
+    "feasible": {
+      "ref": "steps.feasible"
+    }
+  }
+}

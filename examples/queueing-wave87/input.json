@@ -1,0 +1,150 @@
+{
+  "stationary_birth_rates": [
+    2,
+    1
+  ],
+  "stationary_death_rates": [
+    1,
+    3
+  ],
+  "absorb_birth_rates": [
+    3,
+    2,
+    4
+  ],
+  "absorb_death_rates": [
+    1,
+    2,
+    5
+  ],
+  "engset_sources": 5,
+  "engset_servers": 2,
+  "engset_arrival_rate": 2,
+  "engset_service_rate": 3,
+  "mg1_service": [
+    {
+      "duration": 1,
+      "weight": 2
+    },
+    {
+      "duration": 3,
+      "weight": 1
+    }
+  ],
+  "mg1_arrival_numerator": 1,
+  "mg1_arrival_denominator": 4,
+  "fcfs_jobs": [
+    {
+      "arrival": 0,
+      "work": 5,
+      "patience": 0
+    },
+    {
+      "arrival": 0,
+      "work": 3,
+      "patience": 0
+    },
+    {
+      "arrival": 1,
+      "work": 2,
+      "patience": 2
+    },
+    {
+      "arrival": 1,
+      "work": 1,
+      "patience": 1
+    },
+    {
+      "arrival": 2,
+      "work": 2,
+      "patience": 8
+    },
+    {
+      "arrival": 3,
+      "work": 1,
+      "patience": 5
+    }
+  ],
+  "fcfs_servers": 2,
+  "fcfs_waiting_capacity": 2,
+  "ps_jobs": [
+    {
+      "arrival": 3,
+      "work": 2
+    },
+    {
+      "arrival": 0,
+      "work": 5
+    },
+    {
+      "arrival": 0,
+      "work": 1
+    },
+    {
+      "arrival": 4,
+      "work": 1
+    }
+  ],
+  "envelope_cumulative": [
+    0,
+    2,
+    2,
+    6,
+    7,
+    10
+  ],
+  "conv_left": [
+    0,
+    2,
+    4,
+    6,
+    8,
+    10
+  ],
+  "conv_right": [
+    0,
+    1,
+    3,
+    5,
+    7,
+    9
+  ],
+  "deconv_left": [
+    0,
+    2,
+    2,
+    6,
+    7,
+    10
+  ],
+  "deconv_right": [
+    0,
+    1,
+    3,
+    5,
+    7,
+    9
+  ],
+  "drr_queues": [
+    [
+      5,
+      1,
+      8
+    ],
+    [
+      2,
+      9
+    ],
+    [],
+    [
+      3,
+      3
+    ]
+  ],
+  "drr_quanta": [
+    3,
+    4,
+    1,
+    2
+  ]
+}

@@ -1,0 +1,455 @@
+{
+  "compatibility": {
+    "old_to_new": {
+      "compatible": true,
+      "issues": []
+    },
+    "new_to_old": {
+      "compatible": false,
+      "issues": [
+        {
+          "id": 6,
+          "reason": "missing_required"
+        }
+      ]
+    }
+  },
+  "coverage": {
+    "valid": true,
+    "missing": [],
+    "status_mismatch": [],
+    "gaps": [],
+    "overlaps": [],
+    "outside": []
+  },
+  "migrated": {
+    "rows": [
+      {
+        "id": "A:1",
+        "version": 1,
+        "source": "A",
+        "house": "house-1",
+        "price": 100,
+        "unit": "synthetic_tick"
+      },
+      {
+        "id": "A:2",
+        "version": 1,
+        "source": "A",
+        "house": "house-2",
+        "price": 150,
+        "unit": "synthetic_tick"
+      },
+      {
+        "id": "B:1",
+        "version": 1,
+        "source": "B",
+        "house": "house-1",
+        "price": 110,
+        "unit": "synthetic_tick"
+      },
+      {
+        "id": "B:2",
+        "version": 1,
+        "source": "B",
+        "house": "house-3",
+        "price": 130,
+        "unit": "synthetic_tick"
+      }
+    ],
+    "retired_field_ids": [
+      6
+    ]
+  },
+  "receipts": [
+    {
+      "tx": "batch-1",
+      "event_count": 3,
+      "row_count": 4
+    }
+  ],
+  "versioned_state": [
+    {
+      "id": "A:1",
+      "version": 2,
+      "value": {
+        "source": "A",
+        "house": "house-1",
+        "price": 90,
+        "unit": "synthetic_tick"
+      }
+    },
+    {
+      "id": "B:1",
+      "version": 1,
+      "value": {
+        "source": "B",
+        "house": "house-1",
+        "price": 110,
+        "unit": "synthetic_tick"
+      }
+    },
+    {
+      "id": "B:2",
+      "version": 1,
+      "value": {
+        "source": "B",
+        "house": "house-3",
+        "price": 130,
+        "unit": "synthetic_tick"
+      }
+    },
+    {
+      "id": "B:3",
+      "version": 1,
+      "value": {
+        "source": "B",
+        "house": "house-4",
+        "price": 200,
+        "unit": "synthetic_tick"
+      }
+    }
+  ],
+  "registry": [
+    {
+      "id": "A:1",
+      "version": 2,
+      "source": "A",
+      "house": "house-1",
+      "price": 90,
+      "unit": "synthetic_tick"
+    },
+    {
+      "id": "B:1",
+      "version": 1,
+      "source": "B",
+      "house": "house-1",
+      "price": 110,
+      "unit": "synthetic_tick"
+    },
+    {
+      "id": "B:2",
+      "version": 1,
+      "source": "B",
+      "house": "house-3",
+      "price": 130,
+      "unit": "synthetic_tick"
+    },
+    {
+      "id": "B:3",
+      "version": 1,
+      "source": "B",
+      "house": "house-4",
+      "price": 200,
+      "unit": "synthetic_tick"
+    }
+  ],
+  "changes": [
+    {
+      "id": "A:1",
+      "before": {
+        "id": "A:1",
+        "version": 1,
+        "source": "A",
+        "house": "house-1",
+        "price": 100,
+        "unit": "synthetic_tick"
+      },
+      "after": {
+        "id": "A:1",
+        "version": 2,
+        "source": "A",
+        "house": "house-1",
+        "price": 90,
+        "unit": "synthetic_tick"
+      }
+    },
+    {
+      "id": "B:3",
+      "before": null,
+      "after": {
+        "id": "B:3",
+        "version": 1,
+        "source": "B",
+        "house": "house-4",
+        "price": 200,
+        "unit": "synthetic_tick"
+      }
+    },
+    {
+      "id": "A:2",
+      "before": {
+        "id": "A:2",
+        "version": 1,
+        "source": "A",
+        "house": "house-2",
+        "price": 150,
+        "unit": "synthetic_tick"
+      },
+      "after": null
+    }
+  ],
+  "net_unchanged": [
+    {
+      "id": "B:1",
+      "version": 1,
+      "source": "B",
+      "house": "house-1",
+      "price": 110,
+      "unit": "synthetic_tick"
+    },
+    {
+      "id": "B:2",
+      "version": 1,
+      "source": "B",
+      "house": "house-3",
+      "price": 130,
+      "unit": "synthetic_tick"
+    }
+  ],
+  "signed_delta": [
+    {
+      "row": {
+        "house": "house-1",
+        "id": "A:1",
+        "price": 100,
+        "source": "A",
+        "unit": "synthetic_tick",
+        "version": 1
+      },
+      "count": -1
+    },
+    {
+      "row": {
+        "house": "house-2",
+        "id": "A:2",
+        "price": 150,
+        "source": "A",
+        "unit": "synthetic_tick",
+        "version": 1
+      },
+      "count": -1
+    },
+    {
+      "row": {
+        "house": "house-1",
+        "id": "A:1",
+        "price": 90,
+        "source": "A",
+        "unit": "synthetic_tick",
+        "version": 2
+      },
+      "count": 1
+    },
+    {
+      "row": {
+        "house": "house-4",
+        "id": "B:3",
+        "price": 200,
+        "source": "B",
+        "unit": "synthetic_tick",
+        "version": 1
+      },
+      "count": 1
+    }
+  ],
+  "reconciled_bag": {
+    "state": [
+      {
+        "row": {
+          "house": "house-1",
+          "id": "A:1",
+          "price": 90,
+          "source": "A",
+          "unit": "synthetic_tick",
+          "version": 2
+        },
+        "count": 1
+      },
+      {
+        "row": {
+          "house": "house-1",
+          "id": "B:1",
+          "price": 110,
+          "source": "B",
+          "unit": "synthetic_tick",
+          "version": 1
+        },
+        "count": 1
+      },
+      {
+        "row": {
+          "house": "house-3",
+          "id": "B:2",
+          "price": 130,
+          "source": "B",
+          "unit": "synthetic_tick",
+          "version": 1
+        },
+        "count": 1
+      },
+      {
+        "row": {
+          "house": "house-4",
+          "id": "B:3",
+          "price": 200,
+          "source": "B",
+          "unit": "synthetic_tick",
+          "version": 1
+        },
+        "count": 1
+      }
+    ]
+  },
+  "group_change": {
+    "changes": [
+      {
+        "before": {
+          "key": "A",
+          "count": 2,
+          "sum": "250",
+          "min": 100,
+          "max": 150
+        },
+        "after": {
+          "key": "A",
+          "count": 1,
+          "sum": "90",
+          "min": 90,
+          "max": 90
+        }
+      },
+      {
+        "before": {
+          "key": "B",
+          "count": 2,
+          "sum": "240",
+          "min": 110,
+          "max": 130
+        },
+        "after": {
+          "key": "B",
+          "count": 3,
+          "sum": "440",
+          "min": 110,
+          "max": 200
+        }
+      }
+    ]
+  },
+  "house_support_change": {
+    "changes": [
+      {
+        "row": {
+          "house": "house-2"
+        },
+        "before_support": 1,
+        "after_support": 0,
+        "membership_delta": -1
+      },
+      {
+        "row": {
+          "house": "house-4"
+        },
+        "before_support": 0,
+        "after_support": 1,
+        "membership_delta": 1
+      }
+    ]
+  },
+  "top_change": {
+    "delta": [
+      {
+        "row": {
+          "house": "house-2",
+          "id": "A:2",
+          "price": 150,
+          "source": "A",
+          "unit": "synthetic_tick",
+          "version": 1
+        },
+        "count": -1
+      },
+      {
+        "row": {
+          "house": "house-4",
+          "id": "B:3",
+          "price": 200,
+          "source": "B",
+          "unit": "synthetic_tick",
+          "version": 1
+        },
+        "count": 1
+      }
+    ]
+  },
+  "source_label_change": {
+    "delta": [
+      {
+        "row": {
+          "left": {
+            "house": "house-1",
+            "id": "A:1",
+            "price": 100,
+            "source": "A",
+            "unit": "synthetic_tick",
+            "version": 1
+          },
+          "right": {
+            "label": "Fictional source A",
+            "source": "A"
+          }
+        },
+        "count": -1
+      },
+      {
+        "row": {
+          "left": {
+            "house": "house-1",
+            "id": "A:1",
+            "price": 90,
+            "source": "A",
+            "unit": "synthetic_tick",
+            "version": 2
+          },
+          "right": {
+            "label": "Fictional source A",
+            "source": "A"
+          }
+        },
+        "count": 1
+      },
+      {
+        "row": {
+          "left": {
+            "house": "house-2",
+            "id": "A:2",
+            "price": 150,
+            "source": "A",
+            "unit": "synthetic_tick",
+            "version": 1
+          },
+          "right": {
+            "label": "Fictional source A",
+            "source": "A"
+          }
+        },
+        "count": -1
+      },
+      {
+        "row": {
+          "left": {
+            "house": "house-4",
+            "id": "B:3",
+            "price": 200,
+            "source": "B",
+            "unit": "synthetic_tick",
+            "version": 1
+          },
+          "right": null
+        },
+        "count": 1
+      }
+    ]
+  }
+}

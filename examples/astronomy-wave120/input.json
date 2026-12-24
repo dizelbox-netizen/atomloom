@@ -1,0 +1,444 @@
+{
+  "fold_observations": [
+    {
+      "tick": -1,
+      "flux": 10,
+      "weight": 2
+    },
+    {
+      "tick": 0,
+      "flux": 2,
+      "weight": 1
+    },
+    {
+      "tick": 1,
+      "flux": null,
+      "weight": 1
+    },
+    {
+      "tick": 4,
+      "flux": 4,
+      "weight": 3
+    }
+  ],
+  "fold_epoch": 0,
+  "fold_period": 4,
+  "fold_bins": 4,
+  "box_training": [
+    {
+      "tick": 0,
+      "flux": 2,
+      "weight": 1
+    },
+    {
+      "tick": 1,
+      "flux": 10,
+      "weight": 1
+    },
+    {
+      "tick": 2,
+      "flux": 10,
+      "weight": 1
+    },
+    {
+      "tick": 3,
+      "flux": 10,
+      "weight": 1
+    },
+    {
+      "tick": 4,
+      "flux": 2,
+      "weight": 1
+    },
+    {
+      "tick": 5,
+      "flux": 10,
+      "weight": 1
+    },
+    {
+      "tick": 6,
+      "flux": 10,
+      "weight": 1
+    },
+    {
+      "tick": 7,
+      "flux": 10,
+      "weight": 1
+    }
+  ],
+  "box_holdout": [
+    {
+      "tick": 8,
+      "flux": 3,
+      "weight": 1
+    },
+    {
+      "tick": 9,
+      "flux": 9,
+      "weight": 1
+    },
+    {
+      "tick": 10,
+      "flux": 9,
+      "weight": 1
+    },
+    {
+      "tick": 11,
+      "flux": 9,
+      "weight": 1
+    }
+  ],
+  "box_candidates": [
+    {
+      "period": 4,
+      "epoch": 0,
+      "offset": 0,
+      "width": 1
+    },
+    {
+      "period": 4,
+      "epoch": 0,
+      "offset": 1,
+      "width": 1
+    }
+  ],
+  "box_minimum_count": 2,
+  "coverage_exposures": [
+    {
+      "start": -1,
+      "end": 2
+    },
+    {
+      "start": 1,
+      "end": 3
+    },
+    {
+      "start": 5,
+      "end": 7
+    }
+  ],
+  "coverage_epoch": 0,
+  "coverage_period": 4,
+  "coverage_duration": 2,
+  "coverage_start": -2,
+  "coverage_end": 8,
+  "aperture_pixels": [
+    [
+      1,
+      2,
+      3
+    ],
+    [
+      4,
+      20,
+      6
+    ],
+    [
+      7,
+      null,
+      9
+    ]
+  ],
+  "aperture_variances": [
+    [
+      1,
+      1,
+      1
+    ],
+    [
+      1,
+      4,
+      1
+    ],
+    [
+      1,
+      null,
+      1
+    ]
+  ],
+  "aperture_source_mask": [
+    [
+      false,
+      false,
+      false
+    ],
+    [
+      false,
+      true,
+      false
+    ],
+    [
+      false,
+      true,
+      false
+    ]
+  ],
+  "aperture_background_mask": [
+    [
+      true,
+      true,
+      false
+    ],
+    [
+      false,
+      false,
+      false
+    ],
+    [
+      false,
+      false,
+      true
+    ]
+  ],
+  "annulus_pixels": [
+    [
+      1,
+      2,
+      3
+    ],
+    [
+      4,
+      20,
+      6
+    ],
+    [
+      7,
+      null,
+      9
+    ]
+  ],
+  "annulus_eligible": [
+    [
+      true,
+      true,
+      true
+    ],
+    [
+      true,
+      true,
+      true
+    ],
+    [
+      true,
+      true,
+      true
+    ]
+  ],
+  "annulus_center_x": 1,
+  "annulus_center_y": 1,
+  "annulus_inner_squared": 1,
+  "annulus_outer_squared": 3,
+  "annulus_clip_mad": 2,
+  "calibration_science": [
+    [
+      20,
+      10
+    ],
+    [
+      null,
+      5
+    ]
+  ],
+  "calibration_bias": [
+    [
+      2,
+      2
+    ],
+    [
+      2,
+      2
+    ]
+  ],
+  "calibration_dark": [
+    [
+      4,
+      4
+    ],
+    [
+      4,
+      4
+    ]
+  ],
+  "calibration_flat": [
+    [
+      5,
+      0
+    ],
+    [
+      5,
+      10
+    ]
+  ],
+  "calibration_exposure_numerator": 1,
+  "calibration_exposure_denominator": 2,
+  "calibration_flat_reference": 10,
+  "difference_reference": [
+    [
+      1,
+      2,
+      3
+    ],
+    [
+      4,
+      null,
+      6
+    ]
+  ],
+  "difference_moving": [
+    [
+      1,
+      2
+    ],
+    [
+      3,
+      4
+    ]
+  ],
+  "difference_offset_x": 1,
+  "difference_offset_y": 0,
+  "difference_scale_numerator": 1,
+  "difference_scale_denominator": 2,
+  "angular_query": [
+    1,
+    0,
+    0
+  ],
+  "angular_catalogue": [
+    {
+      "id": "opposite",
+      "vector": [
+        -1,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "same",
+      "vector": [
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "tilt",
+      "vector": [
+        1,
+        1,
+        0
+      ]
+    },
+    {
+      "id": "right",
+      "vector": [
+        0,
+        1,
+        0
+      ]
+    }
+  ],
+  "width_samples": [
+    {
+      "wavelength": 10,
+      "flux": 10,
+      "continuum": 10
+    },
+    {
+      "wavelength": 11,
+      "flux": 8,
+      "continuum": 10
+    },
+    {
+      "wavelength": 13,
+      "flux": 6,
+      "continuum": 10
+    },
+    {
+      "wavelength": 14,
+      "flux": null,
+      "continuum": 10
+    },
+    {
+      "wavelength": 15,
+      "flux": 10,
+      "continuum": 10
+    }
+  ],
+  "centroid_samples": [
+    {
+      "wavelength": 10,
+      "flux": 10,
+      "continuum": 10
+    },
+    {
+      "wavelength": 11,
+      "flux": 8,
+      "continuum": 10
+    },
+    {
+      "wavelength": 13,
+      "flux": 6,
+      "continuum": 10
+    },
+    {
+      "wavelength": 14,
+      "flux": null,
+      "continuum": 10
+    },
+    {
+      "wavelength": 15,
+      "flux": 10,
+      "continuum": 10
+    }
+  ],
+  "centroid_lower": 10,
+  "centroid_upper": 15,
+  "centroid_rest": 12,
+  "centroid_kind": "absorption",
+  "coadd_frames": [
+    {
+      "values": [
+        [
+          2,
+          null
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "variances": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          2
+        ]
+      ]
+    },
+    {
+      "values": [
+        [
+          4,
+          5
+        ],
+        [
+          null,
+          6
+        ]
+      ],
+      "variances": [
+        [
+          3,
+          1
+        ],
+        [
+          2,
+          2
+        ]
+      ]
+    }
+  ]
+}

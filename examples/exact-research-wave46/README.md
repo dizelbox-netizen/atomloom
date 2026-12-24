@@ -1,0 +1,2 @@
+# Editable experiment diagnostics fixture
+Six independent synthetic research diagnostics composed transparently in one editable formula. See docs/exact-research-wave46.md for definitions, assumptions, and limits. Run atomloom run formula.json --input input.json or atomloom run-text formula.loom --input input.json. Independent exact oracle: python3 check.py /absolute/path/to/atomloom. No external effects.

@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "name": "exact_operational_wave44",
+  "inputs": {
+    "feedback_node_count": "int64",
+    "feedback_arcs": "records",
+    "intervals_intervals": "records",
+    "intervals_capacity": "int64",
+    "super_strings": "array",
+    "setup_jobs": "records",
+    "setup_initial_setup": "array",
+    "setup_setup": "array",
+    "labels_unary": "array",
+    "labels_edges": "records",
+    "path_costs": "array",
+    "path_start": "int64",
+    "path_end": "int64"
+  },
+  "steps": [
+    {
+      "id": "step_feedback",
+      "use": "optimization.minimum_weighted_feedback_arc_order_int@1.0.0",
+      "with": {
+        "node_count": {
+          "ref": "inputs.feedback_node_count"
+        },
+        "arcs": {
+          "ref": "inputs.feedback_arcs"
+        }
+      }
+    },
+    {
+      "id": "step_intervals",
+      "use": "optimization.maximum_weight_capacity_interval_subset_int@1.0.0",
+      "with": {
+        "intervals": {
+          "ref": "inputs.intervals_intervals"
+        },
+        "capacity": {
+          "ref": "inputs.intervals_capacity"
+        }
+      }
+    },
+    {
+      "id": "step_super",
+      "use": "sequence.shortest_contiguous_token_superstring_int@1.0.0",
+      "with": {
+        "strings": {
+          "ref": "inputs.super_strings"
+        }
+      }
+    },
+    {
+      "id": "step_setup",
+      "use": "optimization.minimum_setup_weighted_completion_int@1.0.0",
+      "with": {
+        "jobs": {
+          "ref": "inputs.setup_jobs"
+        },
+        "initial_setup": {
+          "ref": "inputs.setup_initial_setup"
+        },
+        "setup": {
+          "ref": "inputs.setup_setup"
+        }
+      }
+    },
+    {
+      "id": "step_labels",
+      "use": "optimization.minimum_graph_label_disagreement_int@1.0.0",
+      "with": {
+        "unary": {
+          "ref": "inputs.labels_unary"
+        },
+        "edges": {
+          "ref": "inputs.labels_edges"
+        }
+      }
+    },
+    {
+      "id": "step_path",
+      "use": "optimization.minimum_hamiltonian_path_cost_int@1.0.0",
+      "with": {
+        "costs": {
+          "ref": "inputs.path_costs"
+        },
+        "start": {
+          "ref": "inputs.path_start"
+        },
+        "end": {
+          "ref": "inputs.path_end"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "feedback": {
+      "ref": "steps.step_feedback"
+    },
+    "intervals": {
+      "ref": "steps.step_intervals"
+    },
+    "super": {
+      "ref": "steps.step_super"
+    },
+    "setup": {
+      "ref": "steps.step_setup"
+    },
+    "labels": {
+      "ref": "steps.step_labels"
+    },
+    "path": {
+      "ref": "steps.step_path"
+    }
+  }
+}

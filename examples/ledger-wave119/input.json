@@ -1,0 +1,344 @@
+{
+  "journal_opening": [
+    {
+      "account": "cash",
+      "currency": "USD",
+      "balance": 5
+    },
+    {
+      "account": "equity",
+      "currency": "USD",
+      "balance": -5
+    }
+  ],
+  "journal_postings": [
+    {
+      "entry": "t",
+      "account": "cash",
+      "currency": "USD",
+      "debit": 10,
+      "credit": 0
+    },
+    {
+      "entry": "t",
+      "account": "sales",
+      "currency": "USD",
+      "debit": 0,
+      "credit": 10
+    },
+    {
+      "entry": "u",
+      "account": "cash",
+      "currency": "EUR",
+      "debit": 2,
+      "credit": 0
+    }
+  ],
+  "reverse_original": [
+    {
+      "entry": "a",
+      "account": "cash",
+      "currency": "USD",
+      "amount": 10
+    },
+    {
+      "entry": "a",
+      "account": "sales",
+      "currency": "USD",
+      "amount": -10
+    }
+  ],
+  "reverse_reversals": [
+    {
+      "entry": "r",
+      "account": "cash",
+      "currency": "USD",
+      "amount": -6,
+      "original": "a"
+    },
+    {
+      "entry": "r",
+      "account": "sales",
+      "currency": "USD",
+      "amount": 6,
+      "original": "a"
+    }
+  ],
+  "allocate_invoices": [
+    {
+      "id": "a",
+      "customer": "X",
+      "currency": "USD",
+      "issued": 0,
+      "due": 2,
+      "amount": 5
+    },
+    {
+      "id": "b",
+      "customer": "X",
+      "currency": "USD",
+      "issued": 1,
+      "due": 3,
+      "amount": 8
+    },
+    {
+      "id": "c",
+      "customer": "X",
+      "currency": "EUR",
+      "issued": 0,
+      "due": 2,
+      "amount": 4
+    }
+  ],
+  "allocate_payments": [
+    {
+      "id": "p",
+      "customer": "X",
+      "currency": "USD",
+      "tick": 0,
+      "amount": 7
+    },
+    {
+      "id": "q",
+      "customer": "X",
+      "currency": "USD",
+      "tick": 2,
+      "amount": 4
+    },
+    {
+      "id": "r",
+      "customer": "X",
+      "currency": "EUR",
+      "tick": 1,
+      "amount": 5
+    }
+  ],
+  "match_statements": [
+    {
+      "id": "s1",
+      "currency": "USD",
+      "tick": 1,
+      "amount": 5
+    },
+    {
+      "id": "s2",
+      "currency": "USD",
+      "tick": 1,
+      "amount": 5
+    }
+  ],
+  "match_lines": [
+    {
+      "id": "a",
+      "currency": "USD",
+      "tick": 0,
+      "amount": 2
+    },
+    {
+      "id": "b",
+      "currency": "USD",
+      "tick": 1,
+      "amount": 3
+    },
+    {
+      "id": "c",
+      "currency": "USD",
+      "tick": 2,
+      "amount": 5
+    }
+  ],
+  "match_maximum_lag": 1,
+  "aging_invoices": [
+    {
+      "id": "a",
+      "customer": "X",
+      "currency": "USD",
+      "issued": 0,
+      "due": 2,
+      "amount": 5
+    },
+    {
+      "id": "b",
+      "customer": "X",
+      "currency": "USD",
+      "issued": 1,
+      "due": 3,
+      "amount": 8
+    },
+    {
+      "id": "c",
+      "customer": "X",
+      "currency": "EUR",
+      "issued": 0,
+      "due": 2,
+      "amount": 4
+    }
+  ],
+  "aging_allocations": [
+    {
+      "invoice": "a",
+      "tick": 1,
+      "amount": 2
+    },
+    {
+      "invoice": "b",
+      "tick": 4,
+      "amount": 1
+    }
+  ],
+  "aging_as_of": 4,
+  "aging_overdue_boundaries": [
+    1,
+    3
+  ],
+  "tax_lines": [
+    {
+      "quantity": 1,
+      "unit_minor": 5,
+      "discount_numerator": 0,
+      "discount_denominator": 1,
+      "tax_numerator": 1,
+      "tax_denominator": 2,
+      "inclusive": false
+    },
+    {
+      "quantity": 1,
+      "unit_minor": 5,
+      "discount_numerator": 0,
+      "discount_denominator": 1,
+      "tax_numerator": 1,
+      "tax_denominator": 2,
+      "inclusive": true
+    }
+  ],
+  "tax_rounding": "half_up",
+  "fifo_events": [
+    {
+      "kind": "receipt",
+      "quantity": 3,
+      "unit_cost": 2
+    },
+    {
+      "kind": "receipt",
+      "quantity": 2,
+      "unit_cost": 5
+    },
+    {
+      "kind": "sale",
+      "quantity": 4,
+      "unit_cost": null
+    },
+    {
+      "kind": "receipt",
+      "quantity": 2,
+      "unit_cost": 4
+    },
+    {
+      "kind": "sale",
+      "quantity": 1,
+      "unit_cost": null
+    }
+  ],
+  "avg_events": [
+    {
+      "kind": "receipt",
+      "quantity": 3,
+      "unit_cost": 2
+    },
+    {
+      "kind": "receipt",
+      "quantity": 2,
+      "unit_cost": 5
+    },
+    {
+      "kind": "sale",
+      "quantity": 4,
+      "unit_cost": null
+    },
+    {
+      "kind": "receipt",
+      "quantity": 2,
+      "unit_cost": 4
+    },
+    {
+      "kind": "sale",
+      "quantity": 1,
+      "unit_cost": null
+    }
+  ],
+  "fx_quantity": 6,
+  "fx_book_numerator": 2,
+  "fx_book_denominator": 1,
+  "fx_side": "receivable",
+  "fx_settlements": [
+    {
+      "quantity": 2,
+      "numerator": 5,
+      "denominator": 2
+    },
+    {
+      "quantity": 1,
+      "numerator": 1,
+      "denominator": 1
+    }
+  ],
+  "accrual_amount": 10,
+  "accrual_boundaries": [
+    0,
+    1,
+    3,
+    6
+  ],
+  "accrual_observed": [
+    {
+      "index": 0,
+      "amount": 2
+    },
+    {
+      "index": 2,
+      "amount": 4
+    }
+  ],
+  "three_orders": [
+    {
+      "id": "a",
+      "currency": "USD",
+      "quantity": 5,
+      "unit_price": 10
+    },
+    {
+      "id": "b",
+      "currency": "EUR",
+      "quantity": 4,
+      "unit_price": 3
+    }
+  ],
+  "three_receipts": [
+    {
+      "id": "r1",
+      "order": "a",
+      "quantity": 3
+    },
+    {
+      "id": "r2",
+      "order": "missing",
+      "quantity": 1
+    }
+  ],
+  "three_invoices": [
+    {
+      "id": "i1",
+      "order": "a",
+      "currency": "USD",
+      "quantity": 4,
+      "unit_price": 11
+    },
+    {
+      "id": "i2",
+      "order": "b",
+      "currency": "USD",
+      "quantity": 1,
+      "unit_price": 3
+    }
+  ]
+}

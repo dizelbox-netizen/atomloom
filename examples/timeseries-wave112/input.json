@@ -1,0 +1,163 @@
+{
+  "quad_samples": [
+    1,
+    4,
+    null,
+    16,
+    25
+  ],
+  "quad_centers": [
+    0,
+    2,
+    4
+  ],
+  "quad_radius": 2,
+  "season_samples": [
+    1,
+    10,
+    3,
+    null,
+    5,
+    20,
+    null,
+    30
+  ],
+  "season_period": 2,
+  "season_split": 5,
+  "holt_samples": [
+    3,
+    null,
+    7,
+    1
+  ],
+  "holt_initial_level": 0,
+  "holt_initial_trend": 1,
+  "holt_alpha": 1,
+  "holt_beta": 1,
+  "holt_scale": 2,
+  "ar_samples": [
+    2,
+    4,
+    null,
+    12,
+    20
+  ],
+  "ar_split": 2,
+  "ar_intercept": 0,
+  "ar_coefficients": [
+    2
+  ],
+  "ar_scale": 1,
+  "nested_target": [
+    0,
+    2,
+    1,
+    4,
+    0,
+    3,
+    1,
+    null,
+    3
+  ],
+  "nested_predictor": [
+    1,
+    0,
+    2,
+    1,
+    3,
+    0,
+    2,
+    1,
+    2
+  ],
+  "nested_order": 1,
+  "nested_split": 6,
+  "hinge_samples": [
+    0,
+    1,
+    2,
+    5,
+    8,
+    null,
+    14,
+    17
+  ],
+  "hinge_breakpoints": [
+    1,
+    2,
+    3
+  ],
+  "hinge_split": 5,
+  "analog_samples": [
+    1,
+    2,
+    4,
+    1,
+    2,
+    8,
+    null,
+    99,
+    100
+  ],
+  "analog_pattern": [
+    1,
+    2
+  ],
+  "analog_split": 7,
+  "analog_neighbors": 2,
+  "tv_samples": [
+    0,
+    null,
+    3,
+    3
+  ],
+  "tv_levels": [
+    0,
+    1,
+    3
+  ],
+  "tv_penalty": 1,
+  "held_left": [
+    {
+      "start": 0,
+      "end": 3,
+      "value": 1
+    },
+    {
+      "start": 4,
+      "end": 6,
+      "value": 3
+    }
+  ],
+  "held_right": [
+    {
+      "start": 1,
+      "end": 2,
+      "value": 2
+    },
+    {
+      "start": 2,
+      "end": 5,
+      "value": 4
+    }
+  ],
+  "clip_samples": [
+    8,
+    null,
+    -7,
+    2
+  ],
+  "clip_initial": 0,
+  "clip_clip": 2,
+  "clip_gain": 1,
+  "clip_scale": 2,
+  "bridge_samples": [
+    null,
+    0,
+    null,
+    null,
+    3,
+    null
+  ],
+  "bridge_increment": 2
+}

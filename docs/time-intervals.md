@@ -65,8 +65,12 @@ at the exclusive end are ignored. Repeating the current state is a no-op.
 The `state-transition-audit` fixture reports idle 3, run 7, and pause 2, plus
 an unlisted pause-to-run transition at time 9. It never dispatches work.
 
-The [local audit board](../examples/state-audit-board/README.md) reuses that
-formula for exact JSON and escaped HTML views under a pinned app lock.
+The [local audit board checker source](../examples/state-audit-board/smoke.py)
+describes reuse of that formula for exact JSON and escaped HTML views under
+a pinned app lock. Its board manifest and fixtures are not in this source
+snapshot. The [portable state transition audit](../examples/state-transition-audit/flow.loom.json)
+and [input](../examples/state-transition-audit/input.json) are available
+for direct replay.
 
 ## Earliest free slot
 

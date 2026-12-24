@@ -1,0 +1,209 @@
+{
+  "schema": 1,
+  "name": "numerical_wave122",
+  "inputs": {
+    "pchip_points": "records",
+    "quad_nodes": "array",
+    "quad_moments": "records",
+    "rich_samples": "array",
+    "rich_ratio": "int64",
+    "rich_order": "int64",
+    "newton_coefficients": "array",
+    "newton_lower": "int64",
+    "newton_upper": "int64",
+    "minimax_points": "records",
+    "minimax_degree": "int64",
+    "envelope_lines": "records",
+    "envelope_lower": "int64",
+    "envelope_upper": "int64",
+    "regret_lines": "records",
+    "regret_lower": "int64",
+    "regret_upper": "int64",
+    "morris_trajectories": "array",
+    "sobol_levels": "array",
+    "sobol_responses": "array",
+    "shapley_rows": "records",
+    "coord_levels": "array",
+    "coord_objective": "array",
+    "coord_initial": "array",
+    "coord_max_sweeps": "int64"
+  },
+  "steps": [
+    {
+      "id": "pchip",
+      "use": "math.monotone_pchip_cubic_segments_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.pchip_points"
+        }
+      }
+    },
+    {
+      "id": "quad",
+      "use": "math.moment_matching_quadrature_weights_int@1.0.0",
+      "with": {
+        "nodes": {
+          "ref": "inputs.quad_nodes"
+        },
+        "moments": {
+          "ref": "inputs.quad_moments"
+        }
+      }
+    },
+    {
+      "id": "rich",
+      "use": "math.richardson_geometric_extrapolation_table_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.rich_samples"
+        },
+        "ratio": {
+          "ref": "inputs.rich_ratio"
+        },
+        "order": {
+          "ref": "inputs.rich_order"
+        }
+      }
+    },
+    {
+      "id": "newton",
+      "use": "math.polynomial_interval_newton_contractor_int@1.0.0",
+      "with": {
+        "coefficients": {
+          "ref": "inputs.newton_coefficients"
+        },
+        "lower": {
+          "ref": "inputs.newton_lower"
+        },
+        "upper": {
+          "ref": "inputs.newton_upper"
+        }
+      }
+    },
+    {
+      "id": "minimax",
+      "use": "metrics.finite_minimax_polynomial_approximation_int@1.0.0",
+      "with": {
+        "points": {
+          "ref": "inputs.minimax_points"
+        },
+        "degree": {
+          "ref": "inputs.minimax_degree"
+        }
+      }
+    },
+    {
+      "id": "envelope",
+      "use": "optimization.affine_parameter_lower_envelope_int@1.0.0",
+      "with": {
+        "lines": {
+          "ref": "inputs.envelope_lines"
+        },
+        "lower": {
+          "ref": "inputs.envelope_lower"
+        },
+        "upper": {
+          "ref": "inputs.envelope_upper"
+        }
+      }
+    },
+    {
+      "id": "regret",
+      "use": "optimization.minimum_worst_affine_parameter_regret_int@1.0.0",
+      "with": {
+        "lines": {
+          "ref": "inputs.regret_lines"
+        },
+        "lower": {
+          "ref": "inputs.regret_lower"
+        },
+        "upper": {
+          "ref": "inputs.regret_upper"
+        }
+      }
+    },
+    {
+      "id": "morris",
+      "use": "design.morris_declared_trajectory_effects_int@1.0.0",
+      "with": {
+        "trajectories": {
+          "ref": "inputs.morris_trajectories"
+        }
+      }
+    },
+    {
+      "id": "sobol",
+      "use": "design.balanced_product_grid_sobol_components_int@1.0.0",
+      "with": {
+        "levels": {
+          "ref": "inputs.sobol_levels"
+        },
+        "responses": {
+          "ref": "inputs.sobol_responses"
+        }
+      }
+    },
+    {
+      "id": "shapley",
+      "use": "design.weighted_dependent_explained_variance_shapley_int@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.shapley_rows"
+        }
+      }
+    },
+    {
+      "id": "coord",
+      "use": "optimization.finite_grid_coordinate_descent_trace_int@1.0.0",
+      "with": {
+        "levels": {
+          "ref": "inputs.coord_levels"
+        },
+        "objective": {
+          "ref": "inputs.coord_objective"
+        },
+        "initial": {
+          "ref": "inputs.coord_initial"
+        },
+        "max_sweeps": {
+          "ref": "inputs.coord_max_sweeps"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "pchip": {
+      "ref": "steps.pchip"
+    },
+    "quad": {
+      "ref": "steps.quad"
+    },
+    "rich": {
+      "ref": "steps.rich"
+    },
+    "newton": {
+      "ref": "steps.newton"
+    },
+    "minimax": {
+      "ref": "steps.minimax"
+    },
+    "envelope": {
+      "ref": "steps.envelope"
+    },
+    "regret": {
+      "ref": "steps.regret"
+    },
+    "morris": {
+      "ref": "steps.morris"
+    },
+    "sobol": {
+      "ref": "steps.sobol"
+    },
+    "shapley": {
+      "ref": "steps.shapley"
+    },
+    "coord": {
+      "ref": "steps.coord"
+    }
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "band_node_count": 4,
+  "band_edges": [
+    {
+      "left": 0,
+      "right": 3
+    },
+    {
+      "left": 0,
+      "right": 1
+    },
+    {
+      "left": 0,
+      "right": 2
+    }
+  ],
+  "packing_sets": [
+    [
+      0,
+      1
+    ],
+    [
+      0
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ]
+  ],
+  "packing_weights": [
+    5,
+    4,
+    4,
+    3
+  ],
+  "robust_scenarios": [
+    [
+      [
+        0,
+        6
+      ],
+      [
+        6,
+        0
+      ]
+    ],
+    [
+      [
+        9,
+        3
+      ],
+      [
+        3,
+        9
+      ]
+    ]
+  ],
+  "disp_distances": [
+    [
+      0,
+      4,
+      8
+    ],
+    [
+      4,
+      0,
+      6
+    ],
+    [
+      8,
+      6,
+      0
+    ]
+  ],
+  "disp_count": 2,
+  "degree_degrees": [
+    2,
+    1,
+    1,
+    1
+  ],
+  "degree_edges": [
+    {
+      "left": 0,
+      "right": 1,
+      "weight": 5
+    },
+    {
+      "left": 0,
+      "right": 2,
+      "weight": 6
+    },
+    {
+      "left": 0,
+      "right": 3,
+      "weight": 7
+    },
+    {
+      "left": 1,
+      "right": 2,
+      "weight": 8
+    }
+  ],
+  "machines_jobs": [
+    {
+      "duration_a": 2,
+      "duration_b": 4,
+      "weight": 5
+    },
+    {
+      "duration_a": 6,
+      "duration_b": 2,
+      "weight": 4
+    },
+    {
+      "duration_a": 1,
+      "duration_b": 7,
+      "weight": 2
+    }
+  ]
+}

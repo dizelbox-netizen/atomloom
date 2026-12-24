@@ -1,0 +1,180 @@
+{
+  "support": {
+    "feasible": false,
+    "schedule_count": 0,
+    "supports": [
+      [],
+      [],
+      []
+    ],
+    "witness": null
+  },
+  "overtime": {
+    "feasible": true,
+    "cost": 6,
+    "starts": [
+      0,
+      2,
+      2
+    ],
+    "overtime": [
+      [
+        0,
+        1,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        0,
+        0
+      ]
+    ]
+  },
+  "early": {
+    "feasible": true,
+    "cost": 0,
+    "starts": [
+      3,
+      0
+    ]
+  },
+  "open": {
+    "makespan": 3,
+    "starts": [
+      [
+        0,
+        2
+      ],
+      [
+        2,
+        0
+      ]
+    ]
+  },
+  "blocking": {
+    "makespan": 9,
+    "order": [
+      0,
+      1,
+      2
+    ],
+    "starts": [
+      [
+        0,
+        2,
+        3
+      ],
+      [
+        2,
+        3,
+        6
+      ],
+      [
+        3,
+        6,
+        8
+      ]
+    ],
+    "departures": [
+      [
+        2,
+        3,
+        5
+      ],
+      [
+        3,
+        6,
+        7
+      ],
+      [
+        6,
+        8,
+        9
+      ]
+    ]
+  },
+  "regret": {
+    "order": [
+      0,
+      1,
+      2
+    ],
+    "scenario_optima": [
+      16,
+      22,
+      19
+    ],
+    "regrets": [
+      4,
+      1,
+      2
+    ],
+    "worst_regret": 4
+  },
+  "batch": {
+    "makespan": 7,
+    "batches": [
+      {
+        "jobs": [
+          2
+        ],
+        "family": 1,
+        "setup_start": 0,
+        "start": 2,
+        "end": 3
+      },
+      {
+        "jobs": [
+          0,
+          1
+        ],
+        "family": 0,
+        "setup_start": 3,
+        "start": 4,
+        "end": 7
+      }
+    ]
+  },
+  "periodic": {
+    "feasible": true,
+    "assignment_count": 2,
+    "hyperperiod": 4,
+    "phases": [
+      0,
+      1
+    ]
+  },
+  "replan": {
+    "feasible": true,
+    "cost": 2,
+    "starts": [
+      0,
+      2,
+      1
+    ]
+  },
+  "conflict": {
+    "feasible": false,
+    "conflict": [
+      0,
+      1
+    ]
+  },
+  "restart": {
+    "feasible": true,
+    "cost": 10,
+    "timeline": [
+      0,
+      -1,
+      0,
+      1,
+      -1
+    ],
+    "segments": [
+      2,
+      1
+    ]
+  }
+}

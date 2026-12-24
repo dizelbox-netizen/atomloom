@@ -1,0 +1,342 @@
+{
+  "match": {
+    "matching_ordinals": [
+      0,
+      1,
+      2
+    ]
+  },
+  "inclusion": {
+    "included": false,
+    "witness": "site"
+  },
+  "retained": {
+    "retained": [
+      {
+        "topic": "b",
+        "payload": "z",
+        "ordinal": 3
+      }
+    ]
+  },
+  "qos": {
+    "events": [
+      {
+        "ordinal": 0,
+        "status": "opened"
+      },
+      {
+        "ordinal": 1,
+        "status": "repeat"
+      },
+      {
+        "ordinal": 2,
+        "status": "advanced"
+      },
+      {
+        "ordinal": 3,
+        "status": "advanced"
+      },
+      {
+        "ordinal": 4,
+        "status": "repeat"
+      },
+      {
+        "ordinal": 5,
+        "status": "completed"
+      },
+      {
+        "ordinal": 6,
+        "status": "unexpected"
+      },
+      {
+        "ordinal": 7,
+        "status": "opened"
+      }
+    ],
+    "pending": [
+      {
+        "id": 1,
+        "qos": 1,
+        "digest": "e",
+        "phase": "published"
+      }
+    ]
+  },
+  "assignment": {
+    "owners": [
+      0,
+      0,
+      1,
+      1,
+      2
+    ],
+    "moved": 1,
+    "newly_assigned": 1
+  },
+  "visibility": {
+    "events": [
+      {
+        "ordinal": 0,
+        "status": "claimed"
+      },
+      {
+        "ordinal": 1,
+        "status": "stale_receipt"
+      },
+      {
+        "ordinal": 2,
+        "status": "claimed"
+      },
+      {
+        "ordinal": 3,
+        "status": "released"
+      },
+      {
+        "ordinal": 4,
+        "status": "receipt_reused"
+      },
+      {
+        "ordinal": 5,
+        "status": "claimed"
+      },
+      {
+        "ordinal": 6,
+        "status": "acked"
+      }
+    ],
+    "messages": [
+      {
+        "id": "a",
+        "status": "acked",
+        "receipt": null,
+        "deadline": null
+      },
+      {
+        "id": "b",
+        "status": "not_ready",
+        "receipt": null,
+        "deadline": null
+      }
+    ],
+    "as_of": 6
+  },
+  "outbox": {
+    "observations": [
+      {
+        "ordinal": 0,
+        "status": "no_commit_evidence"
+      },
+      {
+        "ordinal": 1,
+        "status": "ack_without_publish"
+      },
+      {
+        "ordinal": 2,
+        "status": "no_commit_evidence"
+      },
+      {
+        "ordinal": 3,
+        "status": "published"
+      },
+      {
+        "ordinal": 4,
+        "status": "acked"
+      },
+      {
+        "ordinal": 5,
+        "status": "repeat_ack"
+      },
+      {
+        "ordinal": 6,
+        "status": "unknown_transaction"
+      }
+    ],
+    "messages": [
+      {
+        "id": "a",
+        "status": "ack_evidence"
+      },
+      {
+        "id": "b",
+        "status": "aborted"
+      },
+      {
+        "id": "c",
+        "status": "unknown_transaction"
+      }
+    ]
+  },
+  "ack": {
+    "acks": [
+      {
+        "ordinal": 0,
+        "status": "accepted",
+        "next": 2
+      },
+      {
+        "ordinal": 1,
+        "status": "accepted",
+        "next": 3
+      },
+      {
+        "ordinal": 2,
+        "status": "duplicate",
+        "next": 3
+      },
+      {
+        "ordinal": 3,
+        "status": "accepted",
+        "next": 5
+      },
+      {
+        "ordinal": 4,
+        "status": "out_of_range",
+        "next": 5
+      },
+      {
+        "ordinal": 5,
+        "status": "accepted",
+        "next": 6
+      }
+    ],
+    "partitions": [
+      {
+        "partition": "p",
+        "next": 6,
+        "pending": [],
+        "complete": true
+      }
+    ]
+  },
+  "dedup": {
+    "events": [
+      {
+        "ordinal": 0,
+        "status": "accepted",
+        "expiry": 3
+      },
+      {
+        "ordinal": 1,
+        "status": "duplicate",
+        "expiry": 3
+      },
+      {
+        "ordinal": 2,
+        "status": "conflict",
+        "expiry": 3
+      },
+      {
+        "ordinal": 3,
+        "status": "accepted",
+        "expiry": 6
+      },
+      {
+        "ordinal": 4,
+        "status": "conflict",
+        "expiry": 6
+      }
+    ]
+  },
+  "fanout": {
+    "deliveries": [
+      {
+        "ordinal": 0,
+        "ordinary": [
+          "a"
+        ],
+        "shared": [
+          {
+            "group": "g",
+            "member": "a"
+          }
+        ]
+      },
+      {
+        "ordinal": 1,
+        "ordinary": [
+          "a"
+        ],
+        "shared": [
+          {
+            "group": "g",
+            "member": "b"
+          }
+        ]
+      },
+      {
+        "ordinal": 2,
+        "ordinary": [
+          "a"
+        ],
+        "shared": [
+          {
+            "group": "g",
+            "member": "c"
+          }
+        ]
+      },
+      {
+        "ordinal": 3,
+        "ordinary": [
+          "a"
+        ],
+        "shared": [
+          {
+            "group": "g",
+            "member": "a"
+          }
+        ]
+      },
+      {
+        "ordinal": 4,
+        "ordinary": [],
+        "shared": []
+      }
+    ]
+  },
+  "fence": {
+    "events": [
+      {
+        "ordinal": 0,
+        "status": "granted"
+      },
+      {
+        "ordinal": 1,
+        "status": "committed"
+      },
+      {
+        "ordinal": 2,
+        "status": "fenced"
+      },
+      {
+        "ordinal": 3,
+        "status": "revoked"
+      },
+      {
+        "ordinal": 4,
+        "status": "granted"
+      },
+      {
+        "ordinal": 5,
+        "status": "fenced"
+      },
+      {
+        "ordinal": 6,
+        "status": "offset_regression"
+      },
+      {
+        "ordinal": 7,
+        "status": "committed"
+      }
+    ],
+    "partitions": [
+      {
+        "partition": "p",
+        "owner": "b",
+        "generation": 2,
+        "offset": 4
+      }
+    ]
+  }
+}

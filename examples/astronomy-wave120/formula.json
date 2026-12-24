@@ -1,0 +1,297 @@
+{
+  "schema": 1,
+  "name": "astronomy_wave120",
+  "inputs": {
+    "fold_observations": "records",
+    "fold_epoch": "int64",
+    "fold_period": "int64",
+    "fold_bins": "int64",
+    "box_training": "records",
+    "box_holdout": "records",
+    "box_candidates": "records",
+    "box_minimum_count": "int64",
+    "coverage_exposures": "records",
+    "coverage_epoch": "int64",
+    "coverage_period": "int64",
+    "coverage_duration": "int64",
+    "coverage_start": "int64",
+    "coverage_end": "int64",
+    "aperture_pixels": "array",
+    "aperture_variances": "array",
+    "aperture_source_mask": "array",
+    "aperture_background_mask": "array",
+    "annulus_pixels": "array",
+    "annulus_eligible": "array",
+    "annulus_center_x": "int64",
+    "annulus_center_y": "int64",
+    "annulus_inner_squared": "int64",
+    "annulus_outer_squared": "int64",
+    "annulus_clip_mad": "int64",
+    "calibration_science": "array",
+    "calibration_bias": "array",
+    "calibration_dark": "array",
+    "calibration_flat": "array",
+    "calibration_exposure_numerator": "int64",
+    "calibration_exposure_denominator": "int64",
+    "calibration_flat_reference": "int64",
+    "difference_reference": "array",
+    "difference_moving": "array",
+    "difference_offset_x": "int64",
+    "difference_offset_y": "int64",
+    "difference_scale_numerator": "int64",
+    "difference_scale_denominator": "int64",
+    "angular_query": "array",
+    "angular_catalogue": "records",
+    "width_samples": "records",
+    "centroid_samples": "records",
+    "centroid_lower": "int64",
+    "centroid_upper": "int64",
+    "centroid_rest": "int64",
+    "centroid_kind": "string",
+    "coadd_frames": "records"
+  },
+  "steps": [
+    {
+      "id": "fold",
+      "use": "astro.phase_fold_weighted_bins_int@1.0.0",
+      "with": {
+        "observations": {
+          "ref": "inputs.fold_observations"
+        },
+        "epoch": {
+          "ref": "inputs.fold_epoch"
+        },
+        "period": {
+          "ref": "inputs.fold_period"
+        },
+        "bins": {
+          "ref": "inputs.fold_bins"
+        }
+      }
+    },
+    {
+      "id": "box",
+      "use": "astro.training_box_depth_holdout_int@1.0.0",
+      "with": {
+        "training": {
+          "ref": "inputs.box_training"
+        },
+        "holdout": {
+          "ref": "inputs.box_holdout"
+        },
+        "candidates": {
+          "ref": "inputs.box_candidates"
+        },
+        "minimum_count": {
+          "ref": "inputs.box_minimum_count"
+        }
+      }
+    },
+    {
+      "id": "coverage",
+      "use": "astro.periodic_window_exposure_coverage_int@1.0.0",
+      "with": {
+        "exposures": {
+          "ref": "inputs.coverage_exposures"
+        },
+        "epoch": {
+          "ref": "inputs.coverage_epoch"
+        },
+        "period": {
+          "ref": "inputs.coverage_period"
+        },
+        "duration": {
+          "ref": "inputs.coverage_duration"
+        },
+        "start": {
+          "ref": "inputs.coverage_start"
+        },
+        "end": {
+          "ref": "inputs.coverage_end"
+        }
+      }
+    },
+    {
+      "id": "aperture",
+      "use": "astro.aperture_mean_background_photometry_int@1.0.0",
+      "with": {
+        "pixels": {
+          "ref": "inputs.aperture_pixels"
+        },
+        "variances": {
+          "ref": "inputs.aperture_variances"
+        },
+        "source_mask": {
+          "ref": "inputs.aperture_source_mask"
+        },
+        "background_mask": {
+          "ref": "inputs.aperture_background_mask"
+        }
+      }
+    },
+    {
+      "id": "annulus",
+      "use": "astro.annular_median_mad_background_int@1.0.0",
+      "with": {
+        "pixels": {
+          "ref": "inputs.annulus_pixels"
+        },
+        "eligible": {
+          "ref": "inputs.annulus_eligible"
+        },
+        "center_x": {
+          "ref": "inputs.annulus_center_x"
+        },
+        "center_y": {
+          "ref": "inputs.annulus_center_y"
+        },
+        "inner_squared": {
+          "ref": "inputs.annulus_inner_squared"
+        },
+        "outer_squared": {
+          "ref": "inputs.annulus_outer_squared"
+        },
+        "clip_mad": {
+          "ref": "inputs.annulus_clip_mad"
+        }
+      }
+    },
+    {
+      "id": "calibration",
+      "use": "astro.bias_dark_flat_correct_saved_frames_int@1.0.0",
+      "with": {
+        "science": {
+          "ref": "inputs.calibration_science"
+        },
+        "bias": {
+          "ref": "inputs.calibration_bias"
+        },
+        "dark": {
+          "ref": "inputs.calibration_dark"
+        },
+        "flat": {
+          "ref": "inputs.calibration_flat"
+        },
+        "exposure_numerator": {
+          "ref": "inputs.calibration_exposure_numerator"
+        },
+        "exposure_denominator": {
+          "ref": "inputs.calibration_exposure_denominator"
+        },
+        "flat_reference": {
+          "ref": "inputs.calibration_flat_reference"
+        }
+      }
+    },
+    {
+      "id": "difference",
+      "use": "astro.difference_saved_frames_known_offset_int@1.0.0",
+      "with": {
+        "reference": {
+          "ref": "inputs.difference_reference"
+        },
+        "moving": {
+          "ref": "inputs.difference_moving"
+        },
+        "offset_x": {
+          "ref": "inputs.difference_offset_x"
+        },
+        "offset_y": {
+          "ref": "inputs.difference_offset_y"
+        },
+        "scale_numerator": {
+          "ref": "inputs.difference_scale_numerator"
+        },
+        "scale_denominator": {
+          "ref": "inputs.difference_scale_denominator"
+        }
+      }
+    },
+    {
+      "id": "angular",
+      "use": "astro.catalogue_signed_angular_similarity_int@1.0.0",
+      "with": {
+        "query": {
+          "ref": "inputs.angular_query"
+        },
+        "catalogue": {
+          "ref": "inputs.angular_catalogue"
+        }
+      }
+    },
+    {
+      "id": "width",
+      "use": "astro.spectral_equivalent_width_trapezoids_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.width_samples"
+        }
+      }
+    },
+    {
+      "id": "centroid",
+      "use": "astro.spectral_excess_centroid_shift_int@1.0.0",
+      "with": {
+        "samples": {
+          "ref": "inputs.centroid_samples"
+        },
+        "lower": {
+          "ref": "inputs.centroid_lower"
+        },
+        "upper": {
+          "ref": "inputs.centroid_upper"
+        },
+        "rest": {
+          "ref": "inputs.centroid_rest"
+        },
+        "kind": {
+          "ref": "inputs.centroid_kind"
+        }
+      }
+    },
+    {
+      "id": "coadd",
+      "use": "astro.coadd_saved_aligned_inverse_variance_int@1.0.0",
+      "with": {
+        "frames": {
+          "ref": "inputs.coadd_frames"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "fold": {
+      "ref": "steps.fold"
+    },
+    "box": {
+      "ref": "steps.box"
+    },
+    "coverage": {
+      "ref": "steps.coverage"
+    },
+    "aperture": {
+      "ref": "steps.aperture"
+    },
+    "annulus": {
+      "ref": "steps.annulus"
+    },
+    "calibration": {
+      "ref": "steps.calibration"
+    },
+    "difference": {
+      "ref": "steps.difference"
+    },
+    "angular": {
+      "ref": "steps.angular"
+    },
+    "width": {
+      "ref": "steps.width"
+    },
+    "centroid": {
+      "ref": "steps.centroid"
+    },
+    "coadd": {
+      "ref": "steps.coadd"
+    }
+  }
+}

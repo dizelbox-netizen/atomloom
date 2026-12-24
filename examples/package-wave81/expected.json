@@ -1,0 +1,192 @@
+{
+  "r0": {
+    "matches": [
+      {
+        "ordinal": 2,
+        "version": "1.0.0+a"
+      },
+      {
+        "ordinal": 1,
+        "version": "1.0.0+z"
+      }
+    ]
+  },
+  "r1": {
+    "satisfiable": true,
+    "lock": [
+      {
+        "name": "a",
+        "version": "2.0.0",
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "name": "b",
+        "version": "2.0.0",
+        "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    ]
+  },
+  "r2": {
+    "valid": true,
+    "pin_issues": [],
+    "requirement_issues": [],
+    "unreachable": []
+  },
+  "r3": {
+    "satisfiable": true,
+    "churn": 0,
+    "lock": [
+      {
+        "name": "a",
+        "version": "1.0.0",
+        "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "name": "b",
+        "version": "1.0.0",
+        "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    ]
+  },
+  "r4": {
+    "unsatisfiable": true,
+    "root_indices": [
+      0,
+      1
+    ]
+  },
+  "r5": {
+    "found": true,
+    "path": [
+      {
+        "from": 0,
+        "name": "a",
+        "constraint": {
+          "allow_prerelease": false,
+          "any": [
+            []
+          ]
+        },
+        "version": "1.0.0",
+        "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "from": "a",
+        "name": "b",
+        "constraint": {
+          "allow_prerelease": false,
+          "any": [
+            [
+              {
+                "op": "=",
+                "version": "1.0.0"
+              }
+            ]
+          ]
+        },
+        "version": "1.0.0",
+        "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    ]
+  },
+  "r6": {
+    "retained": [
+      {
+        "name": "b",
+        "version": "1.0.0",
+        "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    ],
+    "removed": [
+      {
+        "name": "a",
+        "version": "1.0.0",
+        "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  },
+  "r7": {
+    "changes": [
+      {
+        "name": "a",
+        "kind": "upgrade",
+        "before": {
+          "name": "a",
+          "version": "1.0.0",
+          "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "after": {
+          "name": "a",
+          "version": "2.0.0",
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      {
+        "name": "b",
+        "kind": "upgrade",
+        "before": {
+          "name": "b",
+          "version": "1.0.0",
+          "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        "after": {
+          "name": "b",
+          "version": "2.0.0",
+          "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      }
+    ]
+  },
+  "r8": {
+    "tasks": [
+      {
+        "name": "a",
+        "key": "b522b1dd337bb79e37a1796c35ba9a074a6298d91e4b77f5a4513f4d1a116236",
+        "cached_key_matches": false
+      },
+      {
+        "name": "b",
+        "key": "31a0da49a34476f1b8f898c752ad9d6cde26b7c5187b387a5d9521eb491f0137",
+        "cached_key_matches": false
+      }
+    ],
+    "rebuild": [
+      "a",
+      "b"
+    ]
+  },
+  "r9": {
+    "conflict_free": false,
+    "conflicts": [
+      {
+        "left": 0,
+        "right": 1,
+        "kind": "file_ancestor"
+      }
+    ],
+    "identical_shared_files": [
+      {
+        "path": "z",
+        "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "packages": [
+          "a",
+          "b"
+        ]
+      }
+    ]
+  },
+  "r10": {
+    "status": "selected",
+    "eligible": [
+      "a",
+      "b"
+    ],
+    "top_ties": [
+      "a"
+    ],
+    "selected": {
+      "id": "a",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}
